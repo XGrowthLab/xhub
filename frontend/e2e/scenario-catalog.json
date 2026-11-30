@@ -3359,6 +3359,13 @@
     "environment": "default offline"
   },
   {
+    "id": "REG-anthropic-bedrock-recovery",
+    "file": "e2e/scenarios/regression/anthropic-bedrock-recovery.test.ts",
+    "title": "Bedrock Messages recovers completed thinking and protects active tools",
+    "kind": "implemented",
+    "environment": "default offline"
+  },
+  {
     "id": "REG-qiniu-dialogue-compat",
     "file": "e2e/scenarios/regression/qiniu-dialogue-compat.test.ts",
     "title": "Qiniu dialogue compatibility preserves reasoning, completion and upstream errors",
