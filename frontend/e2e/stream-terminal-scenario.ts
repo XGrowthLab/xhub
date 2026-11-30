@@ -72,12 +72,13 @@ async function sendTerminalPrompt(page: Page, model: string, endpoint: string) {
   return pending;
 }
 
-/** 查询真实持久化账单后打开日志详情；参数是调用ID及期望状态/费用，返回详情弹窗供场景断言，调用数据由运行器清理。 */
+/** 查询真实持久化账单后打开日志详情。参数为页面、会话凭据、调用 ID 及期望状态、费用和可选上游失败类型。
+ * 返回日志详情弹窗供场景核对用户可见原因；数据库记录由隔离运行器清理。 */
 async function inspectTerminalBill(
   page: Page,
   bearer: string,
   callID: string,
-  expected: { status: string; spend: number },
+  expected: { status: string; spend: number; upstreamFailureKind?: string },
 ) {
   expect(callID, "真实网关必须返回日志关联 ID").toBeTruthy();
   await expect
@@ -87,7 +88,11 @@ async function inspectTerminalBill(
       });
       if (!response.ok()) return null;
       const bill = await response.json();
-      return { status: bill.status, spend: Number(bill.spend) };
+      return {
+        status: bill.status,
+        spend: Number(bill.spend),
+        ...(expected.upstreamFailureKind && { upstreamFailureKind: bill.metadata?.upstream_response?.failure?.kind }),
+      };
     })
     .toEqual(expected);
   await stableGoto(page, "/logs");
@@ -106,7 +111,7 @@ async function inspectTerminalBill(
 /** 注册缺失语义终态的独立场景；参数为夹具后缀，由入口包装文件调用，不共享请求或数据。 */
 export function registerMalformedTerminal(suffix: "missing" | "response") {
   const endpoint = suffix === "missing" ? "responses" : "chat/completions";
-  const reason = suffix === "missing" ? "without finish_reason" : "invalid upstream response terminal";
+  const reason = suffix === "missing" ? "without finish_reason" : "invalid Responses terminal object";
   /** 前置真实浏览器、Go 后台、私有数据库和非法终态上游；验证页面结束、协议失败与零费用日志，无成功会话发布；finally 清理部署。 */
   test("stream terminal rejects malformed " + suffix + " through the console", async ({ page }) => {
     await withTerminalModel(page, suffix, async (model, bearer) => {
@@ -120,6 +125,7 @@ export function registerMalformedTerminal(suffix: "missing" | "response") {
       const dialog = await inspectTerminalBill(page, bearer, response.headers()["x-litellm-call-id"], {
         status: "error",
         spend: 0,
+        ...(suffix === "response" && { upstreamFailureKind: "protocol_error" }),
       });
       await expect(dialog).toContainText(reason);
     });
