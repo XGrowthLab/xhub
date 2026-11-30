@@ -99,6 +99,53 @@ func TestNativeMessagesStreamHistory(t *testing.T) {
 	}
 }
 
+// TestNativeMessagesStreamServerTool 验证上游跳号时仍能转发服务端工具分片与引用，异常分片或引用不得产出成功终态。
+// 参数 t 为测试上下文；使用原生 SSE 内存夹具，校验响应捕获和终态回调，无外部依赖或清理。
+func TestNativeMessagesStreamServerTool(t *testing.T) {
+	for _, tc := range []struct {
+		name, fragment, citation string
+		want                     bool
+	}{
+		{"valid", `\"fixture\"}`, `{"type":"web_search_result_location","url":"https://example.test/source"}`, true},
+		{"invalid tool arguments", `null`, `{"type":"web_search_result_location"}`, false},
+		{"invalid citation", `\"fixture\"}`, `"not-a-citation"`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := []string{
+				`{"type":"message_start","message":{"id":"msg_tool","type":"message","role":"assistant","content":[],"usage":{"input_tokens":3}}}`,
+				`{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srvtoolu_fixture","name":"web_search","input":{}}}`,
+				`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"query\":"}}`,
+				fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"%s"}}`, tc.fragment),
+				`{"type":"content_block_stop","index":0}`,
+				`{"type":"content_block_start","index":2,"content_block":{"type":"web_search_tool_result","tool_use_id":"srvtoolu_fixture","content":[]}}`,
+				`{"type":"content_block_stop","index":2}`,
+				`{"type":"content_block_start","index":4,"content_block":{"type":"text","text":"Found it.","citations":null}}`,
+				fmt.Sprintf(`{"type":"content_block_delta","index":4,"delta":{"type":"citations_delta","citation":%s}}`, tc.citation),
+				`{"type":"content_block_stop","index":4}`,
+				`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2,"server_tool_use":{"web_search_requests":1}}}`,
+				`{"type":"message_stop"}`,
+			}
+			raw := "data: " + strings.Join(events, "\n\ndata: ") + "\n\n"
+			var result llmdialogue.DialogueResult
+			wrote, _, _, capture, err := PipeDialogue(httptest.NewRecorder(), &http.Response{Body: io.NopCloser(strings.NewReader(raw))},
+				time.Now(), "alias", "anthropic-messages", "anthropic-messages", func(r llmdialogue.DialogueResult) { result = r })
+			if tc.want != (err == nil) || tc.want != strings.Contains(string(capture), `"type":"message_stop"`) {
+				t.Fatalf("服务端工具流终态错误: %v %s", err, capture)
+			}
+			if tc.want {
+				blocks := result.Native["content"].([]any)
+				tool := blocks[0].(map[string]any)["input"].(map[string]any)
+				citations := blocks[2].(map[string]any)["citations"].([]any)
+				if !wrote || tool["query"] != "fixture" || len(citations) != 1 || strings.Contains(string(capture), `"index":4`) {
+					t.Fatalf("原生工具分片或引用不完整: %+v", result)
+				}
+			} else if result.Native != nil {
+				t.Fatalf("畸形流提交了终态: %+v", result)
+			}
+		})
+	}
+}
+
 // TestNativeMessagesSparseIndices 验证已闭合块之间可跳号，标准 Messages 客户端仍按连续下标接收同一组内容。
 // 参数 t 为测试上下文；复刻上游 thinking 0 → text 2 的流，并对照重复、倒序、超范围及错误匹配，纯内存无需数据清理。
 func TestNativeMessagesSparseIndices(t *testing.T) {

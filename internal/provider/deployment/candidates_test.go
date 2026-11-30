@@ -93,3 +93,40 @@ func TestNativeCandidatesHonorSearchPolicy(t *testing.T) {
 		})
 	}
 }
+
+// TestStandardMessagesCandidatesHonorSearchPolicy 验证标准 Messages 的原生工具选路继续遵守部署搜索开关。
+// 参数 t 为测试上下文；前置两个同协议内存部署；禁用项被排除，普通同名函数不误判；无外部资源。
+func TestStandardMessagesCandidatesHonorSearchPolicy(t *testing.T) {
+	disabled := config.ModelEntry{
+		ModelName: "alias", LiteLLMParams: map[string]any{"model": "vendor"},
+		ModelInfo: map[string]any{
+			"transport": "bypass_anthropic_messages", "endpoint_types": []string{"messages"},
+			"web_search_support": "unsupported", "web_search_fallback": "drop_optional",
+		},
+	}
+	enabled := config.CloneModels([]config.ModelEntry{disabled})[0]
+	enabled.ModelInfo["web_search_support"] = "inherit"
+	for _, tc := range []struct {
+		name string
+		tool map[string]any
+		want int
+	}{
+		{"server", map[string]any{"type": "web_search_20250305", "name": "web_search", "max_uses": 1}, 1},
+		{"client", map[string]any{"name": "web_search", "input_schema": map[string]any{"type": "object"}}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, err := llmdialogue.ParseDialogue("anthropic-messages", map[string]any{
+				"messages": []any{map[string]any{"role": "user", "content": "Find the source."}},
+				"tools":    []any{tc.tool},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pool, decisions := providerdeployment.Candidates([]config.ModelEntry{disabled, enabled}, "messages", &d)
+			if len(pool) != tc.want || (tc.want == 1 && (pool[0].ModelInfo["web_search_support"] != "inherit" ||
+				decisions[0].CapabilityError != llmdialogue.ErrWebSearchUnsupported)) {
+				t.Fatalf("标准 Messages 搜索筛选错误: %+v", decisions)
+			}
+		})
+	}
+}

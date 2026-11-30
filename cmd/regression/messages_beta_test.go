@@ -8,10 +8,10 @@ import (
 	"testing"
 )
 
-// TestMessagesBetaHeader 验证标准 Messages 出站保留上下文编辑、思考配置和 beta 头，且缺头时仍原样返回上游 400。
+// TestMessagesBetaHeader 验证标准 Messages 出站保留上下文编辑、思考配置和 beta 头，且带头请求的缓存不吞掉缺头请求的上游 400。
 // 参数 t 为测试上下文，无返回值；使用真实网关、隔离数据库和本地供应商，测试结束关闭服务并回收数据。
 func TestMessagesBetaHeader(t *testing.T) {
-	const beta = "context-management-2025-06-27, thinking-display-updates-2026-08-18"
+	const beta = "context-management-2025-06-27, thinking-display-updates-2026-08-18, mid-conversation-output-config-2026-07-01"
 	const rejection = `{"type":"error","error":{"type":"invalid_request_error","message":"context_management: Extra inputs are not permitted"}}`
 	contextManagement := map[string]any{"edits": []any{map[string]any{"type": "clear_tool_uses_20250919"}}}
 	thinking := map[string]any{"type": "adaptive", "display": "updates"}
@@ -53,7 +53,7 @@ func TestMessagesBetaHeader(t *testing.T) {
 		"model": dep.ModelName, "max_tokens": 64, "thinking": thinking, "context_management": contextManagement,
 		"messages": []any{map[string]any{"role": "user", "content": "Reply with OK."}},
 	}
-	headers := map[string]string{"Cache-Control": "no-store", "Anthropic-Version": "client-version", "X-Client-Only": "must-stay-local"}
+	headers := map[string]string{"X-Session-Id": "messages-beta-cache", "Anthropic-Version": "client-version", "X-Client-Only": "must-stay-local"}
 	failed := h.doHeaders(http.MethodPost, "/v1/messages", owner.key, body, headers)
 	if failed.status != http.StatusBadRequest || failed.text() != rejection {
 		t.Fatalf("缺 beta 头时应保留上游 400 正文: %s", failed.describe())
@@ -73,5 +73,12 @@ func TestMessagesBetaHeader(t *testing.T) {
 	successLog := h.ok(http.MethodGet, "/spend/logs/ui/"+ok.header("X-LiteLLM-Call-Id"), admin, nil).json()
 	if spend, _ := floatField(successLog, "spend"); successLog["status"] != "success" || !nearlyEqual(spend, 3*testInputRate+2*testOutputRate) {
 		t.Fatalf("成功调用应按供应商用量入账: %v", successLog)
+	}
+	if cached := h.doHeaders(http.MethodPost, "/v1/messages", owner.key, body, headers); !isCacheHit(cached) {
+		t.Fatalf("同样的 beta 请求应仍可命中缓存: %s", cached.describe())
+	}
+	delete(headers, "Anthropic-Beta")
+	if fresh := h.doHeaders(http.MethodPost, "/v1/messages", owner.key, body, headers); fresh.status != http.StatusBadRequest || isCacheHit(fresh) || fresh.text() != rejection {
+		t.Fatalf("缺头请求不能收到带头的缓存结果: %s", fresh.describe())
 	}
 }

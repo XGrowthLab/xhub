@@ -23,7 +23,7 @@ type nativeMessagesStream struct {
 
 // consume 校验并累积一条 Messages 原生事件，返回终态结果、是否完成和错误。
 // 标准入口流转发和跨协议观测调用；参数为本次已解码事件，允许修改私有快照；不写 HTTP、不访问存储。
-// 首块从零开始，后续已闭合块间可跳号；重复或倒序、错类型增量、未闭合工具参数或不完整生命周期都拒绝。
+// 支持客户端及服务端工具参数和文本引用。首块从零开始，已闭合块之间可跳号；非法索引、类型、参数或不完整终态都拒绝。
 func (s *nativeMessagesStream) consume(event map[string]any) (llmdialogue.DialogueResult, bool, error) {
 	fail := func(reason string) (llmdialogue.DialogueResult, bool, error) {
 		return llmdialogue.DialogueResult{}, false, fmt.Errorf("invalid native Messages stream: %s", reason)
@@ -92,7 +92,13 @@ func (s *nativeMessagesStream) consume(event map[string]any) (llmdialogue.Dialog
 					return fail("invalid tool start")
 				}
 			default:
-				return fail("unsupported content block")
+				hosted, err := llmdialogue.ValidateMessagesServerBlock(block)
+				if !hosted {
+					return fail("unsupported content block")
+				}
+				if err != nil {
+					return fail(err.Error())
+				}
 			}
 			s.upstreamIndex, s.blockOpen = index, true
 			s.partialJSON = ""
@@ -107,7 +113,7 @@ func (s *nativeMessagesStream) consume(event map[string]any) (llmdialogue.Dialog
 			// 序号只用于匹配流事件，不能作为内容数组下标，否则跳号会在快照中制造空块。
 			block := streamMap(s.blocks[len(s.blocks)-1])
 			if typ == "content_block_stop" {
-				if block["type"] == "tool_use" && s.partialJSON != "" {
+				if s.partialJSON != "" {
 					var input map[string]any
 					if json.Unmarshal([]byte(s.partialJSON), &input) != nil || input == nil {
 						return fail("invalid tool arguments")
@@ -136,10 +142,18 @@ func (s *nativeMessagesStream) consume(event map[string]any) (llmdialogue.Dialog
 					}
 					field, key = "signature", "signature"
 				case "input_json_delta":
-					if block["type"] != "tool_use" {
+					if block["type"] != "tool_use" && block["type"] != "server_tool_use" {
 						return fail("tool delta on other block")
 					}
 					key = "partial_json"
+				case "citations_delta":
+					citation := streamMap(d["citation"])
+					citations, ok := block["citations"].([]any)
+					if block["type"] != "text" || citation == nil || (!ok && block["citations"] != nil) {
+						return fail("invalid citation delta")
+					}
+					block["citations"] = append(citations, citation)
+					return llmdialogue.DialogueResult{}, false, nil
 				default:
 					return fail("unsupported content delta")
 				}
