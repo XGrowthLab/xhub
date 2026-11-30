@@ -42,7 +42,7 @@ A required parent-response target cannot use ordinary cross-target fallback. Do 
 
 ## Responsibility
 
-Candidate filtering, model fallbacks and routing diagnostics. No upstream calls or settlement; distinguish missing, disabled, cooling, unallocated and incompatible candidates.
+Candidate filtering, model fallbacks, and routing diagnostics. A sole eligible deployment skips cooldown accounting and ignores existing cooldown records. With multiple eligible deployments, initial routing prefers healthy deployments or healthy configured fallbacks, then considers eligible deployments in cooldown.
 
 ## Review order
 
