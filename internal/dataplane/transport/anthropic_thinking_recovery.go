@@ -12,6 +12,10 @@ import (
 // 匹配原厂块路径或供应商脱敏路径。要求错误从此处开始，避免被引用的用户正文触发改写。
 var anthropicThinkingSignatureError = regexp.MustCompile("(?i)^((messages\\.(?P<message>[0-9]+)|\\*\\*\\*\\.\\*\\*\\*)\\.content\\.(?P<block>[0-9]+):\\s*)?invalid `signature` in `thinking` block\\b")
 
+// 仅解开已验证的 Bedrock SDK 验证错误包装；要求操作、内部状态和异常类型完整匹配，
+// 不在任意错误或引用的用户文本中搜索验签短语。两个操作捕获由调用方核对一致性。
+var anthropicBedrockValidationError = regexp.MustCompile(`^(InvokeModel|InvokeModelWithResponseStream): operation error Bedrock Runtime: (InvokeModel|InvokeModelWithResponseStream), https response error StatusCode: 400, RequestID: [A-Za-z0-9-]+, ValidationException: (.+)$`)
+
 // 匹配已实测的兼容上游验签错误。它没有块路径，但会回显密文或其首尾片段。
 var anthropicThinkingCipherError = regexp.MustCompile(`(?i)^the encrypted content ([a-z0-9_+/=-]+(?:\.\.\.[a-z0-9_+/=-]+)?) could not be verified\. reason: encrypted content could not be decrypted or parsed\.(?: \(request id: [a-z0-9_-]+\))*$`)
 
@@ -19,7 +23,7 @@ var anthropicThinkingCipherError = regexp.MustCompile(`(?i)^the encrypted conten
 // 参数为实际出站正文、上游状态及错误正文。仅 HTTP 400 的 thinking 验签错误可触发；
 // 返回清理后的正文及成功标志，保持用户内容、已完成的工具记录和当前 thinking 设置。
 // 原生执行器使用结果在原部署重试一次。工具续轮及密文验签错误必须能定位到旧块；
-// 无可清理块或结构无法确认时返回 nil、false。
+// 支持原厂错误及明确的 Bedrock ValidationException 包装；无可清理块或结构无法确认时返回 nil、false。
 // 仅修改本次出站副本，不更改原请求或任何会话存储。
 func RecoverAnthropicThinking(payload []byte, status int, response []byte) ([]byte, bool) {
 	if status != http.StatusBadRequest {
@@ -35,7 +39,7 @@ func RecoverAnthropicThinking(payload []byte, status int, response []byte) ([]by
 		return nil, false
 	}
 	message := strings.TrimSpace(rejection.Error.Message)
-	location := anthropicThinkingSignatureError.FindStringSubmatch(message)
+	location := anthropicThinkingSignatureLocation(message)
 	var cipher []string
 	if location == nil && rejection.Error.Type == "invalid_request_error" &&
 		(rejection.Error.Param == nil || rejection.Error.Param == "") {
@@ -99,6 +103,17 @@ func RecoverAnthropicThinking(payload []byte, status int, response []byte) ([]by
 	request["messages"], _ = json.Marshal(messages)
 	recovered, err := json.Marshal(request)
 	return recovered, err == nil
+}
+
+// anthropicThinkingSignatureLocation 提取原厂或 Bedrock 包装中的验签错误位置。
+// 参数为已去除首尾空白的上游错误文本；返回原厂正则捕获组，无法确认则返回 nil。
+// RecoverAnthropicThinking 在确认外层 HTTP 400 后调用；只解开已知包装且保留消息/块索引，
+// 不修改错误正文或放宽活动工具轮的定位要求，也不扩展密文类错误的识别范围。
+func anthropicThinkingSignatureLocation(message string) []string {
+	if wrapped := anthropicBedrockValidationError.FindStringSubmatch(message); wrapped != nil && wrapped[1] == wrapped[2] {
+		message = wrapped[3]
+	}
+	return anthropicThinkingSignatureError.FindStringSubmatch(message)
 }
 
 // anthropicHistoricalCipher 将上游回显的密文定位到唯一的已结束助手块。参数为完整出站历史、
