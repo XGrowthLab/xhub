@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sunqirui1987/xhub/internal/authz"
+	dprouting "github.com/sunqirui1987/xhub/internal/dataplane/routing"
 	"github.com/sunqirui1987/xhub/internal/gateway/models"
 	"github.com/sunqirui1987/xhub/internal/gateway/templateauth"
 	llmdialogue "github.com/sunqirui1987/xhub/internal/llm/dialogue"
@@ -19,20 +20,21 @@ import (
 
 // previewDeployment 是预览的安全投影，只包含声明与路由事实，不序列化连接凭据或内部地址。
 type previewDeployment struct {
-	DeploymentID string   `json:"deployment_id"`
-	Connection   string   `json:"connection"`
-	Supplier     string   `json:"supplier"`
-	Model        string   `json:"upstream_model"`
-	Transport    string   `json:"transport"`
-	Protocol     string   `json:"protocol"`
-	Reason       string   `json:"excluded_reason,omitempty"`
-	Weight       *float64 `json:"weight,omitempty"`
-	Share        *float64 `json:"target_share,omitempty"`
+	DeploymentID     string   `json:"deployment_id"`
+	Connection       string   `json:"connection"`
+	Supplier         string   `json:"supplier"`
+	Model            string   `json:"upstream_model"`
+	Transport        string   `json:"transport"`
+	Protocol         string   `json:"protocol"`
+	Reason           string   `json:"excluded_reason,omitempty"`
+	CooldownBypassed bool     `json:"cooldown_bypassed,omitempty"`
+	Weight           *float64 `json:"weight,omitempty"`
+	Share            *float64 `json:"target_share,omitempty"`
 }
 
 // routePreview 校验可见模板或授权草稿并预览候选，不请求上游、不扣额度、不修改轮询状态。
 // 参数 w、r：HTTP 响应及包含 model_name、endpoint_id、template_id、可选 body/request 的请求。
-// 返回：规则来源、策略、安全部署列表和调用方有权看到的有序回退；无效输入返回 400，不可见模板按统一授权规则拒绝。
+// 返回规则来源、策略、首次出站资格和调用方有权看到的回退。无效输入返回 400，不可见模板按统一授权规则拒绝。
 // 调用：路由模板及部署页面；草稿的权限与对应模板写入权限相同。
 func (s *Server) routePreview(w http.ResponseWriter, r *http.Request) {
 	p := s.RequireUser(w, r)
@@ -140,9 +142,13 @@ func (s *Server) routePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var dialogue *llmdialogue.Dialogue
-	if input.Request != nil {
-		for _, entry := range providercapability.EndpointTypes() {
-			if entry.ID == input.Endpoint && entry.Kind == providercontract.KindAdapted && providercapability.DialogueProtocol(entry.Protocol) {
+	disableFallbacks, _ := input.Request["disable_fallbacks"].(bool)
+	for _, entry := range providercapability.EndpointTypes() {
+		if entry.ID != input.Endpoint {
+			continue
+		}
+		if entry.Kind == providercontract.KindAdapted {
+			if input.Request != nil && providercapability.DialogueProtocol(entry.Protocol) {
 				d, err := llmdialogue.ParseDialogue(entry.Protocol, input.Request)
 				if err != nil {
 					util.WriteTypedError(w, r.URL.Path, 400, "unsupported_capability", err.Error())
@@ -150,35 +156,45 @@ func (s *Server) routePreview(w http.ResponseWriter, r *http.Request) {
 				}
 				dialogue = &d
 			}
+		} else {
+			// 原生非对话和后台任务不跨模型重放，预览同样不能把它们标作会首次走回退的请求。
+			background, _ := input.Request["background"].(bool)
+			disableFallbacks = disableFallbacks || background || !providercapability.DialogueProtocol(entry.Protocol)
 		}
+		break
 	}
-	// 诊断与策略校验共用目录，避免管理更新插入两个读取之间。
-	list := directory
 	// 保留暂停部署以解释原因；实际匹配函数会排除它们。
-	matched := settings.Candidates(list, input.Model)
-	for _, dep := range list {
+	matched := settings.Candidates(directory, input.Model)
+	for _, dep := range directory {
 		if dep.ModelName == input.Model && dep.Disabled() {
 			matched = append(matched, dep)
 		}
 	}
-	compatible, decisions := providerdeployment.Candidates(matched, input.Endpoint, dialogue)
+	_, decisions := providerdeployment.Candidates(matched, input.Endpoint, dialogue, input.Request)
+	// 回退链可访问目录中的其他模型。用同一快照筛选协议能力，并通过真实回退队列检查首次出站资格。
+	compatible, _ := providerdeployment.Candidates(directory, input.Endpoint, dialogue, input.Request)
 	state := s.RouteState()
+	queue := dprouting.NewFallbackQueue(settings, input.Model, disableFallbacks)
+	selected, selectedSettings := queue.PreviewInitial(compatible, input.Model, settings, state)
+	if selectedSettings.Err != nil {
+		util.WriteTypedError(w, r.URL.Path, http.StatusServiceUnavailable, "unavailable", "fallback route unavailable")
+		return
+	}
 	rows := make([]previewDeployment, 0, len(decisions))
 	total := 0.0
 	weighted := router.IsSplitStrategy(settings.Strategy())
 	state.Allocations = settings.Policy.Shares()
 	available := map[string]bool{}
-	for _, dep := range router.Available(compatible, settings.Strategy(), state) {
-		available[router.CooldownID(dep)] = true
+	if queue.PoolAlias == input.Model {
+		for _, dep := range selected {
+			available[router.CooldownID(dep)] = true
+		}
 	}
 	for _, decision := range decisions {
 		dep := decision.Deployment
 		row := previewDeployment{DeploymentID: router.DeploymentID(dep), Connection: dep.ParamString("litellm_credential_name", ""), Supplier: dep.ParamString("custom_llm_provider", ""), Model: dep.ParamString("model", ""), Transport: providerdeployment.SelectedTransport(dep), Reason: decision.Reason}
 		if execution, ok := providerdeployment.Execution(dep); ok {
 			row.Protocol = execution.Protocol
-		}
-		if row.Reason == "" && !available[router.CooldownID(dep)] && state.Cooldown[router.CooldownID(dep)] {
-			row.Reason = "deployment is cooling down"
 		}
 		if weighted {
 			weight, exists := state.Allocations[router.DeploymentID(dep)]
@@ -189,12 +205,20 @@ func (s *Server) routePreview(w http.ResponseWriter, r *http.Request) {
 			if row.Reason == "" && weight <= 0 {
 				row.Reason = "deployment has no allocated traffic"
 			}
-			if row.Reason == "" {
-				total += weight
+		}
+		if row.Reason == "" && state.Cooldown[router.CooldownID(dep)] {
+			if available[router.CooldownID(dep)] {
+				row.CooldownBypassed = true
+			} else {
+				row.Reason = "deployment is cooling down"
 			}
 		}
-		if !weighted && row.Reason == "" {
-			total++
+		if row.Reason == "" {
+			if weighted {
+				total += *row.Weight
+			} else {
+				total++
+			}
 		}
 		rows = append(rows, row)
 	}
@@ -226,9 +250,13 @@ func (s *Server) routePreview(w http.ResponseWriter, r *http.Request) {
 		Fallbacks: visibleTargets(policy.Fallbacks), ContextWindow: visibleTargets(policy.ContextWindow),
 		ContentPolicy: visibleTargets(policy.ContentPolicy),
 	}
-	util.WriteJSON(w, 200, map[string]any{
+	result := map[string]any{
 		"model_name": input.Model, "endpoint_id": input.Endpoint, "template_id": settings.TemplateID,
 		"source": settings.Source, "rule_source": settings.RuleSource, "routing_strategy": settings.Strategy(),
 		"data": rows, "fallback_policy": fallbackPolicy,
-	})
+	}
+	if len(selected) > 0 && queue.PoolAlias != input.Model && models.AllowsModel(s, r.Context(), p, p.TeamID, queue.PoolAlias) {
+		result["initial_fallback_model"] = queue.PoolAlias
+	}
+	util.WriteJSON(w, 200, result)
 }

@@ -14,6 +14,8 @@ export const routeTemplatesZhCN = {
     defaultRule: "模型默认规则",
     deploymentDisabled: "部署已停用",
     deploymentCoolingDown: "部署处于冷却期",
+    cooldownBypassed: "冷却中，仍可尝试",
+    initialFallback: "首次请求将尝试回退模型 {model}",
     noWeight: "部署权重为零",
     region: "真实路由预览",
     title: "路由预览",

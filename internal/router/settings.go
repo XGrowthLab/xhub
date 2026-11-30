@@ -142,6 +142,17 @@ func (r RouteSettings) HasCooldownAlternatives(list []config.ModelEntry, name st
 	return hasCooldownAlternatives(r.Candidates(list, name), r.Strategy(), State{Allocations: r.Policy.Shares()})
 }
 
+// Eligible 返回可用于当前模型或组的无序部署。list 是兼容目录，name 和 state 指定公开名称及运行快照。
+// 预览用它复用调度的权重及冷却资格判断，不消耗抽样、不改变会话或共享存储。非法策略返回空池。
+func (r RouteSettings) Eligible(list []config.ModelEntry, name string, state State) []config.ModelEntry {
+	if ValidateStrategy(r.Strategy()) != nil {
+		return nil
+	}
+	state.Allocations = r.Policy.Shares()
+	pool, _ := eligibleForSchedule(r.Candidates(list, name), r.Strategy(), state)
+	return pool
+}
+
 // Schedule 为数据面统一展开显式组并使用解析后的策略与权重；成员名请求只匹配该成员。
 // 参数为兼容候选、请求名、运行状态及会话部署；返回尝试顺序，保留权限和计费身份。
 func (r RouteSettings) Schedule(list []config.ModelEntry, name string, state State, pinned string) []config.ModelEntry {

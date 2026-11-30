@@ -14,6 +14,8 @@ export const routeTemplatesEn = {
     defaultRule: "Model defaults",
     deploymentDisabled: "Deployment is disabled",
     deploymentCoolingDown: "Deployment is cooling down",
+    cooldownBypassed: "Can still be tried during cooldown",
+    initialFallback: "The first attempt uses fallback model {model}",
     noWeight: "Deployment weight is zero",
     region: "Live route preview",
     title: "Route preview",

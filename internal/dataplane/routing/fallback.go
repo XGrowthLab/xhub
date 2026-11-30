@@ -81,20 +81,37 @@ func NewFallbackQueue(settings router.RouteSettings, alias string, disabled bool
 // 返回候选和生效配置。适配与原生执行器在尚未出站时调用；只因冷却耗尽时重走一次既有选路，不改权重、授权或共享 Redis。
 // 向上游送出一次请求后仍走普通回退，避免为同一次失败额外尝试冷却目标。
 func (q *fallbackQueue) Initial(models []config.ModelEntry, alias string, settings router.RouteSettings, state router.State, pin string) ([]config.ModelEntry, router.RouteSettings) {
-	if pool := settings.Schedule(models, alias, state, pin); len(pool) > 0 {
+	return q.initial(models, alias, settings, state, pin, router.RouteSettings.Schedule)
+}
+
+// PreviewInitial 返回首发候选及设置，并更新 PoolAlias 为所在模型或组。参数同 Initial，预览不应用会话固定部署。
+// 供控制台调用；只改变本次私有队列，用无序资格筛选复用真实回退次序，不抽样或访问外部服务。
+func (q *fallbackQueue) PreviewInitial(models []config.ModelEntry, alias string, settings router.RouteSettings, state router.State) ([]config.ModelEntry, router.RouteSettings) {
+	return q.initial(models, alias, settings, state, "", func(r router.RouteSettings, list []config.ModelEntry, name string, st router.State, _ string) []config.ModelEntry {
+		return r.Eligible(list, name, st)
+	})
+}
+
+// poolSelector 从兼容目录按请求模型、策略、运行状态及可选会话偏好返回当前池，供执行和预览共用回退队列。
+type poolSelector func(router.RouteSettings, []config.ModelEntry, string, router.State, string) []config.ModelEntry
+
+// initial 使用 pick 选择原模型或回退池。其他参数同 Initial，返回首次尝试池与设置。
+// 执行选择有序候选，预览检查资格，两者共用冷却耗尽后的重选；只改变请求私有队列。
+func (q *fallbackQueue) initial(models []config.ModelEntry, alias string, settings router.RouteSettings, state router.State, pin string, pick poolSelector) ([]config.ModelEntry, router.RouteSettings) {
+	if pool := pick(settings, models, alias, state, pin); len(pool) > 0 {
 		return pool, settings
 	}
-	pool, selected := q.Next("general", models, state)
+	pool, selected := q.next("general", models, state, pick)
 	if len(pool) > 0 || selected.Err != nil || len(state.Cooldown) == 0 {
 		return pool, selected
 	}
 	// 冷却是出站排序信号。所有健康路由都不可用时，仍应按原权重和回退范围让上游处理请求。
 	*q = *NewFallbackQueue(q.settings, alias, q.Disabled)
 	state.Cooldown = nil
-	if pool := settings.Schedule(models, alias, state, pin); len(pool) > 0 {
+	if pool := pick(settings, models, alias, state, pin); len(pool) > 0 {
 		return pool, settings
 	}
-	return q.Next("general", models, state)
+	return q.next("general", models, state, pick)
 }
 
 // Next 在当前失败源的对应回退列表中寻找下一个可调度模型池。
@@ -104,6 +121,11 @@ func (q *fallbackQueue) Initial(models []config.ModelEntry, alias string, settin
 // 目标为空池时继续展开它的 general 链，避免一个空池阻塞剩余可达目标；起始模型也计入 32 个限制。
 // 修改本请求的队列、当前池和路径，不访问上游；调用方仍须验证所选模型/组的权限、预算与凭据。
 func (q *fallbackQueue) Next(kind string, models []config.ModelEntry, state router.State) ([]config.ModelEntry, router.RouteSettings) {
+	return q.next(kind, models, state, router.RouteSettings.Schedule)
+}
+
+// next 以 pick 检查每个回退目标的候选。其他参数和返回值同 Next；供执行和预览共用，修改当前请求队列。
+func (q *fallbackQueue) next(kind string, models []config.ModelEntry, state router.State, pick poolSelector) ([]config.ModelEntry, router.RouteSettings) {
 	if q.Disabled {
 		return nil, q.settings
 	}
@@ -122,8 +144,7 @@ func (q *fallbackQueue) Next(kind string, models []config.ModelEntry, state rout
 		if settings.Err != nil {
 			return nil, settings
 		}
-		state.Allocations = settings.Policy.Shares()
-		pool := settings.Schedule(models, name, state, "")
+		pool := pick(settings, models, name, state, "")
 		if len(pool) > 0 {
 			return pool, settings
 		}

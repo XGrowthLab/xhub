@@ -35,6 +35,7 @@ export type RoutePreviewResult = {
   source: string;
   rule_source: string;
   routing_strategy: string;
+  initial_fallback_model?: string;
   fallback_policy?: Partial<Record<keyof typeof fallbackLabels, string[]>>;
   data: {
     deployment_id: string;
@@ -43,6 +44,7 @@ export type RoutePreviewResult = {
     upstream_model: string;
     protocol: string;
     excluded_reason?: string;
+    cooldown_bypassed?: boolean;
     weight?: number;
     target_share?: number;
   }[];
@@ -50,7 +52,7 @@ export type RoutePreviewResult = {
 
 /**
  * RoutePreview 将当前草稿交给后端真实规则解析和候选筛选。
- * 参数为令牌、公开模型、草稿路由组及模板身份；返回可用候选和可见的回退顺序。
+ * 参数为令牌、公开模型、草稿路由组及模板身份；返回首次出站候选、冷却和可见的回退顺序。
  * 模板编辑页调用；不保存草稿、不调用供应商；草稿或入口变化后清除过期结果。
  */
 export default function RoutePreview({
@@ -204,6 +206,11 @@ export default function RoutePreview({
               strategy: t(strategyLabels[result.routing_strategy] ?? result.routing_strategy),
             })}
           </p>
+          {result.initial_fallback_model && (
+            <p className="text-sm font-medium">
+              {t("pages.routeTemplates.preview.initialFallback", { model: result.initial_fallback_model })}
+            </p>
+          )}
           {result.data.length === 0 && <p>{t("pages.routeTemplates.preview.empty")}</p>}
           <ul className="divide-y rounded-lg border bg-card">
             {result.data.map((row) => (
@@ -219,7 +226,7 @@ export default function RoutePreview({
                   </p>
                 ) : (
                   <p>
-                    {t("pages.routeTemplates.preview.candidate")}
+                    {t(row.cooldown_bypassed ? "pages.routeTemplates.preview.cooldownBypassed" : "pages.routeTemplates.preview.candidate")}
                     {row.weight !== undefined && (
                       <span> · {t("pages.routeTemplates.preview.weight", { value: row.weight })}</span>
                     )}

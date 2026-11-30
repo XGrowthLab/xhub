@@ -61,6 +61,49 @@ func TestFallbackQueue(t *testing.T) {
 	}
 }
 
+// TestPreviewInitialCooldown 验证预览与执行共享首次选路，健康回退优先于解除全冷却。
+// 参数 t 为测试上下文；内存目录覆盖单个、全冷却、零权重、禁用回退和非法策略。测试结束无外部资源。
+func TestPreviewInitialCooldown(t *testing.T) {
+	main := config.ModelEntry{ModelName: "a", LiteLLMParams: map[string]any{"deployment_id": "a1", "model": "a1"}}
+	peer := config.ModelEntry{ModelName: "a", LiteLLMParams: map[string]any{"deployment_id": "a2", "model": "a2"}}
+	backup := config.ModelEntry{ModelName: "backup", LiteLLMParams: map[string]any{"deployment_id": "b1", "model": "b1"}}
+	for _, tc := range []struct {
+		name, want                string
+		list                      []config.ModelEntry
+		noFallback, zero, invalid bool
+	}{
+		{name: "单部署旧冷却", list: []config.ModelEntry{main, backup}, want: "a"},
+		{name: "全冷却无备用", list: []config.ModelEntry{main, peer}, want: "a"},
+		{name: "健康备用优先", list: []config.ModelEntry{main, peer, backup}, want: "backup"},
+		{name: "禁用回退", list: []config.ModelEntry{main, peer, backup}, noFallback: true, want: "a"},
+		{name: "零权重保留排除", list: []config.ModelEntry{main, peer}, zero: true},
+		{name: "无效策略不选路", list: []config.ModelEntry{main}, invalid: true, noFallback: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := router.BuiltinSettings()
+			base.ModelFallbacks = map[string]router.FallbackPolicy{"a": {Fallbacks: []string{"backup"}}}
+			settings := base.ForModel("a")
+			if tc.zero {
+				settings.Policy.Allocations = []router.Allocation{{DeploymentID: "a1"}, {DeploymentID: "a2"}}
+			}
+			if tc.invalid {
+				settings.Policy.Strategy = "invalid"
+			}
+			state := router.State{Cooldown: map[string]bool{router.CooldownID(main): true, router.CooldownID(peer): true}}
+			ordered, _ := NewFallbackQueue(base, "a", tc.noFallback).Initial(tc.list, "a", settings, state, "")
+			state.Draw = func() float64 { t.Fatal("预览不应抽样"); return 0 }
+			queue := NewFallbackQueue(base, "a", tc.noFallback)
+			preview, _ := queue.PreviewInitial(tc.list, "a", settings, state)
+			if len(ordered) != len(preview) || (len(preview) == 0) != (tc.want == "") || len(state.Cooldown) != 2 {
+				t.Fatalf("首发资格和执行不一致: 预览 %v，执行 %v", preview, ordered)
+			}
+			if len(preview) > 0 && (queue.PoolAlias != tc.want || ordered[0].ModelName != tc.want) {
+				t.Fatalf("应先走 %s: 预览 %s，执行 %s", tc.want, queue.PoolAlias, ordered[0].ModelName)
+			}
+		})
+	}
+}
+
 // TestFallbackQueueBoundAndCooldown 验证冷却目标跳过和请求最多访问32个模型的边界。
 // 参数 t 为测试上下文，无返回；前置内存模型目录和冷却快照，验证链不可无限放大，无持久数据。
 // 测试只操作内存配置或本地假上游，HTTP 服务及正文由本例关闭，不创建外部付费任务或持久化数据。
