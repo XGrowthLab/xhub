@@ -42,7 +42,7 @@ func projectMessagesCaller(block map[string]any) error {
 	return nil
 }
 
-// projectMessagesResult 提取原生 Messages 的公开正文和工具投影，保留签名/密文的同协议输出限制。
+// projectMessagesResult 提取原生 Messages 的公开正文和工具投影，保留签名、密文和服务端工具的同协议输出限制。
 // 参数为可修改的响应副本，返回公开推理、跨协议拒绝原因和字段错误；ParseDialogueResult 调用，无外部副作用。
 func projectMessagesResult(response map[string]any) (string, string, error) {
 	parts, ok := response["content"].([]any)
@@ -55,6 +55,14 @@ func projectMessagesResult(response map[string]any) (string, string, error) {
 		block := dialogueMap(part)
 		if block == nil {
 			return "", "", fmt.Errorf("invalid upstream content block")
+		}
+		if hosted, err := ValidateMessagesServerBlock(block); hosted {
+			if err != nil {
+				return "", "", err
+			}
+			// 托管结果属于原生响应，不能转换为客户端工具调用或删掉结果后声称跨协议成功。
+			bridgeError = "server tool output requires native Messages"
+			continue
 		}
 		switch block["type"] {
 		case "thinking", "redacted_thinking":

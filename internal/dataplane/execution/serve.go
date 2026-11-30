@@ -202,6 +202,10 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 	// 路由文档完整参与缓存隔离；空配置和非空配置使用同一键结构。
 	scope["routing_groups"] = routeCfg.RoutingGroups
 	scope["fallbacks"] = routeCfg.ModelFallbacks
+	if callerProtocol == "anthropic-messages" {
+		// 相同正文在不同 beta 下可能有不同语义或被上游拒绝，不能复用另一组能力的成功结果。
+		scope["anthropic_beta"] = dpdialogue.AnthropicBetaValues(r.Header)
+	}
 	cacheScope, err := json.Marshal(scope)
 	if err != nil {
 		util.WriteTypedError(w, r.URL.Path, 503, "unavailable", "invalid route configuration")

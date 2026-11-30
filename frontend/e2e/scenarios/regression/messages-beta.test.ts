@@ -3,14 +3,21 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { GATEWAY, loginAdmin, sessionBearer, stableGoto } from "../../helpers";
 
-const beta = "context-management-2025-06-27, thinking-display-updates-2026-08-18";
+const beta = "context-management-2025-06-27, thinking-display-updates-2026-08-18, mid-conversation-output-config-2026-07-01";
+const found = [
+  { type: "server_tool_use", id: "srvtoolu_fixture", name: "web_search", input: { query: "Fixture source" } },
+  { type: "web_search_tool_result", tool_use_id: "srvtoolu_fixture", content: [
+    { type: "web_search_result", url: "https://example.test/source", title: "Fixture source", encrypted_content: "fixture-content" },
+  ] },
+  { type: "text", text: "OK" },
+];
 const rejection = {
   type: "error",
   error: { type: "invalid_request_error", message: "context_management: Extra inputs are not permitted" },
 };
 
-/** 验证登录后从浏览器调用标准 Messages，缺少 beta 头时日志可查，带头时成功并按用量入账。
- * 参数 page 为真实浏览器页面，无返回值。使用隔离网关和本地上游，结束删除部署、关闭夹具，运行器回收数据库。 */
+/** 验证浏览器登录后通过标准 Messages 发送逐轮推理与工具字段，检查搜索响应及结算，缺 beta 头时可查上游错误。
+ * 参数 page 为真实浏览器页面，无返回值。结束删除合成部署、关闭本地上游，运行器回收数据库。 */
 test("standard Messages forwards Anthropic beta features", async ({ page }) => {
   const upstream = createServer(async (request, response) => {
     const chunks: Buffer[] = [];
@@ -19,7 +26,8 @@ test("standard Messages forwards Anthropic beta features", async ({ page }) => {
     response.setHeader("Content-Type", "application/json");
     if (request.url !== "/v1/messages" || body.model !== "vendor-beta" ||
         body.context_management?.edits?.[0]?.type !== "clear_tool_uses_20250919" ||
-        body.thinking?.display !== "updates") {
+        body.thinking?.display !== "updates" || body.messages?.[1]?.output_config?.effort !== "low" ||
+        body.tools?.[0]?.max_uses !== 2 || body.tools?.[1]?.eager_input_streaming !== true) {
       response.writeHead(422).end(JSON.stringify({ error: { message: "Unexpected upstream request" } }));
       return;
     }
@@ -29,7 +37,9 @@ test("standard Messages forwards Anthropic beta features", async ({ page }) => {
     }
     response.end(JSON.stringify({
       id: "msg_beta", type: "message", role: "assistant", model: body.model,
-      content: [{ type: "text", text: "OK" }], stop_reason: "end_turn", usage: { input_tokens: 3, output_tokens: 2 },
+      content: found, stop_reason: "end_turn", usage: {
+        input_tokens: 3, output_tokens: 2, server_tool_use: { web_search_requests: 1 },
+      },
     }));
   });
   upstream.listen(0, "127.0.0.1");
@@ -49,6 +59,7 @@ test("standard Messages forwards Anthropic beta features", async ({ page }) => {
         litellm_params: {
           model: "vendor-beta", custom_llm_provider: "anthropic", api_base: "http://127.0.0.1:" + port,
           api_key: "fixture-key", input_cost_per_token: 0.000001, output_cost_per_token: 0.000002,
+          search_context_cost_per_query: 0.01,
         },
         model_info: { transport: "bypass_anthropic_messages", endpoint_types: ["messages"], pricing_source: "manual" },
       },
@@ -69,7 +80,15 @@ test("standard Messages forwards Anthropic beta features", async ({ page }) => {
         },
         body: JSON.stringify({
           model, max_tokens: 64,
-          messages: [{ role: "user", content: "Reply with OK." }],
+          messages: [
+            { role: "user", content: "Find the fixture source." },
+            { role: "system", content: [], output_config: { effort: "low" } },
+            { role: "user", content: "Reply with OK." },
+          ],
+          tools: [
+            { type: "web_search_20250305", name: "web_search", max_uses: 2 },
+            { name: "lookup", input_schema: { type: "object" }, eager_input_streaming: true },
+          ],
           context_management: { edits: [{ type: "clear_tool_uses_20250919" }] },
           thinking: { type: "adaptive", display: "updates" },
         }),
@@ -86,13 +105,13 @@ test("standard Messages forwards Anthropic beta features", async ({ page }) => {
 
     const accepted = await invoke(beta);
     expect(accepted.status).toBe(200);
-    expect(accepted.body).toMatchObject({ model, content: [{ type: "text", text: "OK" }] });
+    expect(accepted.body).toMatchObject({ model, content: found });
     expect(accepted.callID).toBeTruthy();
     const logURL = GATEWAY + "/spend/logs/ui/" + accepted.callID;
     await expect.poll(async () => (await page.request.get(logURL, { headers })).status()).toBe(200);
     const log = await (await page.request.get(logURL, { headers })).json();
     expect(log.status).toBe("success");
-    expect(log.spend).toBeCloseTo(0.000007, 10);
+    expect(log.spend).toBeCloseTo(0.010007, 10);
   } finally {
     try {
       if (deploymentID) {

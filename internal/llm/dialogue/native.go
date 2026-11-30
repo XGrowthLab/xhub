@@ -300,9 +300,32 @@ func ParseDialogue(protocol string, body map[string]any) (Dialogue, error) {
 		}
 		cp["content"] = stripCacheHints(cp["content"])
 		if protocol == "anthropic-messages" {
+			if value, exists := cp["output_config"]; exists {
+				field := fmt.Sprintf("messages[%d].output_config", i)
+				if dialogueMap(value) == nil {
+					return Dialogue{}, &RequestFieldError{Field: field, Message: "output_config must be an object"}
+				}
+				// 会话中途调整推理强度的语义与顶层配置不同，完整保留给原生上游。
+				bridgeError = &RequestFieldError{Field: field, Message: "per-message output_config requires native Messages"}
+				delete(cp, "output_config")
+			}
 			// cache_control 是缓存性能提示，桥接不能保证命中；保留原文、工具结果及其错误文本。
-			for j, part := range dialogueList(cp["content"]) {
+			parts := dialogueList(cp["content"])
+			for j, part := range parts {
 				block := dialogueMap(part)
+				if hosted, err := ValidateMessagesServerBlock(block); hosted {
+					field := fmt.Sprintf("messages[%d].content[%d]", i, j)
+					if err != nil {
+						return Dialogue{}, atRequestField(field, err)
+					}
+					if cp["role"] != "assistant" {
+						return Dialogue{}, &RequestFieldError{Field: field + ".type", Message: "server tool history requires an assistant message"}
+					}
+					bridgeError = &RequestFieldError{Field: field + ".type", Message: "server tool history requires native Messages"}
+					// 在共享副本留空位以保留后续字段错误的原索引。原生续轮仍送回完整工具调用和结果。
+					parts[j] = map[string]any{"type": "text", "text": ""}
+					continue
+				}
 				// 工具发现引用只能原协议重放；共享文本投影不能因此阻断原生请求，也不能丢引用后跨协议发送。
 				referenceBoundary, e := projectMessagesToolReferences(block, dialogueString(cp["role"]))
 				if e != nil {
@@ -362,9 +385,31 @@ func ParseDialogue(protocol string, body map[string]any) (Dialogue, error) {
 		}
 		cp, _ := cloneObject(tool)
 		delete(cp, "cache_control")
-		// defer_loading 是 Anthropic 工具加载元数据；原生请求保留原值交给上游，不能让共享投影误拒绝。
-		// false 与普通工具等价；true 依赖原生发现机制，跨协议必须拒绝，不能静默改为立即加载。
 		if protocol == "anthropic-messages" {
+			field := fmt.Sprintf("tools[%d]", i)
+			if name := messagesServerToolName(dialogueString(cp["type"])); name != "" {
+				// 托管工具由 Anthropic 执行，没有客户端函数 schema。原生保留全部配置和用量上限。
+				if dialogueString(cp["name"]) != name {
+					return Dialogue{}, &RequestFieldError{Field: field + ".name", Message: "invalid name for the server tool type"}
+				}
+				option := ".type"
+				if _, exists := cp["max_uses"]; exists {
+					option = ".max_uses"
+				}
+				bridgeError = &RequestFieldError{Field: field + option, Message: "server tools require native Messages"}
+				continue
+			}
+			if value, exists := cp["eager_input_streaming"]; exists {
+				flag, ok := value.(bool)
+				if !ok {
+					return Dialogue{}, &RequestFieldError{Field: field + ".eager_input_streaming", Message: "eager_input_streaming must be boolean"}
+				}
+				if flag {
+					bridgeError = &RequestFieldError{Field: field + ".eager_input_streaming", Message: "fine-grained tool streaming requires native Messages"}
+				}
+				delete(cp, "eager_input_streaming")
+			}
+			// 延迟加载只在原协议生效；false 可按普通工具转换，true 依赖 Anthropic 的发现机制。
 			if value, exists := cp["defer_loading"]; exists {
 				flag, ok := value.(bool)
 				if !ok {
@@ -375,6 +420,7 @@ func ParseDialogue(protocol string, body map[string]any) (Dialogue, error) {
 				}
 				delete(cp, "defer_loading")
 			}
+			positions.tools = append(positions.tools, field)
 		}
 		tools = append(tools, cp)
 	}

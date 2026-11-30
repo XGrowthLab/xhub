@@ -303,7 +303,7 @@ func BuildDialogue(dep config.ModelEntry, d llmdialogue.Dialogue, inbound http.H
 		}
 		// Messages 的原生参数可能由 beta 头启用；跨协议没有对应语义，不能把此头转给其他协议。
 		if d.Source == "anthropic-messages" && t.Protocol == "anthropic-messages" {
-			for _, value := range anthropicBetaValues(inbound) {
+			for _, value := range AnthropicBetaValues(inbound) {
 				header.Add("Anthropic-Beta", value)
 			}
 		}
@@ -331,9 +331,9 @@ func BuildDialogue(dep config.ModelEntry, d llmdialogue.Dialogue, inbound http.H
 	return dptransport.Upstream{}, fmt.Errorf("create operation is not registered")
 }
 
-// anthropicBetaValues 读取同协议出站所需的 beta 头值。参数 inbound 为入站头，可为 nil。
-// 若 Connection 指定该头为逐跳字段则返回 nil，否则返回原始多值供 BuildDialogue 逐个添加，不修改输入。
-func anthropicBetaValues(inbound http.Header) []string {
+// AnthropicBetaValues 读取同协议出站所需的 beta 头值。参数 inbound 为入站头，可为 nil。
+// 若 Connection 指定该头为逐跳字段则返回 nil，否则返回原始多值供出站和缓存键使用，调用方不得修改返回值。
+func AnthropicBetaValues(inbound http.Header) []string {
 	for _, line := range inbound.Values("Connection") {
 		for token := range strings.SplitSeq(line, ",") {
 			if strings.EqualFold(strings.TrimSpace(token), "Anthropic-Beta") {
