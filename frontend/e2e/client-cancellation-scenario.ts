@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { GATEWAY, loginAdmin, sessionBearer, stableGoto } from "./helpers";
+import { GATEWAY, loginAdmin, selectFailureSeverity, sessionBearer, stableGoto } from "./helpers";
 import { translate, type Locale } from "../src/i18n/translate";
 
 /** 注册一个语言的完整浏览器场景；参数locale选择界面语言，测试体管理临时资源，调用本身不请求后台。 */
@@ -14,7 +14,9 @@ export function registerClientScenario(locale: Locale) {
     test.setTimeout(90000);
     const tr = (key: string) => translate(locale, key);
     let started = 0,
-      stopped = 0;
+      stopped = 0,
+      rejected = 0;
+    const supplierError = "e2e-preread-error-" + locale;
     const upstream = createServer((req, res) => {
       let raw = "";
       req.on("data", (part) => {
@@ -22,7 +24,11 @@ export function registerClientScenario(locale: Locale) {
       });
       req.on("end", () => {
         const body = JSON.parse(raw);
-        if (body.stream) {
+        if (body.messages?.at(-1)?.content === "Cancel while reading the upstream error.") {
+          res.writeHead(503, { "Content-Type": "application/json", "Content-Length": "1024" });
+          res.write(JSON.stringify({ error: { message: supplierError, type: "api_error" } }));
+          rejected++;
+        } else if (body.stream) {
           started++;
           res.writeHead(200, { "Content-Type": "text/event-stream" });
           res.write(
@@ -129,6 +135,7 @@ export function registerClientScenario(locale: Locale) {
       await stableGoto(page, "/logs");
       // 直接按已确认的失败请求查找；成功请求在独立 Redis 中可能尚未刷入，不作为进入错误页的前置条件。
       await page.getByRole("tab", {name:tr("Error Logs"),exact:true}).click();
+      await selectFailureSeverity(page, "all");
       // 页签过渡时两个面板可能同时可见；限定目标页签，保持严格唯一匹配，不依赖动画时长。
       const errorPanel = page.getByRole("tabpanel", {name:tr("Error Logs"),exact:true});
       await errorPanel.getByPlaceholder(/按 ID 搜索日志|Search logs by ID/).fill(calls[0]);
@@ -138,6 +145,9 @@ export function registerClientScenario(locale: Locale) {
         await expect(diagnostic).toContainText(tr("logDiagnostics.clientWriteError"));
       } else {
         await expect(diagnostic).toContainText("request_canceled");
+        await expect(page.getByRole("dialog").getByRole("alert")).toContainText(
+          translate(locale, "logDiagnostics.canceledDuringUpstreamResponse", { status: 200 }),
+        );
       }
       await expect(diagnostic).toContainText(tr("logDiagnostics.cancelUnknown"));
       await expect(diagnostic).toContainText(tr("logDiagnostics.noUpstreamError"));
@@ -222,6 +232,45 @@ export function registerClientScenario(locale: Locale) {
       await stableGoto(page, "/logs?log_id=" + bypassCall.id);
       await expect(page.getByRole("dialog").getByRole("alert")).toBeVisible();
 
+      await page.keyboard.press("Escape");
+
+      // 浏览器在网关预读到完整的 503 错误后中断，按上游原始原因找到双语的 499 日志。
+      const pendingError = page.evaluate(async ({ token, model }) => {
+        const controller = new AbortController();
+        document.addEventListener("cancel-preread-fixture", () => controller.abort(), { once: true });
+        try {
+          // eslint-disable-next-line no-restricted-syntax -- 验证浏览器原生断开信号确实传到网关。
+          await fetch("/gw/v1/chat/completions", {
+            method: "POST", headers: { Authorization: token, "Content-Type": "application/json" },
+            body: JSON.stringify({ model, stream: true, messages: [{ role: "user", content: "Cancel while reading the upstream error." }] }),
+            signal: controller.signal,
+          });
+          return "completed";
+        } catch (error) {
+          return error instanceof Error ? error.name : String(error);
+        }
+      }, { token: headers.Authorization, model: name });
+      await expect.poll(() => rejected).toBe(1);
+      await page.evaluate(() => document.dispatchEvent(new Event("cancel-preread-fixture")));
+      expect(await pendingError).toBe("AbortError");
+      const filter = new URLSearchParams({ status_filter: "error", error_code: "499", error_message: supplierError });
+      let canceledErrorID = "";
+      await expect.poll(async () => {
+        const reply = await page.request.get(GATEWAY + "/spend/logs/ui?" + filter, { headers });
+        const rows = reply.ok() ? (await reply.json()).data : [];
+        canceledErrorID = rows[0]?.request_id ?? "";
+        return rows.length;
+      }).toBe(1);
+      expect(rejected).toBe(1);
+      const canceledError = await page.request.get(GATEWAY + "/spend/logs/ui/" + canceledErrorID, { headers });
+      expect(await canceledError.json()).toMatchObject({
+        status: "error", spend: 0, error: expect.stringContaining(supplierError),
+        metadata: { http_status: 499, upstream_response: { status_code: 503, failure: { phase: "response_transfer", kind: "request_canceled" } } },
+      });
+      await stableGoto(page, "/logs?log_id=" + canceledErrorID);
+      const canceledAlert = page.getByRole("dialog").getByRole("alert");
+      await expect(canceledAlert).toContainText(translate(locale, "logDiagnostics.canceledDuringUpstreamResponse", { status: 503 }));
+      await expect(canceledAlert).toContainText(supplierError);
       await page.keyboard.press("Escape");
 
       // 通过只存在于隔离测试网关的写入器注入刷新失败，验证真实日志页面与零费用。

@@ -20,6 +20,44 @@ function logEntry(overrides: Partial<LogEntry> = {}): LogEntry {
   } as LogEntry;
 }
 
+/** 使用同一错误记录的两种语言版本验证抽屉首屏、原始姓名与 UID；组件自动卸载，未访问后台。 */
+it.each(["zh-CN", "en"] as const)("%s shows the specific failure and resolved identity in the details", (locale) => {
+  const upstreamMessage = "Upstream failed to process ticket z9";
+  render(<I18nProvider initialLocale={locale}><LogDetailContent logEntry={logEntry({
+    severity: "error",
+    user: "caller-88",
+    user_name: "李晓光",
+    metadata: { http_status: 502 },
+    error: upstreamMessage,
+    diagnosis: { code: "upstream_http_error", upstream_status: 503, phase: "upstream_request" },
+  })} /></I18nProvider>);
+  const alert = screen.getByRole("alert");
+  expect(alert).toHaveTextContent(translate(locale, "logsUX.upstreamReturnedError"));
+  expect(alert).toHaveTextContent(translate(locale, "logsUX.observedUpstreamStatus", { status: 503 }));
+  expect(alert).toHaveTextContent(translate(locale, "logsUX.upstreamRequestPhase"));
+  expect(alert).toHaveTextContent(upstreamMessage);
+  expect(screen.getByText("李晓光")).toBeVisible();
+  expect(screen.getByText("caller-88")).toBeVisible();
+});
+
+/** 用未进入模型处理的路由警告验证详情中的请求方法、三项缺失原因与下一步；纯组件测试，自动卸载。 */
+it.each(["zh-CN", "en"] as const)("%s reports missing fields in the warning details", (locale) => {
+  render(<I18nProvider initialLocale={locale}><LogDetailContent logEntry={logEntry({
+    model: "", inbound_endpoint: "/responses", severity: "warning", metadata: { http_status: 404 },
+    diagnosis: {
+      code: "unsupported_method", request_method: "GET", model_missing_reason: "model_not_applicable",
+      user_missing_reason: "credentials_missing", team_missing_reason: "unverified_identity",
+    },
+  })} /></I18nProvider>);
+  const alert = screen.getByRole("alert");
+  expect(alert).toHaveTextContent(translate(locale, "logsUX.methodNotSupported"));
+  expect(alert).toHaveTextContent(translate(locale, "logsUX.observedEndpoint", { method: "GET", path: "/responses" }));
+  expect(alert).toHaveTextContent(translate(locale, "logsUX.useSupportedMethod"));
+  expect(screen.getByText(translate(locale, "logsUX.modelNotApplicable"))).toBeVisible();
+  expect(screen.getByText(translate(locale, "logsUX.credentialsMissing"))).toBeVisible();
+  expect(screen.getByText(translate(locale, "logsUX.identityUnverified"))).toBeVisible();
+});
+
 describe("上游响应折叠", () => {
   /** 有真实首响应字节耗时时展示正确口径，中英文均不将其误称首 Token；纯组件测试，自动卸载清理。 */
   it.each(["zh-CN", "en"] as const)("%s 显示首响应字节耗时", (locale) => {
@@ -116,13 +154,13 @@ describe("上游响应折叠", () => {
 /** 前置包含上游和计费用量的日志；双语验证零值、缺失、上游请求 ID 与原始详情，卸载组件清理。 */
 it.each(["zh-CN", "en"] as const)("%s 以可读字段显示上游用量", async (locale) => {
   const user = userEvent.setup();
-  const info = { status_code: 200, usage_parse_error: "upstream body closed before EOF", headers: { "X-Request-ID": ["upstream-id"] }, usage_reported: true,
+  const info = { status_code: 200, usage_parse_error: "upstream body closed before EOF", headers: { "X-Request-ID": ["gateway-echo"], "X-OneAPI-Request-ID": ["upstream-id"] }, usage_reported: true,
     usage: { input_tokens: 0, output_tokens: 15, total_tokens: 15, input_tokens_details: { cached_tokens: 0 }, extra: "original" }, billing_usage: { prompt_tokens: 12, completion_tokens: 3, cache_creation_input_tokens: 4 } };
   const { rerender } = render(<I18nProvider initialLocale={locale}><LogDetailContent logEntry={logEntry({ metadata: { upstream_response: info } })} /></I18nProvider>);
   const region = screen.getByRole("region", { name: translate(locale, "Upstream Response") });
   await user.click(within(region).getByRole("button", { name: translate(locale, "Upstream Response"), exact: true }));
   expect(region).toHaveTextContent(translate(locale, "logsUX.upstreamSummary"));
-  expect(region).toHaveTextContent("upstream-id");
+  expect(region).toHaveTextContent(`${translate(locale, "logsUX.upstreamRequestId")}: upstream-id`);
   expect(within(region).getByText(translate(locale, "logsUX.earlyClose"))).toBeVisible();
   const upstream = within(region).getByRole("region", { name: translate(locale, "Upstream Usage") });
   expect(upstream).toHaveTextContent(translate(locale, "logsUX.inputTokens"));
@@ -189,6 +227,30 @@ it.each(["zh-CN", "en"] as const)("%s 取消诊断不推断用户停止或供应
  rerender(<I18nProvider initialLocale={locale}><LogDetailContent logEntry={logEntry({metadata:{upstream_response:{status_code:200,failure,error:{error:{code:"vendor_disconnect",message:"Original vendor error"}}}}})} /></I18nProvider>);
  expect(region).toHaveTextContent("Original vendor error");
  expect(region).not.toHaveTextContent(translate(locale,"logDiagnostics.noUpstreamError"));
+});
+
+/** 使用两种 499 传输阶段，核对中英文首屏和已收到的供应商信息；内存渲染，卸载自动清理。 */
+it.each(["zh-CN", "en"] as const)("%s 在首屏区分等待响应与传输中断", (locale) => {
+  const beforeHeaders = logEntry({
+    status: "error",
+    metadata: { http_status: 499, upstream_response: { status_code: 0, failure: { phase: "upstream_request", kind: "request_canceled" } } },
+  });
+  const { rerender } = render(<I18nProvider initialLocale={locale}><LogDetailContent logEntry={beforeHeaders} /></I18nProvider>);
+  expect(screen.getByRole("alert")).toHaveTextContent(translate(locale, "logDiagnostics.canceledWaitingForUpstream"));
+  expect(screen.getByRole("alert")).not.toHaveTextContent(translate(locale, "logDiagnostics.upstreamError"));
+  const duringResponse = logEntry({
+    status: "error",
+    metadata: { http_status: 499, upstream_response: {
+      status_code: 503,
+      failure: { phase: "response_transfer", kind: "request_canceled" },
+      error: { error: { message: "Original vendor error" } },
+    } },
+  });
+  rerender(<I18nProvider initialLocale={locale}><LogDetailContent logEntry={duringResponse} /></I18nProvider>);
+  const alert = screen.getByRole("alert");
+  expect(alert).toHaveTextContent(translate(locale, "logDiagnostics.canceledDuringUpstreamResponse", { status: 503 }));
+  expect(alert).toHaveTextContent("Original vendor error");
+  expect(alert).not.toHaveTextContent(translate(locale, "logDiagnostics.canceledWaitingForUpstream"));
 });
 
 /** 写客户端失败日志以中英文说明未知来源；普通日志不显示该提示，组件自动清理。 */

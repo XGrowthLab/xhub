@@ -1,7 +1,7 @@
 import { expect, test, type APIRequestContext, type Page, type Request } from "@playwright/test";
 
 import { translate } from "../src/i18n/translate";
-import { GATEWAY, UPSTREAM, loginAdmin, sessionBearer, stableGoto, t } from "./helpers";
+import { GATEWAY, UPSTREAM, loginAdmin, selectFailureSeverity, sessionBearer, stableGoto, t } from "./helpers";
 
 
 const JSON_DIAGNOSTIC =
@@ -486,6 +486,7 @@ test("退役接口不进入模型日志且真实推理错误继续可见", async
   const search = page.getByPlaceholder(/按 ID 搜索日志|Search logs by ID/).filter({ visible: true });
   for (const tabName of [/^(日志|Logs)$/, /错误日志|Error Logs/]) {
     await page.getByRole("tab", { name: tabName, exact: true }).click();
+    if (tabName.test("Error Logs")) await selectFailureSeverity(page, "all");
     for (const id of retiredIds) {
       const detail = await page.request.get(GATEWAY + "/spend/logs/ui/" + id, { headers });
       expect(detail.status(), "退役请求不得写入真实日志存储").toBe(404);
@@ -496,7 +497,8 @@ test("退役接口不进入模型日志且真实推理错误继续可见", async
   }
   await openLogDetails(page, callId);
   const diagnostic = page.getByRole("dialog").getByRole("region", { name: /完整错误详情|全部错误详情|Full Error Details/ }).locator("pre");
-  expect(await diagnostic.textContent()).toBe(await rejected.text());
+  // 关闭正文捕获后持久化的是有界 JSON 摘要，比较诊断字段而非 HTTP 编码器追加的换行。
+  expect(JSON.parse((await diagnostic.textContent()) ?? "")).toEqual(await rejected.json());
 });
 }
 /** 用途：注册独立场景「错误日志独立记录并显示诊断：text」；无参数、无返回值。前置真实浏览器、私有数据库和本地上游；验证页面及原始契约，保留原套件前后置清理，运行器最终回收专属 schema。异常由 Playwright 单独记录。 */
@@ -573,7 +575,11 @@ test("错误日志独立记录并显示诊断：network", async ({ page }) => {
       if (kind === "text") {
         expect(await diagnostic.textContent()).toBe("E2E upstream plain-text diagnostic begin | " + "fedcba9876543210".repeat(128) + " | E2E upstream plain-text diagnostic end");
       } else if (kind === "network") {
-        await expect(diagnostic).toContainText(/EOF|connection|network/i);
+        expect(JSON.parse((await diagnostic.textContent()) ?? "")).toMatchObject({
+          error: { reason: "upstream_transport_error", message: expect.stringContaining("upstream") },
+        });
+        const stored = await (await page.request.get(GATEWAY + "/spend/logs/ui/" + callId, { headers })).json();
+        expect(stored.metadata.upstream_response.failure).toMatchObject({ phase: "upstream_request" });
       } else {
         expect(await diagnostic.textContent()).toBe(await response.text());
       }
@@ -611,6 +617,7 @@ test("错误日志独立记录并显示诊断：rejected", async ({ page }) => {
       await expect(page.getByTestId("pagination-range")).toHaveText(t("consoleDirectory.pagination.empty"));
       await expect(page.getByRole("row").filter({ hasText: callId })).toHaveCount(0);
       await page.getByRole("tab", { name: /错误日志|Error Logs/, exact: true }).click();
+      await selectFailureSeverity(page, "warning");
       await openLogDetails(page, callId);
       const diagnostic = page.getByRole("dialog").getByRole("region", { name: /完整错误详情|全部错误详情|Full Error Details/ }).locator("pre");
       if (kind === "text") {
@@ -618,7 +625,8 @@ test("错误日志独立记录并显示诊断：rejected", async ({ page }) => {
       } else if (kind === "network") {
         await expect(diagnostic).toContainText(/EOF|connection|network/i);
       } else {
-        expect(await diagnostic.textContent()).toBe(await response.text());
+        // 正文捕获关闭时，校验结构化摘要完整保留错误字段。
+        expect(JSON.parse((await diagnostic.textContent()) ?? "")).toEqual(await response.json());
       }
     } finally {
       if (deployment) {

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -117,6 +116,14 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 		body = llmdialogue.PortableResponsesObject(body, "input")
 		w.Header().Set("X-XHub-History-Mode", "portable")
 	}
+	if op == "chat" {
+		// 新用户轮次使用公开历史，保持与标准 Responses 的迁移语义一致。
+		// 活跃工具轮次、服务器引用仍走原归属校验，并正常鉴权、预算校验和护栏。
+		if portable, ok := llmdialogue.PortableChatHistory(body); ok {
+			body = portable
+			w.Header().Set("X-XHub-History-Mode", "portable")
+		}
+	}
 	plan := h.PlanRoute(r, alias, body, p)
 	w.Header().Set("X-Session-Id", plan.SessionID)
 	h.AnnotateCall(callID, dpcontract.CallNote{SessionID: plan.SessionID, SessionSource: plan.SessionSource})
@@ -205,6 +212,10 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 	// 路由文档完整参与缓存隔离；空配置和非空配置使用同一键结构。
 	scope["routing_groups"] = routeCfg.RoutingGroups
 	scope["fallbacks"] = routeCfg.ModelFallbacks
+	if callerProtocol == "anthropic-messages" {
+		// 相同正文在不同 beta 下可能有不同语义或被上游拒绝，不能复用另一组能力的成功结果。
+		scope["anthropic_beta"] = dpdialogue.AnthropicBetaValues(r.Header)
+	}
 	cacheScope, err := json.Marshal(scope)
 	if err != nil {
 		util.WriteTypedError(w, r.URL.Path, 503, "unavailable", "invalid route configuration")
@@ -268,21 +279,18 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 	diagnosis := dprouting.DiagnoseRoute(directory, models, alias, providercapability.EndpointForOp(op), routeCfg, state, &dialogue, dpdialogue.CallerProtocol(op) != "")
 	diagnosis.Log(r.URL.Path, callID, alias, routeCfg)
 	runtimePin := dprouting.RuntimePin(models, plan.Pinned)
-	pool := routeCfg.Schedule(models, alias, state, runtimePin)
 	disableFallbacks, _ := body["disable_fallbacks"].(bool)
 	fallbacks := dprouting.NewFallbackQueue(baseRouteCfg, alias, plan.Required || disableFallbacks)
-	if len(pool) == 0 {
-		pool, routeCfg = fallbacks.Next("general", models, state)
-		for target := range fallbacks.Seen {
-			if target == alias {
-				continue
-			}
-			settings := baseRouteCfg.ForModel(target)
-			if settings.Err == nil {
-				targetState := state
-				targetState.Allocations = settings.Policy.Shares()
-				dprouting.DiagnoseRoute(directory, models, target, providercapability.EndpointForOp(op), settings, targetState, &dialogue, dpdialogue.CallerProtocol(op) != "").Log(r.URL.Path, callID, target, settings)
-			}
+	pool, routeCfg := fallbacks.Initial(models, alias, routeCfg, state, runtimePin)
+	for target := range fallbacks.Seen {
+		if target == alias {
+			continue
+		}
+		settings := baseRouteCfg.ForModel(target)
+		if settings.Err == nil {
+			targetState := state
+			targetState.Allocations = settings.Policy.Shares()
+			dprouting.DiagnoseRoute(directory, models, target, providercapability.EndpointForOp(op), settings, targetState, &dialogue, dpdialogue.CallerProtocol(op) != "").Log(r.URL.Path, callID, target, settings)
 		}
 	}
 	pool, routeCfg = fallbacks.SelectAffinity(&plan, pool, alias, models, state, routeCfg)
@@ -303,7 +311,7 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 	util.Debug("process path=%s step=route model=%s deployments=%d stream=%t call_id=%q endpoint=%q resolved_model=%q fallback_visited=%d", r.URL.Path, alias, len(pool), stream, callID, providercapability.EndpointForOp(op), fallbacks.PoolAlias, len(fallbacks.Seen)-1)
 	if len(pool) == 0 {
 		snapshot := diagnosis.Snapshot(routeCfg, "")
-		status, kind, message := diagnosis.Failure(alias)
+		status, kind, message, reason := diagnosis.Failure(alias)
 		util.Error("process path=%s step=route call_id=%q model=%q reason=%q message=%q fallback_visited=%d", r.URL.Path, callID, alias, kind, message, len(fallbacks.Seen)-1)
 		if problems := diagnosis.ProtocolProblems(""); len(problems) > 0 {
 			reason := ""
@@ -314,21 +322,37 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 			writeProtocolRejection(w, r.URL.Path, status, kind, "request_conversion", callerProtocol, reason, problems, snapshot)
 			return
 		}
-		dpdiagnostics.RecordEarlyFailure(w, &dpdiagnostics.UpstreamDiagnostics{Routing: snapshot})
-		util.WriteTypedError(w, r.URL.Path, status, kind, message)
+		dpdiagnostics.RecordEarlyFailure(w, &dpdiagnostics.UpstreamDiagnostics{
+			Routing: snapshot, Outcome: &dpdiagnostics.GatewayOutcome{Code: reason},
+		})
+		util.WriteTypedReasonError(w, r.URL.Path, status, kind, message, "", reason)
 		return
 	}
 	// 第四阶段：外层遍历模型回退图，中层遍历部署池，内层按该目标模板重试。
 	// Retries 至少返回 1，省略重试字段也会执行首次尝试；这不是额外重试次数。
 
 	var lastErr error
-	var lastStatus int
-	var lastResponse []byte
+	var lastHTTPError dptransport.ForwardResponse
 	var lastProvider string
 	var lastDiagnostic *dpdiagnostics.UpstreamDiagnostics
 	cancelPhase := "before_upstream"
 	triedHTTP := false
 	missingCredential := false
+	// writeResponseFailure 记录并返回同一份网关 502 错误。部署和用量沿用当前尝试，供应商响应事实仍在独立诊断。
+	// 供 Responses 同步传输、结果验证和历史提交失败调用，避免成功正文覆盖最终错误。调用方收到写入后的错误响应。
+	writeResponseFailure := func(deployment, kind, detail string, usage map[string]any) {
+		const status = http.StatusBadGateway
+		reason := kind
+		if kind == "upstream_error" {
+			reason, detail = dpdiagnostics.UpstreamFaultFeedback(lastDiagnostic, detail)
+		}
+		if lastDiagnostic != nil {
+			lastDiagnostic.Outcome = &dpdiagnostics.GatewayOutcome{Code: reason}
+		}
+		h.RememberExchange(callID, r, raw, util.TypedReasonErrorBody(r.URL.Path, status, kind, detail, "", reason))
+		h.RecordSpend(w, p, callID, alias, op, usage, start, false, status, deployment)
+		util.WriteTypedReasonError(w, r.URL.Path, status, kind, detail, "", reason)
+	}
 	// stopCanceled 在调用方上下文结束时记录一次零费用取消并终止执行。
 	// 参数保留已读取正文、用量、部署和首字时间；返回是否已处理取消。
 	// 每次出站及传输错误分支调用，不能检查已主动释放的 attempt context，否则正常完成也会被误判。
@@ -357,6 +381,12 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 
 	for len(pool) > 0 {
 		kind := "general"
+		// 参数 id 是本次失败部署。仅在当前池有替代部署时累积冷却，固定会话续接始终使用原部署。
+		noteFailure := func(id string) {
+			if !plan.Required && routeCfg.HasCooldownAlternatives(models, fallbacks.PoolAlias) {
+				h.NoteFailure(id, routeCfg)
+			}
+		}
 		for _, rawDep := range pool {
 			cancelPhase = "before_upstream"
 			if stopCanceled(nil, nil, "", 0) {
@@ -424,7 +454,7 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 			connection, upstreamModel := dep.MonitorIdentity()
 			h.AnnotateCall(callID, dpcontract.CallNote{Supplier: connection, APIBase: dep.LogAPIBase(), UpstreamModel: upstreamModel, UpstreamSelected: true})
 			if dpdialogue.CallerProtocol(op) != "" {
-				built, err = dpdialogue.BuildDialogue(dep, dialogue)
+				built, err = dpdialogue.BuildDialogue(dep, dialogue, r.Header)
 				if errors.Is(err, dpdialogue.ErrDialogueCredentials) {
 					missingCredential = true
 					util.Debug("skip deployment path=%s provider=%s model=%s reason=missing api key or api base", r.URL.Path, supplier, realModel)
@@ -446,7 +476,10 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 				}
 			}
 
-			for try := 0; try < routeCfg.Retries(); try++ {
+			execution, _ := providerdeployment.Execution(dep)
+			repairingHistory := false
+			limit := routeCfg.Retries()
+			for try := 0; try < limit; try++ {
 				if stopCanceled(nil, nil, did, 0) {
 					return
 				}
@@ -471,12 +504,8 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 					util.Info("process step=capability_dropped call_id=%q deployment_id=%q capability=web_search reason=deployment_unsupported", callID, router.DeploymentID(rawDep))
 				}
 				if budget, ok := h.(dpcontract.BudgetHost); ok {
-					protocol := ""
-					if transport, exists := providerdeployment.Execution(dep); exists {
-						protocol = transport.Protocol
-					}
 					var allowed bool
-					built.Body, allowed = budget.PrepareBudgetAttempt(w, r, p, callID, dep, protocol, built.Body, start)
+					built.Body, allowed = budget.PrepareBudgetAttempt(w, r, p, callID, dep, execution.Protocol, built.Body, start)
 					if !allowed {
 						return
 					}
@@ -498,6 +527,7 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 				for key, values := range built.Header {
 					req.Header[key] = values
 				}
+				dptransport.SetUpstreamCallID(req.Header, callID)
 				client := *h.HTTPClient()
 				client.Timeout = 0
 				// 明确地址不跟随重定向，防止凭据被转发到未配置的连接。
@@ -520,13 +550,11 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 					if stopCanceled(nil, nil, did, 0) {
 						return
 					}
-					h.NoteFailure(router.CooldownID(rawDep), routeCfg)
+					noteFailure(did)
 					util.Error("upstream dial path=%s provider=%s model=%s base_host=%s err=%s", r.URL.Path, supplier, realModel, dpdiagnostics.BaseHost(apiBase), dpdiagnostics.SafeErr(err))
-					if dialogue.NativeResponses {
+					if dialogue.NativeResponses || repairingHistory {
 						// 提交后网络错误不能证明供应商未执行，原生灰度不自动重放生成。
-						h.RememberExchange(callID, r, raw, nil)
-						h.RecordSpend(w, p, callID, alias, op, nil, start, false, http.StatusBadGateway, did)
-						util.WriteTypedError(w, r.URL.Path, http.StatusBadGateway, "upstream_error", dpdiagnostics.SafeErr(err))
+						writeResponseFailure(did, "upstream_error", dpdiagnostics.SafeErr(err), nil)
 						return
 					}
 					continue
@@ -541,14 +569,29 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 					diagnostic.FirstByteAt = *firstByte
 				}
 				h.AnnotateCall(callID, dpcontract.CallNote{Upstream: diagnostic})
-				if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+				if !repairingHistory && (resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests) {
 					// 重试前保存完整错误正文；若所有候选都失败，最终日志必须能还原最后一次上游响应。
-					lastResponse, _ = io.ReadAll(resp.Body)
+					errorBody, readErr := io.ReadAll(resp.Body)
 					resp.Body.Close()
 					cancelAttempt()
 					h.DecBusy(did)
-					h.NoteFailure(router.CooldownID(rawDep), routeCfg)
-					lastStatus = resp.StatusCode
+					completeError := readErr == nil || diagnostic.ObserveCompleteErrorBody(errorBody)
+					if cause := r.Context().Err(); cause != nil {
+						// 上游响应头和入站取消是不同事实；即使只允许一次尝试，也必须在返回前记录 499。
+						receivedError := errorBody
+						if !completeError {
+							receivedError = nil
+						}
+						lastErr = readErr
+						if lastErr == nil {
+							lastErr = cause
+						}
+						if stopCanceled(receivedError, nil, did, 0) {
+							return
+						}
+					}
+					noteFailure(did)
+					lastHTTPError = dptransport.ForwardResponse{StatusCode: resp.StatusCode, Header: resp.Header, Body: errorBody}
 					lastErr = errUpstreamStatus
 					util.Error("upstream status path=%s provider=%s model=%s base_host=%s status=%d", r.URL.Path, supplier, realModel, dpdiagnostics.BaseHost(apiBase), resp.StatusCode)
 					continue
@@ -558,35 +601,51 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 				if resp.StatusCode >= 400 {
 					// 回退判断基于原始预读事实：传输截断时不能仅凭错误片段切换模型。
 					errorAttempt := readBufferedAttempt(resp)
+					completeError := errorAttempt.readErr == nil || diagnostic.ObserveCompleteErrorBody(errorAttempt.body)
 					// 正文预读时请求上下文可能结束；不能把不完整响应当作完整上游 4xx，也不能重试。
 					if errorAttempt.readErr != nil && r.Context().Err() != nil {
+						receivedError := errorAttempt.body
+						if !completeError {
+							receivedError = nil
+						}
 						cancelAttempt()
 						h.DecBusy(did)
 						lastErr = errorAttempt.readErr
-						if stopCanceled(errorAttempt.body, nil, did, 0) {
+						if stopCanceled(receivedError, nil, did, 0) {
 							return
 						}
 					}
-					if errorAttempt.readErr != nil && stream && len(errorAttempt.body) == 0 {
-						// 已收到上游错误状态，空截断正文不是空成功流；保持状态、零费用和不重试。
-						cancelAttempt()
-						h.DecBusy(did)
-						h.RememberExchange(callID, r, raw, nil)
-						h.RecordSpend(w, p, callID, alias, op, nil, start, false, resp.StatusCode, did)
-						util.WriteTypedError(w, r.URL.Path, resp.StatusCode, "upstream_error", "upstream error response body was interrupted")
-						return
+					if !repairingHistory && !plan.Required && errorAttempt.readErr == nil && r.Context().Err() == nil {
+						if recovered, ok := dptransport.RecoverDialogueHistory(execution.Protocol, built.Body, errorAttempt.status, errorAttempt.body); ok {
+							// 已收到完整拒绝且还未发客户端响应。同一部署只补发一次，
+							// 复用调用 ID 并重新进行鉴权、预算检查和出站计量。
+							cancelAttempt()
+							h.DecBusy(did)
+							util.Debug("retry after invalid reasoning history call_id=%s", callID)
+							built.Body, repairingHistory, limit = recovered, true, try+2
+							continue
+						}
 					}
-					resp.Body = io.NopCloser(bytes.NewReader(errorAttempt.body))
+					upstreamError := dptransport.ForwardResponse{StatusCode: errorAttempt.status, Header: resp.Header, Body: errorAttempt.body}
 					errorKind := dprouting.FallbackKind(errorAttempt.status, errorAttempt.body)
-					if errorAttempt.readErr == nil && errorKind != "" && !fallbacks.Disabled && len(baseRouteCfg.ModelFallbacks[fallbacks.Current].Targets(errorKind)) > 0 {
+					if !repairingHistory && errorAttempt.readErr == nil && errorKind != "" && !fallbacks.Disabled && len(baseRouteCfg.ModelFallbacks[fallbacks.Current].Targets(errorKind)) > 0 {
 						cancelAttempt()
 						h.DecBusy(did)
-						lastStatus = resp.StatusCode
-						lastResponse = errorAttempt.body
+						lastHTTPError = upstreamError
 						lastErr = errUpstreamStatus
 						kind = errorKind
 						goto nextFallbackModel
 					}
+					// HTTP 错误正文已经读取并完成回退判断，保留字节和供应商请求 ID，不走成功结构或 SSE 编码。
+					cancelAttempt()
+					h.DecBusy(did)
+					h.NoteLatency(did, float64(time.Since(start).Milliseconds()))
+					h.SetChatHeaders(w, p, alias, apiBase)
+					h.RememberExchange(callID, r, raw, errorAttempt.body)
+					h.AnnotateCall(callID, dpcontract.CallNote{Provider: supplier, CacheKey: ck, SessionID: plan.SessionID})
+					h.RecordSpend(w, p, callID, alias, op, nil, start, false, errorAttempt.status, did)
+					dptransport.WriteThrough(w, upstreamError)
+					return
 				}
 				h.NoteLatency(did, float64(time.Since(start).Milliseconds()))
 				h.SetChatHeaders(w, p, alias, apiBase)
@@ -652,21 +711,24 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 						} else {
 							// 本地历史写入失败属于存储故障，不能触发供应商冷却。
 							if !preparationFailed {
-								h.NoteFailure(did, routeCfg)
+								noteFailure(did)
 							}
 							util.Error("upstream stream path=%s provider=%s model=%s base_host=%s err=%s", r.URL.Path, supplier, realModel, dpdiagnostics.BaseHost(apiBase), dpdiagnostics.SafeErr(attempt.err))
 						}
-						if attempt.mustStopAfterFailure(preparationFailed, dialogue.NativeResponses) {
-							// 已开始输出、历史准备失败或原生响应不可安全重放时，不重试或换模型；记录已有用量与失败事实后结束。
-							h.RememberExchange(callID, r, raw, attempt.body)
+						if attempt.mustStopAfterFailure(preparationFailed, dialogue.NativeResponses || repairingHistory) {
+							// 已输出、历史提交失败或已做过一次兼容重发时不再换目标；原生响应同样不可盲目重放。
+							clientError := attempt.initialFailureBody(r.URL.Path, dpdialogue.CallerProtocol(op), dialogue.NativeResponses || repairingHistory, diagnostic)
+							captured := attempt.body
+							if len(clientError) != 0 {
+								captured = clientError
+							}
+							h.RememberExchange(callID, r, raw, captured)
 							h.AnnotateCall(callID, dpcontract.CallNote{Streamed: true, TTFTMs: dpusage.TtftMillis(attempt.ttft), Provider: supplier, CacheKey: ck, SessionID: plan.SessionID})
 							h.RecordSpend(w, p, callID, alias, op, attempt.usage, start, false, http.StatusBadGateway, did)
-							if !attempt.clientStarted && !errors.Is(attempt.err, dpstream.ErrClientWrite) {
-								kind := "history_unavailable"
-								if dialogue.NativeResponses {
-									kind = "upstream_error"
-								}
-								util.WriteTypedError(w, r.URL.Path, http.StatusBadGateway, kind, dpdiagnostics.SafeErr(attempt.err))
+							if len(clientError) != 0 {
+								// SSE 处理器在读首帧前已设置流类型，此处尚未写出正文，可以返回 JSON。
+								w.Header().Set("Content-Type", "application/json")
+								util.WriteJSON(w, http.StatusBadGateway, json.RawMessage(clientError))
 							}
 							return
 						}
@@ -702,20 +764,18 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 				h.DecBusy(did)
 				if attempt.readErr != nil {
 					lastErr = attempt.readErr
+					diagnostic.Failure = dpdiagnostics.ObserveFailure(r.Context(), "response_transfer", attempt.readErr, time.Since(start))
 					if stopCanceled(attempt.body, nil, did, 0) {
 						return
 					}
-					h.NoteFailure(did, routeCfg)
-					if dialogue.NativeResponses {
-						h.RememberExchange(callID, r, raw, attempt.body)
-						h.RecordSpend(w, p, callID, alias, op, nil, start, false, http.StatusBadGateway, did)
-						util.WriteTypedError(w, r.URL.Path, http.StatusBadGateway, "upstream_error", dpdiagnostics.SafeErr(attempt.readErr))
+					noteFailure(did)
+					if dialogue.NativeResponses || repairingHistory {
+						writeResponseFailure(did, "upstream_error", dpdiagnostics.SafeErr(attempt.readErr), nil)
 						return
 					}
 					continue
 				}
 				if dpdialogue.CallerProtocol(op) != "" && attempt.status < 400 {
-					execution, _ := providerdeployment.Execution(dep)
 					var result llmdialogue.DialogueResult
 					var conversionErr error
 					if dialogue.NativeResponses {
@@ -724,21 +784,27 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 						result, conversionErr = llmdialogue.ParseDialogueResult(execution.Protocol, attempt.body)
 					}
 					if conversionErr != nil {
-						if dialogue.NativeResponses {
+						if dialogue.NativeResponses || repairingHistory {
 							// 上游已返回成功HTTP，原生终态损坏不能再次生成；保留失败和已有用量供对账。
-							h.NoteFailure(did, routeCfg)
-							h.RememberExchange(callID, r, raw, attempt.body)
+							noteFailure(did)
 							var observed map[string]any
 							_ = json.Unmarshal(attempt.body, &observed)
 							usage, _ := observed["usage"].(map[string]any)
-							h.RecordSpend(w, p, callID, alias, op, llmdialogue.NormalizeDialogueUsage(usage), start, false, http.StatusBadGateway, did)
-							util.WriteTypedError(w, r.URL.Path, http.StatusBadGateway, "upstream_error", dpdiagnostics.SafeErr(conversionErr))
+							writeResponseFailure(did, "upstream_error", dpdiagnostics.SafeErr(conversionErr), llmdialogue.NormalizeDialogueUsage(usage))
 							return
 						}
 						lastErr = conversionErr
-						// HTTP 200 只说明传输成功；无法解析的供应商正文仍是部署失败，
-						// 必须进入与网络错误、5xx 和流式转换错误相同的冷却链。
-						h.NoteFailure(did, routeCfg)
+						if execution.Protocol == "gemini" || execution.Protocol == "vertex" || execution.Protocol == "openai-responses" {
+							// 部分兼容渠道用 HTTP 200 承载错误对象。保留供应商 code、status、details 和请求 ID。
+							var document map[string]any
+							if json.Unmarshal(attempt.body, &document) == nil {
+								if upstreamErr := dpdiagnostics.ExtractUpstreamError(document); upstreamErr != nil {
+									diagnostic.Error, lastErr = upstreamErr.Envelope, upstreamErr
+								}
+							}
+						}
+						// 无法解析的上游 HTTP 200 正文与网络错误、5xx 使用相同的失败记录条件。
+						noteFailure(did)
 						continue
 					}
 					result.ToolBindings = dialogue.ToolBindings
@@ -750,11 +816,8 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 						}
 						if prepareErr != nil {
 							// 上游已完整完成，本地历史失败不能再次付费生成；保留真实 usage 和失败原因，预占待核对。
-							detail := dpdiagnostics.SafeErr(prepareErr)
-							h.RememberExchange(callID, r, raw, []byte(detail))
 							h.AnnotateCall(callID, dpcontract.CallNote{Provider: supplier, SessionID: plan.SessionID})
-							h.RecordSpend(w, p, callID, alias, op, llmdialogue.NormalizeDialogueUsage(result.Usage), start, false, http.StatusBadGateway, did)
-							util.WriteTypedError(w, r.URL.Path, http.StatusBadGateway, "history_unavailable", detail)
+							writeResponseFailure(did, "history_unavailable", dpdiagnostics.SafeErr(prepareErr), llmdialogue.NormalizeDialogueUsage(result.Usage))
 							return
 						}
 						result = prepared
@@ -772,7 +835,7 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 					if conversionErr != nil {
 						lastErr = conversionErr
 						// 编码失败同样不能提交路由归属；记录部署失败后再尝试候选项。
-						h.NoteFailure(did, routeCfg)
+						noteFailure(did)
 						continue
 					}
 					if op == "responses" {
@@ -796,8 +859,7 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 								Usage map[string]any `json:"usage"`
 							}
 							_ = json.Unmarshal(attempt.body, &response)
-							h.RecordSpend(w, p, callID, alias, op, llmdialogue.NormalizeDialogueUsage(response.Usage), start, false, http.StatusBadGateway, did)
-							util.WriteTypedError(w, r.URL.Path, http.StatusBadGateway, "history_unavailable", "conversation history could not be saved")
+							writeResponseFailure(did, "history_unavailable", "conversation history could not be saved", llmdialogue.NormalizeDialogueUsage(response.Usage))
 							return
 						}
 					} else {
@@ -806,6 +868,10 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 				}
 				h.WriteChatJSON(w, p, callID, alias, ck, op, "", attempt.body, attempt.status, start, depID, fallbacks.PoolAlias, rawDep.ModelName)
 				return
+			}
+			if repairingHistory {
+				// 兼容出站已结束，即使没有成功终态也不能使用改写的历史换其他部署。
+				goto completedAttempts
 			}
 		}
 
@@ -817,7 +883,8 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 		}
 	}
 
-	// 最终失败仍写交互与零费用用量行，使控制台能查到请求，而非只留下进程日志。
+completedAttempts:
+	// 最终失败写交互与零费用用量行，控制台可通过请求 ID 对照客户端收到的错误。
 	// 未发出 HTTP 时区分凭据和编码错误；已经尝试 HTTP 时保留最后上游状态/正文或安全错误。
 	if !triedHTTP {
 		switch {
@@ -858,31 +925,24 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 		return
 	}
 
-	if lastStatus >= 400 && errors.Is(lastErr, errUpstreamStatus) {
-		// HTTP 失败重试耗尽后保留真实状态与结构化错误；不能把限流或上游不可用统一改成 502。
-		// 后续尝试若改为网络/流内失败，不复用更早一次 HTTP 状态。
-		rawError := lastResponse
-		contentType := "application/json"
-		if len(rawError) == 0 {
-			rawError, _ = json.Marshal(map[string]any{"error": map[string]any{"type": "upstream_error", "message": "upstream " + strconv.Itoa(lastStatus)}})
-		} else if !json.Valid(rawError) {
-			contentType = "text/plain; charset=utf-8"
-		}
-		util.Error("dataplane path=%s status=%d code=upstream_error detail=upstream %d", r.URL.Path, lastStatus, lastStatus)
-		h.RememberExchange(callID, r, raw, rawError)
-		h.RecordSpend(w, p, callID, alias, op, nil, start, false, lastStatus, "")
-		w.Header().Set("Content-Type", contentType)
-		w.WriteHeader(lastStatus)
-		_, _ = w.Write(rawError)
+	if lastHTTPError.StatusCode >= 400 && errors.Is(lastErr, errUpstreamStatus) {
+		// 只返回最后一次真实 HTTP 错误。诊断独立记录空正文和传输异常，原始响应保持状态、字节及查单头。
+		util.Error("dataplane path=%s status=%d code=upstream_error detail=upstream %d", r.URL.Path, lastHTTPError.StatusCode, lastHTTPError.StatusCode)
+		h.RememberExchange(callID, r, raw, lastHTTPError.Body)
+		h.RecordSpend(w, p, callID, alias, op, nil, start, false, lastHTTPError.StatusCode, "")
+		dptransport.WriteThrough(w, lastHTTPError)
 		return
 	}
 
 	if lastErr != nil {
-		detail := dpdiagnostics.SafeErr(lastErr)
-		util.Error("dataplane path=%s status=502 code=upstream_error detail=%s", r.URL.Path, detail)
-		h.RememberExchange(callID, r, raw, []byte(detail))
+		reason, detail := dpdiagnostics.UpstreamFaultFeedback(lastDiagnostic, dpdiagnostics.SafeErr(lastErr))
+		if lastDiagnostic != nil {
+			lastDiagnostic.Outcome = &dpdiagnostics.GatewayOutcome{Code: reason}
+		}
+		util.Error("dataplane path=%s status=502 code=upstream_error detail=%s reason=%s", r.URL.Path, dpdiagnostics.SafeErr(lastErr), reason)
+		h.RememberExchange(callID, r, raw, util.TypedReasonErrorBody(r.URL.Path, 502, "upstream_error", detail, "", reason))
 		h.RecordSpend(w, p, callID, alias, op, nil, start, false, http.StatusBadGateway, "")
-		util.WriteTypedError(w, r.URL.Path, 502, "upstream_error", detail)
+		util.WriteTypedReasonError(w, r.URL.Path, 502, "upstream_error", detail, "", reason)
 		return
 	}
 	util.Error("dataplane path=%s status=502 code=upstream_error detail=all deployments failed", r.URL.Path)

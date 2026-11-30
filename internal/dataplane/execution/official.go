@@ -82,6 +82,7 @@ func ServeBypass(h dpcontract.Bypass, w http.ResponseWriter, r *http.Request, hi
 // 每个候选都复核实际模型/组权限，附加服务端凭据，用登记传输替换模型并移除网关字段。
 // 同步对话且非 background 才允许安全重放；异步创建遭遇网络中断、超时或 5xx 时可能已创建付费任务，因此不能盲目再创建。
 // disable_fallbacks 只禁止跨目标回退；Required 父响应归属同时禁止普通重放。流写出后发生错误也立即终止。
+// 原生对话遇到明确的历史验签 400 时，可保留正在执行的工具轮次，用同一部署补一次兼容请求。
 // 成功时按调用方与传输隔离任务 ID，保存部署和创建时计费事实，改写队列查询 URL，并提交成功会话目标。
 // 每次执行记录协议实测用量与出站诊断；资源清理由尝试上下文和响应正文关闭完成，远程任务生命周期由调用方管理。
 func serveBypassCreate(h dpcontract.Bypass, w http.ResponseWriter, r *http.Request, hit providercontract.Hit, principal *auth.Principal, requestBody dptransport.BypassBody, callID string, start time.Time) {
@@ -164,15 +165,12 @@ func serveBypassCreate(h dpcontract.Bypass, w http.ResponseWriter, r *http.Reque
 	state := h.RouteState()
 	state.Allocations = settings.Policy.Shares()
 	runtimePin := dprouting.RuntimePin(list, plan.Pinned)
-	pool := settings.Schedule(list, alias, state, runtimePin)
 	disableFallbacks, _ := body["disable_fallbacks"].(bool)
 	// 原生异步任务的创建结果可能不明确，保持禁止重放；对话创建可以按模型回退。
 	background, _ := body["background"].(bool)
 	dialogueFallback := !background && (hit.Transport.Protocol == "openai-responses" || hit.Transport.Protocol == "openai-chat" || hit.Transport.Protocol == "anthropic-messages" || hit.Transport.Protocol == "gemini" || hit.Transport.Protocol == "vertex")
 	fallbacks := dprouting.NewFallbackQueue(baseSettings, alias, plan.Required || disableFallbacks || !dialogueFallback)
-	if len(pool) == 0 {
-		pool, settings = fallbacks.Next("general", list, state)
-	}
+	pool, settings := fallbacks.Initial(list, alias, settings, state, runtimePin)
 	pool, settings = fallbacks.SelectAffinity(&plan, pool, alias, list, state, settings)
 	if plan.Required && len(pool) == 0 {
 		diagnosis := dprouting.DiagnoseRoute(h.Models(), list, alias, hit.Transport.EndpointID, settings, state, nil, false, policyBody)
@@ -187,8 +185,8 @@ func serveBypassCreate(h dpcontract.Bypass, w http.ResponseWriter, r *http.Reque
 	if len(pool) == 0 {
 		diagnosis := dprouting.DiagnoseRoute(h.Models(), list, alias, hit.Transport.EndpointID, settings, state, nil, false, policyBody)
 		dpdiagnostics.RecordEarlyFailure(w, &dpdiagnostics.UpstreamDiagnostics{Routing: diagnosis.Snapshot(settings, "")})
-		if status, code, message := diagnosis.Failure(alias); code == "unsupported_capability" {
-			util.WriteTypedError(w, r.URL.Path, status, code, message)
+		if status, code, message, reason := diagnosis.Failure(alias); code == "unsupported_capability" || status == http.StatusServiceUnavailable {
+			util.WriteTypedReasonError(w, r.URL.Path, status, code, message, "", reason)
 			return
 		}
 		util.WriteTypedError(w, r.URL.Path, 400, "invalid_request", "model not found: "+alias)
@@ -200,9 +198,37 @@ func serveBypassCreate(h dpcontract.Bypass, w http.ResponseWriter, r *http.Reque
 	var status int
 	var selectedID string
 	tried := false
+	// recordCanceled 按原始入站取消记录 499。cause 是本次传输错误；完整错误正文仍走既有正文捕获策略。
+	// 两个出站取消分支共用；不写回已断开的连接，不使用上游用量结算。
+	recordCanceled := func(cause error, errorBody []byte) {
+		if response.Diagnostics == nil {
+			response.Diagnostics = &dpdiagnostics.UpstreamDiagnostics{}
+		}
+		phase := "upstream_request"
+		if response.Diagnostics.StatusCode != 0 {
+			phase = "response_transfer"
+		}
+		response.Diagnostics.Failure = dpdiagnostics.ObserveFailure(r.Context(), phase, cause, time.Since(start))
+		response.Diagnostics.Failure.Kind = "request_canceled"
+		if len(errorBody) == 0 {
+			errorBody = []byte("request connection canceled; initiator unknown")
+		}
+		h.RememberExchange(callID, r, raw, errorBody)
+		note := dataplaneNote(hit, dep, plan.SessionID, time.Since(start))
+		applyStreamTiming(&note, response, start)
+		note.Upstream = response.Diagnostics
+		h.AnnotateCall(callID, note)
+		h.RecordSpend(w, principal, callID, alias, hit.Transport.ID+":"+hit.Action.Name, nil, start, false, 499, selectedID)
+	}
 	originalHit := hit
 	for len(pool) > 0 {
 		kind := "general"
+		// 参数 id 是本次失败部署。只对可以切换的部署池记冷却，原生单部署和固定会话续接仍按原规则发出请求。
+		noteFailure := func(id string) {
+			if !plan.Required && settings.HasCooldownAlternatives(list, fallbacks.PoolAlias) {
+				h.NoteFailure(id, settings)
+			}
+		}
 		for _, rawDep := range pool {
 			// 组内尝试仍保留成员身份，错误分类及后续回退使用最后尝试成员。
 			fallbacks.UseDeployment(rawDep.ModelName)
@@ -233,7 +259,6 @@ func serveBypassCreate(h dpcontract.Bypass, w http.ResponseWriter, r *http.Reque
 			if err != nil {
 				continue
 			}
-			hit = candidateHit
 			base, key := dptransport.BypassAuth(candidate)
 			if base == "" || key == "" {
 				continue
@@ -245,7 +270,9 @@ func serveBypassCreate(h dpcontract.Bypass, w http.ResponseWriter, r *http.Reque
 				return
 			}
 			url := dptransport.WithQuery(dptransport.BypassDeploymentURL(base, candidateHit), r)
-			for attempt := 0; attempt < settings.Retries(); attempt++ {
+			repairingHistory := false
+			limit := settings.Retries()
+			for attempt := 0; attempt < limit; attempt++ {
 				if tried {
 					fresh, err := h.ResolveRequest(r)
 					if err != nil || fresh == nil || !fresh.CanInfer() {
@@ -271,13 +298,25 @@ func serveBypassCreate(h dpcontract.Bypass, w http.ResponseWriter, r *http.Reque
 					}
 				}
 				tried = true
+				// 诊断必须对应真实尝试的部署，后续因缺少凭据跳过的候选不能覆盖它。
+				hit = candidateHit
 				ctx, cancel := context.WithTimeout(r.Context(), time.Duration(settings.TimeoutSeconds()*float64(time.Second)))
-				response, err = dptransport.ForwardOfficial(h.HTTPClient(), r.WithContext(ctx), candidateHit.Action.Method, url, key, payload, r.Header, candidateHit.Transport, w)
+				response, err = dptransport.ForwardOfficial(h.HTTPClient(), r.WithContext(ctx), candidateHit.Action.Method, url, key, callID, payload, r.Header, candidateHit.Transport, w)
 				respBody, status = response.Body, response.StatusCode
 				cancel()
 				dep = candidate
 				selectedID = router.CooldownID(rawDep)
 				if err != nil {
+					// 检查入站上下文，不能检查上面已释放的尝试上下文。取消记 499 且不发起重试。
+					failure := classifyBypassFailure(r.Context().Err(), response.Streamed, replayDialogue && !repairingHistory)
+					if failure == bypassCanceled {
+						var errorBody []byte
+						if status >= 400 && response.Diagnostics != nil && response.Diagnostics.Error != nil && json.Valid(respBody) {
+							errorBody = respBody
+						}
+						recordCanceled(err, errorBody)
+						return
+					}
 					if response.Diagnostics == nil {
 						response.Diagnostics = &dpdiagnostics.UpstreamDiagnostics{}
 					}
@@ -286,19 +325,6 @@ func serveBypassCreate(h dpcontract.Bypass, w http.ResponseWriter, r *http.Reque
 						phase = "response_transfer"
 					}
 					response.Diagnostics.Failure = dpdiagnostics.ObserveFailure(r.Context(), phase, err, time.Since(start))
-					// 原生入口同样区分客户端取消与供应商超时：只检查入站上下文，
-					// 不能检查上面已释放的尝试上下文；取消记499并停止重试，不污染共享冷却。
-					failure := classifyBypassFailure(r.Context().Err(), response.Streamed, replayDialogue)
-					if failure == bypassCanceled {
-						response.Diagnostics.Failure.Kind = "request_canceled"
-						h.RememberExchange(callID, r, raw, []byte("request connection canceled; initiator unknown"))
-						note := dataplaneNote(hit, dep, plan.SessionID, time.Since(start))
-						applyStreamTiming(&note, response, start)
-						note.Upstream = response.Diagnostics
-						h.AnnotateCall(callID, note)
-						h.RecordSpend(w, principal, callID, alias, hit.Transport.ID+":"+hit.Action.Name, nil, start, false, 499, selectedID)
-						return
-					}
 					if failure == bypassStarted {
 						if errors.Is(err, dpstream.ErrClientWrite) {
 							// 流已提交后写入失败不证明上游故障，也不能据此推断用户主动停止。
@@ -313,57 +339,73 @@ func serveBypassCreate(h dpcontract.Bypass, w http.ResponseWriter, r *http.Reque
 						h.RecordSpend(w, principal, callID, alias, hit.Transport.ID+":"+hit.Action.Name, nil, start, false, 502, selectedID)
 						return
 					}
-					util.Error("bypass forward path=%s err=%s", r.URL.Path, dpdiagnostics.SafeErr(err))
-					h.NoteFailure(router.CooldownID(rawDep), settings)
+					util.Error("bypass forward call_id=%s path=%s err=%s", callID, r.URL.Path, dpdiagnostics.SafeErr(err))
+					noteFailure(router.CooldownID(rawDep))
 					if failure == bypassRetry {
 						continue
 					}
 					// 创建响应丢失时，上游可能已受理付费任务；结果不明确的创建请求不能重放。
-					h.RememberExchange(callID, r, raw, []byte(dpdiagnostics.SafeErr(err)))
+					reason, detail := dpdiagnostics.UpstreamFaultFeedback(response.Diagnostics, "")
+					h.RememberExchange(callID, r, raw, util.TypedReasonErrorBody(r.URL.Path, 502, "upstream_error", detail, "", reason))
 					note := dataplaneNote(hit, dep, plan.SessionID, time.Since(start))
 					applyStreamTiming(&note, response, start)
 					note.Upstream = response.Diagnostics
 					h.AnnotateCall(callID, note)
 					h.RecordSpend(w, principal, callID, alias, hit.Transport.ID+":"+hit.Action.Name, nil, start, false, http.StatusBadGateway, selectedID)
-					util.WriteTypedError(w, r.URL.Path, 502, "upstream_error", "upstream request failed")
+					util.WriteTypedReasonError(w, r.URL.Path, 502, "upstream_error", detail, "", reason)
 					return
 				}
-				if emptyBypassDialogue(candidateHit.Transport.EndpointID, countOnly, response) {
+				if emptyBypassDialogue(candidateHit, countOnly, response) {
 					// 上游已受理请求但没有正文，也没有可核实的用量；不能把它记成成功，
 					// 更不能自动重放这次可能已计费的请求，避免同一调用产生重复上游费用。
-					// 连续无效响应仍需计入部署健康状态，以便后续独立请求遵循已有冷却策略。
-					h.NoteFailure(router.CooldownID(rawDep), settings)
+					// 多部署时仍按模板记录无效响应，以便下一次请求优先选择健康替代部署。
+					noteFailure(router.CooldownID(rawDep))
 					const message = "upstream returned an empty dialogue response"
 					if response.Diagnostics == nil {
 						response.Diagnostics = &dpdiagnostics.UpstreamDiagnostics{}
 					}
 					response.Diagnostics.Failure = dpdiagnostics.ObserveFailure(r.Context(), "upstream_body", errors.New(message), time.Since(start))
 					response.Diagnostics.Failure.Kind = "empty_response"
-					h.RememberExchange(callID, r, raw, []byte(message))
+					const reason = "upstream_invalid_response"
+					response.Diagnostics.Outcome = &dpdiagnostics.GatewayOutcome{Code: reason}
+					h.RememberExchange(callID, r, raw, util.TypedReasonErrorBody(r.URL.Path, http.StatusBadGateway, "upstream_error", message, "", reason))
 					note := dataplaneNote(hit, dep, plan.SessionID, time.Since(start))
 					note.Upstream = response.Diagnostics
 					h.AnnotateCall(callID, note)
 					h.RecordSpend(w, principal, callID, alias, hit.Transport.ID+":"+hit.Action.Name, map[string]any{"pricing_blocked": "upstream_usage_missing"}, start, false, http.StatusBadGateway, selectedID)
-					util.WriteTypedError(w, r.URL.Path, http.StatusBadGateway, "upstream_error", "upstream request failed")
+					util.WriteTypedReasonError(w, r.URL.Path, http.StatusBadGateway, "upstream_error", message, "", reason)
 					return
 				}
 				if status >= 500 || status == http.StatusTooManyRequests {
-					h.NoteFailure(router.CooldownID(rawDep), settings)
+					noteFailure(router.CooldownID(rawDep))
 					// 服务端可能在受理付费任务后才返回错误，不能因此创建第二个任务。
-					if status >= 500 && !replayDialogue {
+					if repairingHistory || (status >= 500 && !replayDialogue) {
 						goto forwarded
 					}
-					if r.Context().Err() != nil {
+					if cause := r.Context().Err(); cause != nil {
+						// 上游错误已有完整响应但重试前连接断开时，诊断仍属于本次请求。
+						recordCanceled(cause, respBody)
 						return
 					}
 					continue
+				}
+				if repairingHistory {
+					goto forwarded
+				}
+				if replayDialogue && !countOnly && !response.Streamed && r.Context().Err() == nil {
+					if recovered, ok := dptransport.RecoverDialogueHistory(candidateHit.Transport.Protocol, payload, status, respBody); ok {
+						// 上游已拒绝原请求且没有输出。兼容调用不换部署，仍重新鉴权和检查预算，
+						// 使用同一个 call ID 记录最终结果。补发失败时不再重试或回退。
+						util.Debug("bypass retry after invalid reasoning history call_id=%s", callID)
+						payload, repairingHistory, limit = recovered, true, attempt+2
+						continue
+					}
 				}
 				errorKind := dprouting.FallbackKind(status, respBody)
 				if errorKind != "" && !fallbacks.Disabled && len(baseSettings.ModelFallbacks[fallbacks.Current].Targets(errorKind)) > 0 {
 					kind = errorKind
 					goto nextFallbackModel
 				}
-				hit = candidateHit
 				goto forwarded
 			}
 		}
@@ -380,17 +422,29 @@ func serveBypassCreate(h dpcontract.Bypass, w http.ResponseWriter, r *http.Reque
 	}
 forwarded:
 	// 转发结束后才提交任务事实与交互：HTTP 成功、任务创建、会话偏好和可计费用量是不同事实。
-	if status == 0 {
-		h.RememberExchange(callID, r, raw, []byte("upstream request failed"))
+	if status == 0 || (response.Diagnostics != nil && response.Diagnostics.Failure != nil) {
+		// 重试用尽时记录最后一次实际尝试。收到状态或部分正文也不能把读失败当成成功。
+		reason, detail := dpdiagnostics.UpstreamFaultFeedback(response.Diagnostics, "")
+		h.RememberExchange(callID, r, raw, util.TypedReasonErrorBody(r.URL.Path, 502, "upstream_error", detail, "", reason))
+		note := dataplaneNote(hit, dep, plan.SessionID, time.Since(start))
+		applyStreamTiming(&note, response, start)
+		note.Upstream = response.Diagnostics
+		h.AnnotateCall(callID, note)
 		h.RecordSpend(w, principal, callID, alias, hit.Transport.ID+":"+hit.Action.Name, nil, start, false, http.StatusBadGateway, selectedID)
-		util.WriteTypedError(w, r.URL.Path, 502, "upstream_error", "upstream request failed")
+		util.WriteTypedReasonError(w, r.URL.Path, 502, "upstream_error", detail, "", reason)
 		return
 	}
 	var doc map[string]any
 	_ = json.Unmarshal(respBody, &doc)
+	logStatus := status
+	if status >= 200 && status < 300 && !response.Streamed && response.Diagnostics != nil &&
+		response.Diagnostics.Error != nil && isNativeDialogueGeneration(hit, countOnly) {
+		// 原生响应仍按上游字节透传；明确的错误包络独立记为失败，不能提交续接归属或生成费用。
+		logStatus = http.StatusBadGateway
+	}
 	depID := selectedID
 	taskRequestID := ""
-	if taskID := providercontract.ReadTaskID(doc, hit.Transport.TaskID); taskID != "" && status >= 200 && status < 300 && doc["error"] == nil && doc["detail"] == nil {
+	if taskID := providercontract.ReadTaskID(doc, hit.Transport.TaskID); taskID != "" && logStatus >= 200 && logStatus < 300 && doc["error"] == nil && doc["detail"] == nil {
 		scope := officialTaskScope(principal, hit.Transport.ID, taskID)
 		if billing := hit.Transport.Billing; billing != nil {
 			// 创建请求身份随调用方隔离的任务钉保存，后续查询更新同一日志。
@@ -411,7 +465,7 @@ forwarded:
 		h.PinOfficial(scope, selectedID)
 	}
 	respBody = rewriteQueueURLs(hit, doc, respBody)
-	if !countOnly && status >= 200 && status < 300 {
+	if !countOnly && logStatus >= 200 && logStatus < 300 {
 		responseID, _ := doc["id"].(string)
 		if response.Streamed {
 			responseID = response.ResponseID
@@ -428,25 +482,37 @@ forwarded:
 	note.Upstream = response.Diagnostics
 	h.AnnotateCall(callID, note)
 	var usage map[string]any
-	if !countOnly && status >= 200 && status < 300 && hit.Transport.ResponseUsage != nil {
+	if !countOnly && logStatus >= 200 && logStatus < 300 && hit.Transport.ResponseUsage != nil {
 		usage = hit.Transport.ResponseUsage(doc, body)
 		if response.Streamed {
 			usage = response.Usage
 		}
 	}
-	h.RecordSpend(w, principal, callID, alias, hit.Transport.ID+":"+hit.Action.Name, usage, start, false, status, depID)
+	h.RecordSpend(w, principal, callID, alias, hit.Transport.ID+":"+hit.Action.Name, usage, start, false, logStatus, depID)
 	response.Body = respBody
 	dptransport.WriteThrough(w, response)
 }
 
 // emptyBypassDialogue 判断原生对话创建是否收到没有正文的成功响应。
-// endpoint 为登记入口，countOnly 标识只读计数，response 为已读取的出站结果；返回 true 时调用方须停止重放并报告上游错误。
-// 执行器转发后调用；非 2xx、已发送的 SSE、计数及其他异步/媒体接口返回 false，空白正文按空响应处理，无副作用。
-func emptyBypassDialogue(endpoint string, countOnly bool, response dptransport.ForwardResponse) bool {
-	if countOnly || response.Streamed || response.StatusCode < 200 || response.StatusCode >= 300 || !isBypassDialogueEndpoint(endpoint) {
+// hit 为已匹配的动作，countOnly 标识只读计数，response 为出站结果；返回 true 时调用方须停止重放并报告上游错误。
+// 执行器转发后调用；非 2xx、已发送的 SSE、计数及其他异步/媒体接口返回 false，不修改搜索筛选或预算规则。
+func emptyBypassDialogue(hit providercontract.Hit, countOnly bool, response dptransport.ForwardResponse) bool {
+	return !response.Streamed && response.StatusCode >= 200 && response.StatusCode < 300 &&
+		len(bytes.TrimSpace(response.Body)) == 0 && isNativeDialogueGeneration(hit, countOnly)
+}
+
+// isNativeDialogueGeneration 根据已登记动作和计数标志判断是否为原生对话生成。
+// 空正文检查和同步错误日志共用；计数和异步媒体接口返回 false，不改变权限、重试或任务生命周期。
+func isNativeDialogueGeneration(hit providercontract.Hit, countOnly bool) bool {
+	if countOnly {
 		return false
 	}
-	return len(bytes.TrimSpace(response.Body)) == 0
+	if hit.Transport.Protocol == "gemini" || hit.Transport.Protocol == "vertex" {
+		// Google 在同一传输下登记多个 create 动作，只有生成操作属于对话。
+		path := hit.Action.UpstreamPath
+		return strings.HasSuffix(path, ":generateContent") || strings.HasSuffix(path, ":streamGenerateContent")
+	}
+	return isBypassDialogueEndpoint(hit.Transport.EndpointID)
 }
 
 // isBypassDialogueEndpoint 判断入口是否为本次验证的三种原生对话协议。
@@ -533,7 +599,7 @@ func serveBypassFollow(h dpcontract.Bypass, w http.ResponseWriter, r *http.Reque
 	url := dptransport.WithQuery(dptransport.BypassDeploymentURL(base, hit), r)
 	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(settings.TimeoutSeconds()*float64(time.Second)))
 	defer cancel()
-	response, err := dptransport.ForwardOfficial(h.HTTPClient(), r.WithContext(ctx), r.Method, url, key, nil, r.Header, hit.Transport, nil)
+	response, err := dptransport.ForwardOfficial(h.HTTPClient(), r.WithContext(ctx), r.Method, url, key, callID, nil, r.Header, hit.Transport, nil)
 	respBody, status := response.Body, response.StatusCode
 	if err != nil {
 		h.RememberExchange(callID, r, nil, []byte(dpdiagnostics.SafeErr(err)))

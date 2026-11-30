@@ -205,6 +205,9 @@ class Handler(BaseHTTPRequestHandler):
         if req is None and task in self.ark_tasks:
             # 特定生命周期夹具第一次查询保持运行，下一次完成；其他既有调用保持立即完成。
             facts = self.ark_tasks[task]
+            if any(item.get("text") == "Return an empty polling error." for item in facts.get("content", [])):
+                self._response(502, b"", "text/plain")
+                return True
             controlled = any(item.get("text") in ("e2e-task-lifecycle", "e2e-task-failure") for item in facts.get("content", []))
             failed = any(item.get("text") == "e2e-task-failure" for item in facts.get("content", []))
             polls = facts.get("_test_polls", 0)
@@ -266,11 +269,13 @@ class Handler(BaseHTTPRequestHandler):
                     "architecture": {"input_modalities": ["text"], "output_modalities": [output],
                         "function_calling": {"supported": output == "text"}},
                     "model_constraints": {"context_length": 128000},
-                    "pricing_rules_v2": [{"input_range": [0, 128000], "details_v2": {
+                    "pricing_rules_v2": [{"input_range": [0, 128000],
+                        "output_range": [0, -1 if Handler.market_variant else 99999999], "details_v2": {
                         "input": {"name": "文本输入", "unit_name": "token", "unit_size": 1000000, "unit_price_usd": 3 if Handler.market_variant and model_id == "e2e-market-chat" else 2, "unit_price": 21 if Handler.market_variant and model_id == "e2e-market-chat" else 14},
                         "output": {"name": "文本输出", "unit_name": "token", "unit_size": 1000000, "unit_price_usd": 6, "unit_price": 42}}}],
                     "support_api_protocols": ["openai"]})
                 if model_id == "e2e-market-chat":
+                    rows[-1]["avatar"] = "data:image/png;base64," + VISION_PNG
                     # 来源以 time 表示搜索次数；与旧部署的 second + search 组成真实预览夹具。
                     rows[-1]["pricing_rules_v2"][0]["details_v2"]["web_search_req"] = {
                         "name": "Web search", "unit_name": "time", "unit_size": 1, "unit_price_usd": 0.02
@@ -333,11 +338,53 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True})
             return
         if req.get("model") == "e2e-empty-messages" and self.path.split("?")[0] == "/v1/messages":
-            # 包含触发文本时返回空 200；其他消息返回带用量的合法响应。
-            if any(m.get("content") == "Trigger empty response." for m in req.get("messages", [])):
+            # 区分首包前断连、空错误正文和空成功正文；其他消息返回带用量的合法响应。
+            contents = [m.get("content") for m in req.get("messages", [])]
+            if "Disconnect before response." in contents:
+                self.close_connection = True
+                self.connection.shutdown(socket.SHUT_WR)
+            elif "Return an empty 502." in contents:
+                self._response(502, b"", "text/plain")
+            elif "Read complete error then disconnect." in contents:
+                vendor_error = b'{ "type": "error", "error": { "type": "overloaded_error", "message": "Provider saturated" }, "request_id": "req-vendor-502" }\n'
+                self.send_response(502)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Request-Id", "req-vendor-502")
+                self.send_header("Content-Length", str(len(vendor_error) + 100))
+                self.end_headers()
+                self.wfile.write(vendor_error)
+                self.close_connection = True
+            elif "End the stream early." in contents:
+                self._response(200, b'event: ping\ndata: {"type":"ping"}\n\n', "text/event-stream")
+            elif "Trigger empty response." in contents:
                 self._response(200, b"", "application/json")
             else:
                 self._json({"id": "msg_recovered", "type": "message", "role": "assistant", "model": "e2e-empty-messages", "content": [{"type": "text", "text": "Recovered"}], "stop_reason": "end_turn", "usage": {"input_tokens": 8, "output_tokens": 2}})
+            return
+        # 隔离透传失败夹具只匹配测试专用上游模型。
+        fixture_path = urlsplit(self.path)
+        if req.get("model") == "e2e-native-diagnostics" or "/models/e2e-native-diagnostics:" in fixture_path.path:
+            if fixture_path.query == "fixture=invalid-field":
+                self._response(400, b'{"error":{"code":400,"message":"Invalid request","details":[{"@type":"type.googleapis.com/google.rpc.BadRequest","fieldViolations":[{"field":"generationConfig.temperature","description":"Outside the range","input":"private-echo"}]}]}}', "application/json")
+            elif fixture_path.query == "fixture=incomplete":
+                self._sse([{"type": "response.incomplete", "response": {"id": "resp_e2e_audit", "status": "incomplete", "incomplete_details": {"reason": "content_filter"}}}])
+            elif fixture_path.query == "fixture=embedded-error":
+                self._json({"error": {"code": "embedded_failure", "message": "Generation failed"}})
+            else:
+                self._response(200, b"", "application/json")
+            return
+        # 日志回归用隔离夹具依次验证非对象错误、无效终态和成功后存储失败。
+        if req.get("model") == "e2e-json-null-error":
+            self._response(503, b'"null"', "application/json")
+            return
+        if req.get("model") == "e2e-native-log-failure":
+            if "Check invalid terminal response." in str(req.get("input", "")):
+                self._json({"id": "resp_queued", "status": "queued", "output": []})
+            else:
+                self._json({"id": "resp_log_completed", "object": "response", "status": "completed",
+                            "output": [{"type": "message", "role": "assistant",
+                                        "content": [{"type": "output_text", "text": "Generated content"}]}],
+                            "usage": {"input_tokens": 3, "output_tokens": 2}})
             return
         # 计数独立于生成：验证模型映射和服务端凭据，不要求 max_tokens。
         if self.path.split("?")[0] == "/v1/messages/count_tokens":
@@ -936,7 +983,9 @@ class Handler(BaseHTTPRequestHandler):
                     },
                 }
             }
-            self._response(502, json.dumps(payload).encode(), "application/json")
+            call_id = self.headers.get("X-Litellm-Call-Id")
+            self._response(502, json.dumps(payload).encode(), "application/json",
+                           headers={"X-Oneapi-Request-Id": f"e2e-supplier-{call_id}"} if call_id else None)
             return True
         if model.startswith("e2e-error-log-text-"):
             self._response(502, ERROR_LOG_TEXT_DIAGNOSTIC.encode(), "text/plain; charset=utf-8")
@@ -981,8 +1030,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.flush()
         return True
 
-    def _response(self, status: int, body: bytes, content_type: str) -> None:
-        """写出指定 HTTP 响应；参数为状态码、完整正文和类型，无返回值。
+    def _response(self, status: int, body: bytes, content_type: str, *, headers: dict[str, str] | None = None) -> None:
+        """写出指定 HTTP 响应；参数为状态码、完整正文、类型及额外响应头，无返回值。
 
         调用场景：错误日志测试需要保留非 200 上游的原始正文和 Content-Type。
         异常与副作用：直接写当前连接；调用方必须在写出后结束请求处理。
@@ -990,6 +1039,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 

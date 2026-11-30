@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, ChevronDown, ChevronRight, CircleAlert, Copy, Info } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Copy, Info } from "lucide-react";
 import moment from "moment";
 
 // 日志时间格式是 Moment 协议格式，不随界面翻译。
@@ -12,7 +12,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { UiLoadingSpinner } from "@/components/ui/ui-loading-spinner";
 import { LogEntry } from "../columns";
-import { logOutcomeKey, logErrorSummary } from "../logPresentation";
+import { logErrorSummary, logMissingReasonKey } from "../logPresentation";
 import { fullErrorDetails, isRequestFailure } from "../logErrors";
 import { formatNumberWithCommas } from "@/utils/dataUtils";
 import { formatLogCost } from "../formatLogCost";
@@ -53,6 +53,7 @@ import { AUTOROUTER_CLASSIFIER_ORIGIN } from "./ClassifyTag";
 import { useT } from "@/i18n";
 import { logPromptCacheTokens } from "./promptCacheMetrics";
 import { ProtocolRejectionDetail } from "./ProtocolRejectionDetail";
+import { RequestErrorAlert } from "./RequestErrorAlert";
 
 export interface LogDetailContentProps {
   logEntry: LogEntry;
@@ -77,6 +78,7 @@ export function LogDetailContent({ logEntry, isLoadingDetails = false, isDetails
   const earlyClose = metadata.upstream_response?.usage_parse_error === "upstream body closed before EOF";
   const hasError = isRequestFailure(logEntry);
   const errorDetails = hasError ? fullErrorDetails(logEntry) : "";
+  const errorSummary = hasError ? logErrorSummary(logEntry, (status) => t("logsUX.upstreamEmptyErrorBody", { status })) : "";
   const errorInfo = hasError ? metadata.error_information : null;
   const isClassifier =
     metadata.internal_call_origin === AUTOROUTER_CLASSIFIER_ORIGIN &&
@@ -118,26 +120,12 @@ export function LogDetailContent({ logEntry, isLoadingDetails = false, isDetails
         },
       };
     }
-    return loggedResponse(formatData(logEntry.response));
+    return null;
   };
 
   return (
     <div style={{ padding: `${DRAWER_CONTENT_PADDING} ${DRAWER_CONTENT_PADDING} 0` }}>
-      {/* Error Alert */}
-      {hasError && (
-        <div
-          role="alert"
-          className="mb-6 flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm"
-        >
-          <CircleAlert className="size-4 shrink-0 text-destructive" />
-          <div>
-            <div className="font-medium text-destructive">{t(logOutcomeKey(logEntry))}</div>
-            <p className="text-muted-foreground">{t("logsUX.causeUnknown")}</p>
-            {metadata.http_status != null && <div>{t("HTTP Status")}: {metadata.http_status}</div>}
-            {errorInfo ? <ErrorDescription errorInfo={errorInfo} /> : <p className="mt-1 break-words">{logErrorSummary(logEntry)}</p>}
-          </div>
-        </div>
-      )}
+      {hasError && <RequestErrorAlert logEntry={logEntry} summary={errorSummary} />}
       {hasError && errorDetails && !isLoadingDetails && (
         <section aria-label={t("Full Error Details")} className="mb-6 rounded-lg border border-destructive/30">
           <div className="flex items-center justify-between border-b px-3 py-2">
@@ -166,7 +154,12 @@ export function LogDetailContent({ logEntry, isLoadingDetails = false, isDetails
           </CardHeader>
           <CardContent>
             <DescriptionList>
-              <DescriptionItem label={t("Model")}>{logEntry.model}</DescriptionItem>
+              <DescriptionItem label={t("Model")}>{logEntry.model || t(logMissingReasonKey(logEntry, "model"))}</DescriptionItem>
+              <DescriptionItem label={t("Internal User")}>{logEntry.user_name || t(logMissingReasonKey(logEntry, "user"))}</DescriptionItem>
+              {logEntry.user && <DescriptionItem label={t("User ID")}><TruncatedValue value={logEntry.user} /></DescriptionItem>}
+              <DescriptionItem label={t("Team Name")}>
+                {metadata.user_api_key_team_alias || t(logMissingReasonKey(logEntry, "team"))}
+              </DescriptionItem>
               <DescriptionItem label={t("Credential Name")}>{logEntry.credential_name || "-"}</DescriptionItem>
               <DescriptionItem label={t("Call Type")}>{logEntry.call_type}</DescriptionItem>
               <DescriptionItem label={t("logs.reasoningEffort")}>
@@ -176,9 +169,9 @@ export function LogDetailContent({ logEntry, isLoadingDetails = false, isDetails
                     : t("logs.reasoningEffortUnknown")}
                 </span>
               </DescriptionItem>
-              <DescriptionItem label={t("Model ID")}>
+              {logEntry.model_id && <DescriptionItem label={t("Model ID")}>
                 <TruncatedValue value={logEntry.model_id} />
-              </DescriptionItem>
+              </DescriptionItem>}
               <DescriptionItem label={t("API Base")}>
                 <TruncatedValue value={logEntry.api_base} maxWidth={API_BASE_MAX_WIDTH} />
               </DescriptionItem>
@@ -221,6 +214,7 @@ export function LogDetailContent({ logEntry, isLoadingDetails = false, isDetails
         <RequestResponseSection
           hasResponse={hasResponse}
           hasError={hasError}
+          errorSummary={errorSummary}
           getRawRequest={() => rawRequest}
           getFormattedResponse={getFormattedResponse}
           logEntry={logEntry}
@@ -341,11 +335,12 @@ export function LogDetailContent({ logEntry, isLoadingDetails = false, isDetails
 // Helper Components
 // ============================================================================
 
-/** 从上游响应头读取常见请求 ID；参数为可能缺失的响应头，返回已记录的第一个字符串或空值，不修改日志。 */
+/** 日志详情从原始响应头取供应商查单 ID；返回第一个有效值或空值，避免通用追踪头遮住 New API 的请求号。 */
 function upstreamRequestId(headers: unknown): string | undefined {
   if (!headers || typeof headers !== "object" || Array.isArray(headers)) return undefined;
-  for (const [key, value] of Object.entries(headers)) {
-    if (!["x-request-id", "request-id"].includes(key.toLowerCase())) continue;
+  const entries = new Map(Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value]));
+  for (const key of ["x-oneapi-request-id", "request-id", "x-amzn-requestid", "x-request-id"]) {
+    const value = entries.get(key);
     const id = Array.isArray(value) ? value[0] : value;
     if (typeof id === "string" && id) return id;
   }
@@ -419,25 +414,6 @@ function CopyButton({
     >
       {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
     </Button>
-  );
-}
-
-/** 摘要展示已有错误代码与消息；长正文在原始错误中完整保留，避免顶部摘要撑满抽屉。参数是日志元数据，无副作用。 */
-function ErrorDescription({ errorInfo }: { errorInfo: any }) {
-  const t = useT();
-  return (
-    <div>
-      {errorInfo.error_code && (
-        <div>
-          <span className="font-semibold">{t("Error Code:")}</span> {errorInfo.error_code}
-        </div>
-      )}
-      {errorInfo.error_message && (
-        <div className="line-clamp-3 break-all">
-          <span className="font-semibold">{t("Message:")}</span> {errorInfo.error_message}
-        </div>
-      )}
-    </div>
   );
 }
 
@@ -725,14 +701,17 @@ function JsonPanel({
 interface RequestResponseSectionProps {
   hasResponse: boolean;
   hasError: boolean;
+  errorSummary: string;
   getRawRequest: () => any;
   getFormattedResponse: () => any;
   logEntry: LogEntry;
 }
 
+/** 展示调用记录的请求与响应；输入为日志及已格式化内容，返回可切换的详情区。JSON 模式明确标记未采集字段。 */
 function RequestResponseSection({
   hasResponse,
   hasError,
+  errorSummary,
   getRawRequest,
   getFormattedResponse,
   logEntry,
@@ -740,6 +719,9 @@ function RequestResponseSection({
   const t = useT();
   const [open, setOpen] = useState(true);
   const [viewMode, setViewMode] = useState<"pretty" | "json">("pretty");
+  const request = getRawRequest();
+  const body = requestBody(request);
+  const hasBody = body != null && (typeof body !== "object" || checkHasMessages(body));
 
   const totalSpend = logEntry.spend ?? 0;
   const promptTokens = logEntry.prompt_tokens || 0;
@@ -785,8 +767,9 @@ function RequestResponseSection({
             <div>
               <TabsContent value="pretty">
                 <PrettyMessagesView
-                  request={getRawRequest()}
+                  request={request}
                   response={getFormattedResponse()}
+                  responseError={errorSummary}
                   model={logEntry.model}
                   metrics={{
                     prompt_tokens: promptTokens,
@@ -798,8 +781,8 @@ function RequestResponseSection({
               </TabsContent>
               <TabsContent value="json">
                 <div className="space-y-4 p-4">
-                  <JsonPanel title={t("Headers")} data={requestHeaders(getRawRequest()) ?? {}} copyLabel={t("Copy headers")} />
-                  <JsonPanel title={t("Request")} data={requestBody(getRawRequest())} copyLabel={t("Copy request")} />
+                  <JsonPanel title={t("Headers")} data={requestHeaders(request)} copyLabel={t("Copy headers")} empty={t("No headers recorded")} />
+                  <JsonPanel title={t("Request")} data={hasBody ? body : null} copyLabel={t("Copy request")} empty={t("No request body recorded")} />
                   <JsonPanel
                     title={t("Response")}
                     data={hasResponse || hasError ? getFormattedResponse() : null}

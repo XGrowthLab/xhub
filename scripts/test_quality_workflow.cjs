@@ -30,7 +30,7 @@ test('quality workflow runs for pull requests and maintained branches', () => {
 
 /** 前置真实工作流和双语 README；验证每次上传均使用自建地址及仓库 Secret，上传失败会阻断，并验证徽章指向同一仓库；只读无清理。 */
 test('all coverage uploads and badges use self-hosted Codecov', () => {
-  assert.equal(workflow.env.CODECOV_UPLOAD_URL, 'https://codecov-upload.qiniuapi.com');
+  assert.equal(workflow.env.CODECOV_UPLOAD_URL, 'https://codecov-upload.qiniu.io');
   const uploads = Object.values(workflow.jobs)
     .flatMap((job) => job.steps)
     .filter((item) => item.uses?.startsWith('codecov/codecov-action@'));
@@ -42,7 +42,7 @@ test('all coverage uploads and badges use self-hosted Codecov', () => {
     assert.equal(upload.with.fail_ci_if_error, true, upload.name);
   }
 
-  const repository = 'https://codecov.qiniuapi.com/github/XGrowthLab/xhub';
+  const repository = 'https://codecov.qiniu.io/github/XGrowthLab/xhub';
   for (const filename of ['README.md', 'README.zh-CN.md']) {
     const readme = readFileSync(join(root, filename), 'utf8');
     const badge = readme.match(/\[!\[codecov\]\(([^)]+)\)\]\(([^)]+)\)/);
@@ -262,7 +262,7 @@ test('model contract requires generated types and real deployment regression', (
 
 /** 日志契约作业必须实际执行HTTP/PG验证及清单漂移检查；只读YAML，不接触线上。 */
 test('usage contract includes real traffic and inventory gates', () => {
- assert.equal(step('usage-contract', 'Run real usage contract regression').run, "bash scripts/regression.sh '^Test(CachePriceDiagnostics|CachePriceDiagnosticBoundaries|UsageContractRealTraffic|BodyReadDiagnostics|LogExactTimeWindow|ClientCancellationDoesNotCoolDeployment|CompletionClientWriteFailure|DialogueClientWriteFailure|BypassClientWriteFailure|SyncClientWriteFailure|SyncClientWriteNetworkErrorPrivacy|SyncClientWriteFailureProtocols|SyncFlushFailureCostsZero|SyncUpstreamErrorAndWriteFailurePreserveDiagnostics|SyncBypassDeliveryModelWhitespace|BufferedBypassUnexpectedSSE|SyncEarlyFailureSpoolReplayKeepsTimestamp|SyncDeliveryCrashRecovery|SyncDeliveryCrashDuringUpstream|SyncDeliveryConfirmedSpoolRecovery|SyncConfirmedSpoolRecoveryAcrossInstances|SyncFailedDeliveryDatabaseDisconnect|SyncSuccessWithoutSpoolDatabaseDisconnect|SyncUnknownRecoveryWaitsForCorruptQueue|SyncMissingDeliveryDoesNotBlockBilling|IdempotencyReplaysWithoutASecondCharge|SearchTokenOnlySettlement|Upstream4xxPrereadFallback|AnthropicTokenCountContract|ErrorLogFilterContract|UpstreamDiagnosticsContract|RouteDiagnosticContract|NativeRouteDiagnosticContract|ResponsesNativeToolContinuation|UpstreamStreamErrorContract|StreamMissingSemanticTerminal|ResponsesIncrementalContinuation|CompactHistoryWriteFailureFailsResponse|CompactHistoryNativeWriteFailure|StreamReadFailureDiagnostics|ResponsesFailedStreamCannotContinue|ResponseConnectionChanges|LogFilterOptionsScope|MonitorRoutingAndFallback|MonitorEnvironmentIdentity|ModelMonitorCurrentAliasScope|ModelMonitorCatalogPermissions|ModelMonitorHTTP)$'");
+ assert.equal(step('usage-contract', 'Run real usage contract regression').run, "bash scripts/regression.sh '^Test(CachePriceDiagnostics|CachePriceDiagnosticBoundaries|UsageContractRealTraffic|BodyReadDiagnostics|LogExactTimeWindow|ClientCancellationDoesNotCoolDeployment|CompletionClientWriteFailure|DialogueClientWriteFailure|BypassClientWriteFailure|SyncClientWriteFailure|SyncClientWriteNetworkErrorPrivacy|SyncClientWriteFailureProtocols|SyncFlushFailureCostsZero|SyncUpstreamErrorAndWriteFailurePreserveDiagnostics|SyncBypassDeliveryModelWhitespace|BufferedBypassUnexpectedSSE|SyncEarlyFailureSpoolReplayKeepsTimestamp|SyncDeliveryCrashRecovery|SyncDeliveryCrashDuringUpstream|SyncDeliveryConfirmedSpoolRecovery|SyncConfirmedSpoolRecoveryAcrossInstances|SyncFailedDeliveryDatabaseDisconnect|SyncSuccessWithoutSpoolDatabaseDisconnect|SyncUnknownRecoveryWaitsForCorruptQueue|SyncMissingDeliveryDoesNotBlockBilling|IdempotencyReplaysWithoutASecondCharge|SearchTokenOnlySettlement|Upstream4xxPrereadFallback|AnthropicTokenCountContract|ErrorLogFilterContract|LogSeverityContract|RequestFailureFeedback|UpstreamDiagnosticsContract|RouteDiagnosticContract|NativeRouteDiagnosticContract|ResponsesNativeToolContinuation|UpstreamStreamErrorContract|StreamMissingSemanticTerminal|ResponsesIncrementalContinuation|CompactHistoryWriteFailureFailsResponse|CompactHistoryNativeWriteFailure|StreamReadFailureDiagnostics|ResponsesFailedStreamCannotContinue|ResponseConnectionChanges|LogFilterOptionsScope|MonitorRoutingAndFallback|MonitorEnvironmentIdentity|ModelMonitorCurrentAliasScope|ModelMonitorCatalogPermissions|ModelMonitorHTTP)$'");
  assert.match(step('usage-contract', 'Check core migration inventory').run, /contract-inventory.mjs --check/);
 });
 

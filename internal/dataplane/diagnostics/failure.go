@@ -3,11 +3,18 @@ package diagnostics
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"time"
 )
+
+// ErrInvalidUpstreamResponse 标记已读取的上游内容违反协议，由协议解析器包装具体字段，供日志与错误包络识别。
+var ErrInvalidUpstreamResponse = errors.New("invalid upstream response")
+
+// ErrUnsupportedResponseBridge 标记合法上游内容无法安全转换，由协议适配器包装具体字段，供日志与错误包络识别。
+var ErrUnsupportedResponseBridge = errors.New("unsupported response bridge")
 
 // Failure 保存请求中断时可观测的事实，不根据 499 推断用户操作或供应商责任。
 // Phase 指明读取入站正文、等待上游或传输响应；取消来源未知时固定标为 unknown。
@@ -46,6 +53,10 @@ func ObserveFailure(ctx context.Context, phase string, err error, elapsed time.D
 		f.Kind = "request_canceled"
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &timeout) && timeout.Timeout():
 		f.Kind = "timeout"
+	case errors.Is(err, ErrInvalidUpstreamResponse):
+		f.Kind = "protocol_error"
+	case errors.Is(err, ErrUnsupportedResponseBridge):
+		f.Kind = "unsupported_response_bridge"
 	case errors.Is(err, io.ErrUnexpectedEOF):
 		f.Kind = "unexpected_eof"
 	}
@@ -74,6 +85,37 @@ func BodyFailureStatus(f *Failure) (int, string, string) {
 		return 499, "request_canceled", "request connection canceled while reading body; initiator unknown"
 	}
 	return 400, "request_body_read_error", "request body could not be read completely"
+}
+
+// UpstreamFaultFeedback 为网关生成的失败响应提供稳定原因和可操作说明。
+// d 是已观察的上游诊断，fallback 是执行器已经过脱敏的协议校验说明；返回原因与文案。
+// 仅根据传输阶段和已观察状态描述故障，不公开网络地址、不预测是否完成了上游请求，也不替换上游原始错误。
+func UpstreamFaultFeedback(d *UpstreamDiagnostics, fallback string) (string, string) {
+	if d != nil && d.Failure != nil {
+		failure := d.Failure
+		if failure.Kind == "protocol_error" {
+			return "upstream_invalid_response", fallback
+		}
+		if failure.Kind == "unsupported_response_bridge" {
+			return failure.Kind, fallback
+		}
+		if failure.Kind == "timeout" {
+			if failure.Phase == "response_transfer" {
+				return "upstream_timeout", "The upstream response timed out before it was complete."
+			}
+			return "upstream_timeout", "Timed out waiting for a response from the upstream."
+		}
+		if failure.Phase == "response_transfer" {
+			if d.StatusCode >= 400 {
+				return "upstream_stream_interrupted", fmt.Sprintf("The upstream returned HTTP %d, then its error response was interrupted.", d.StatusCode)
+			}
+			return "upstream_stream_interrupted", "The upstream response ended before it was complete."
+		}
+	}
+	if d != nil && d.StatusCode >= 200 && d.StatusCode < 300 && fallback != "" {
+		return "upstream_invalid_response", fallback
+	}
+	return "upstream_transport_error", "The gateway could not receive a response from the upstream. Check the request ID with support if the problem persists."
 }
 
 // RecordEarlyFailure 将准入诊断保存到请求级响应记录器，供最外层错误落库使用。

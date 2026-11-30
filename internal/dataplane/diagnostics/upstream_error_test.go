@@ -27,6 +27,7 @@ func TestLocalStreamFailureClassification(t *testing.T) {
 		{"network_timeout", &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}, "request_timeout"},
 		{"truncated", io.ErrUnexpectedEOF, "stream_transport_error"},
 		{"decode", errors.New("invalid event"), "stream_transport_error"},
+		{"invalid_google_event", fmt.Errorf("%w: missing finishReason", ErrInvalidUpstreamResponse), "upstream_invalid_response"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := ErrorEnvelope(tc.err)
@@ -126,5 +127,65 @@ func TestUpstreamErrorObservation(t *testing.T) {
 				t.Fatalf("错误观测不符: %+v", diag)
 			}
 		}
+	}
+}
+
+// TestResponsesIncompleteObservation 验证 Responses 的非输出上限终态保留具体原因和 ID。
+// 参数 t 为测试上下文；分别验证内容过滤、正常输出上限和缺失原因，采用内存 SSE 并关闭读取器。
+func TestResponsesIncompleteObservation(t *testing.T) {
+	for _, reason := range []string{"content_filter", "max_output_tokens", ""} {
+		t.Run(reason, func(t *testing.T) {
+			raw := fmt.Sprintf("data: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp-audit\",\"incomplete_details\":{\"reason\":%q}}}\n\n", reason)
+			resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(raw))}
+			diag := ObserveUpstream(resp)
+			defer resp.Body.Close()
+			if got, err := io.ReadAll(resp.Body); err != nil || string(got) != raw {
+				t.Fatalf("诊断改变上游字节: %v", err)
+			}
+			if reason == "content_filter" {
+				saved, _ := diag.Error["error"].(map[string]any)
+				if saved["terminal_cause"] != reason || diag.Error["response_id"] != "resp-audit" {
+					t.Fatalf("具体终态原因丢失: %+v", diag)
+				}
+			} else if diag.Error != nil {
+				t.Fatalf("无已知失败却记录错误: %+v", diag)
+			}
+		})
+	}
+}
+
+// TestObserveCompleteErrorBody 校验 HTTP 读取失败时只接受完整、已识别且有界的上游错误。
+// 参数 t 为测试上下文；使用内存 JSON，检查原状态和读取失败证据仍保留，无外部资源。
+func TestObserveCompleteErrorBody(t *testing.T) {
+	const complete = `{ "error": {"message":"Vendor saturated","type":"overloaded_error"}, "request_id":"vendor-502" }`
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   bool
+	}{
+		{"complete", 502, complete, true},
+		{"non-error-status", 200, complete, false},
+		{"fragment", 503, `{"error":{"message":"damaged"`, false},
+		{"unrelated-object", 503, `{"message":"ordinary result"}`, false},
+		{"size-limit", 429, complete + strings.Repeat(" ", 1<<20), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &UpstreamDiagnostics{StatusCode: tc.status, ReadError: "unexpected EOF", Error: map[string]any{"request_id": "previous"}}
+			if got := d.ObserveCompleteErrorBody([]byte(tc.body)); got != tc.want {
+				t.Fatalf("完整上游错误识别=%t，期望 %t", got, tc.want)
+			}
+			wantID := "previous"
+			if tc.want {
+				wantID = "vendor-502"
+			}
+			if d.StatusCode != tc.status || d.ReadError != "unexpected EOF" || d.Error["request_id"] != wantID {
+				t.Fatalf("错误观察覆盖了原诊断事实: %+v", d)
+			}
+		})
+	}
+	var missing *UpstreamDiagnostics
+	if missing.ObserveCompleteErrorBody([]byte(complete)) {
+		t.Fatal("没有 HTTP 诊断时不能归因给供应商")
 	}
 }
