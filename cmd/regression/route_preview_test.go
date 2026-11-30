@@ -3,6 +3,9 @@ package regression
 import (
 	"net/http"
 	"testing"
+	"time"
+
+	"github.com/sunqirui1987/xhub/internal/router"
 )
 
 // TestRoutePreviewMatchesInference 验证组织/团队/密钥继承的预览和真实推理对应，预览不外发、不计费、不消耗限流。
@@ -87,5 +90,89 @@ func TestRoutePreviewMatchesInference(t *testing.T) {
 	h.ok(http.MethodPost, "/key/update", admin, map[string]any{"key": c.key, "models": []string{"another-model"}})
 	if r := h.do(http.MethodPost, "/route_template/preview", c.key, map[string]any{"model_name": model, "endpoint_id": "chat"}); r.status != 403 {
 		t.Fatalf("预览绕过模型名单: %s", r.describe())
+	}
+}
+
+// TestRoutePreviewHealthyFallback 验证原部署全部冷却时，预览提示首个健康回退，实际请求只调用该备用。
+// 参数 t 提供测试上下文；用真实 Chat、私有 Redis 及 PostgreSQL 验证只读、禁用回退和不可见目标，夹具回收数据及进程。
+func TestRoutePreviewHealthyFallback(t *testing.T) {
+	redis := isolatedSpendRedis(t)
+	const model, fallback = "preview-main-cooled", "preview-healthy-fallback"
+	h := newHarness(t, deployment(model, "preview-cooled-a", nil), deployment(model, "preview-cooled-b", nil), deployment(fallback, "preview-healthy", nil))
+	admin := h.adminSession()
+	scope := h.openScope(t, admin, "preview-healthy-fallback")
+	body := routeTemplateBody([]any{}, 1, 60, 1, 60)
+	body["fallbacks"] = []any{map[string]any{model: []string{fallback}}}
+	bindTemplate(t, h, admin, "key", scope.keyID, routeTemplate(t, h, admin, "healthy first fallback", body))
+	for _, dep := range h.gw.Cfg.ModelList {
+		if dep.ModelName == model {
+			if err := redis.Set(t.Context(), "xhub:cooldown:"+router.CooldownID(dep), "1", time.Minute).Err(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	before := h.moneyOf(t, scope)
+	path := "/route_template/preview"
+	input := map[string]any{"model_name": model, "endpoint_id": "chat"}
+	preview := h.ok(http.MethodPost, path, scope.key, input).json()
+	if preview["initial_fallback_model"] != fallback {
+		t.Fatalf("健康回退未优先: %v", preview)
+	}
+	for _, row := range listField(preview, "data") {
+		if row["excluded_reason"] != "deployment is cooling down" || row["cooldown_bypassed"] == true {
+			t.Fatalf("健康回退可用时不应恢复主候选: %v", row)
+		}
+	}
+	native := chatRequest(model, "Confirm the first route without fallback.")
+	native["disable_fallbacks"] = true
+	input["request"] = native
+	disabled := h.ok(http.MethodPost, path, scope.key, input).json()
+	if len(listField(disabled, "data")) != 2 || disabled["initial_fallback_model"] != nil || listField(disabled, "data")[0]["cooldown_bypassed"] != true {
+		t.Fatalf("请求禁用回退时应保留原模型资格: %v", disabled)
+	}
+	if len(h.upstreamCalls()) != 0 || !h.moneyOf(t, scope).same(before) {
+		t.Fatal("预览不应调用上游或改变费用")
+	}
+	h.ok(http.MethodPost, "/v1/chat/completions", scope.key, chatRequest(model, "Send through the healthy fallback."))
+	if calls := h.upstreamSince(0); len(calls) != 1 || calls[0] != "preview-healthy" {
+		t.Fatalf("真实首发偏离预览: %v", calls)
+	}
+	h.ok(http.MethodPost, "/key/update", admin, map[string]any{"key": scope.key, "models": []string{model}})
+	delete(input, "request")
+	hidden := h.ok(http.MethodPost, path, scope.key, input).json()
+	if hidden["initial_fallback_model"] != nil || len(h.upstreamCalls()) != 1 {
+		t.Fatalf("预览暴露了不可见回退或产生了调用: %v", hidden)
+	}
+}
+
+// TestRoutePreviewFallbackVisibility 验证真实预览列出有权限的回退目标且保留顺序。
+// 前置隔离网关及三条回退，密钥只允许其中两条；核对结果与上游和账单副作用，测试 harness 回收 schema。
+func TestRoutePreviewFallbackVisibility(t *testing.T) {
+	h := newHarness(t)
+	admin := h.adminSession()
+	scope := h.openScope(t, admin, "preview-fallback-visibility")
+	for _, name := range []string{"preview-main", "preview-first", "preview-hidden", "preview-last"} {
+		addFlatPricedModel(t, h, admin, name, map[string]any{
+			"input_cost_per_token": testInputRate, "output_cost_per_token": testOutputRate,
+		}, "chat")
+	}
+	body := routeTemplateBody([]any{}, 1, 60, 0, 0)
+	body["fallbacks"] = []any{map[string]any{"preview-main": []string{"preview-first", "preview-hidden", "preview-last"}}}
+	template := routeTemplate(t, h, admin, "preview visible fallback", body)
+	bindTemplate(t, h, admin, "key", scope.keyID, template)
+	h.ok(http.MethodPost, "/key/update", admin, map[string]any{
+		"key": scope.key, "models": []string{"preview-main", "preview-first", "preview-last"},
+	})
+	before := h.moneyOf(t, scope)
+	result := h.ok(http.MethodPost, "/route_template/preview", scope.key, map[string]any{
+		"model_name": "preview-main", "endpoint_id": "chat",
+	}).json()
+	fallback, _ := result["fallback_policy"].(map[string]any)
+	order, _ := fallback["fallbacks"].([]any)
+	if len(order) != 2 || order[0] != "preview-first" || order[1] != "preview-last" {
+		t.Fatalf("可见回退目标或顺序不正确: %v", fallback)
+	}
+	if len(h.upstreamCalls()) != 0 || !h.moneyOf(t, scope).same(before) {
+		t.Fatal("回退预览不应调用上游或改变消费")
 	}
 }

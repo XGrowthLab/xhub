@@ -57,6 +57,12 @@ func TestScheduleCooldownRequiresAlternatives(t *testing.T) {
 			if len(pool) == 0 || DeploymentID(pool[0]) != tc.want || !state.Cooldown[CooldownID(main)] {
 				t.Fatalf("旧冷却改变了单部署选路或共享状态: pool=%v state=%v", pool, state.Cooldown)
 			}
+			previewState := state
+			previewState.Draw = func() float64 { t.Fatal("预览不应消耗调度抽样"); return 0 }
+			eligible := settings.Eligible(tc.models, "m", previewState)
+			if len(eligible) == 0 || DeploymentID(eligible[0]) != tc.want || !state.Cooldown[CooldownID(main)] {
+				t.Fatalf("只读候选与执行不一致: %v", eligible)
+			}
 		})
 	}
 }

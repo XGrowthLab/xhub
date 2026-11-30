@@ -698,3 +698,12 @@ test('release includes combined phase4 browser acceptance once per locale', () =
 test('release verifies cache pricing warnings and actual bills', () => {
  assert.ok(workflow.jobs.verify.steps.some(step => step.run?.includes('bash scripts/e2e.sh') && step.run.includes('cache-price-diagnostics-en.test.ts') && step.run.includes('cache-price-diagnostics-zh-CN.test.ts')));
 });
+
+/** 校验发布工作流用独立 Redis 跑中英文冷却预览，避免泛用浏览器环境绕过冷却阶段；仅读取工作流。 */
+test('release verifies route previews with isolated Redis in both locales', () => {
+  const step = workflow.jobs.verify.steps.find(item => item.run?.startsWith('bash scripts/e2e.sh '));
+  assert.equal(step?.env.E2E_REDIS, '1');
+  for (const file of ['scenarios/routing/preview-readonly.test.ts', 'scenarios/routing/preview-readonly-en.test.ts']) {
+    assert.ok(step.run.split(' ').includes(file), '缺少路由预览回归：' + file);
+  }
+});
