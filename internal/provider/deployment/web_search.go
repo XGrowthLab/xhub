@@ -49,6 +49,11 @@ func EncodeDialogue(m config.ModelEntry, d llmdialogue.Dialogue) (map[string]any
 	if !ok {
 		return nil, nil, fmt.Errorf("explicit upstream execution profile required")
 	}
+	// 同协议 Messages 开放原生搜索声明后，继续按与原生透传相同的部署禁用规则筛选。
+	if t.Protocol == "anthropic-messages" && d.Source == t.Protocol &&
+		m.ModelInfo["web_search_support"] == "unsupported" && llmdialogue.NativeWebSearchRequested(d.Source, d.Native) {
+		return nil, nil, llmdialogue.ErrWebSearchUnsupported
+	}
 	native := t.Protocol == "openai-responses" && m.ModelInfo["web_search_support"] != "unsupported"
 	prepared, dropped, err := llmdialogue.PrepareWebSearch(d, native, m.ModelInfo["web_search_fallback"] == "drop_optional")
 	if err != nil {

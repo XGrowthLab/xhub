@@ -112,6 +112,9 @@ func historyReadMessages(t *testing.T, r reply, stream bool) []any {
 				b["signature"] = old + d["signature"].(string)
 			case "input_json_delta":
 				args[index] += d["partial_json"].(string)
+			case "citations_delta":
+				citations, _ := b["citations"].([]any)
+				b["citations"] = append(citations, d["citation"])
 			}
 		case "content_block_stop":
 			if raw := args[index]; raw != "" {
