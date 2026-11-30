@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 import { GATEWAY, UPSTREAM, loginAdmin, sessionBearer, stableGoto } from "./helpers";
 
 /** 独立验证页面诊断预览只读；前置专属数据库、本地供应商及自建模板/密钥。
- * 三次预览不得调用上游、增加费用或日志；随后真实请求可用且产生账单，finally 删除自建资源。
+ * 预览不得调用上游、增加费用或日志；有专属 Redis 时对照全冷却和健康回退的实际出站，finally 删除自建资源。
  */
 export function registerPreviewScenario(locale: Locale) {
   /** 翻译固定标签；参数为词条键，返回当前场景语言文本，不修改用户数据。 */
@@ -11,12 +11,14 @@ export function registerPreviewScenario(locale: Locale) {
   test(`页面路由预览只读及保存文案 ${locale}`, async ({ page }) => {
     test.setTimeout(120_000);
     await loginAdmin(page);
-    await page.context().addCookies([{ name: "xhub_locale", value: locale, url: "http://127.0.0.1:3100" }]);
+    await page.context().addCookies([{ name: "xhub_locale", value: locale, url: new URL(page.url()).origin }]);
     const headers = { Authorization: "Bearer " + (await sessionBearer(page)) };
     const suffix = "readonly-preview-" + Date.now();
     let templateID = "",
       keyID = "",
       secret = "";
+    let cooldownKeyID = "";
+    const cooldownDeployments: string[] = [];
     /** 读取只读快照；path 为真实接口，返回 JSON；非成功响应不能用于比较，无数据副作用。 */
     const read = async (path: string) => {
       const response = await page.request.get(path, { headers });
@@ -76,7 +78,7 @@ export function registerPreviewScenario(locale: Locale) {
       const beforeLogs = await read(logsPath);
       for (let index = 0; index < 3; index++) {
         const waiting = page.waitForResponse(
-          (r) => new URL(r.url()).pathname === "/route_template/preview" && r.request().method() === "POST",
+          (r) => new URL(r.url()).pathname.endsWith("/route_template/preview") && r.request().method() === "POST",
         );
         await preview.getByRole("button", { name: t("pages.routeTemplates.preview.run"), exact: true }).click();
         const response = await waiting;
@@ -124,6 +126,78 @@ export function registerPreviewScenario(locale: Locale) {
           return log.status() === 200 ? Number((await log.json()).spend) : 0;
         })
         .toBeCloseTo(0.000012, 10);
+      if (process.env.E2E_REDIS === "1") {
+        const coolingModel = suffix + "-cooling";
+        for (const index of [1, 2]) {
+          const id = coolingModel + "-" + index;
+          await create("/model/new", {
+            model_name: coolingModel,
+            litellm_params: {
+              model: "e2e-fallback-503-" + id,
+              api_base: UPSTREAM,
+              api_key: "sk-fake",
+              deployment_id: id,
+              custom_llm_provider: "custom",
+              input_cost_per_token: 0.000001,
+              output_cost_per_token: 0.000002,
+            },
+            model_info: { id, transport: "bypass_openai_chat", endpoint_types: ["chat"], pricing_source: "manual" },
+          });
+          cooldownDeployments.push(id);
+        }
+        const draft = JSON.parse(validJSON);
+        draft.retry_policy.failure_threshold = 1;
+        const updatePath = "/route_template/" + templateID + "/update";
+        await create(updatePath, { name: suffix, body: draft });
+        const cooldownKey = await create("/key/generate", { key_alias: coolingModel, route_template_id: templateID });
+        cooldownKeyID = cooldownKey.token_id;
+        /** 用新密钥发送实际 Chat 请求；prompt 为英文场景描述，返回网关结果以定位冷却触发点。 */
+        const infer = (prompt: string) => page.request.post(GATEWAY + "/v1/chat/completions", {
+          headers: { Authorization: "Bearer " + cooldownKey.key },
+          data: { model: coolingModel, messages: [{ role: "user", content: prompt }] },
+        });
+        // 单次调用会按候选次序尝试两个部署，每个上游 503 使对应部署进入冷却。
+        const failed = await infer("Cool down both deployments.");
+        expect(failed.status(), await failed.text()).toBe(503);
+        /** 重读已保存配置并运行指定模型的只读浏览器预览，返回真实接口响应。 */
+        const previewCoolingModel = async () => {
+          await stableGoto(page, "/route-templates");
+          await row.getByRole("button", { name: t("pages.routeTemplates.edit"), exact: true }).click();
+          await expect(preview.getByRole("option", { name: coolingModel, exact: true })).toBeAttached();
+          await preview.getByLabel(t("pages.routeTemplates.preview.model"), { exact: true }).selectOption(coolingModel);
+          const pending = page.waitForResponse(
+            (r) => new URL(r.url()).pathname.endsWith("/route_template/preview") && r.request().method() === "POST",
+          );
+          await preview.getByRole("button", { name: t("pages.routeTemplates.preview.run"), exact: true }).click();
+          const result = await pending;
+          expect(result.status(), await result.text()).toBe(200);
+          return result.json();
+        };
+        const beforeCooling = await read(UPSTREAM + "/e2e/request-count");
+        const cooled = await previewCoolingModel();
+        expect(cooled.data).toHaveLength(2);
+        expect(cooled.data.every((entry: { cooldown_bypassed?: boolean }) => entry.cooldown_bypassed)).toBe(true);
+        await expect(preview.getByText(t("pages.routeTemplates.preview.cooldownBypassed"))).toHaveCount(2);
+        expect(await read(UPSTREAM + "/e2e/request-count")).toEqual(beforeCooling);
+        const cooledCall = await infer("Attempt a deployment while all candidates are cooling down.");
+        expect(cooledCall.status(), await cooledCall.text()).toBe(503);
+        expect((await read(UPSTREAM + "/e2e/request-count")).requests - beforeCooling.requests).toBe(cooled.data.length);
+
+        draft.fallbacks = [{ [coolingModel]: [suffix] }];
+        await create(updatePath, { name: suffix, body: draft });
+        const beforeFallback = await read(UPSTREAM + "/e2e/request-count");
+        const ready = await previewCoolingModel();
+        expect(ready.initial_fallback_model).toBe(suffix);
+        await expect(preview.getByText(translate(locale, "pages.routeTemplates.preview.initialFallback", { model: suffix }))).toBeVisible();
+        await expect(preview.getByText(t("pages.routeTemplates.preview.deploymentCoolingDown"))).toHaveCount(2);
+        expect(await read(UPSTREAM + "/e2e/request-count")).toEqual(beforeFallback);
+        const fallbackCall = await infer("Send directly to the healthy fallback deployment.");
+        expect(fallbackCall.status(), await fallbackCall.text()).toBe(200);
+        expect((await fallbackCall.json()).choices[0].message.content).toBe("e2e-ok");
+        expect((await read(UPSTREAM + "/e2e/request-count")).requests - beforeFallback.requests).toBe(1);
+        await create("/key/delete", { keys: [cooldownKeyID] });
+        cooldownKeyID = "";
+      }
       // 模拟另一管理员删除同一模板，真实后台返回失败，页面应保留草稿并明确显示错误。
       expect((await page.request.post(GATEWAY + "/key/delete", { headers, data: { keys: [keyID] } })).status()).toBe(
         200,
@@ -144,6 +218,7 @@ export function registerPreviewScenario(locale: Locale) {
         suffix,
       );
     } finally {
+      if (cooldownKeyID) await create("/key/delete", { keys: [cooldownKeyID] });
       if (keyID)
         expect((await page.request.post(GATEWAY + "/key/delete", { headers, data: { keys: [keyID] } })).status()).toBe(
           200,
@@ -156,6 +231,7 @@ export function registerPreviewScenario(locale: Locale) {
         ).toBe(200);
       const deleted = await page.request.post(GATEWAY + "/model/delete", { headers, data: { id: suffix } });
       expect([200, 404]).toContain(deleted.status());
+      for (const id of cooldownDeployments) await create("/model/delete", { id });
     }
   });
 }

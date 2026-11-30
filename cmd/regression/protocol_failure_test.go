@@ -19,7 +19,7 @@ import (
 )
 
 // TestCoolingRoutesPreserveUpstreamErrors 验证单部署不进入冷却，多部署全部冷却时仍向上游发出下一次请求。
-// 参数 t 为测试上下文。真实 HTTP、隔离 PostgreSQL 与 Redis 校验冷却键、原始 529、查单 ID 和零费用。
+// 参数 t 为测试上下文。真实 HTTP、隔离 PostgreSQL 与 Redis 校验冷却预览、原始 529、查单 ID 和零费用。
 // 单部署也覆盖旧冷却键；多部署以实际请求触发冷却。结束后回收上游、schema 及专用 Redis。
 func TestCoolingRoutesPreserveUpstreamErrors(t *testing.T) {
 	for _, tc := range []struct {
@@ -116,6 +116,29 @@ func TestCoolingRoutesPreserveUpstreamErrors(t *testing.T) {
 			response := send(3)
 			if calls.Load() <= outboundBefore || (tc.eligible == 1 && calls.Load() != outboundBefore+1) {
 				t.Fatalf("冷却后的出站次数不符: before=%d after=%d", outboundBefore, calls.Load())
+			}
+			endpoint := "messages"
+			if tc.name == "single-native" {
+				endpoint = "bypass:anthropic-messages"
+			}
+			beforePreview := calls.Load()
+			preview := h.ok(http.MethodPost, "/route_template/preview", owner.key, map[string]any{
+				"model_name": model, "endpoint_id": endpoint,
+			}).json()
+			rows := listField(preview, "data")
+			eligible := 0
+			for _, row := range rows {
+				if reason, _ := row["excluded_reason"].(string); reason == "" {
+					eligible++
+					if row["cooldown_bypassed"] != true || firstFloat(row, "target_share") != 1/float64(tc.eligible) {
+						t.Fatalf("可出站的冷却部署或份额展示错误: %v", row)
+					}
+				} else if tc.name != "zero-weight-alternative" || reason != "deployment has no allocated traffic" || row["cooldown_bypassed"] == true {
+					t.Fatalf("部署被错误排除: %v", row)
+				}
+			}
+			if len(rows) != tc.count || eligible != tc.eligible || calls.Load() != beforePreview || h.moneyOf(t, owner) != before {
+				t.Fatalf("冷却预览没有复现真实候选或产生了副作用: %v", preview)
 			}
 			if tc.eligible == 1 {
 				if ttl, err := redis.PTTL(t.Context(), "xhub:cooldown:"+ids[0]).Result(); err != nil || ttl <= 0 || ttl > 45*time.Second {
