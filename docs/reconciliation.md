@@ -105,7 +105,7 @@ Totals include known in-scope amounts, including one-sided records; out-of-scope
 
 Pricing analysis shows disjoint usage, cache TTLs, reasoning as part of output, reference components, local applied rates and difference decomposition. Reference sources, check dates and rule versions remain visible. `reference_only` is a conditional snapshot calculation; `billed_reference_only` uses quantities XHub charged, not independently measured provider usage. Missing historical effective dates, execution tier, region, holiday evidence and unsupported dimensions remain limitations. This is not certification of current official prices for every model.
 
-Each side uses its own evidence: supplier estimates use its log timestamp and execution conditions; XHub estimates use the local request timestamp and billing snapshot. Matching the same request does not turn the supplier's settlement timestamp, service tier or holiday assertion into XHub execution evidence. Crossing a peak/off-peak boundary can produce different reference results. Conditions not independently recorded by XHub remain unknown.
+Each side uses its own evidence: supplier estimates use its log timestamp and execution conditions; XHub estimates use the local pricing plan’s frozen timestamp and billing snapshot, falling back to the local ledger timestamp only for older records without a frozen clock. Matching the same request does not turn the supplier's settlement timestamp, service tier or holiday assertion into XHub execution evidence. Crossing a peak/off-peak boundary can produce different reference results. Conditions not independently recorded by XHub remain unknown.
 
 ## Retries, caches and multiple suppliers
 

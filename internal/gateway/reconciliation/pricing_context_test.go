@@ -9,6 +9,29 @@ import (
 	"github.com/sunqirui1987/xhub/internal/gateway/reconciliation/pricing"
 )
 
+// TestLocalPricingContextFrozenClock 验证本地价表冻结时间优先于稍晚的发送时间，坏/空时刻不能借另一时钟补造。
+// 覆盖现代快照、旧无字段、非法对象和纳秒时区；只使用内存账单，无外部清理。
+func TestLocalPricingContextFrozenClock(t *testing.T) {
+	local, _ := time.Parse(time.RFC3339, "2026-12-01T01:00:01Z")
+	for _, tc := range []struct{ name, source, want string }{
+		{"legacy", "", "2026-12-01T01:00:01Z"},
+		{"legacy without clock", `{}`, "2026-12-01T01:00:01Z"},
+		{"frozen before boundary", `{"frozen_at":"2026-12-01T08:59:59.123456789+08:00"}`, "2026-12-01T08:59:59.123456789+08:00"},
+		{"bad clock", `{"frozen_at":"not-a-time"}`, ""},
+		{"null clock", `{"frozen_at":null}`, ""},
+		{"zero clock", `{"frozen_at":"0001-01-01T00:00:00Z"}`, ""},
+		{"broken source", `{`, ""},
+		{"null source", `null`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := localPricingContext(LocalRecord{Timestamp: local, PriceSource: json.RawMessage(tc.source)})
+			if got.BillingAt != tc.want {
+				t.Fatalf("本地冻结时钟选择错误：%q，期望%q", got.BillingAt, tc.want)
+			}
+		})
+	}
+}
+
 // TestEvidenceKeepsOtherValidity 验证导入脱敏不抹掉合法空对象，也不把坏JSON变成可试算的零缓存。
 // 使用含秘密的损坏文本和真实数字字段；只保存空值/白名单与哈希，纯内存无清理。
 func TestEvidenceKeepsOtherValidity(t *testing.T) {

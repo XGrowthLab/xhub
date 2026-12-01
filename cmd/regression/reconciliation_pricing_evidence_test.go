@@ -43,7 +43,7 @@ func TestReconciliationPricingEvidenceHTTP(t *testing.T) {
 }
 
 // TestReconciliationPricingSeparateTimesHTTP 验证真实推理记账后，以独占历史夹具跨峰谷导入供应商账单时不混用执行时间。
-// 只调整本测试账单时间并移除本测试尝试，复现升级前日志；实际价表、金额和资金保持不变，来源显式删除、schema自动清理。
+// 先调整本测试尝试的发送/冻结时间，再移除尝试复现升级前日志；实际价表、金额和资金不变，来源显式删除、schema自动清理。
 func TestReconciliationPricingSeparateTimesHTTP(t *testing.T) {
 	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Oneapi-Request-Id", "separate-time-upstream")
@@ -55,12 +55,35 @@ func TestReconciliationPricingSeparateTimesHTTP(t *testing.T) {
 	h.flushSpend()
 	requestID := reply.header("X-LiteLLM-Call-Id")
 	before, _ := json.Marshal(h.moneyOf(t, owner))
-	if _, err := h.db.Engine.Exec("DELETE FROM upstream_attempts WHERE request_id=?", requestID); err != nil {
-		t.Fatal(err)
-	}
 	source := h.ok("POST", "/reconciliation/sources", admin, map[string]any{"name": "Separate timestamp supplier", "platform": "newapi", "usage_contract": "newapi_04dfcbb7", "account_id": "7", "supplier_ids": []string{"history-credential"}, "timezone": "UTC"}).json()
 	id := source["id"].(string)
 	defer h.do("DELETE", "/reconciliation/sources/"+id, admin, nil)
+	for _, tc := range []struct{ name, frozenAt, want string }{
+		{"frozen before send boundary", "2026-12-01T00:59:59.999999Z", "reference_only"},
+		{"invalid frozen clock", "invalid-clock", "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			at, _ := time.Parse(time.RFC3339, "2026-12-01T01:00:01Z")
+			// 只变更独占测试记录：真实价格冻结在非峰时，发送与供应商完成在峰时；坏冻结证据不能用发送时钟替代。
+			if _, err := h.db.Engine.Exec(`UPDATE upstream_attempts SET started_at=?, snapshot=jsonb_set(jsonb_set(snapshot,'{started_at}',to_jsonb(?::text)),'{price_source,frozen_at}',to_jsonb(?::text)) WHERE request_id=?`, at, at.Format(time.RFC3339), tc.frozenAt, requestID); err != nil {
+				t.Fatal(err)
+			}
+			row := map[string]any{"user_id": 7, "token_id": 3, "type": 2, "request_id": "separate-time-upstream", "created_at": at.Format(time.RFC3339), "model_name": "deepseek-flash", "quota": 75, "prompt_tokens": 1000, "completion_tokens": 0, "other": map[string]any{}}
+			run := h.ok("POST", "/reconciliation/sources/"+id+"/runs", admin, map[string]any{"from": "2026-12-01", "to": "2026-12-01", "quota_per_unit": "500000", "records": []any{row}}).json()
+			if run["matched_count"] != float64(1) {
+				t.Fatalf("现代尝试没有关联：%v", run)
+			}
+			f := run["findings"].([]any)[0].(map[string]any)
+			a := f["pricing_analysis"].(map[string]any)
+			s := a["xhub_snapshot"].(map[string]any)
+			if a["estimate"].(map[string]any)["status"] != "unknown" || s["estimate"].(map[string]any)["status"] != tc.want || s["recomputed_usd"] != "0.00015" {
+				t.Fatalf("现代尝试未使用实际冻结时间：%v", a)
+			}
+		})
+	}
+	if _, err := h.db.Engine.Exec("DELETE FROM upstream_attempts WHERE request_id=?", requestID); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct{ name, localAt, supplierAt, localState, supplierState string }{
 		{"local before boundary", "2026-12-01T00:59:59Z", "2026-12-01T01:00:01Z", "reference_only", "unknown"},
 		{"local after boundary", "2026-12-01T01:00:01Z", "2026-12-01T00:59:59Z", "unknown", "reference_only"},

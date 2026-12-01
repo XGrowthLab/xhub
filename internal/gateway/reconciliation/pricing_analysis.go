@@ -7,9 +7,23 @@ import (
 )
 
 // localPricingContext 仅从XHub自身记录构造快照试算条件，不能借供应商的结算时刻、等级或日历补造本地证据。
-// compare传入已关联的本地账单；返回真实开始时间，零时间及尚未独立持久化的服务等级/日历保持未知，无写入副作用。
+// compare传入已关联的本地账单；优先使用计价计划实际冻结时刻，旧记录才用账单时间。损坏时刻和未持久化等级/日历保持未知，无写入副作用。
 func localPricingContext(record LocalRecord) pricing.Context {
 	ctx := pricing.Context{}
+	if len(record.PriceSource) > 0 {
+		source, valid := pricing.DecodeUsageObject(string(record.PriceSource))
+		if !valid {
+			return ctx
+		}
+		if frozen, present := source["frozen_at"]; present {
+			// 出站时间可能晚于价格冻结时间并跨越峰谷；已有冻结证据损坏时不能再退回另一时钟。
+			value, _ := frozen.(string)
+			if stamp, err := time.Parse(time.RFC3339Nano, value); err == nil && !stamp.IsZero() {
+				ctx.BillingAt = stamp.Format(time.RFC3339Nano)
+			}
+			return ctx
+		}
+	}
 	if !record.Timestamp.IsZero() {
 		ctx.BillingAt = record.Timestamp.Format(time.RFC3339Nano)
 	}

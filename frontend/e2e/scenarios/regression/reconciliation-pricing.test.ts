@@ -239,6 +239,14 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
     expect(analysis.estimate.status).toBe("reference_only");
     expect(analysis.xhub_snapshot.recomputed_usd).toBe("0.000539");
     expect(analysis.xhub_snapshot.rate_differences).toHaveLength(5);
+    const localClockEvidence = run.findings.find(
+      (finding: { request_id: string }) => finding.request_id === "pricing-e2e-reference",
+    ).xhub_record;
+    // 现代账单提供实际计价冻结时刻，早于或等于发送边界；试算不能只取稍后的尝试时间。
+    expect(Number.isFinite(Date.parse(localClockEvidence.price_source.frozen_at))).toBe(true);
+    expect(Date.parse(localClockEvidence.price_source.frozen_at)).toBeLessThanOrEqual(
+      Date.parse(localClockEvidence.timestamp),
+    );
     const brokenAnalysis = run.findings.find(
       (finding: { request_id: string }) => finding.request_id === "broken-cache-evidence",
     ).pricing_analysis;
