@@ -119,7 +119,14 @@ func (c *Collector) put(kind, key string, value any) error {
 	if c.Service.Store.PutKV(kind, key, body) != nil {
 		return failure("storage", 500)
 	}
-	return nil
+	// 所有调用均位于绑定短事务内；只选择公开状态字段，内部租约令牌永不进入审计。
+	switch row := value.(type) {
+	case CollectionJob:
+		return c.Service.audit(context.Background(), "job."+row.State, "reconciliation_job", key, map[string]any{"source_id": row.SourceID, "source_revision": row.SourceRevision, "run_id": row.RunID, "state": row.State, "trigger": row.Trigger, "attempts": row.Attempts, "last_error": row.LastError})
+	case CollectionSchedule:
+		return c.Service.audit(context.Background(), "schedule.update", "reconciliation_schedule", key, map[string]any{"source_id": row.SourceID, "enabled": row.Enabled, "hour": row.Hour, "lookback_days": row.LookbackDays, "version": row.Version, "last_error": row.LastError})
+	}
+	return failure("storage", 500)
 }
 
 // Job 读取单笔任务，供管理状态与内部租约复核；缺失不能视为完成。

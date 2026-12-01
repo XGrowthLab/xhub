@@ -129,7 +129,7 @@ func (s *Service) storeAuth(key string, row map[string]any) error {
 	if s.Store.PutKV(sourceKind, key, body) != nil {
 		return failure("storage", 500)
 	}
-	return nil
+	return s.audit(context.Background(), "source.authorization", "reconciliation_source", key, map[string]any{"authorization_status": textValue(row["authorization_status"]), "has_credential": row["has_credential"], "has_refresh_token": row["has_refresh_token"]})
 }
 
 // requireReauthorization 清除可能已被消费的令牌和租约；网络结果不确定时不能自动再次使用旧 refresh。

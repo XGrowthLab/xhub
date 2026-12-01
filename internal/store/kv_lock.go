@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"time"
+
+	"github.com/sunqirui1987/xhub/internal/iam"
 )
 
 // KVStore 限定短配置事务可访问的文档接口；回调必须使用传入实例，不能回到外层连接池再借连接。
@@ -16,6 +18,18 @@ type KVStore interface {
 	DeleteKV(string, string) error
 	CreateKVIfAbsent(context.Context, string, string, string) (bool, error)
 	WithKVLock(context.Context, string, func(KVStore) error) error
+	AppendAudit(context.Context, iam.Actor, iam.Audit) error
+}
+
+// AppendAudit 在独立短事务记录只读敏感操作；变更事务必须使用回调中的绑定实例调用同名方法。
+// 审计 SQL 由 IAM 专用函数拥有，参数只能携带受控元数据，失败阻止调用方返回成功。
+func (s *Store) AppendAudit(ctx context.Context, actor iam.Actor, event iam.Audit) error {
+	return s.WithKVLock(ctx, "reconciliation-audit", func(tx KVStore) error { return tx.AppendAudit(ctx, actor, event) })
+}
+
+// AppendAudit 在当前配置事务追加审计；不另借连接，不提交，错误使来源/任务/处理记录一起回滚。
+func (s *kvTransaction) AppendAudit(ctx context.Context, actor iam.Actor, event iam.Audit) error {
+	return iam.AppendAuditTransaction(ctx, s.tx, actor, event)
 }
 
 // kvTransaction 让锁和文档读写共用一个sql.Tx；事务结束后不能继续使用，不暴露任意SQL或资金表操作。

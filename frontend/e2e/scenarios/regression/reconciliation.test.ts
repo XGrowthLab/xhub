@@ -215,6 +215,19 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     );
     const persisted = await page.request.get(GATEWAY + "/reconciliation/runs/" + run.id, { headers });
     expect((await persisted.json()).matched_count).toBe(1);
+    const audit = await page.request.get(GATEWAY + "/audit/logs?object_id=" + run.findings[0].id, { headers });
+    const auditBody = await audit.json();
+    expect(auditBody.total).toBe(3);
+    expect(auditBody.audit_logs.every((row: { actor_id: string }) => !!row.actor_id)).toBe(true);
+    await stableGoto(page, "/audit-logs");
+    await page.getByTestId("datatable-filters-trigger").click();
+    await page.getByPlaceholder("Enter object ID…").fill(run.findings[0].id);
+    await page.getByRole("button", { name: "Apply Filters", exact: true }).click();
+    await expect(page.getByRole("row").filter({ hasText: "Accept explained difference" })).toHaveCount(1);
+    await expect(page.getByRole("row").filter({ hasText: "Reopen difference review" })).toHaveCount(1);
+    await page.getByRole("button", { name: "中文", exact: true }).click();
+    await expect(page.getByRole("row").filter({ hasText: "确认合理差异" })).toHaveCount(1);
+    await expect(page.getByRole("row").filter({ hasText: "等待供应商说明" })).toHaveCount(1);
   } finally {
     for (const id of sources)
       expect((await page.request.delete(GATEWAY + "/reconciliation/sources/" + id, { headers })).status()).toBe(200);

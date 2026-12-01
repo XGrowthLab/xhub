@@ -351,6 +351,9 @@ func (s *Service) PersistRun(ctx context.Context, run Run) (Run, error) {
 	if !created {
 		return s.GetRun(run.ID)
 	}
+	if e = s.audit(ctx, "run.create", "reconciliation_run", run.ID, map[string]any{"source_id": run.SourceID, "record_count": run.RecordCount, "matched_count": run.MatchedCount, "from": run.From, "to": run.To}); e != nil {
+		return Run{}, e
+	}
 	return run, nil
 }
 

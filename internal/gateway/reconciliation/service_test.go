@@ -9,10 +9,25 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sunqirui1987/xhub/internal/iam"
 )
 
 // memoryStore 只替代单元测试的持久化边界；真实数据库契约由后台 regression 覆盖。
 type memoryStore map[string]map[string]any
+
+// AppendAudit 将审计元数据写入隔离内存；真实事务回滚、身份与单连接行为由 PostgreSQL 测试验证。
+func (m memoryStore) AppendAudit(_ context.Context, actor iam.Actor, event iam.Audit) error {
+	key, err := id()
+	if err != nil {
+		return err
+	}
+	body, err := encode(map[string]any{"actor": actor, "event": event})
+	if err != nil {
+		return err
+	}
+	return m.PutKV("audit", key, body)
+}
 
 // ListKV 返回类型内独立对象，用于验证来源及批次排序和脱敏。
 func (m memoryStore) ListKV(k string) ([]map[string]any, error) {

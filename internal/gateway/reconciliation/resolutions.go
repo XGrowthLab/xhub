@@ -43,7 +43,7 @@ func prepareResolution(run Run, previous *ResolutionEvent, input ResolutionInput
 	if run.ID == "" {
 		return ResolutionEvent{}, failure("storage", 500)
 	}
-	if actor.ID == "" || actor.Kind != "session" || now.IsZero() || input.ExpectedRevision < 0 {
+	if actor.ID == "" || actor.Kind != "session" || now.IsZero() || input.ExpectedRevision < 0 || input.FindingID == "" {
 		return ResolutionEvent{}, failure("invalid", 400)
 	}
 	found := false

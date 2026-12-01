@@ -26,10 +26,12 @@ func (s *Server) reconciliationCollector() *reconciliation.Collector {
 
 // reconciliationJobsHTTP 仅允许平台管理员创建/取消任务和改变计划；错误只返回稳定翻译码。
 func (s *Server) reconciliationJobsHTTP(w http.ResponseWriter, r *http.Request) {
-	if s.requireManage(w, r) == nil {
+	principal := s.requireManage(w, r)
+	if principal == nil {
 		return
 	}
 	c := s.reconciliationCollector()
+	c.Service.Actor = reconciliation.ResolutionActor{ID: principal.UserID, Kind: "session"}
 	key := r.PathValue("id")
 	status := http.StatusOK
 	var result any

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 // 参数 s 为网关，返回路由模块；不注册推理路径或修改价格同步行为。
 func reconciliationModule(s *Server) util.Module {
 	return util.Bind("reconciliation", func(reg util.Registrar) {
-		for _, path := range []string{"GET /reconciliation/sources", "POST /reconciliation/sources", "PUT /reconciliation/sources/{id}", "DELETE /reconciliation/sources/{id}", "POST /reconciliation/sources/{id}/verify", "POST /reconciliation/sources/{id}/runs", "GET /reconciliation/runs", "GET /reconciliation/runs/{id}", "GET /reconciliation/runs/{id}/export"} {
+		for _, path := range []string{"GET /reconciliation/sources", "POST /reconciliation/sources", "PUT /reconciliation/sources/{id}", "DELETE /reconciliation/sources/{id}", "POST /reconciliation/sources/{id}/verify", "POST /reconciliation/sources/{id}/runs", "GET /reconciliation/runs", "GET /reconciliation/runs/{id}", "GET /reconciliation/runs/{id}/export", "GET /reconciliation/runs/{id}/resolutions", "POST /reconciliation/runs/{id}/resolutions"} {
 			reg.Handle(path, s.reconciliationHTTP)
 		}
 	})
@@ -30,10 +31,12 @@ func (s *Server) reconciliationService() *reconciliation.Service {
 
 // reconciliationHTTP 解码有界 JSON 并映射稳定错误码；拒绝未知字段/尾随数据，不返回内部或上游秘密。
 func (s *Server) reconciliationHTTP(w http.ResponseWriter, r *http.Request) {
-	if s.requireManage(w, r) == nil {
+	principal := s.requireManage(w, r)
+	if principal == nil {
 		return
 	}
 	svc := s.reconciliationService()
+	svc.Actor = reconciliation.ResolutionActor{ID: principal.UserID, Kind: "session"}
 	key := r.PathValue("id")
 	var result any
 	var err error
@@ -54,12 +57,45 @@ func (s *Server) reconciliationHTTP(w http.ResponseWriter, r *http.Request) {
 		return true
 	}
 	switch {
+	case strings.HasSuffix(r.URL.Path, "/resolutions"):
+		if r.Method == http.MethodPost {
+			var input reconciliation.ResolutionInput
+			if !read(&input) {
+				return
+			}
+			// 操作者名称仅从本机已鉴权身份读取，客户端无法伪造；失败不保存半条处理记录。
+			user, userErr := s.IAM.GetUser(r.Context(), principal.UserID)
+			if userErr != nil {
+				util.WriteError(w, 500, "reconciliation_storage", "reconciliation_storage")
+				return
+			}
+			svc.Actor.Name = user.Name
+			result, err = svc.AddResolution(r.Context(), key, input)
+		} else {
+			before, limit := 0, 0
+			for name, dest := range map[string]*int{"before_revision": &before, "limit": &limit} {
+				if value := r.URL.Query().Get(name); value != "" {
+					parsed, parseErr := strconv.Atoi(value)
+					if parseErr != nil {
+						util.WriteError(w, 400, "reconciliation_invalid", "reconciliation_invalid")
+						return
+					}
+					*dest = parsed
+				}
+			}
+			result, err = svc.Resolutions(r.Context(), key, r.URL.Query().Get("finding_id"), before, limit)
+		}
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/sources"):
 		var rows []reconciliation.Source
 		rows, err = svc.Sources()
 		result = map[string]any{"data": rows}
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/verify"):
-		result, err = svc.Verify(r.Context(), key)
+		var capability reconciliation.Capability
+		capability, err = svc.Verify(r.Context(), key)
+		if err == nil {
+			err = svc.AuditVerification(r.Context(), key, capability)
+		}
+		result = capability
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/runs"):
 		var body reconciliation.RunInput
 		if !read(&body) {
@@ -71,9 +107,13 @@ func (s *Server) reconciliationHTTP(w http.ResponseWriter, r *http.Request) {
 		rows, err = svc.Runs(r.URL.Query().Get("source_id"))
 		result = map[string]any{"data": rows}
 	case r.Method == http.MethodGet:
-		result, err = svc.GetRun(key)
 		if strings.HasSuffix(r.URL.Path, "/export") {
-			w.Header().Set("Content-Disposition", `attachment; filename="reconciliation.json"`)
+			result, err = svc.ExportRun(r.Context(), key)
+			if err == nil {
+				w.Header().Set("Content-Disposition", `attachment; filename="reconciliation.json"`)
+			}
+		} else {
+			result, err = svc.GetRun(key)
 		}
 	case r.Method == http.MethodDelete:
 		err = svc.Delete(key)

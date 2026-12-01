@@ -38,6 +38,8 @@ func failure(code string, status int) error {
 
 // Service 将账单连接器、持久化和本地账单读取组合；Key 是进程管理密钥，仅用于派生加密密钥。
 type Service struct {
+	// Actor 是请求内冻结的已鉴权身份；后台采集留空时审计记为 system，不能由 JSON 输入赋值。
+	Actor            ResolutionActor
 	Store            Store
 	Key              string
 	Client           *http.Client
@@ -239,6 +241,13 @@ func (s *Service) saveLocked(ctx context.Context, key string, input Source) (Sou
 	if e = s.Store.PutKV(sourceKind, key, body); e != nil {
 		return Source{}, failure("storage", 500)
 	}
+	action := "source.update"
+	if len(old) == 0 {
+		action = "source.create"
+	}
+	if e = s.audit(ctx, action, "reconciliation_source", key, sourceAuditDetail(input)); e != nil {
+		return Source{}, e
+	}
 	return input, nil
 }
 
@@ -268,7 +277,8 @@ func (s *Service) Delete(key string) error {
 
 // deleteLocked 在映射配置锁内删除来源；已保存批次仍保留来源快照，不删除账单证据。
 func (s *Service) deleteLocked(key string) error {
-	if _, _, e := s.Source(key); e != nil {
+	src, _, e := s.Source(key)
+	if e != nil {
 		return e
 	}
 	if e := (&Collector{Service: s}).StopSource(context.Background(), key); e != nil {
@@ -277,7 +287,7 @@ func (s *Service) deleteLocked(key string) error {
 	if e := s.Store.DeleteKV(sourceKind, key); e != nil {
 		return failure("storage", 500)
 	}
-	return nil
+	return s.audit(context.Background(), "source.delete", "reconciliation_source", key, sourceAuditDetail(src))
 }
 
 // cipher 创建带模块域隔离的 AES-GCM；master_key 缺失不能退化为明文。

@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sunqirui1987/xhub/internal/iam"
 )
 
 // jobMemory 为并发采集单元测试提供独立锁；真实跨进程持久化由 PostgreSQL regression 验证。
@@ -16,6 +18,13 @@ type jobMemory struct {
 	data   memoryStore
 	mu     sync.Mutex
 	scopes sync.Map
+}
+
+// AppendAudit 对并发测试的审计写入加数据锁；跨表事务原子性不由内存夹具模拟。
+func (m *jobMemory) AppendAudit(ctx context.Context, actor iam.Actor, event iam.Audit) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.data.AppendAudit(ctx, actor, event)
 }
 
 // ListKV 返回快照列表，避免后台观察任务时访问未加锁的内存映射。

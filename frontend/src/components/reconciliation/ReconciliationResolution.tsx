@@ -153,6 +153,7 @@ export default function ReconciliationResolution({
           <label className="block">
             {t("reconciliation.resolution.action")}
             <select
+              aria-label={t("reconciliation.resolution.action")}
               value={action}
               disabled={busy}
               onChange={(e) => setAction(e.target.value as ResolutionEvent["action"])}

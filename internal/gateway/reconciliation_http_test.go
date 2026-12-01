@@ -90,6 +90,23 @@ func TestReconciliationManagementBoundary(t *testing.T) {
 			t.Fatal("金额或请求关联不正确", finding)
 		}
 		runID := run["id"].(string)
+		reviewPath := "/reconciliation/runs/" + runID + "/resolutions"
+		findingID := finding["id"].(string)
+		call("GET", reviewPath+"?finding_id="+findingID, nil, 200)
+		call("GET", reviewPath+"?finding_id="+findingID+"&limit=invalid", nil, 400)
+		for _, input := range []string{`{"actor":{"id":"forged"}}`, `{}`} {
+			if status, _ := f.call(f.admin, "POST", reviewPath, []byte(input)); status != 400 {
+				t.Fatalf("人工处理必须拒绝伪造身份和空参数: %d", status)
+			}
+		}
+		resolution := call("POST", reviewPath, map[string]any{"finding_id": findingID, "action": "accept_difference", "reason": "Exact amounts verified; semantics remain limited", "expected_revision": 0}, 200)
+		if resolution["actor"].(map[string]any)["id"] != f.admin.user.ID {
+			t.Fatal("人工处理身份必须来自管理员会话")
+		}
+		if status, _ := f.call(f.member, "GET", reviewPath+"?finding_id="+findingID, nil); status != 403 {
+			t.Fatal("普通用户不能读取人工处理历史")
+		}
+		call("GET", reviewPath+"?finding_id="+findingID+"&limit=1&before_revision=2", nil, 200)
 		call("GET", "/reconciliation/runs/"+runID, nil, 200)
 		exported := call("GET", "/reconciliation/runs/"+runID+"/export", nil, 200)
 		raw, _ := json.Marshal(exported)
