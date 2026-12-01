@@ -76,8 +76,7 @@ func MarketRates(row map[string]any) ([]Rate, string) {
 		// 上游只给聚合缓存命中量时无法区分显式缓存；仅在两种读取每token美元价严格相等时共用一个桶。
 		// 检查发生在全部原文字段/美元价校验之后，不能借别名忽略新条件、缺价或不同价。
 		if key == "ex_cache" {
-			implicit, present := rule.DetailsV2["cache"]
-			if !present || implicit.UnitName != "token" || unit.UnitName != "token" || !SameTokenUnitPrice(implicit.UnitPriceUSD, implicit.UnitSize, unit.UnitPriceUSD, unit.UnitSize) {
+			if !EquivalentExplicitCachePrice(details) {
 				return nil, "unsupported_pricing"
 			}
 			continue
@@ -132,6 +131,38 @@ func MarketRates(row map[string]any) ([]Rate, string) {
 		return nil, "incomplete_pricing"
 	}
 	return rates, ""
+}
+
+// EquivalentExplicitCachePrice 校验显式缓存能否与普通缓存安全共用一个执行桶。
+// 参数为原始details_v2字段；目录及软硬预算解析器共用，返回两报价完整、单位有效且严格同价的结果。
+// 存在任何峰谷缓存覆盖时保守拒绝：全天同价不能证明实际选中的时段价等价；本函数不修改原证据。
+func EquivalentExplicitCachePrice(details map[string]any) bool {
+	for _, key := range []string{"cache_peak", "cache_offpeak"} {
+		if _, present := details[key]; present {
+			return false
+		}
+	}
+	values := [2][2]float64{}
+	for i, key := range []string{"cache", "ex_cache"} {
+		unit, ok := details[key].(map[string]any)
+		if !ok || unit["unit_name"] != "token" {
+			return false
+		}
+		for field := range unit {
+			switch field {
+			case "name", "unit_name", "unit_size", "unit_price", "unit_price_usd":
+			default:
+				return false
+			}
+		}
+		usd, usdOK := floatField(unit["unit_price_usd"])
+		size, sizeOK := floatField(unit["unit_size"])
+		if !usdOK || !sizeOK {
+			return false
+		}
+		values[i] = [2]float64{usd, size}
+	}
+	return SameTokenUnitPrice(values[0][0], values[0][1], values[1][0], values[1][1])
 }
 
 // SameTokenUnitPrice 判断两条Token报价是否能安全共用聚合用量桶。

@@ -96,7 +96,11 @@ func TestMarketExplicitCachePublicFixture(t *testing.T) {
 	}
 	// 以下是明确合成的同价三档：只在内存副本设置同价，不改真实fixture，不宣称实际Qwen3.7可用。
 	rawRow, _ := json.Marshal(row)
-	_ = json.Unmarshal(rawRow, &row)
+	var copied map[string]any
+	if err := json.Unmarshal(rawRow, &copied); err != nil {
+		t.Fatal(err)
+	}
+	row = copied
 	for _, rawRule := range row["pricing_rules_v2"].([]any) {
 		details := rawRule.(map[string]any)["details_v2"].(map[string]any)
 		details["ex_cache"].(map[string]any)["unit_price_usd"] = details["cache"].(map[string]any)["unit_price_usd"]
@@ -121,10 +125,52 @@ func TestMarketExplicitCachePublicFixture(t *testing.T) {
 	if string(before) != string(after) {
 		t.Fatal("公开原始报价不应改变")
 	}
+	if original, _ := json.Marshal(doc.Models["qwen/qwen3.7-flash"]); string(original) != string(rawRow) {
+		t.Fatal("合成同价用例修改了公开目录原文")
+	}
 	if rates, reason := MarketRates(doc.Models["qwen/qwen3.8-flash-next"]); reason != "" || len(rates) != 4 {
 		t.Fatalf("Qwen3.8普通/缓存读取/缓存写入/输出单价未保留：%+v %q", rates, reason)
 	}
 	if _, reason := MarketRates(doc.Models["qwen/qwen4-max"]); reason != "unsupported_pricing" {
 		t.Fatalf("本修复不应放宽batch限制：%s", reason)
+	}
+}
+
+// TestEquivalentExplicitCachePriceWindows 验证分时覆盖不能被全天同价别名掩盖，两个缓存键的完整原文必须可解释。
+// 覆盖峰/谷单独存在、完整窗口同价或异价、缺字段和未知条件；纯内存运行，不持久化也无需清理。
+func TestEquivalentExplicitCachePriceWindows(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		windows []string
+		price   float64
+	}{
+		{"peak equal", []string{"cache_peak"}, .1},
+		{"offpeak equal", []string{"cache_offpeak"}, .1},
+		{"peak differs", []string{"cache_peak"}, .2},
+		{"offpeak differs", []string{"cache_offpeak"}, .2},
+		{"both equal remain unsupported", []string{"cache_peak", "cache_offpeak"}, .1},
+		{"both differ", []string{"cache_peak", "cache_offpeak"}, .2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			unit := func(price float64) map[string]any {
+				return map[string]any{"unit_name": "token", "unit_size": 1000., "unit_price_usd": price}
+			}
+			details := map[string]any{"ncache": unit(1), "output": unit(5), "cache": unit(.1), "ex_cache": unit(.1)}
+			for _, key := range tc.windows {
+				details[key] = unit(tc.price)
+			}
+			if EquivalentExplicitCachePrice(details) {
+				t.Fatal("有分时缓存覆盖时不能只凭全天价合并显式缓存")
+			}
+			row := map[string]any{"pricing_rules_v2": []any{map[string]any{"input_range": []int{0, -1}, "output_range": []int{0, -1}, "details_v2": details}}}
+			if _, reason := MarketRates(row); reason != "unsupported_pricing" {
+				t.Fatalf("目录分时别名应明确拒绝，got=%q", reason)
+			}
+		})
+	}
+	for _, details := range []map[string]any{nil, {}, {"cache": "not an object"}, {"cache": map[string]any{"unit_name": "request"}}, {"cache": map[string]any{"unit_name": "token", "unit_size": 1000., "unit_price_usd": "0.1"}}, {"cache": map[string]any{"unit_name": "token", "unit_size": 1000., "unit_price_usd": .1, "condition": "batch"}}} {
+		if EquivalentExplicitCachePrice(details) {
+			t.Fatal("不完整/未知缓存报价不能按别名通过")
+		}
 	}
 }
