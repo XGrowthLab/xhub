@@ -2,6 +2,7 @@ package iam
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -69,5 +70,55 @@ func TestUpstreamAttemptTransaction(t *testing.T) {
 	missing.UpstreamAttempts = []usageattempt.Record{a}
 	if err := db.RecordUsage(ctx, []UsageRecord{missing}); !errors.Is(err, ErrConflict) || countEvents(t, db, "call-missing") != 0 {
 		t.Fatalf("不能补造没有出站标记的尝试: %v", err)
+	}
+}
+
+// TestUpstreamAttemptJSONBReplay 验证价格经真实 PostgreSQL JSONB 重排/数值规范化后仍按同一快照幂等结算。
+// 两次精确写入只产生一笔账单，真实价格变化仍拒绝；testDB 独立 schema 自动清理，无外部供应商调用。
+func TestUpstreamAttemptJSONBReplay(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	a := usageattempt.Record{ID: "jsonb-attempt", RequestID: "jsonb-call", Ordinal: 1, StartedAt: time.Now().UTC(), State: "dispatch_started", PriceSource: json.RawMessage(`{"z":1e-6,"model":"example","rates":[{"z":2.0,"a":0.123456789012345678901234}]}`)}
+	if err := db.SaveUpstreamAttempt(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	a.Finalized = true
+	a.State = "response_observed"
+	a.StatusCode = 200
+	a.PriceSnapshot = json.RawMessage(`{"output":1e-5,"input":0.0000010}`)
+	r := usageRecord(a.RequestID, "", 0)
+	r.UpstreamAttempts = []usageattempt.Record{a}
+	raw, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.Engine.SQL(`SELECT ?::jsonb::text AS payload`, string(raw)).QueryString()
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("JSONB往返失败: %v", err)
+	}
+	var restored UsageRecord
+	if err = json.Unmarshal([]byte(rows[0]["payload"]), &restored); err != nil {
+		t.Fatal(err)
+	}
+	originalFP, err := usageFingerprint(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restoredFP, err := usageFingerprint(restored)
+	if err != nil || originalFP != restoredFP {
+		t.Fatal("JSONB键序变化不应改变冻结账单指纹", err)
+	}
+	if err = db.RecordUsageExact(ctx, []UsageRecord{r}); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.RecordUsageExact(ctx, []UsageRecord{restored}); err != nil {
+		t.Fatalf("JSONB回读重放误判冲突: %v", err)
+	}
+	if countEvents(t, db, r.RequestID) != 1 {
+		t.Fatal("JSONB回读重复收费")
+	}
+	restored.UpstreamAttempts[0].PriceSnapshot = json.RawMessage(`{"output":2e-5,"input":0.000001}`)
+	if err = db.RecordUsageExact(ctx, []UsageRecord{restored}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("真实价格变化仍须拒绝: %v", err)
 	}
 }
