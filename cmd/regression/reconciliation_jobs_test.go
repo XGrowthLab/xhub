@@ -501,3 +501,33 @@ func TestReconciliationScheduleBackoffHTTP(t *testing.T) {
 		t.Fatal("没有恢复定时窗口")
 	}
 }
+
+// TestReconciliationScheduleExternalWindowHTTP 验证扫描旧计划后外部推进窗口，仍能按当前来源范围暂停。
+// 真实HTTP保存来源和计划，SQL模拟另一实例推进到期时间，单次Tick即观察更新；隔离schema自动清理。
+func TestReconciliationScheduleExternalWindowHTTP(t *testing.T) {
+	h := newHarness(t)
+	admin := h.adminSession()
+	h.ok("POST", "/credentials", admin, map[string]any{"credential_name": "external-window"})
+	body := map[string]any{"name": "External window", "platform": "newapi", "base_url": "http://127.0.0.1:1", "account_id": "7", "supplier_ids": []string{"external-window"}, "credential": "fixture-pat", "timezone": "UTC"}
+	source := h.ok("POST", "/reconciliation/sources", admin, body).json()
+	id := source["id"].(string)
+	path := "/reconciliation/sources/" + id
+	h.ok("PUT", path+"/schedule", admin, map[string]any{"enabled": true, "hour": 2, "lookback_days": 3})
+	body["upstream_key_ids"] = []string{"changed"}
+	h.ok("PUT", path, admin, body)
+	now := time.Now().UTC()
+	c := &reconciliation.Collector{Service: &reconciliation.Service{Store: h.store, Key: h.gw.Cfg.GeneralSettings.MasterKey}, Now: func() time.Time { return now }}
+	if err := c.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.DB.Exec(`UPDATE kv SET body=(body::jsonb || jsonb_build_object('next_run',$1::text))::text WHERE kind='reconciliation_schedule' AND id=$2`, now.Format(time.RFC3339Nano), id); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	plan := h.ok("GET", path+"/schedule", admin, nil).json()
+	if plan["enabled"] != false || plan["last_error"] != "reconciliation_source_changed" {
+		t.Fatal("外部窗口更新被旧扫描缓存遮住", plan)
+	}
+}
