@@ -94,7 +94,7 @@ func pricePreview(dep config.ModelEntry, doc catalog.PriceDocument) deploymentPr
 			}
 		}
 	}
-	p.Changed = p.Reason == "" && (!samePrices(p.Current, p.Proposed) || !reflect.DeepEqual(p.CurrentTiers, p.ProposedTiers))
+	p.Changed = p.Reason == "" && (!samePrices(p.Current, p.Proposed) || !samePriceTiers(p.CurrentTiers, p.ProposedTiers))
 	// 版本只包含影响价格决策的非敏感字段；不把 API Key 等凭据送入可见摘要。
 	p.Version = priceVersion(p.ID, p.Name, p.Base, p.Manual, dep.ParamString("model", ""), dep.ParamString("custom_llm_provider", ""), dep.ParamString("litellm_credential_name", ""), dep.ModelInfo["transport"], dep.ModelInfo["endpoint_types"], p.Current, p.Proposed, p.CurrentTiers, p.ProposedTiers, p.Reason)
 	// 现价供管理员核对实际单位。保留上面原始快照版本，兼容发布前打开的确认窗口。
@@ -139,6 +139,29 @@ func samePrices(a, b []catalog.Rate) bool {
 		return out
 	}
 	return reflect.DeepEqual(clean(a), clean(b))
+}
+
+// samePriceTiers 比较分档的实际价格语义；参数为两份只读快照，返回是否等价，无持久化副作用。
+// 预览使用：档位/费率排列与标签、来源键不影响金额；区间、重复项、TTL、时段和计量维度仍严格保留。
+func samePriceTiers(a, b []catalog.MarketTier) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	// 已验证的市场档位不重叠；仍按完整区间排序，确保不把不同输出条件配到同一档。
+	ordered := func(tiers []catalog.MarketTier) []catalog.MarketTier {
+		out := append([]catalog.MarketTier(nil), tiers...)
+		sort.Slice(out, func(i, j int) bool {
+			return priceVersion(out[i].InputRange, out[i].OutputRange) < priceVersion(out[j].InputRange, out[j].OutputRange)
+		})
+		return out
+	}
+	x, y := ordered(a), ordered(b)
+	for i := range x {
+		if x[i].InputRange != y[i].InputRange || x[i].OutputRange != y[i].OutputRange || !samePrices(x[i].Rates, y[i].Rates) {
+			return false
+		}
+	}
+	return true
 }
 
 // DeploymentPrices 返回管理权限可见的部署价格对比；输入宿主与 HTTP 上下文，输出快照。

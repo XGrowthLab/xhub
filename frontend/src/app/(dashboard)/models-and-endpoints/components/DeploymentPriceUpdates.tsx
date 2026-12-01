@@ -229,17 +229,17 @@ function DeploymentPriceComparisonTable({ row }: { row: DeploymentPrice }) {
         </div>
       )}
       {!items.length && <p className="text-muted-foreground">{t("marketSync.noPrice")}</p>}
-      {row.reason && <p className="text-muted-foreground">{t("marketSync.reason." + row.reason)}</p>}
     </div>
   );
 }
 
 /** 展示部署现价与市场候选并提供单个/批量确认；参数为管理会话，返回完整操作区。
- * 所有价格与权限由后台重查；默认不勾选任何部署，失败保持预览并提示刷新，无自动调价。 */
+ * 所有价格与权限由后台重查；默认只显示待更新且不勾选，全部与需配置视图保留依据；确认后刷新收敛，失败提示重试，无自动调价。 */
 export function DeploymentPriceUpdates({ accessToken }: { accessToken: string | null }) {
   const t = useT();
   const cache = useQueryClient();
   const [selected, setSelected] = useState<string[]>([]);
+  const [filter, setFilter] = useState<"pending" | "blocked" | "all">("pending");
   const [confirm, setConfirm] = useState<DeploymentPrice[]>([]);
   const [reviewIndex, setReviewIndex] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -263,6 +263,12 @@ export function DeploymentPriceUpdates({ accessToken }: { accessToken: string | 
   });
   const rows = query.data?.deployments ?? [];
   const candidates = rows.filter((row) => row.changed && !row.reason);
+  const blocked = rows.filter((row) => !!row.reason);
+  const unchanged = rows.filter((row) => !row.changed && !row.reason);
+  const rowsByFilter = { pending: candidates, blocked, all: rows };
+  const visible = rowsByFilter[filter];
+  const canSelect = !query.isError && !query.isFetching;
+  const loaded = !query.isPending && !query.isError;
   const chosen = candidates.filter((row) => selected.includes(row.id));
   const reviewed = confirm[reviewIndex];
 
@@ -309,21 +315,37 @@ export function DeploymentPriceUpdates({ accessToken }: { accessToken: string | 
       {query.isPending && <p role="status">{t("marketSync.loading")}</p>}
       {query.isError && <p role="alert">{t("marketSync.loadFailed")}</p>}
       {message && <p role={failed ? "alert" : "status"}>{message}</p>}
+      {loaded && rows.length > 0 && (
+        <div className="space-y-2">
+          <p className="text-sm text-muted-foreground">{t("marketSync.summary", {
+            pending: candidates.length, unchanged: unchanged.length, blocked: blocked.length,
+          })}</p>
+          <div className="flex flex-wrap gap-2" role="group" aria-label={t("marketSync.filterLabel")}>
+            {(["pending", "blocked", "all"] as const).map((value) => (
+              <Button key={value} size="sm" variant={filter === value ? "default" : "outline"}
+                aria-pressed={filter === value} onClick={() => { setFilter(value); setSelected([]); }}>
+                {t("marketSync.filter." + value, { count: rowsByFilter[value].length })}
+              </Button>
+            ))}
+          </div>
+          {candidates.length === 0 && <p className="text-sm">{t("marketSync.noPending")}</p>}
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <label className="flex items-center gap-2 text-sm">
           <input
             type="checkbox"
             checked={candidates.length > 0 && chosen.length === candidates.length}
-            disabled={!candidates.length}
+            disabled={!candidates.length || filter === "blocked" || !canSelect}
             onChange={(e) => setSelected(e.target.checked ? candidates.map((row) => row.id) : [])}
           />
           {t("marketSync.selectAll")}
         </label>
-        <Button disabled={!chosen.length || query.isError} onClick={() => review(chosen)}>
+        <Button disabled={!chosen.length || !canSelect} onClick={() => review(chosen)}>
           {t("marketSync.reviewSelected", { count: chosen.length })}
         </Button>
       </div>
-      <div className="overflow-x-auto rounded-lg border">
+      {visible.length > 0 && <div className="overflow-x-auto rounded-lg border">
         <table className="w-full min-w-[680px] text-left text-sm">
           <caption className="sr-only">{t("marketSync.prices")}</caption>
           <thead className="bg-muted/40">
@@ -336,7 +358,7 @@ export function DeploymentPriceUpdates({ accessToken }: { accessToken: string | 
             </tr>
           </thead>
           <tbody>
-            {rows.map((row) => (
+            {visible.map((row) => (
               <tr key={row.id} className="border-t align-top">
                 <td className="p-4">
                   <label className="flex items-start gap-2">
@@ -344,7 +366,7 @@ export function DeploymentPriceUpdates({ accessToken }: { accessToken: string | 
                       type="checkbox"
                       aria-label={t("marketSync.select", { name: row.name })}
                       checked={chosen.some((item) => item.id === row.id)}
-                      disabled={!row.changed || !!row.reason}
+                      disabled={!row.changed || !!row.reason || !canSelect}
                       onChange={(e) =>
                         setSelected(e.target.checked ? [...selected, row.id] : selected.filter((id) => id !== row.id))
                       }
@@ -355,6 +377,8 @@ export function DeploymentPriceUpdates({ accessToken }: { accessToken: string | 
                       <span className="mt-1 block text-xs text-muted-foreground">
                         {row.base_model || t("marketSync.reason.unmapped")}
                       </span>
+                      {!row.changed && !row.reason && <span className="mt-2 block text-xs text-muted-foreground">{t("marketSync.unchanged")}</span>}
+                      {!!row.reason && <span className="mt-2 block text-xs text-muted-foreground">{t("marketSync.reason." + row.reason)}</span>}
                       {row.manual && (
                         <span className="mt-2 inline-block rounded bg-amber-500/10 px-2 py-1 text-xs">
                           {t("marketSync.manual")}
@@ -368,19 +392,18 @@ export function DeploymentPriceUpdates({ accessToken }: { accessToken: string | 
                 </td>
                 <td className="p-4">
                   {row.changed && !row.reason && (
-                    <Button size="sm" variant="outline" onClick={() => review([row])}>
+                    <Button size="sm" variant="outline" disabled={!canSelect} onClick={() => review([row])}>
                       {t("marketSync.reviewOne")}
                     </Button>
                   )}
-                  {!row.changed && !row.reason && t("marketSync.unchanged")}
                   {!!row.reason && "—"}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
-      </div>
-      {!query.isPending && !query.isError && !rows.length && <p>{t("marketSync.emptyDeployments")}</p>}
+      </div>}
+      {loaded && !rows.length && <p>{t("marketSync.emptyDeployments")}</p>}
       <Dialog
         open={confirm.length > 0}
         disablePointerDismissal={busy}
