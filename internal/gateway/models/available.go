@@ -10,16 +10,23 @@ import (
 	"github.com/sunqirui1987/xhub/internal/util"
 )
 
-// Available serves model cards for the signed-in caller. It exposes only display metadata. A view-only session may read the models granted to it. Calling a model stays on AllowLLM.
+// Available 返回当前调用方有权访问的模型卡片，只公开展示数据。
 // 参数 s（Host）：可用使用的数据面宿主；w（http.ResponseWriter）：调用方的 HTTP 响应，状态和正文写在这里；r（*http.Request）：入站 HTTP 请求。
 // 返回：无。状态码和正文写进调用方的响应。
-// 调用：gateway/models/mount.go
-// 测试：无直接单测
+// 控制台模型页和客户端导入调用；导入带 key_id 时须以同一把可推理密钥鉴权，成功响应回显校验后的 ID。
 func Available(s Host, w http.ResponseWriter, r *http.Request) {
 	util.Trace("enter models.Available")
+	keyIDs, verifyKey := r.URL.Query()["key_id"]
+	if verifyKey {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	p, err := s.Resolve(r)
 	if err != nil || p == nil {
 		util.WriteTypedError(w, r.URL.Path, 401, "invalid_api_key", "Authentication Error, No api key passed in.")
+		return
+	}
+	if verifyKey && (len(keyIDs) != 1 || p.KeyID == "" || p.KeyID != keyIDs[0] || !s.AllowLLM(p)) {
+		util.WriteTypedError(w, r.URL.Path, 401, "invalid_api_key", "Credential does not match the selected inference key.")
 		return
 	}
 	s.LockModels()
@@ -57,7 +64,12 @@ func Available(s Host, w http.ResponseWriter, r *http.Request) {
 		seen[entry.ModelName] = len(data)
 		data = append(data, availableCard(entry))
 	}
-	util.WriteJSON(w, 200, map[string]any{"object": "list", "data": data})
+	body := map[string]any{"object": "list", "data": data}
+	if verifyKey {
+		// 导入要求明确的校验结果，防止较旧的网关忽略新参数，返回未绑定密钥的目录。
+		body["key_id"] = p.KeyID
+	}
+	util.WriteJSON(w, 200, body)
 }
 
 // sharedCapabilities 返回两个可用部署共同支持的展示能力；参数为各部署的能力列表，返回独立切片。

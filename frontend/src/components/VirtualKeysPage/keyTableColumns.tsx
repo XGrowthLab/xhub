@@ -4,6 +4,7 @@ import { Info } from "lucide-react";
 import { ColumnDef } from "@tanstack/react-table";
 
 import { DataTableMultiSortHeader, DataTableSortHeader, type DataTableSortField } from "@/components/shared/DataTable";
+import { CcSwitchImportButton } from "@/components/shared/CcSwitchImportButton";
 import { inheritedBudgetGates } from "@/components/shared/InheritedBudgetHint";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -81,7 +82,7 @@ interface KeyTableColumnsDeps {
   onSelectKey: (key: KeyResponse) => void;
 }
 
-/** 为虚拟密钥表生成本地化列；依赖团队、组织和选择回调，重复名称仅显示一次，状态与权限原样保留。 */
+/** 为虚拟密钥表生成本地化列。依赖团队、组织和选择回调，导入按钮只传当前行的公开标识和别名。 */
 export const getKeyTableColumns = ({
   allTeams,
   organizations,
@@ -123,6 +124,20 @@ export const getKeyTableColumns = ({
         />
       );
     },
+  },
+  {
+    id: "actions",
+    meta: { title: t("Actions") },
+    header: t("Actions"),
+    size: 176,
+    enableSorting: false,
+    cell: ({ row: { original: key } }) => (
+      <CcSwitchImportButton
+        keyId={key.token_id}
+        alias={key.key_alias}
+        disabled={!key.token_id || getKeyStatus(key).tone !== "success" || key.key_type === "management"}
+      />
+    ),
   },
   {
     id: "token",
