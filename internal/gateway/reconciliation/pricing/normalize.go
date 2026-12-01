@@ -1,0 +1,213 @@
+package pricing
+
+import (
+	"encoding/json"
+	"math"
+	"strconv"
+	"strings"
+)
+
+const maxTokenCount = int64(1<<53 - 1)
+
+// count 读取有界非负整数Token；明确零与缺失分开，拒绝布尔、小数、溢出和无法精确表达的大浮点。
+// 账单适配器调用；返回数值、是否提供和错误原因，无副作用。
+func count(row map[string]any, key string, required bool) (int64, bool, string) {
+	value, found := row[key]
+	if !found || value == nil {
+		if required {
+			return 0, false, "missing_usage"
+		}
+		return 0, false, ""
+	}
+	var s string
+	switch v := value.(type) {
+	case json.Number:
+		s = v.String()
+	case string:
+		s = v
+	case int:
+		s = strconv.Itoa(v)
+	case int64:
+		s = strconv.FormatInt(v, 10)
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v || v < 0 || v > float64(maxTokenCount) {
+			return 0, true, "negative_or_noninteger_tokens"
+		}
+		s = strconv.FormatFloat(v, 'f', 0, 64)
+	default:
+		return 0, true, "negative_or_noninteger_tokens"
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n < 0 || n > maxTokenCount {
+		return 0, true, "negative_or_noninteger_tokens"
+	}
+	return n, true, ""
+}
+
+// object 解码NewAPI字符串other或原始对象，保留JSON数值原文；其他类型返回空对象，由必要字段校验报告未知。
+func object(value any) map[string]any {
+	if result, ok := value.(map[string]any); ok {
+		return result
+	}
+	if raw, ok := value.(string); ok {
+		var result map[string]any
+		d := json.NewDecoder(strings.NewReader(raw))
+		d.UseNumber()
+		if d.Decode(&result) == nil {
+			return result
+		}
+	}
+	return map[string]any{}
+}
+
+// Normalize 按调用方明确声明的网关版本归一化互斥Token桶；空契约、未知Claude语义及未知TTL不猜测。
+// other.billing_tokens只是表达式操作数（可能折倍率或并桶），绝不作为真实用量。返回记录哈希，不回显原始私密字段。
+func Normalize(platform, contract, model string, row map[string]any) Normalization {
+	result := Normalization{Status: "unknown", Contract: contract, Reasons: []string{}, EvidenceHash: hash(row)}
+	fail := func(reason string) Normalization { result.Reasons = []string{reason}; return result }
+	if !ValidContract(platform, contract) || contract == "" || contract == "unknown" {
+		return fail("usage_semantics_unknown")
+	}
+	other := object(row["other"])
+	// 本批只对标准文本Token价卡核对。存在独立模态计量时不能把整项误算成普通文本。
+	for _, source := range []map[string]any{row, other, object(row["prompt_tokens_details"]), object(other["prompt_tokens_details"])} {
+		for _, key := range []string{"image_input_tokens", "image_output_tokens", "image_tokens", "audio_tokens", "image_count", "audio_input_tokens", "audio_output_tokens"} {
+			value, present, reason := count(source, key, false)
+			if reason != "" {
+				return fail(reason)
+			}
+			if present && value > 0 {
+				return fail("unsupported_usage_dimension")
+			}
+		}
+	}
+	u := Usage{}
+	var writes int64
+	// 所有计数错误沿稳定原因返回；缺省零仅用于此版本定义为可省略的缓存计数。
+	read := func(source map[string]any, key string, required bool, target *int64) string {
+		value, _, reason := count(source, key, required)
+		*target = value
+		return reason
+	}
+	if platform == "newapi" {
+		var prompt int64
+		for _, field := range []struct {
+			key      string
+			required bool
+			target   *int64
+			source   map[string]any
+		}{
+			{"prompt_tokens", true, &prompt, row}, {"completion_tokens", true, &u.OutputTotal, row}, {"cache_tokens", false, &u.CacheRead, other}, {"cache_creation_tokens", false, &writes, other},
+		} {
+			if reason := read(field.source, field.key, field.required, field.target); reason != "" {
+				return fail(reason)
+			}
+		}
+		semantic, _ := other["usage_semantic"].(string)
+		if semantic == "anthropic" {
+			u.OrdinaryInput = prompt
+			for _, field := range []struct {
+				key    string
+				target *int64
+			}{{"cache_creation_tokens_5m", &u.CacheWrite5m}, {"cache_creation_tokens_1h", &u.CacheWrite1h}} {
+				if reason := read(other, field.key, false, field.target); reason != "" {
+					return fail(reason)
+				}
+			}
+			if writes > 0 && other["cache_creation_tokens_5m"] == nil && other["cache_creation_tokens_1h"] == nil {
+				return fail("cache_write_ttl_unknown")
+			}
+			if u.CacheWrite5m+u.CacheWrite1h != writes {
+				return fail("cache_write_breakdown_invalid")
+			}
+			// 已声明Anthropic但携带另一个协议的写入桶，不能静默忽略该证据。
+			for _, key := range []string{"cache_creation_tokens_30m", "cache_creation_tokens_12h"} {
+				n, _, reason := count(other, key, false)
+				if reason != "" {
+					return fail(reason)
+				}
+				if n > 0 {
+					return fail("usage_semantics_conflict")
+				}
+			}
+		} else {
+			profile, known := ProfileForModel(model)
+			if semantic != "openai" && (semantic != "" || !known || (profile.Provider != "openai" && profile.Provider != "deepseek")) {
+				return fail("usage_semantics_unknown")
+			}
+			if writes > 0 && other["cache_creation_tokens_12h"] == nil {
+				return fail("cache_write_ttl_unknown")
+			}
+			if reason := read(other, "cache_creation_tokens_12h", false, &u.CacheWrite12h); reason != "" {
+				return fail(reason)
+			}
+			if u.CacheWrite12h > writes {
+				return fail("cache_write_breakdown_invalid")
+			}
+			u.CacheWrite30m = writes - u.CacheWrite12h
+			if prompt < u.CacheRead || prompt-u.CacheRead < writes {
+				return fail("overlapping_input_counts")
+			}
+			u.OrdinaryInput = prompt - u.CacheRead - writes
+			for _, field := range []struct {
+				key  string
+				want int64
+			}{{"cache_creation_tokens_30m", u.CacheWrite30m}, {"cache_creation_tokens_5m", 0}, {"cache_creation_tokens_1h", 0}} {
+				n, present, reason := count(other, field.key, false)
+				if reason != "" {
+					return fail(reason)
+				}
+				if present && n != field.want {
+					return fail("cache_write_breakdown_invalid")
+				}
+			}
+		}
+	} else if platform == "sub2api" {
+		for _, field := range []struct {
+			key      string
+			required bool
+			target   *int64
+		}{
+			{"input_tokens", true, &u.OrdinaryInput}, {"output_tokens", true, &u.OutputTotal}, {"cache_read_tokens", false, &u.CacheRead}, {"cache_creation_tokens", false, &writes},
+			{"cache_creation_5m_tokens", false, &u.CacheWrite5m}, {"cache_creation_1h_tokens", false, &u.CacheWrite1h}, {"cache_creation_30m_tokens", false, &u.CacheWrite30m}, {"cache_creation_12h_tokens", false, &u.CacheWrite12h},
+		} {
+			if reason := read(row, field.key, field.required, field.target); reason != "" {
+				return fail(reason)
+			}
+		}
+		sum := u.CacheWrite5m + u.CacheWrite1h + u.CacheWrite30m + u.CacheWrite12h
+		if writes > 0 && sum == 0 {
+			return fail("cache_write_ttl_unknown")
+		}
+		if writes != sum {
+			return fail("cache_write_breakdown_invalid")
+		}
+	} else {
+		return fail("usage_semantics_unknown")
+	}
+	for _, source := range []map[string]any{row, object(row["completion_tokens_details"]), object(other["completion_tokens_details"])} {
+		n, present, reason := count(source, "reasoning_tokens", false)
+		if reason != "" {
+			return fail(reason)
+		}
+		if present {
+			if n > u.OutputTotal || (u.ReasoningTokens != nil && *u.ReasoningTokens != n) {
+				return fail("reasoning_breakdown_invalid")
+			}
+			v := n
+			u.ReasoningTokens = &v
+		}
+	}
+	u.TotalInput = u.OrdinaryInput + u.CacheRead + u.CacheWrite5m + u.CacheWrite1h + u.CacheWrite30m + u.CacheWrite12h
+	if u.TotalInput > maxTokenCount {
+		return fail("token_count_overflow")
+	}
+	result.Status = "normalized"
+	result.Usage = &u
+	return result
+}
+
+// quantities 将已验证互斥桶转成维度映射；计价/用量差异共用，不把推理子项叠加到输出。
+func quantities(u Usage) map[string]int64 {
+	return map[string]int64{"ordinary_input": u.OrdinaryInput, "cache_read": u.CacheRead, "cache_write_5m": u.CacheWrite5m, "cache_write_1h": u.CacheWrite1h, "cache_write_30m": u.CacheWrite30m, "cache_write_12h": u.CacheWrite12h, "output_total": u.OutputTotal}
+}

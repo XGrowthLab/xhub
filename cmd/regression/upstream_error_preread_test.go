@@ -224,6 +224,11 @@ func TestUpstreamErrorPrereadActualCancellation(t *testing.T) {
 					if calls.Load() != 1 || len(rows) != 1 {
 						t.Fatalf("取消后不应重试或重复记账: calls=%d rows=%v", calls.Load(), rows)
 					}
+					// 对账必须同时保存客户端 499 与供应商原 HTTP 状态，取消不能隐去已发生的出站。
+					attempts, attemptErr := h.db.Engine.QueryString(`SELECT finalized,snapshot->>'status_code' AS upstream_status,snapshot->>'failure_kind' AS failure FROM upstream_attempts WHERE request_id=?`, stringField(rows[0], "request_id"))
+					if attemptErr != nil || len(attempts) != 1 || attempts[0]["finalized"] != "true" || attempts[0]["upstream_status"] != fmt.Sprint(status) || attempts[0]["failure"] != "request_canceled" {
+						t.Fatalf("取消尝试没有完整持久化: %v %v", attempts, attemptErr)
+					}
 					log := logDetail(t, h, admin, stringField(rows[0], "request_id"))
 					metadata := log["metadata"].(map[string]any)
 					diagnostic := metadata["upstream_response"].(map[string]any)

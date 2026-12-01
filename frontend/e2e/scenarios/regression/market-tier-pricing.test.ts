@@ -62,7 +62,15 @@ test("market tier confirmation controls actual billing", async ({ page }) => {
     const row = section.getByRole("row").filter({ hasText: "e2e-tier-deployment" });
     await expect(row).toContainText("输入 Token：0 < 数量 ≤ 5");
     await expect(row).toContainText("输入 Token：5 < 数量 ≤ 128,000");
-    await row.getByRole("button", { name: "核对并更新" }).click();
+    // 全选必须能选中真实待更新项目，取消全选不会调价；随后仅确认本例部署。
+    const selectAll = section.getByRole("checkbox", { name: "选择全部可更新部署" });
+    await selectAll.check();
+    await expect(selectAll).toBeChecked();
+    await expect(section.getByRole("button", { name: /核对已选价格（[1-9]/ })).toBeEnabled();
+    await selectAll.uncheck();
+    await expect(section.getByRole("button", { name: "核对已选价格（0）" })).toBeDisabled();
+    await row.getByRole("checkbox", { name: "选择 e2e-tier-deployment", exact: true }).check();
+    await section.getByRole("button", { name: "核对已选价格（1）" }).click();
     const dialog = page.getByRole("dialog", { name: "确认更新 1 个部署" });
     const comparison = dialog.getByRole("table", { name: "e2e-tier-deployment 价格对比" });
     const inputRow = comparison.getByRole("row", { name: /^输入/ });
@@ -84,9 +92,21 @@ test("market tier confirmation controls actual billing", async ({ page }) => {
     await dialog.getByRole("button", { name: "确认更新价格" }).click();
     await expect(section.getByRole("status")).toHaveText("已更新 1 个部署的价格。");
     expect(await cost()).toBeCloseTo(0.000022, 10);
+    await expect(row).toHaveCount(0);
+    const preview = await page.request.get(GATEWAY + "/price/deployments", { headers });
+    expect(preview.status()).toBe(200);
+    const saved = (await preview.json()).deployments.find((item: { id: string }) => item.id === id);
+    expect(saved.changed).toBe(false);
+    expect(saved.reason).toBe("");
     await page.getByRole("button", { name: "English", exact: true }).click();
     await page.getByRole("tab", { name: "Deployment price updates", exact: true }).click();
-    await expect(page.getByRole("row").filter({ hasText: "e2e-tier-deployment" })).toContainText(
+    const englishSection = page.getByRole("region", { name: "Deployment price updates", exact: true });
+    await expect(englishSection.getByRole("row").filter({ hasText: "e2e-tier-deployment" })).toHaveCount(0);
+    await englishSection.getByRole("button", { name: /^All deployments/ }).click();
+    const updatedRow = englishSection.getByRole("row").filter({ hasText: "e2e-tier-deployment" });
+    await expect(updatedRow.getByRole("checkbox", { name: "Select e2e-tier-deployment", exact: true })).toBeDisabled();
+    await expect(updatedRow).toContainText("Prices match");
+    await expect(updatedRow).toContainText(
       "Input tokens: 0 < amount ≤ 5",
     );
     // 真实授权卡片必须显示当前已确认档位，不再将分档部署标为缺价；语言切换不影响账单。

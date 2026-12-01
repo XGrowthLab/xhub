@@ -11,6 +11,7 @@
 | Investigate a failed request | [Troubleshooting](user-guide.md#10-troubleshoot-common-problems) |
 | Connect an application | [Application integration](user-guide.md#6-make-an-application-request) |
 | Check usage and billing | [Usage and costs](user-guide.md#8-read-usage-costs-and-logs) |
+| Reconcile supplier bills | [NewAPI and Sub2API reconciliation](reconciliation.md) |
 
 ## Call the API
 

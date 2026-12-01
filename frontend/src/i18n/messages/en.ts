@@ -1,3 +1,4 @@
+import { reconciliation } from "./reconciliation.en";
 import { consoleDetailsEn } from "./consoleDetailsMessages";
 import { usagePolishEn } from "./usagePolish";
 import { consoleUi } from "./consoleUi.en";
@@ -15,6 +16,7 @@ import { routeTemplatesEn } from "./routeTemplates.en";
 import { cacheAdminEn } from "./cacheAdmin.en";
 
 export const en = {
+  reconciliation,
   versionUpdates: {
     "title": "Version updates",
     "description": "Check releases, update the gateway and console, or restore the previous version.",
@@ -593,6 +595,11 @@ export const en = {
     allResources: "All resource types",
     localTime: "Times use your device timezone. Click a resource to view details.",
     resources: {
+      reconciliation_source: "Billing source",
+      reconciliation_run: "Reconciliation batch",
+      reconciliation_job: "Billing collection job",
+      reconciliation_schedule: "Billing collection schedule",
+      reconciliation_finding: "Reconciliation finding",
       directory_connection: "Directory connection",
       directory_group: "Directory group",
       directory_mapping: "Team mapping",
@@ -611,6 +618,19 @@ export const en = {
       unknown: "Other resource",
     },
     actions: {
+      reconciliationVerify: "Verify billing source",
+      reconciliationAuthorization: "Update billing authorization state",
+      reconciliationExport: "Export reconciliation evidence",
+      reconciliationQueued: "Queue billing collection",
+      reconciliationRunning: "Start billing collection",
+      reconciliationRetry: "Schedule collection retry",
+      reconciliationSucceeded: "Complete billing collection",
+      reconciliationFailed: "Billing collection failed",
+      reconciliationNeedsAuth: "Billing collection needs authorization",
+      reconciliationCanceled: "Cancel billing collection",
+      reconciliationAccepted: "Accept explained difference",
+      reconciliationWaiting: "Wait for supplier explanation",
+      reconciliationReopened: "Reopen difference review",
       syncUser: "Sync directory user",
       syncGroup: "Sync directory group",
       configureDirectory: "Configure directory",

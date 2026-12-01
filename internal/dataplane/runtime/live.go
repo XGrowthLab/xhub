@@ -238,6 +238,7 @@ func queuedUsageRecord(row live.SpendLog) iam.UsageRecord {
 		spend = row.Spend
 	}
 	return iam.UsageRecord{
+		UpstreamAttempts:  row.UpstreamAttempts,
 		BodyCaptureStatus: row.BodyCaptureStatus, BodyCaptureExpiresAt: row.BodyCaptureExpiresAt, BodyCaptureID: row.BodyCaptureID,
 		BudgetReservationID: row.BudgetReservationID,
 		InboundEndpoint:     row.InboundEndpoint, OutboundEndpoint: row.OutboundEndpoint,

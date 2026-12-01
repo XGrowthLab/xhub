@@ -63,6 +63,16 @@ describe("PriceDataReload", () => {
     expect(screen.getByText("尚未设置定期同步")).toBeInTheDocument();
   });
 
+  /** 自动价格事务失败时显示真实保留部署价状态，不宣称已回滚成功同步的市场目录；双语渲染后由测试框架清理。 */
+  it.each(["en", "zh-CN"] as const)("reports automatic pricing failure in %s", async (locale) => {
+    setActiveLocale(locale);
+    vi.mocked(getModelCostMapReloadStatus).mockResolvedValue({ ...unscheduledStatus, last_error: "market_auto_update_failed" } as never);
+    render(<PriceDataReload accessToken="sk-test" />);
+    expect(await screen.findByText(locale === "en"
+      ? "Latest market sync or automatic pricing failed. Deployed prices were retained; review the comparison before retrying."
+      : "最近市场同步或自动调价失败，已保留原部署价格，请核对后重试。")).toBeVisible();
+  });
+
   it("shows the pricing source and current reload status", async () => {
     render(<PriceDataReload accessToken="sk-test" />);
 

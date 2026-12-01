@@ -55,7 +55,7 @@ func TestPhase4AuditObservation(t *testing.T) {
 		afterJSON, _ := json.Marshal(after)
 		records = append(records, map[string]any{"route": pattern, "anonymous": a.status, "user": u.status, "admin": r.status, "kv_changed": string(beforeJSON) != string(afterJSON), "upstream_calls": len(h.upstreamCalls())})
 	}
-	if len(records) != 303 {
+	if len(records) != 305 {
 		t.Fatalf("观察入口缺失: %d", len(records))
 	}
 	data, err := json.MarshalIndent(records, "", "  ")

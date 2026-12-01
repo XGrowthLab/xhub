@@ -911,6 +911,7 @@
       "GET /model/groups",
       "GET /price/catalog",
       "GET /price/deployments",
+      "GET /price/deployments/history",
       "POST /model/builtin/add",
       "POST /model/builtin/models",
       "POST /model/builtin/refresh",
@@ -918,6 +919,9 @@
       "POST /model/enable",
       "POST /model/protocol_probe",
       "POST /price/deployments/apply",
+      "POST /price/deployments/policy",
+      "POST /price/deployments/reference",
+      "POST /price/deployments/reference/check",
       "POST /price/model",
       "POST /price/model/listing",
       "POST /price/model/reset",
@@ -935,6 +939,31 @@
     "publichub": [
       "GET /public/v1/model_hub",
       "GET /public/v1/model_hub/{facet}"
+    ],
+    "reconciliation": [
+      "DELETE /reconciliation/sources/{id}",
+      "GET /reconciliation/pricing/capabilities",
+      "GET /reconciliation/pricing/coverage",
+      "GET /reconciliation/pricing/profiles",
+      "GET /reconciliation/runs",
+      "GET /reconciliation/runs/{id}",
+      "GET /reconciliation/runs/{id}/export",
+      "GET /reconciliation/runs/{id}/resolutions",
+      "GET /reconciliation/sources",
+      "POST /reconciliation/pricing/analyze",
+      "POST /reconciliation/runs/{id}/resolutions",
+      "POST /reconciliation/sources",
+      "POST /reconciliation/sources/{id}/runs",
+      "POST /reconciliation/sources/{id}/verify",
+      "PUT /reconciliation/sources/{id}"
+    ],
+    "reconciliation-jobs": [
+      "GET /reconciliation/jobs",
+      "GET /reconciliation/jobs/{id}",
+      "GET /reconciliation/sources/{id}/schedule",
+      "POST /reconciliation/jobs/{id}/cancel",
+      "POST /reconciliation/sources/{id}/jobs",
+      "PUT /reconciliation/sources/{id}/schedule"
     ],
     "session": [
       "GET /auth/me",

@@ -47,6 +47,11 @@ var usagePendingSchemaSQL string
 //go:embed usage_delivery_schema.sql
 var usageDeliverySchemaSQL string
 
+// upstreamAttemptSchemaSQL 保存逐次真实出站的安全事实，先于终态账单存在。
+//
+//go:embed upstream_attempt_schema.sql
+var upstreamAttemptSchemaSQL string
+
 // idempotencyFenceSchemaSQL 仅保存幂等标识摘要，禁止持久化请求和响应正文。
 //
 //go:embed idempotency_schema.sql
@@ -135,6 +140,9 @@ func (db *DB) Migrate(ctx context.Context) error {
 		return err
 	}
 	if _, err := db.Engine.Context(ctx).Exec(usageDeliverySchemaSQL); err != nil {
+		return err
+	}
+	if _, err := db.Engine.Context(ctx).Exec(upstreamAttemptSchemaSQL); err != nil {
 		return err
 	}
 	if _, err := db.Engine.Context(ctx).Exec(idempotencyFenceSchemaSQL); err != nil {

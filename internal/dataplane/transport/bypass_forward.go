@@ -5,6 +5,7 @@ package transport
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,9 @@ import (
 	providermeasurement "github.com/sunqirui1987/xhub/internal/provider/measurement"
 	"github.com/sunqirui1987/xhub/internal/util"
 )
+
+// ErrAttemptTracking 表示发送前的持久化观察器拒绝请求，调用方不得将其作为上游故障重试。
+var ErrAttemptTracking = errors.New("upstream attempt tracking failed")
 
 // ForwardResponse 描述原生转发的一次 HTTP 结果，由 ForwardOfficial 返回给创建或查询执行器。
 // 保留状态、原始头与同步正文；Streamed 表示 SSE 已直接发送，WriteThrough 必须避免再次写入。
@@ -43,6 +47,7 @@ type ForwardResponse struct {
 
 // ForwardOfficial 只向登记的供应商地址发送一次原生请求，并保留协议响应及实测事实。
 // 参数 upstreamClient 为共享 HTTP 客户端；r 提供请求 context；method/address/key 为登记操作与服务端凭据，callID 为可信的网关调用 ID；body/in 为载荷与入站头；transport 为显式注册传输；w 可为 nil 以禁用即时流式写出。
+// 可选 beforeSend 在请求构造完成后、实际发送之前调用；失败不会出站，以 ErrAttemptTracking 标识。
 // 返回 ForwardResponse 与网络、读取、写出、超限或缺少成功终态错误；写出错误及短写含 ErrClientWrite，原生创建和查询调用。
 // 过滤客户端鉴权与逐跳头后设置登记的供应商认证，复制 client 禁止重定向；若 context 有截止时间则由它独占超时控制。
 // 安装原始诊断后读取；2xx SSE 且有 w 时逐行保留换行转发并 Flush，事件/行上限 8 MiB，必须观测正常终态。
@@ -50,7 +55,7 @@ type ForwardResponse struct {
 // 多个图像事件保留事实并阻止当前单规格自动定价；同步正文最多 64 MiB。底层读取报错但已读到完整供应商错误包络时，保留已观测的 HTTP 状态和字节。
 // 本函数关闭上游 Body；流式开始后可能已写状态或部分正文，调用方必须检查 Streamed 并禁止重复写出/危险重试。
 // 不负责路由重试、任务归属或结算去重，副作用为单次出站 HTTP 及可选客户端输出。
-func ForwardOfficial(upstreamClient *http.Client, r *http.Request, method, address, key, callID string, body []byte, in http.Header, transport providercontract.Transport, w http.ResponseWriter) (ForwardResponse, error) {
+func ForwardOfficial(upstreamClient *http.Client, r *http.Request, method, address, key, callID string, body []byte, in http.Header, transport providercontract.Transport, w http.ResponseWriter, beforeSend ...func(*http.Request) error) (ForwardResponse, error) {
 	var result ForwardResponse
 	req, err := http.NewRequestWithContext(r.Context(), method, address, bytes.NewReader(body))
 	if err != nil {
@@ -92,6 +97,14 @@ func ForwardOfficial(upstreamClient *http.Client, r *http.Request, method, addre
 		client.Timeout = 0
 	}
 	req, firstByte := dpdiagnostics.TraceFirstByte(req)
+	// 所有本地构造和鉴权校验已经完成；只有通过 durable 观察器后才允许进入网络发送。
+	for _, observe := range beforeSend {
+		if observe != nil {
+			if err := observe(req); err != nil {
+				return result, fmt.Errorf("%w: %w", ErrAttemptTracking, err)
+			}
+		}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		// 网络失败没有响应对象，仍保留已选择的实际出站路径供失败日志展示。

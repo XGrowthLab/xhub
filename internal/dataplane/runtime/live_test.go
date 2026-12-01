@@ -6,7 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"encoding/json"
 	"github.com/sunqirui1987/xhub/internal/live"
+	"github.com/sunqirui1987/xhub/internal/usageattempt"
 )
 
 // TestQueuedUsageRecordSessionAttribution 验证异步账单保留请求别名、实际供应商、推理强度和会话识别来源。
@@ -61,5 +63,26 @@ func TestQueuedUsageRecordEndpoints(t *testing.T) {
 	got := queuedUsageRecord(live.SpendLog{Start: "invalid", End: "invalid", Spend: 100})
 	if got.InboundEndpoint != "" || got.OutboundEndpoint != "" || got.TS.IsZero() || got.EndedAt.IsZero() || got.Cost != 0 {
 		t.Fatalf("缺失端点或非法计量不能伪造事实: %+v", got)
+	}
+}
+
+// TestQueuedUsageAttempts 验证 Redis JSON 往返及消费者转换保留全部重试、明确零值与历史无字段兼容。
+// 内存队列载荷不连接 Redis，可靠持久化另由数据库回归覆盖；无清理副作用。
+func TestQueuedUsageAttempts(t *testing.T) {
+	original := live.SpendLog{RequestID: "call", UpstreamAttempts: []usageattempt.Record{{ID: "first", RequestID: "call", Ordinal: 1, StatusCode: 500}, {ID: "second", RequestID: "call", Ordinal: 2, StatusCode: 200, Usage: map[string]any{"input_tokens": 0}}}}
+	raw, err := json.Marshal(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored live.SpendLog
+	if err = json.Unmarshal(raw, &restored); err != nil {
+		t.Fatal(err)
+	}
+	got := queuedUsageRecord(restored)
+	if len(got.UpstreamAttempts) != 2 || got.UpstreamAttempts[0].StatusCode != 500 || got.UpstreamAttempts[1].Usage["input_tokens"] != float64(0) {
+		t.Fatalf("Redis 队列转换丢失尝试事实: %+v", got.UpstreamAttempts)
+	}
+	if len(queuedUsageRecord(live.SpendLog{}).UpstreamAttempts) != 0 {
+		t.Fatal("旧队列载荷不得补造尝试")
 	}
 }

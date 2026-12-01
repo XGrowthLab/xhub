@@ -1,5 +1,6 @@
 """本地 Ark 假上游的协议单元测试，不访问外部服务。"""
 import json
+import os
 import threading
 import unittest
 from contextlib import ExitStack
@@ -522,6 +523,25 @@ class ArkUpstreamTest(unittest.TestCase):
             self.request("/v1/chat/completions", {"model": "e2e-error-log-network-unit", "messages": []})
         normal = self.request("/v1/chat/completions", {"model": "e2e-error-log-success-unit", "messages": []})
         self.assertEqual(normal["choices"][0]["message"]["content"], "e2e-ok")
+
+    def test_market_price_policy_fixture(self):
+        """验证自动跟价夹具默认关闭，启用后两版价完整且只有合成来源改变；恢复开关并由 tearDown 回收 HTTP 服务。"""
+        previous = Handler.market_variant
+        try:
+            with patch.dict(os.environ, {"E2E_MARKET_PRICE_POLICY": "0"}):
+                self.assertNotIn("e2e-policy-base", [row["id"] for row in self.request("/v1/market/models")["data"]])
+            with patch.dict(os.environ, {"E2E_MARKET_PRICE_POLICY": "1"}):
+                for enabled, factor in [(False, 1), (True, 2)]:
+                    self.request("/e2e/market-variant", {"enabled": enabled})
+                    row = next(row for row in self.request("/v1/market/models")["data"] if row["id"] == "e2e-policy-base")
+                    details = row["pricing_rules_v2"][0]["details_v2"]
+                    self.assertEqual(details["ncache"]["unit_price_usd"], factor)
+                    self.assertEqual(details["output"]["unit_price_usd"], 5 * factor)
+                    self.assertEqual(details["cache"]["unit_price_usd"], 0.1 * factor)
+                    self.assertEqual(details["c_cache"]["unit_price_usd"], 1.25 * factor)
+                    self.assertEqual(details["c_1h_cache"]["unit_price_usd"], 2 * factor)
+        finally:
+            Handler.market_variant = previous
 
     def setUp(self):
         """启动随机端口本地 HTTPServer；无参数/返回，供每个用例使用，tearDown 清理。"""

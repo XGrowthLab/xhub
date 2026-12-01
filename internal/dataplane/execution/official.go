@@ -301,9 +301,23 @@ func serveBypassCreate(h dpcontract.Bypass, w http.ResponseWriter, r *http.Reque
 				// 诊断必须对应真实尝试的部署，后续因缺少凭据跳过的候选不能覆盖它。
 				hit = candidateHit
 				ctx, cancel := context.WithTimeout(r.Context(), time.Duration(settings.TimeoutSeconds()*float64(time.Second)))
-				response, err = dptransport.ForwardOfficial(h.HTTPClient(), r.WithContext(ctx), candidateHit.Action.Method, url, key, callID, payload, r.Header, candidateHit.Transport, w)
+				// 异步任务费用在后续轮询结算，本批不把创建响应当成完整生成尝试；保留历史日志能力。
+				var beforeSend func(*http.Request) error
+				if candidateHit.Transport.Billing == nil {
+					beforeSend = attemptSubmission(h, callID, candidate, candidateHit.Transport.Protocol)
+				}
+				response, err = dptransport.ForwardOfficial(h.HTTPClient(), r.WithContext(ctx), candidateHit.Action.Method, url, key, callID, payload, r.Header, candidateHit.Transport, w, beforeSend)
 				respBody, status = response.Body, response.StatusCode
 				cancel()
+				if errors.Is(err, dptransport.ErrAttemptTracking) {
+					failedStatus := writeAttemptFailure(w, r)
+					h.RecordSpend(w, principal, callID, alias, hit.Transport.ID+":"+hit.Action.Name, nil, start, false, failedStatus, selectedID)
+					return
+				}
+				// 每一次原生重试立即关联诊断；后续 continue 不能只保留最后供应商。
+				if _, tracking := h.(dpcontract.AttemptHost); tracking && beforeSend != nil {
+					h.AnnotateCall(callID, dpcontract.CallNote{Upstream: response.Diagnostics})
+				}
 				dep = candidate
 				selectedID = router.CooldownID(rawDep)
 				if err != nil {

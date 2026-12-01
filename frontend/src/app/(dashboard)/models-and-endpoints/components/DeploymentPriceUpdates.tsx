@@ -8,6 +8,8 @@ import { apiClient } from "@/components/networking";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { useT } from "@/i18n";
+import { DeploymentPricePolicy, type PricePolicy } from "./DeploymentPricePolicy";
+import { DeploymentOfficialReference, type OfficialComparison, type OfficialReference } from "./DeploymentOfficialReference";
 
 export type DeploymentRate = {
   measure: string;
@@ -23,6 +25,10 @@ export type DeploymentTier = {
   rates: DeploymentRate[];
 };
 export type DeploymentPrice = {
+ current_official_comparison?: OfficialComparison;
+ proposed_official_comparison?: OfficialComparison;
+ official_reference?: OfficialReference;
+  policy?: PricePolicy;
   id: string;
   name: string;
   base_model: string;
@@ -132,7 +138,7 @@ function priceChanges({ current, proposed }: PriceItem): string[] {
 }
 
 /** 以计费项为行、现价和市场价为列显示预览。两侧独立说明档位；不合并不同输入或输出区间，也不参与计费写入。 */
-function DeploymentPriceComparisonTable({ row }: { row: DeploymentPrice }) {
+function DeploymentPriceComparisonTable({ row, historical = false }: { row: DeploymentPrice; historical?: boolean }) {
   const t = useT();
   const items = groupPrices(row);
 
@@ -200,8 +206,8 @@ function DeploymentPriceComparisonTable({ row }: { row: DeploymentPrice }) {
             <thead className="bg-muted/55">
               <tr className="divide-x divide-border">
                 <th scope="col" className="w-[28%] wrap-anywhere p-2 font-semibold sm:w-1/4 sm:px-3">{t("marketSync.priceItem")}</th>
-                <th scope="col" className="w-[36%] wrap-anywhere p-2 font-semibold sm:w-[37.5%] sm:px-3">{t("marketSync.current")}</th>
-                <th scope="col" className="wrap-anywhere p-2 font-semibold sm:px-3">{t("marketSync.proposed")}</th>
+                <th scope="col" className="w-[36%] wrap-anywhere p-2 font-semibold sm:w-[37.5%] sm:px-3">{t(historical ? "marketSync.policy.before" : "marketSync.current")}</th>
+                <th scope="col" className="wrap-anywhere p-2 font-semibold sm:px-3">{t(historical ? "marketSync.policy.after" : "marketSync.proposed")}</th>
               </tr>
             </thead>
             <tbody>
@@ -229,17 +235,17 @@ function DeploymentPriceComparisonTable({ row }: { row: DeploymentPrice }) {
         </div>
       )}
       {!items.length && <p className="text-muted-foreground">{t("marketSync.noPrice")}</p>}
-      {row.reason && <p className="text-muted-foreground">{t("marketSync.reason." + row.reason)}</p>}
     </div>
   );
 }
 
 /** 展示部署现价与市场候选并提供单个/批量确认；参数为管理会话，返回完整操作区。
- * 所有价格与权限由后台重查；默认不勾选任何部署，失败保持预览并提示刷新，无自动调价。 */
+ * 所有价格与权限由后台重查；默认只显示待更新且不勾选，全部与需配置视图保留依据；确认后刷新收敛，失败提示重试；逐部署策略允许显式授权自动跟随 Modelink。 */
 export function DeploymentPriceUpdates({ accessToken }: { accessToken: string | null }) {
   const t = useT();
   const cache = useQueryClient();
   const [selected, setSelected] = useState<string[]>([]);
+  const [filter, setFilter] = useState<"pending" | "blocked" | "all">("pending");
   const [confirm, setConfirm] = useState<DeploymentPrice[]>([]);
   const [reviewIndex, setReviewIndex] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -263,8 +269,15 @@ export function DeploymentPriceUpdates({ accessToken }: { accessToken: string | 
   });
   const rows = query.data?.deployments ?? [];
   const candidates = rows.filter((row) => row.changed && !row.reason);
+  const blocked = rows.filter((row) => !!row.reason);
+  const unchanged = rows.filter((row) => !row.changed && !row.reason);
+  const rowsByFilter = { pending: candidates, blocked, all: rows };
+  const visible = rowsByFilter[filter];
+  const canSelect = !query.isError && !query.isFetching;
+  const loaded = !query.isPending && !query.isError;
   const chosen = candidates.filter((row) => selected.includes(row.id));
   const reviewed = confirm[reviewIndex];
+  const officialWarning = !!reviewed?.proposed_official_comparison && (reviewed.proposed_official_comparison.status !== "verified" || reviewed.official_reference?.status === "conflict");
 
   /** 提交确认窗口中冻结的版本；无参数，返回异步结果。
    * 冲突或网络失败不会报告成功；成功刷新部署和价格查询，关闭窗口并清空选择。 */
@@ -309,21 +322,37 @@ export function DeploymentPriceUpdates({ accessToken }: { accessToken: string | 
       {query.isPending && <p role="status">{t("marketSync.loading")}</p>}
       {query.isError && <p role="alert">{t("marketSync.loadFailed")}</p>}
       {message && <p role={failed ? "alert" : "status"}>{message}</p>}
+      {loaded && rows.length > 0 && (
+        <div className="space-y-2">
+          <p className="text-sm text-muted-foreground">{t("marketSync.summary", {
+            pending: candidates.length, unchanged: unchanged.length, blocked: blocked.length,
+          })}</p>
+          <div className="flex flex-wrap gap-2" role="group" aria-label={t("marketSync.filterLabel")}>
+            {(["pending", "blocked", "all"] as const).map((value) => (
+              <Button key={value} size="sm" variant={filter === value ? "default" : "outline"}
+                aria-pressed={filter === value} onClick={() => { setFilter(value); setSelected([]); }}>
+                {t("marketSync.filter." + value, { count: rowsByFilter[value].length })}
+              </Button>
+            ))}
+          </div>
+          {candidates.length === 0 && <p className="text-sm">{t("marketSync.noPending")}</p>}
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <label className="flex items-center gap-2 text-sm">
           <input
             type="checkbox"
             checked={candidates.length > 0 && chosen.length === candidates.length}
-            disabled={!candidates.length}
+            disabled={!candidates.length || filter === "blocked" || !canSelect}
             onChange={(e) => setSelected(e.target.checked ? candidates.map((row) => row.id) : [])}
           />
           {t("marketSync.selectAll")}
         </label>
-        <Button disabled={!chosen.length || query.isError} onClick={() => review(chosen)}>
+        <Button disabled={!chosen.length || !canSelect} onClick={() => review(chosen)}>
           {t("marketSync.reviewSelected", { count: chosen.length })}
         </Button>
       </div>
-      <div className="overflow-x-auto rounded-lg border">
+      {visible.length > 0 && <div className="overflow-x-auto rounded-lg border">
         <table className="w-full min-w-[680px] text-left text-sm">
           <caption className="sr-only">{t("marketSync.prices")}</caption>
           <thead className="bg-muted/40">
@@ -336,7 +365,7 @@ export function DeploymentPriceUpdates({ accessToken }: { accessToken: string | 
             </tr>
           </thead>
           <tbody>
-            {rows.map((row) => (
+            {visible.map((row) => (
               <tr key={row.id} className="border-t align-top">
                 <td className="p-4">
                   <label className="flex items-start gap-2">
@@ -344,7 +373,7 @@ export function DeploymentPriceUpdates({ accessToken }: { accessToken: string | 
                       type="checkbox"
                       aria-label={t("marketSync.select", { name: row.name })}
                       checked={chosen.some((item) => item.id === row.id)}
-                      disabled={!row.changed || !!row.reason}
+                      disabled={!row.changed || !!row.reason || !canSelect}
                       onChange={(e) =>
                         setSelected(e.target.checked ? [...selected, row.id] : selected.filter((id) => id !== row.id))
                       }
@@ -355,6 +384,8 @@ export function DeploymentPriceUpdates({ accessToken }: { accessToken: string | 
                       <span className="mt-1 block text-xs text-muted-foreground">
                         {row.base_model || t("marketSync.reason.unmapped")}
                       </span>
+                      {!row.changed && !row.reason && <span className="mt-2 block text-xs text-muted-foreground">{t("marketSync.unchanged")}</span>}
+                      {!!row.reason && <span className="mt-2 block text-xs text-muted-foreground">{t("marketSync.reason." + row.reason)}</span>}
                       {row.manual && (
                         <span className="mt-2 inline-block rounded bg-amber-500/10 px-2 py-1 text-xs">
                           {t("marketSync.manual")}
@@ -362,25 +393,26 @@ export function DeploymentPriceUpdates({ accessToken }: { accessToken: string | 
                       )}
                     </span>
                   </label>
+                  <DeploymentOfficialReference row={row} accessToken={accessToken} />
+                            <DeploymentPricePolicy row={row} accessToken={accessToken} renderComparison={(snapshot) => <DeploymentPriceComparisonTable row={snapshot} historical />} />
                 </td>
                 <td className="p-4">
                   <DeploymentPriceComparisonTable row={row} />
                 </td>
                 <td className="p-4">
                   {row.changed && !row.reason && (
-                    <Button size="sm" variant="outline" onClick={() => review([row])}>
+                    <Button size="sm" variant="outline" disabled={!canSelect} onClick={() => review([row])}>
                       {t("marketSync.reviewOne")}
                     </Button>
                   )}
-                  {!row.changed && !row.reason && t("marketSync.unchanged")}
                   {!!row.reason && "—"}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
-      </div>
-      {!query.isPending && !query.isError && !rows.length && <p>{t("marketSync.emptyDeployments")}</p>}
+      </div>}
+      {loaded && !rows.length && <p>{t("marketSync.emptyDeployments")}</p>}
       <Dialog
         open={confirm.length > 0}
         disablePointerDismissal={busy}
@@ -432,6 +464,7 @@ export function DeploymentPriceUpdates({ accessToken }: { accessToken: string | 
               {reviewed.manual && <p className="rounded-md bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
                 {t("marketSync.manualWarning")}
               </p>}
+              {officialWarning && <p role="note" className="rounded-md bg-amber-500/10 p-3 text-xs">{t("marketSync.official.manualWarning")}</p>}
               <DeploymentPriceComparisonTable row={reviewed} />
             </div>
           )}

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sunqirui1987/xhub/internal/usageattempt"
 	"github.com/sunqirui1987/xhub/internal/util"
 	"xorm.io/xorm"
 )
@@ -161,6 +162,8 @@ func (UsageDaily) TableName() string { return "usage_daily" }
 // UsageRecord 是等待持久化的一次调用，由网关或 Redis 消费者交给 RecordUsage。
 // 身份采用鉴权时快照，刷库不重新解析层级关系；正文、费用和会话来源分别保留各自记录规则。
 type UsageRecord struct {
+	// UpstreamAttempts 是完整出站尝试快照，随可靠队列重放；空值兼容旧账单和零出站缓存命中。
+	UpstreamAttempts []usageattempt.Record `json:",omitempty"`
 	// DeliveryPending 表示磁盘快照属于同步交付流程，是否确认由 DeliveryUnconfirmed 区分。
 	DeliveryPending bool `json:",omitempty"`
 	// DeliverySpoolOnly 表示标记归属独立磁盘卷，只有持卷实例可判定未知结果。
@@ -369,6 +372,9 @@ func (db *DB) recordUsage(ctx context.Context, records []UsageRecord, exact bool
 					return err
 				}
 				clear(monitor)
+			}
+			if err := putUpstreamAttempts(s, r); err != nil {
+				return err
 			}
 			if err := putRequestLog(s, r); err != nil {
 				return err

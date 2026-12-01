@@ -72,7 +72,9 @@ type Server struct {
 	idem     map[string]*idemRec
 	idemTTL  time.Duration
 	now      func() time.Time
-	mu       sync.Mutex
+	// OfficialPriceClock 为嵌入式宿主的核验时钟依赖；生产 nil 使用真实时间，隔离测试可冻结参考快照日期。不可通过 API 或配置设置。
+	OfficialPriceClock func() time.Time
+	mu                 sync.Mutex
 	// yamlStoreModelInDB is the startup flag. A database override can change
 	// the same behavior later through prefs.
 	yamlStoreModelInDB bool
@@ -86,6 +88,8 @@ type Server struct {
 	guardrailNotes  map[string]string
 	// budgetCalls 仅保存活跃请求最新尝试；冻结价格只用于实际计费，不预占额度。
 	budgetCalls map[string]*budgetAttempt
+	// upstreamAttempts 仅在真实发送边界追加，保存同一次调用的全部重试而非最后供应商。
+	upstreamAttempts map[string][]*trackedAttempt
 	// State 独立管理会话与任务归属；通过组合提供数据面需要的路由接口。
 	affinity.State
 }
@@ -162,6 +166,13 @@ func New(cfg *config.Config, st *store.Store, db *iam.DB) *Server {
 	models.StartScheduledReload(s)
 	s.seedAdmin()
 	s.installModules()
+	// 对账单独挂载管理模块，不改变推理模块和模型广场的职责。
+	if err := s.Use(reconciliationModule(s)); err != nil {
+		panic(err)
+	}
+	if err := s.Use(reconciliationJobsModule(s)); err != nil {
+		panic(err)
+	}
 	s.mountModules()
 	// mountCatalog registers each catalog route on Gin by itself. Unregistered paths are not swallowed by a "/" handler that would hide 404s.
 	s.mountCatalog()
@@ -219,6 +230,9 @@ func (s *Server) serveListenerContext(shutdown context.Context, ln net.Listener)
 		go func() { defer flush.Done(); s.logCaptureCleanupLoop(ctx) }()
 		flush.Add(1)
 		go func() { defer flush.Done(); s.notificationMaintenanceLoop(ctx) }()
+		// 对账采集与推理处理隔离；随监听停止取消并等待状态落盘，不留下任务进程。
+		flush.Add(1)
+		go func() { defer flush.Done(); s.reconciliationCollector().Run(ctx) }()
 	}
 	flush.Add(1)
 	go func() { defer flush.Done(); s.protocolProbeLoop(ctx) }()
@@ -246,4 +260,13 @@ func serveHTTPWithShutdown(ctx context.Context, server *http.Server, listener ne
 		}
 		return err
 	}
+}
+
+// OfficialPriceTime 为模型价格模块提供快照核验时刻，不影响账单或认证时间。
+// 生产默认真实 UTC 时钟；构造宿主的隔离测试可注入固定时间，不暴露给 HTTP 调用方。
+func (s *Server) OfficialPriceTime() time.Time {
+	if s.OfficialPriceClock != nil {
+		return s.OfficialPriceClock().UTC()
+	}
+	return time.Now().UTC()
 }

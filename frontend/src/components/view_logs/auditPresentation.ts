@@ -3,6 +3,11 @@ import type { StatusTone } from "@/components/shared/table_cells";
 import type { AuditLogEntry } from "./AuditLogsTableColumns";
 
 export const AUDIT_RESOURCE_TYPES: Record<string, string> = {
+  reconciliation_source: "reconciliation_source",
+  reconciliation_run: "reconciliation_run",
+  reconciliation_job: "reconciliation_job",
+  reconciliation_schedule: "reconciliation_schedule",
+  reconciliation_finding: "reconciliation_finding",
   directory_connection: "directory_connection",
   directory_group: "directory_group",
   directory_mapping: "directory_mapping",
@@ -29,6 +34,19 @@ export const AUDIT_RESOURCE_TYPES: Record<string, string> = {
   log: "request_log",
 };
 const SPECIAL_ACTIONS: Record<string, string> = {
+  "reconciliation.source.verify": "reconciliationVerify",
+  "reconciliation.source.authorization": "reconciliationAuthorization",
+  "reconciliation.run.export": "reconciliationExport",
+  "reconciliation.job.queued": "reconciliationQueued",
+  "reconciliation.job.running": "reconciliationRunning",
+  "reconciliation.job.retry_wait": "reconciliationRetry",
+  "reconciliation.job.succeeded": "reconciliationSucceeded",
+  "reconciliation.job.failed": "reconciliationFailed",
+  "reconciliation.job.needs_auth": "reconciliationNeedsAuth",
+  "reconciliation.job.canceled": "reconciliationCanceled",
+  "reconciliation.resolution.accept_difference": "reconciliationAccepted",
+  "reconciliation.resolution.waiting_supplier": "reconciliationWaiting",
+  "reconciliation.resolution.reopen": "reconciliationReopened",
   "directory.user.sync": "syncUser",
   "directory.group.sync": "syncGroup",
   "directory.configure": "configureDirectory",

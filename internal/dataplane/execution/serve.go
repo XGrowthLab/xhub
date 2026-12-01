@@ -528,6 +528,13 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 					h.DecBusy(did)
 					return
 				}
+				if err := attemptSubmission(h, callID, dep, execution.Protocol)(req); err != nil {
+					cancelAttempt()
+					h.DecBusy(did)
+					status := writeAttemptFailure(w, r)
+					h.RecordSpend(w, p, callID, alias, op, nil, start, false, status, did)
+					return
+				}
 				cancelPhase = "upstream_request"
 				resp, err := client.Do(req)
 				if err != nil {

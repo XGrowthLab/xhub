@@ -189,6 +189,7 @@ func (s *Server) AnnotateCall(callID string, note dpcontract.CallNote) {
 	if s.callNotes == nil {
 		s.callNotes = map[string]dpcontract.CallNote{}
 	}
+	s.observeAttemptLocked(callID, note.Upstream)
 	// 会话身份与来源保持；业务附注保留传输诊断，重试的非空诊断替换旧响应。
 	if note.SessionID == "" {
 		note.SessionID = s.callNotes[callID].SessionID
@@ -218,6 +219,7 @@ func (s *Server) ReleaseCall(callID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.callNotes, callID)
+	delete(s.upstreamAttempts, callID)
 	delete(s.exchanges, callID)
 	delete(s.capturePolicies, callID)
 	delete(s.guardrailNotes, callID)

@@ -17,6 +17,36 @@ const row = (action: string, table_name: string): AuditLogEntry => ({
 afterEach(() => setActiveLocale("en"));
 
 describe("Readable Chinese audit events", () => {
+  /** 验证新对账审计动作与对象双语可读，不把状态原码或未知事件显示为人工结果；无外部资源。 */
+  it.each([
+    ["reconciliation.source.create", "reconciliation_source", "创建账单数据源", "Create Billing source"],
+    ["reconciliation.run.export", "reconciliation_run", "导出对账证据", "Export reconciliation evidence"],
+    ["reconciliation.job.succeeded", "reconciliation_job", "完成账单采集", "Complete billing collection"],
+    [
+      "reconciliation.schedule.update",
+      "reconciliation_schedule",
+      "更新账单采集计划",
+      "Update Billing collection schedule",
+    ],
+    [
+      "reconciliation.resolution.accept_difference",
+      "reconciliation_finding",
+      "确认合理差异",
+      "Accept explained difference",
+    ],
+    [
+      "reconciliation.resolution.waiting_supplier",
+      "reconciliation_finding",
+      "等待供应商说明",
+      "Wait for supplier explanation",
+    ],
+    ["reconciliation.resolution.reopen", "reconciliation_finding", "重新打开差异处理", "Reopen difference review"],
+  ])("translates reconciliation event %s", (action, type, zh, en) => {
+    setActiveLocale("zh-CN");
+    expect(auditAction(row(action, type))).toBe(zh);
+    setActiveLocale("en");
+    expect(auditAction(row(action, type))).toBe(en);
+  });
   /** 验证真实网关事件的中文动作与对象类型，使用内存夹具，结束后还原语言。 */
   it.each([
     ["route_template.create", "route_template", "创建路由模板"],

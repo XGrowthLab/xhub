@@ -1,4 +1,21 @@
+import { official } from "./marketOfficial.en";
 export const marketSync = {
+  official,
+  policy: {
+    mode: { manual: "Manual confirmation", auto_modelink: "Automatically follow Modelink" },
+    enable: "Enable automatic pricing", disable: "Use manual confirmation", confirm: "Confirm pricing policy",
+    confirmTitle: "Pricing policy for {name}",
+    enableHelp: "Allow this deployment to adopt complete Modelink prices only when they match a supported, unexpired official snapshot. Future bills use the new prices; existing bills stay unchanged. Unknown rules, expired reviews, differences or deployment changes pause updates. This is not continuous website verification. Other deployments keep their own policies.",
+    disableHelp: "Keep the current deployed prices. Future market syncs will require manual price confirmation for this deployment.",
+    failed: "Policy was not saved. Refresh the comparison and review the latest configuration before retrying.",
+    referenceUnverified: "Official pricing has not been independently verified.", referenceConflict: "Official reference conflict: automatic pricing is paused.",
+    history: "Pricing history", historyTitle: "Pricing history for {name}", historyHelp: "Latest 100 policy changes, reference reviews and automatic updates. Each applied update retains its previous and new prices.",
+    historyEmpty: "No pricing history yet.", historyFailed: "Could not load pricing history. Reopen this dialog to retry.",
+    before: "Prices before update", after: "Prices after update", modeChange: "{before} → {after}",
+    event: { price_reference_check: "Official snapshot checked", price_policy_changed: "Pricing policy changed", price_auto_applied: "Modelink prices applied", price_reference_review: "Reference review recorded" },
+    state: { official_unknown: "Official evidence incomplete; current prices retained", official_expired: "Official reference expired; update the price cards to resume automatic pricing", manual: "Awaiting manual confirmation", waiting_sync: "Waiting for a successful market sync", updated: "Prices updated", unchanged: "Prices match", official_conflict: "Official reference conflict; current prices retained", deployment_changed: "Deployment changed; enable the policy again after review", unknown: "Update status unavailable" },
+  },
+
   variant: {
     uncached: "Uncached",
     cached: "Cached",
@@ -11,10 +28,10 @@ export const marketSync = {
   delistedSaved: "Model delisted; local record retained",
   listedSaved: "Model listed",
   listingFailed: "Unable to save listing status. Try again.",
-  syncFailed: "Latest sync failed. The previous catalog and deployed prices were retained.",
+  syncFailed: "Latest market sync or automatic pricing failed. Deployed prices were retained; review the comparison before retrying.",
   prices: "Deployment price updates",
   priceHelp:
-    "Market data updates daily without changing deployed prices. Check your supplier’s actual quote, then select deployments to update. All amounts are in USD.",
+    "Market data syncs daily. To change deployed billing prices, select pending deployments, review and confirm. Manual mode requires confirmation. Each deployment may explicitly enable automatic pricing after successful market sync; refresh only compares them. All amounts are in USD.",
   refresh: "Refresh comparison",
   loading: "Loading prices…",
   loadFailed: "Could not load price comparisons. Please retry.",
@@ -22,6 +39,10 @@ export const marketSync = {
     "Update was not confirmed. Prices or configuration may have changed. Close this dialog, refresh the comparison and try again.",
   updated: "Updated prices for {count} deployments.",
   noPrice: "Price unavailable",
+  summary: "{pending} pending · {unchanged} already match · {blocked} need configuration",
+  filterLabel: "Filter deployment price status",
+  filter: { pending: "Pending updates ({count})", blocked: "Needs configuration ({count})", all: "All deployments ({count})" },
+  noPending: "No deployment prices need updating. Matching prices cannot be selected. Review any configuration issues separately.",
   selectAll: "Select all eligible deployments",
   reviewSelected: "Review selected prices ({count})",
   deployment: "Deployment / pricing model",
@@ -69,7 +90,7 @@ export const marketSync = {
   active: "Active models",
   all: "All",
   marketDescription:
-    "Model data and prices sync daily from Modelink. Delisted records remain available for other suppliers. Deployed price changes require administrator confirmation.",
+    "Model data and prices sync daily from Modelink. Delisted records remain available for other suppliers. Deployed prices default to manual confirmation; each deployment may explicitly enable automatic pricing.",
   source: "Source: {url}",
   archiveHelp:
     "Model details and full prices are retained. Source delisting or local hiding does not change existing deployments; other suppliers may still offer the model.",

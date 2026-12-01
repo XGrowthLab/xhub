@@ -30,6 +30,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -71,6 +72,12 @@ func TestBrowserEnterpriseFixture(t *testing.T) {
 	}
 	defer st.Engine.Close()
 	s := New(cfg, st, db)
+	var priceReferenceEpoch atomic.Int64
+	priceReferenceEpoch.Store(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC).Unix())
+	// 仅测试二进制冻结官网快照核验时钟，认证与真实账单时间继续实时；生产无法读取此测试开关。
+	if os.Getenv("E2E_MARKET_PRICE_POLICY") == "1" {
+		s.OfficialPriceClock = func() time.Time { return time.Unix(priceReferenceEpoch.Load(), 0).UTC() }
+	}
 	if cfg.GeneralSettings.RedisURL != "" {
 		if s.Live == nil {
 			t.Fatal("专属 Redis 未连接，浏览器验收不能降级为直接落库")
@@ -306,7 +313,7 @@ func TestBrowserEnterpriseFixture(t *testing.T) {
 	defer closeSpoolControl()
 	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if browserBillingPendingControl(w, r, s) || spoolControl(w, r) || browserQueueConflictControl(w, r, s, dir) {
+		if browserOfficialPriceClockControl(w, r, &priceReferenceEpoch, os.Getenv("E2E_MARKET_PRICE_POLICY") == "1") || browserBillingPendingControl(w, r, s) || spoolControl(w, r) || browserQueueConflictControl(w, r, s, dir) {
 			return
 		}
 		switch r.URL.Path {
@@ -610,7 +617,10 @@ func TestBrowserEnterpriseFixture(t *testing.T) {
 	probeCtx, stopProbe := context.WithCancel(ctx)
 	probeDone := make(chan struct{})
 	go func() { defer close(probeDone); s.protocolProbeLoop(probeCtx) }()
-	defer func() { stopProbe(); <-probeDone }()
+	// 与正式监听使用同一持久化采集循环，浏览器只提交任务，禁止测试直接替代任务执行。
+	collectionDone := make(chan struct{})
+	go func() { defer close(collectionDone); s.reconciliationCollector().Run(probeCtx) }()
+	defer func() { stopProbe(); <-probeDone; <-collectionDone }()
 	server := &http.Server{Addr: "127.0.0.1:" + os.Getenv("E2E_GW_PORT"), Handler: fixtureHandler}
 	go func() {
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
