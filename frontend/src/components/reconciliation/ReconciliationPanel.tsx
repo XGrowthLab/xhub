@@ -39,6 +39,8 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
   const [form, setForm] = useState(emptyForm);
   const [showForm, setShowForm] = useState(false);
   const [runs, setRuns] = useState<Run[]>([]);
+  const [nextCursor, setNextCursor] = useState("");
+  const [historyBusy, setHistoryBusy] = useState(false);
   const [detail, setDetail] = useState<Run | null>(null);
   const [capability, setCapability] = useState<Capability | null>(null);
   const [busy, setBusy] = useState(false);
@@ -96,20 +98,56 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
 
     if (selected)
       void api
-        .get<{ data: Run[] }>("/reconciliation/runs", { accessToken, query: { source_id: selected } })
+        .get<{ data: Run[]; next_cursor?: string }>("/reconciliation/runs", {
+          accessToken,
+          query: { source_id: selected },
+        })
         .then((result) => {
-          if (generation.current === version) setRuns(result.data);
+          if (generation.current === version) {
+            setRuns(result.data);
+            setNextCursor(result.next_cursor || "");
+          }
         })
         .catch((cause) => {
           if (generation.current === version) setError(errorKey(cause));
+        })
+        .finally(() => {
+          if (generation.current === version) setHistoryBusy(false);
         });
   }, [selected, accessToken, activeSource?.updated_at]);
+
+  /** 加载同一来源的下一页摘要；失败保留现有页与游标，切源后的迟到响应不得混入新范围。 */
+  async function loadMoreRuns() {
+    if (!nextCursor || historyBusy) return;
+    const version = generation.current;
+    setHistoryBusy(true);
+    setError("");
+    try {
+      const result = await api.get<{ data: Run[]; next_cursor?: string }>("/reconciliation/runs", {
+        accessToken,
+        query: { source_id: selected, cursor: nextCursor },
+      });
+      if (generation.current === version) {
+        setRuns((previous) => {
+          const known = new Set(previous.map((run) => run.id));
+          return [...previous, ...result.data.filter((run) => !known.has(run.id))];
+        });
+        setNextCursor(result.next_cursor || "");
+      }
+    } catch (cause) {
+      if (generation.current === version) setError(errorKey(cause));
+    } finally {
+      if (generation.current === version) setHistoryBusy(false);
+    }
+  }
 
   /** 用户切换来源时清理上一来源结果和文件，避免把旧数据呈现为新账号账单。 */
   function selectSource(id: string) {
     ++generation.current;
     setSelected(id);
     setRuns([]);
+    setNextCursor("");
+    setHistoryBusy(Boolean(id));
     setDetail(null);
     setCapability(null);
     setRecords(null);
@@ -492,9 +530,10 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
         </section>
       )}
       {selected && (
-        <section className="space-y-3">
+        <section className="space-y-3" aria-label={t("reconciliation.runs")}>
           <h2 className="text-lg font-semibold">{t("reconciliation.runs")}</h2>
-          {!runs.length && <p>{t("reconciliation.noRuns")}</p>}
+          {!runs.length && !historyBusy && <p>{t("reconciliation.noRuns")}</p>}
+          {historyBusy && <p role="status">{t("reconciliation.loadingRuns")}</p>}
           <div className="flex flex-wrap gap-2">
             {runs.map((run) => (
               <Button
@@ -513,6 +552,11 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
               </Button>
             ))}
           </div>
+          {nextCursor && (
+            <Button variant="outline" disabled={historyBusy} onClick={() => void loadMoreRuns()}>
+              {t("reconciliation.loadMoreRuns")}
+            </Button>
+          )}
         </section>
       )}
       {detail && (

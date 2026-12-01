@@ -105,6 +105,8 @@ export const reconciliation = {
   import: "Confirm import and reconcile",
   collected: "Bills collected and reconciliation results saved.",
   runs: "Reconciliation runs",
+  loadingRuns: "Loading run history…",
+  loadMoreRuns: "Load more runs",
   noRuns: "No runs for this source yet.",
   results: "Results",
   collectedScope: "Collection completed for the selected range.",

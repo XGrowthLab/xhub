@@ -129,8 +129,13 @@ func (s *kvTransaction) DeleteKV(kind, id string) error {
 	return rowsAffected(n, e)
 }
 
-// CreateKVIfAbsent 在当前事务执行幂等新增；冲突不覆盖已存在值，成功仅在外层提交后生效。
+// CreateKVIfAbsent 在当前事务执行幂等新增；对账摘要未就绪时拒绝新批次，冲突不覆盖已有值，成功仅在外层提交后生效。
 func (s *kvTransaction) CreateKVIfAbsent(ctx context.Context, kind, id, body string) (bool, error) {
+	if kind == "reconciliation_run" {
+		if err := requireRunIndex(ctx, s.tx); err != nil {
+			return false, err
+		}
+	}
 	result, e := s.tx.ExecContext(ctx, `INSERT INTO kv(kind,id,body,created_at) VALUES($1,$2,$3,$4) ON CONFLICT(kind,id) DO NOTHING`, kind, id, body, time.Now().UTC().Format(time.RFC3339))
 	if e != nil {
 		return false, e

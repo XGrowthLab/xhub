@@ -10,8 +10,10 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sunqirui1987/xhub/internal/util"
 	"xorm.io/xorm"
@@ -46,6 +48,13 @@ func Open(databaseURL string) (*Store, error) {
 		if err := initHistoryTables(context.Background(), db); err != nil {
 			engine.Close()
 			return nil, err
+		}
+		// 对账摘要升级失败只关闭对账列表/新增批次，保留推理和已存在详情；失败批次已回滚，已提交进度保留供重启续跑。
+		indexContext, cancelIndex := context.WithTimeout(context.Background(), 30*time.Second)
+		indexErr := initReconciliationIndex(indexContext, db)
+		cancelIndex()
+		if indexErr != nil {
+			slog.Error("reconciliation summary index initialization failed; reconciliation listing unavailable", "code", "reconciliation_storage")
 		}
 		return &Store{Engine: engine, DB: db, stmts: stmts}, nil
 	default:

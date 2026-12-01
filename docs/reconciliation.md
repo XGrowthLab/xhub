@@ -86,6 +86,14 @@ curl --fail-with-body "$XHUB_BASE/reconciliation/sources/$SOURCE_ID/jobs" \
 
 The response is `202` with a job ID. Read `GET /reconciliation/jobs/{id}` to terminal status, then `GET /reconciliation/runs/{run_id}` or its `/export` endpoint. File ingestion uses `POST /reconciliation/sources/{id}/runs` with `from`, `to`, `records` and, when needed, `quota_per_unit`. Source, job, run, export and resolution management require platform-administrator permission.
 
+## Browse historical runs
+
+Run history loads 50 summaries at a time, newest first. Select **Load more runs** to see older batches. Opening a run or exporting it still returns its complete evidence. Switching sources starts a new history page; a cursor from another source is rejected.
+
+`GET /reconciliation/runs?source_id=SOURCE_ID&limit=50` returns `data` and, when more rows exist, `next_cursor`. Pass that cursor with the same `source_id` in the next request. The maximum `limit` is 100. Summaries omit findings and credentials; they preserve the run's frozen scope and totals without recalculation.
+
+An upgrade creates a separate summary index in the same database. New runs and their summaries commit together. Existing evidence is projected in resumable batches without loading full historical findings into application memory. If initialization fails or its startup time budget expires, run lists and new reconciliation batches report a storage error, while inference and existing run details remain available. Check the server's `reconciliation_storage` log, resolve the database issue if present, and restart to resume from the saved position. Original evidence is retained.
+
 ## Read amounts and evidence
 
 | Value | Meaning |

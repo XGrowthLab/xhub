@@ -3553,5 +3553,12 @@
     "title": "reconciliation schedules preserve in-flight bills and isolate invalid plans",
     "kind": "implemented",
     "environment": "default offline"
+  },
+  {
+    "id": "REG-reconciliation-pagination",
+    "file": "e2e/scenarios/regression/reconciliation-pagination.test.ts",
+    "title": "reconciliation history pages preserve full evidence and supplier scope",
+    "kind": "implemented",
+    "environment": "default offline"
   }
 ]

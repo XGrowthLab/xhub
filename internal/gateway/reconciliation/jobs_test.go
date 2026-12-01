@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sunqirui1987/xhub/internal/iam"
+	"github.com/sunqirui1987/xhub/internal/store"
 )
 
 // jobMemory 为并发采集单元测试提供独立锁；真实跨进程持久化由 PostgreSQL regression 验证。
@@ -478,6 +479,13 @@ func TestCollectionScheduleVersion(t *testing.T) {
 	if _, e = c.SaveSchedule(t.Context(), src.ID, CollectionSchedule{Hour: 4, LookbackDays: 3}); e != nil {
 		t.Fatal("旧API省略版本应兼容", e)
 	}
+}
+
+// ReadRunSummaries 对并发内存夹具的摘要分页加数据锁；数据库查询由真实回归覆盖。
+func (m *jobMemory) ReadRunSummaries(ctx context.Context, q store.RunSummaryQuery) ([]map[string]any, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.data.ReadRunSummaries(ctx, q)
 }
 
 // TestScheduleEditPreservesRunning 验证修改启用计划不会使已发送窗口失效，显式停用仍取消；内存夹具无持久数据。
