@@ -1,7 +1,7 @@
 {
   "baseline": "939e0d6c0ba174bd03d6dad4c1035da8bf0be8cd",
   "reviewed_at": "2026-10-28",
-  "scope": "Catalog-owned management declarations (301) after integration of #229. Route main_status/observation retain the 939e0d6c historical audit; group conclusions and pending_prs track current integration separately. Candidate #231/#233/#235/#237/#239 cover the final 71 declarations. This inventory is not a production completion claim. Boundary review 2026-12-01: reconciliation contributes nine source/run routes and reconciliation-jobs contributes six queue/schedule routes, verified by cmd/regression/reconciliation_test.go, reconciliation_jobs_test.go and reconciliation_auth_test.go; the historical catalog scope remains unchanged.",
+  "scope": "Catalog-owned management declarations (301) after integration of #229. Route main_status/observation retain the 939e0d6c historical audit; group conclusions and pending_prs track current integration separately. Candidate #231/#233/#235/#237/#239 cover the final 71 declarations. This inventory is not a production completion claim. Boundary review 2026-12-01: reconciliation contributes eleven source/run/resolution routes and reconciliation-jobs contributes six queue/schedule routes, verified by cmd/regression/reconciliation_test.go, reconciliation_jobs_test.go, reconciliation_auth_test.go and reconciliation_resolution_test.go; the historical catalog scope remains unchanged.",
   "groups": {
     "access-vector": {
       "title": "访问组与向量库配置",
@@ -5511,7 +5511,7 @@
     "models": 18,
     "prefs": 5,
     "publichub": 2,
-    "reconciliation": 9,
+    "reconciliation": 11,
     "reconciliation-jobs": 6,
     "session": 8,
     "usage": 2
