@@ -276,7 +276,9 @@ test("reconciliation jobs persist, collect real bills and recover visibly", asyn
     expect(currencyRun.findings[0].supplier_record.currency).toBe("CNY");
     expect(currencyRun.totals.supplier_usd).toBe("0");
     expect(currencyRun.totals.difference_usd).toBe("0");
-    expect(currencyRun.totals.xhub_usd).toBe("0.000014");
+    // 既有账本保存浮点计算原值；外币处理必须保留该原值，不能在对账时擅自舍入。
+    expect(currencyRun.totals.xhub_usd).toBe(run.totals.xhub_usd);
+    expect(Number(currencyRun.totals.xhub_usd)).toBeGreaterThan(0);
     expect(currencyRun.totals.noncomparable_currency_records).toBe(1);
     await expect(page.getByText(/XHub totals retain their known USD bills/)).toBeVisible();
     duplicatePages = true;
