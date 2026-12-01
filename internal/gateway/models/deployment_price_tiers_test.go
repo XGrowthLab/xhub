@@ -47,3 +47,59 @@ func TestDeploymentTierPreview(t *testing.T) {
 		t.Fatalf("有区间缺口的报价不能确认: %+v", bad)
 	}
 }
+
+// TestSamePriceTiersSemanticComparison 用内存快照验证相同费率的排列/展示变化不产生待更新项目。
+// 覆盖空值、缺档和实际区间/TTL/时段/金额变化；不改输入或外部数据，无清理需求。
+func TestSamePriceTiersSemanticComparison(t *testing.T) {
+	base, reason := catalog.MarketTiers(marketTierPreviewFixture(t))
+	if reason != "" {
+		t.Fatal(reason)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func([]catalog.MarketTier) []catalog.MarketTier
+		equal  bool
+	}{
+		{"display metadata and order", func(v []catalog.MarketTier) []catalog.MarketTier {
+			v[0], v[1] = v[1], v[0]
+			for i := range v {
+				v[i].Rates[0], v[i].Rates[1] = v[i].Rates[1], v[i].Rates[0]
+				for j := range v[i].Rates {
+					v[i].Rates[j].SourceKey = "renamed"
+					v[i].Rates[j].Label = "Translated label"
+				}
+			}
+			return v
+		}, true},
+		{"input boundary", func(v []catalog.MarketTier) []catalog.MarketTier { v[0].InputRange[1]--; return v }, false},
+		{"output boundary", func(v []catalog.MarketTier) []catalog.MarketTier { v[0].OutputRange[1]--; return v }, false},
+		{"price", func(v []catalog.MarketTier) []catalog.MarketTier { v[0].Rates[0].USD *= 2; return v }, false},
+		{"ttl", func(v []catalog.MarketTier) []catalog.MarketTier { v[0].Rates[0].Variant = "1h"; return v }, false},
+		{"window", func(v []catalog.MarketTier) []catalog.MarketTier { v[0].Rates[0].Window = "peak"; return v }, false},
+		{"measure", func(v []catalog.MarketTier) []catalog.MarketTier { v[0].Rates[0].Measure = "second"; return v }, false},
+		{"missing tier", func(v []catalog.MarketTier) []catalog.MarketTier { return v[:1] }, false},
+		{"duplicate rate", func(v []catalog.MarketTier) []catalog.MarketTier {
+			v[0].Rates = append(v[0].Rates, v[0].Rates[0])
+			return v
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, _ := json.Marshal(base)
+			var other []catalog.MarketTier
+			if err := json.Unmarshal(raw, &other); err != nil {
+				t.Fatal(err)
+			}
+			other = tc.change(other)
+			if got := samePriceTiers(base, other); got != tc.equal {
+				t.Fatalf("分档变化 %s: equivalent=%t，期望 %t", tc.name, got, tc.equal)
+			}
+			after, _ := json.Marshal(base)
+			if string(after) != string(raw) {
+				t.Fatal("比较修改了原始快照")
+			}
+		})
+	}
+	if !samePriceTiers(nil, []catalog.MarketTier{}) {
+		t.Fatal("空快照表示不应产生价格差")
+	}
+}

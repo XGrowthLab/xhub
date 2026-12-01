@@ -71,6 +71,7 @@ it("shows English supported and delisted states", async () => {
   });
   vi.mocked(apiClient.post).mockResolvedValue({ updated: 1 });
   setup("en");
+  await userEvent.click(await screen.findByRole("button", { name: "All deployments (2)" }));
   expect(await screen.findByText("Delisted or private at source; current prices retained")).toBeVisible();
   expect(screen.getByRole("checkbox", { name: "Select old" })).toBeDisabled();
   expect(screen.getByText("Price unavailable")).toBeVisible();
@@ -259,4 +260,33 @@ it("does not mark equivalent tier ranges or pair incompatible parallel units", a
   const seconds = table.getByRole("rowheader", { name: /Input second/ });
   expect(seconds).toHaveTextContent("Removed");
   expect(within(seconds.closest("tr")!).getAllByRole("cell").at(-1)).toHaveTextContent("—");
+});
+
+/** 中英文混合状态列表默认只显示待更新；验证全选、确认后列表收敛及全部视图可追溯，组件独立缓存随卸载清理。 */
+it.each([
+  { locale: "en", all: "All deployments (4)", selectAll: "Select all eligible deployments", review: "Review selected prices (2)", apply: "Confirm price update", unchanged: "Prices match", pending: "Pending updates (0)", empty: "No deployment prices need updating." },
+  { locale: "zh-CN", all: "全部部署（4）", selectAll: "选择全部可更新部署", review: "核对已选价格（2）", apply: "确认更新价格", unchanged: "价格一致", pending: "待更新（0）", empty: "没有待更新的部署价格。" },
+] as const)("converges pending prices after batch confirmation in $locale", async (labels) => {
+  let applied = false;
+  const second = { ...row, id: "second", name: "second" };
+  vi.mocked(apiClient.get).mockImplementation(async () => ({ deployments: [
+    { ...row, changed: !applied }, { ...second, changed: !applied },
+    { ...row, id: "same", name: "same", changed: false },
+    { ...row, id: "blocked", name: "blocked", changed: false, reason: "unsupported_pricing" },
+  ] }));
+  vi.mocked(apiClient.post).mockImplementation(async () => { applied = true; return { updated: 2 }; });
+  setup(labels.locale);
+  await screen.findByRole("button", { name: labels.all });
+  expect(screen.queryByText("same", { exact: true })).not.toBeInTheDocument();
+  expect(screen.queryByText("blocked", { exact: true })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("checkbox", { name: labels.selectAll }));
+  await userEvent.click(screen.getByRole("button", { name: labels.review }));
+  await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: labels.apply }));
+  expect(await screen.findByRole("button", { name: labels.pending })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByText(new RegExp(labels.empty))).toBeVisible();
+  expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: labels.selectAll })).toBeDisabled();
+  await userEvent.click(screen.getByRole("button", { name: labels.all }));
+  expect(screen.getAllByText(labels.unchanged, { exact: true })).toHaveLength(3);
+  expect(apiClient.post).toHaveBeenCalledWith("/price/deployments/apply", { accessToken: "test", body: { items: [{ id: "id", version: "v1" }, { id: "second", version: "v1" }] } });
 });

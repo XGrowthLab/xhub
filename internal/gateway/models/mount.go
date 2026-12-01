@@ -38,6 +38,9 @@ func Module(h Host) util.Module {
 		reg.Handle("GET /schedule/model_cost_map_reload/status", func(w http.ResponseWriter, r *http.Request) { CostMapReloadStatus(h, w, r) })
 		// The price catalog: the embedded price baseline plus whatever an
 		// operator adds or edits from the console.
+		reg.Handle("POST /price/deployments/policy", func(w http.ResponseWriter, r *http.Request) { SetDeploymentPricePolicy(h, w, r) })
+		reg.Handle("GET /price/deployments/history", func(w http.ResponseWriter, r *http.Request) { DeploymentPriceHistory(h, w, r) })
+		reg.Handle("POST /price/deployments/reference", func(w http.ResponseWriter, r *http.Request) { SetDeploymentPriceReference(h, w, r) })
 		reg.Handle("GET /price/deployments", func(w http.ResponseWriter, r *http.Request) { DeploymentPrices(h, w, r) })
 		reg.Handle("POST /price/deployments/apply", func(w http.ResponseWriter, r *http.Request) { ApplyDeploymentPrices(h, w, r) })
 		reg.Handle("GET /price/catalog", func(w http.ResponseWriter, r *http.Request) { PriceList(h, w, r) })
