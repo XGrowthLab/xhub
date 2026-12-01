@@ -131,6 +131,10 @@ func TestOfficialReferencePersistence(t *testing.T) {
 	if err != nil || len(rows) != 1 {
 		t.Fatal("缺少核验历史", err)
 	}
+	currentDecision, readErr := effectivePriceReference(ctx, st.DB, "test", p, doc)
+	if readErr != nil || currentDecision.Status != "unknown" || currentDecision.Origin != "official_snapshot" || currentDecision.Revision == "" {
+		t.Fatal("未知候选未按当前规则重新计算并保留修订")
+	}
 	call(200)
 	rows, _ = st.ListConfig(priceHistoryNS)
 	if len(rows) != 1 {
