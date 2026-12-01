@@ -93,7 +93,7 @@ The response is `202` with a job ID. Read `GET /reconciliation/jobs/{id}` to ter
 | Difference | Supplier amount minus XHub amount; positive means the supplier amount is greater |
 | Official reference | A separate versioned, conditional calculation, not a third paid invoice or a replacement for recorded amounts |
 
-Totals include known in-scope amounts, including one-sided records; out-of-scope records are excluded. An unknown-amount count means the total is partial. Equal totals can conceal offsetting row differences: inspect findings.
+Totals include known in-scope amounts, including one-sided records; out-of-scope records are excluded. An unknown-amount count means the total is partial. Supplier amounts explicitly labeled with a non-USD currency remain in their original evidence and are excluded from the supplier USD total and paired difference. The corresponding known XHub USD charge remains visible and included. When the page reports incomparable currencies, do not subtract the two totals to derive the difference total. Equal totals can conceal offsetting row differences: inspect findings.
 
 - **Amounts equal (rules require verification):** linked amounts agree; usage, pricing and completeness still need evidence.
 - **Difference:** inspect the exact delta. NewAPI integer-quota rounding or an older floating-point ledger can explain tiny differences; no implicit tolerance hides them.
