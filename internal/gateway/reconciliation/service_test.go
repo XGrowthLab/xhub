@@ -316,7 +316,7 @@ func TestSub2Pagination(t *testing.T) {
 		if r.URL.Query().Get("timezone") != "UTC" {
 			t.Error("未传账期时区")
 		}
-		_, _ = w.Write([]byte(`{"code":0,"data":{"items":[{"request_id":"client:a","actual_cost":0.001}],"total":1}}`))
+		_, _ = w.Write([]byte(`{"code":0,"data":{"items":[{"id":1,"request_id":"client:a","actual_cost":0.001}],"total":1}}`))
 	}))
 	defer up.Close()
 	svc := Service{Store: memoryStore{}, Key: "key"}

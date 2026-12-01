@@ -248,6 +248,7 @@ func (s *Service) collect(ctx context.Context, src Source, row map[string]any, f
 	q := url.Values{"start_date": {from.In(loc).Format("2006-01-02")}, "end_date": {to.Add(-time.Nanosecond).In(loc).Format("2006-01-02")}, "timezone": {src.Timezone}, "page_size": {"100"}}
 	rows := []map[string]any{}
 	total := -1
+	seenIDs := map[string]bool{}
 	for page := 1; page <= maxRecords/100+1; page++ {
 		q.Set("page", strconv.Itoa(page))
 		b, e := s.get(ctx, src, token, "/api/v1/usage?"+q.Encode())
@@ -265,6 +266,20 @@ func (s *Service) collect(ctx context.Context, src Source, row map[string]any, f
 			return nil, "", false, failure("upstream", 502)
 		}
 		total = n
+		// Sub2API 的 id 是持久主键；同页/跨页重复、缺失或非法主键意味着分页覆盖未经证明。
+		// 不能先按内容去重再用累计长度满足total；NewAPI展示序号不适用此规则。
+		for _, record := range part {
+			key := textValue(record["id"])
+			number, parseErr := strconv.ParseUint(key, 10, 64)
+			if parseErr != nil || number == 0 {
+				return nil, "", false, failure("collection_incomplete", 502)
+			}
+			canonicalID := strconv.FormatUint(number, 10)
+			if seenIDs[canonicalID] {
+				return nil, "", false, failure("collection_incomplete", 502)
+			}
+			seenIDs[canonicalID] = true
+		}
 		rows = append(rows, part...)
 		if len(rows) == total {
 			return rows, "", true, nil

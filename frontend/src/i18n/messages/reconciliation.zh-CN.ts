@@ -1,6 +1,7 @@
 import { pricing } from "./reconciliationPricing.zh-CN";
 import { resolution } from "./reconciliationResolution.zh-CN";
 export const reconciliation = {
+  noncomparableCurrencies: "有 {count} 条记录无法按美元比较。XHub 总额仍保留其已知美元账单；供应商美元总额和美元差额排除外币配对记录，因此差额可能不等于两侧总额直接相减。",
   pricing,
   resolution,
   runCreatedAt: "批次创建时间：{time}",
@@ -129,6 +130,7 @@ export const reconciliation = {
     unsupported: "依据不足",
   },
   reasons: {
+    unsupported_currency: "此记录显式声明了非美元或未知币种，原金额已保留，不计入美元汇总和差额。",
     attempt_result_unconfirmed: "尝试结果尚未确认，缺失金额保持未知",
     unsupported_precision: "换算结果无法用支持的十进制精度精确表示",
     no_sample_records: "没有可验证的历史样本",
@@ -150,6 +152,7 @@ export const reconciliation = {
     out_of_scope: "记录不属于已配置范围",
   },
   errors: {
+    reconciliation_collection_incomplete: "上游分页存在重复或缺失的稳定流水编号，无法验证采集完整性，未发布对账批次。",
     reconciliation_schedule_changed: "采集计划已在其他位置修改，请刷新页面后重新保存。",
     reconciliation_collection_busy: "此数据源已有正在执行的采集任务。",
     reconciliation_job_finished: "任务已经结束，请刷新状态。",

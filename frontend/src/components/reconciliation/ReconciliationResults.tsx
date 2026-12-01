@@ -51,6 +51,7 @@ export default function ReconciliationResults({
       {!!detail.totals.unknown_amounts && (
         <p role="status">{t("reconciliation.unknownAmounts", { count: detail.totals.unknown_amounts })}</p>
       )}
+      {!!detail.totals.noncomparable_currency_records && <p role="status">{t("reconciliation.noncomparableCurrencies", { count: detail.totals.noncomparable_currency_records })}</p>}
       <dl className="grid gap-4 sm:grid-cols-3">
         {(["xhub_usd", "supplier_usd", "difference_usd"] as const).map((key) => (
           <div key={key}>

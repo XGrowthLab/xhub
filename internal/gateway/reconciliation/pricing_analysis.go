@@ -21,7 +21,7 @@ func pricingInput(src Source, row map[string]any, amount string) pricing.Input {
 	}
 	// 不采用billing_tokens或expr_b64重建真实用量；直接传原字段，由受检版本适配器校验互斥性。
 	input := pricing.Input{Platform: src.Platform, UsageContract: src.UsageContract, Model: model, Record: row, Context: ctx, ObservedUSD: amount}
-	if src.Platform == "sub2api" {
+	if src.Platform == "sub2api" && usdCurrency(row) {
 		input.BaseUSD = textValue(row["total_cost"])
 	}
 	return input

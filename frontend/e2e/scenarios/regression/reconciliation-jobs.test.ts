@@ -14,6 +14,7 @@ test("reconciliation jobs persist, collect real bills and recover visibly", asyn
   const day = now.toISOString().slice(0, 10);
   let failing = false;
   let refreshes = 0;
+  let duplicatePages = false;
   const record = {
     request_id: upstreamID,
     user_id: 7,
@@ -44,7 +45,25 @@ test("reconciliation jobs persist, collect real bills and recover visibly", asyn
         return;
       }
       response.end(
-        JSON.stringify({ code: 0, data: { items: [{ user_id: 7, request_id: "sub2-fixture" }], total: 1 } }),
+        JSON.stringify({
+          code: 0,
+          data: {
+            items: [
+              {
+                id: 1,
+                user_id: 7,
+                api_key_id: 3,
+                request_id: "client:" + upstreamID,
+                created_at: now.toISOString(),
+                model: "fixture",
+                actual_cost: "0.000014",
+                total_cost: "0.000014",
+                currency: "CNY",
+              },
+            ],
+            total: duplicatePages ? 2 : 1,
+          },
+        }),
       );
       return;
     }
@@ -80,7 +99,11 @@ test("reconciliation jobs persist, collect real bills and recover visibly", asyn
       response.end(JSON.stringify({ success: true, data: { items: [record], total: 1 } }));
       return;
     }
-    response.writeHead(200, { "Content-Type": "application/json", "X-Oneapi-Request-Id": upstreamID });
+    response.writeHead(200, {
+      "Content-Type": "application/json",
+      "X-Oneapi-Request-Id": upstreamID,
+      "X-Client-Request-ID": upstreamID,
+    });
     response.end(JSON.stringify(responseBody));
   });
   upstream.listen(0, "127.0.0.1");
@@ -196,6 +219,51 @@ test("reconciliation jobs persist, collect real bills and recover visibly", asyn
     const publicSources = await page.request.get(GATEWAY + "/reconciliation/sources", { headers });
     expect(await publicSources.text()).not.toContain("fixture-refresh");
     expect(await publicSources.text()).not.toContain("rotated-access");
+    // 相同数字的CNY费用必须作为未知美元保留，既不显示一致，也不制造XHub少记的美元差额。
+    const currencyQueued = page.waitForResponse(
+      (res) => res.url().endsWith(`/sources/${sourceID}/jobs`) && res.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "Sync and reconcile", exact: true }).click();
+    const currencyJobID = (await (await currencyQueued).json()).id;
+    await expect
+      .poll(
+        async () =>
+          (await (await page.request.get(GATEWAY + "/reconciliation/jobs/" + currencyJobID, { headers })).json()).state,
+      )
+      .toBe("succeeded");
+    await expect(
+      page.getByText("1 records lack a verified amount. Totals include known amounts only.", { exact: true }),
+    ).toBeVisible();
+    await page.getByText("View evidence", { exact: true, selector: "summary" }).click();
+    await expect(page.getByText(/This record declares a currency other than USD/)).toBeVisible();
+    const currencyJob = await (
+      await page.request.get(GATEWAY + "/reconciliation/jobs/" + currencyJobID, { headers })
+    ).json();
+    const currencyRun = await (
+      await page.request.get(GATEWAY + "/reconciliation/runs/" + currencyJob.run_id, { headers })
+    ).json();
+    expect(currencyRun.findings[0].status).toBe("unsupported");
+    expect(currencyRun.findings[0].supplier_record.currency).toBe("CNY");
+    expect(currencyRun.totals.supplier_usd).toBe("0");
+    expect(currencyRun.totals.difference_usd).toBe("0");
+    expect(currencyRun.totals.xhub_usd).toBe("0.000014");
+    expect(currencyRun.totals.noncomparable_currency_records).toBe(1);
+    await expect(page.getByText(/XHub totals retain their known USD bills/)).toBeVisible();
+    duplicatePages = true;
+    const priorRuns = await (
+      await page.request.get(GATEWAY + "/reconciliation/runs?source_id=" + sourceID, { headers })
+    ).json();
+    await page.getByRole("button", { name: "Sync and reconcile", exact: true }).click();
+    await expect(page.getByText(/Upstream pages contain duplicate or missing stable record IDs/)).toBeVisible();
+    await page.getByRole("button", { name: "中文", exact: true }).click();
+    await expect(page.getByText(/上游分页存在重复或缺失的稳定流水编号/)).toBeVisible();
+    const afterRuns = await (
+      await page.request.get(GATEWAY + "/reconciliation/runs?source_id=" + sourceID, { headers })
+    ).json();
+    expect(afterRuns.data.map((item: { id: string }) => item.id)).toEqual(
+      priorRuns.data.map((item: { id: string }) => item.id),
+    );
+    await page.getByRole("button", { name: "取消任务", exact: true }).click();
   } finally {
     if (sourceID)
       expect((await page.request.delete(GATEWAY + "/reconciliation/sources/" + sourceID, { headers })).status()).toBe(

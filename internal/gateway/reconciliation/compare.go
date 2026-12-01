@@ -221,8 +221,18 @@ func contains(values []string, x string) bool {
 	return false
 }
 
-// normalizedAmount 按平台解释金额，缺 quota 单位或 actual_cost 不回退到估算基础费用。
+// usdCurrency 只接受显式 USD（忽略大小写与外侧空格）；缺字段沿用受支持网关的美元契约。
+// 空、null 或其他币种均不可推测汇率；原始币种和金额继续保存在证据中。
+func usdCurrency(row map[string]any) bool {
+	value, present := row["currency"]
+	return !present || strings.EqualFold(strings.TrimSpace(textValue(value)), "USD")
+}
+
+// normalizedAmount 按平台解释美元金额，显式非美元、缺 quota 单位或 actual_cost 不回退到估算费用。
 func normalizedAmount(src Source, row map[string]any, unit string) (*big.Rat, error) {
+	if !usdCurrency(row) {
+		return nil, failure("unsupported_currency", 422)
+	}
 	if src.Platform == "sub2api" {
 		return decimal(textValue(row["actual_cost"]))
 	}
@@ -385,7 +395,7 @@ func compare(src Source, records []map[string]any, local []LocalRecord, unit str
 
 	used := map[int]bool{}
 	seen := map[string]bool{}
-	sx, ss := new(big.Rat), new(big.Rat)
+	sx, ss, currencyExcludedLocal := new(big.Rat), new(big.Rat), new(big.Rat)
 	for _, raw := range records {
 		ev := evidence(raw)
 		fingerprint := eventFingerprint(src, raw)
@@ -408,10 +418,19 @@ func compare(src Source, records []map[string]any, local []LocalRecord, unit str
 		}
 		run.RecordCount++
 		amount, ae := normalizedAmount(src, raw, unit)
+		currencyUnsupported := !usdCurrency(raw)
+		if currencyUnsupported {
+			run.Totals.NoncomparableCurrencyRecords++
+		}
 		if ae != nil {
 			reason := "missing_amount"
-			if typed, ok := ae.(*Error); ok && typed.Code == "reconciliation_unsupported_precision" {
-				reason = "unsupported_precision"
+			if typed, ok := ae.(*Error); ok {
+				switch typed.Code {
+				case "reconciliation_unsupported_precision":
+					reason = "unsupported_precision"
+				case "reconciliation_unsupported_currency":
+					reason = "unsupported_currency"
+				}
 			}
 			f.Reasons = append(f.Reasons, reason)
 			run.Totals.UnknownAmounts++
@@ -445,6 +464,10 @@ func compare(src Source, records []map[string]any, local []LocalRecord, unit str
 			} else {
 				f.XHubAmount = amountText(x)
 				sx.Add(sx, x)
+				// 本地USD账单仍列入实际费用总额，但关联外币的记录不参与美元差额，避免制造假少记。
+				if currencyUnsupported {
+					currencyExcludedLocal.Add(currencyExcludedLocal, x)
+				}
 			}
 			if ae == nil && xe == nil {
 				diff := new(big.Rat).Sub(amount, x)
@@ -464,6 +487,9 @@ func compare(src Source, records []map[string]any, local []LocalRecord, unit str
 			} else if !r.AttemptFinalized {
 				f.Reasons = append(f.Reasons, "attempt_result_unconfirmed")
 			}
+		}
+		if currencyUnsupported {
+			f.Status = "unsupported"
 		}
 		run.Findings = append(run.Findings, f)
 	}
@@ -493,7 +519,7 @@ func compare(src Source, records []map[string]any, local []LocalRecord, unit str
 	}
 	run.Totals.XHubUSD = amountText(sx)
 	run.Totals.SupplierUSD = amountText(ss)
-	run.Totals.DifferenceUSD = amountText(new(big.Rat).Sub(ss, sx))
+	run.Totals.DifferenceUSD = amountText(new(big.Rat).Sub(ss, new(big.Rat).Sub(sx, currencyExcludedLocal)))
 	return run
 }
 

@@ -74,7 +74,7 @@ export interface Run {
   collection_complete: boolean;
   record_count: number;
   matched_count: number;
-  totals: { xhub_usd: string; supplier_usd: string; difference_usd: string; unknown_amounts: number };
+  totals: { xhub_usd: string; supplier_usd: string; difference_usd: string; unknown_amounts: number; noncomparable_currency_records?: number };
   findings?: Finding[];
   limitations?: string[];
 }
