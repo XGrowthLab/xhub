@@ -382,7 +382,20 @@ func parseUnifiedDialogue(protocol string, body map[string]any, positions projec
 
 // EncodeDialogue 按显式上游协议编码图文/工具对话，型号原样传递，不能表达的图片能力明确返回错误。参数为内部表示、协议、真实型号；返回正文或能力错误。
 // 调用：统一执行器；工具 ID 和参数不重新生成，Messages 工具结果按相邻角色合并。
+// 仅 Chat 候选可清理已完成 Messages 轮次的厂商签名，保留其他候选使用的原始请求。
 func EncodeDialogue(d Dialogue, protocol, model string) (map[string]any, error) {
+	if d.Source == "anthropic-messages" && protocol == "openai-chat" {
+		for _, turn := range d.Turns {
+			if turn.Native != nil && turn.NativeProtocol == "anthropic-messages" {
+				var err error
+				d, err = portableMessagesForChat(d)
+				if err != nil {
+					return nil, err
+				}
+				break
+			}
+		}
+	}
 	// 即使候选与客户端同为 Chat/Messages，扩展携带的 OpenAI 推理也只能送回 Responses；先于原生正文直传检查。
 	for _, turn := range d.Turns {
 		if turn.Native != nil && turn.NativeProtocol != protocol {
