@@ -416,6 +416,14 @@ func TestReconciliationScheduleIsolationHTTP(t *testing.T) {
 	if len(jobs) != 1 || jobs[0].(map[string]any)["state"] != "succeeded" {
 		t.Fatal("其他来源坏行阻塞了健康账单", jobs)
 	}
+	if err := h.store.PutKV("reconciliation_job", "broken-own", `{"id":"broken-own","source_id":"`+id+`","attempts":{}}`); err != nil {
+		t.Fatal(err)
+	}
+	h.ok("PUT", path+"/schedule", admin, map[string]any{"enabled": false, "hour": 2, "lookback_days": 3})
+	h.ok("DELETE", path, admin, nil)
+	if _, err := h.store.GetKV("reconciliation_job", "broken-own"); err != nil {
+		t.Fatal("删除来源丢弃损坏证据", err)
+	}
 }
 
 // TestReconciliationScheduleBackoffHTTP 验证正在等待的手动任务令计划持久退避，重启不重复审计，恢复保留原窗口。

@@ -2,7 +2,9 @@ package reconciliation
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -621,7 +623,68 @@ func TestScheduleFailureStaleAndCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ = c.Schedule(src.ID)
-	if got.Enabled || got.LastError != "reconciliation_invalid" {
+	if got.Enabled || got.LastError != "reconciliation_schedule_corrupt" {
 		t.Fatal("损坏调度日期应停用", got)
+	}
+}
+
+// TestCollectorErrorSignals 验证已隔离坏行与真实I/O错误不混淆，混合错误优先保留存储故障；无需外部资源。
+func TestCollectorErrorSignals(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code string
+	}{{errCorruptRecord, "reconciliation_corrupt_record"}, {errors.Join(errCorruptRecord, errCorruptRecord), "reconciliation_corrupt_record"}, {errors.Join(errCorruptRecord, failure("storage", 500)), "reconciliation_storage"}, {sql.ErrConnDone, "reconciliation_storage"}} {
+		if got := collectorErrorCode(tc.err); got != tc.code {
+			t.Fatal("故障分类错误", got, tc.code)
+		}
+	}
+}
+
+// vanishedJobStore 模拟其他实例已经删除过期任务的良性竞态，只改变本单元夹具删除返回值。
+type vanishedJobStore struct{ *jobMemory }
+
+// DeleteKV 删除成功后返回sql.ErrNoRows，模拟扫描后另一实例先删除；测试不访问数据库。
+func (s vanishedJobStore) DeleteKV(kind, key string) error {
+	err := s.jobMemory.DeleteKV(kind, key)
+	if kind == jobKind {
+		return sql.ErrNoRows
+	}
+	return err
+}
+
+// TestCollectorConcurrentExpiry 验证过期任务已经被另一实例移除时不告警；内存夹具结束释放。
+func TestCollectorConcurrentExpiry(t *testing.T) {
+	c, src, clock := jobFixture(t, emptyBilling)
+	c.Service.Store = vanishedJobStore{c.Service.Store.(*jobMemory)}
+	job := CollectionJob{ID: "expired", SourceID: src.ID, State: "succeeded", UpdatedAt: stamp(clock.AddDate(0, 0, -91))}
+	body, _ := encode(job)
+	_ = c.Service.Store.PutKV(jobKind, job.ID, body)
+	if err := c.Tick(t.Context()); err != nil {
+		t.Fatal("良性清理竞态误报存储故障", err)
+	}
+}
+
+// TestCorruptJobCanBeDisabledAndDeleted 验证同来源坏任务保留证据但不阻止显式停用/删除；失败计数不截断为退避阶数。
+func TestCorruptJobCanBeDisabledAndDeleted(t *testing.T) {
+	c, src, _ := jobFixture(t, emptyBilling)
+	_ = c.Service.Store.PutKV(jobKind, "broken", `{"id":"broken","source_id":"`+src.ID+`","attempts":{}}`)
+	if _, err := c.SaveSchedule(t.Context(), src.ID, CollectionSchedule{Hour: 2, LookbackDays: 3}); err != nil {
+		t.Fatal("坏任务阻止停用", err)
+	}
+	plan, _ := c.SaveSchedule(t.Context(), src.ID, CollectionSchedule{Enabled: true, Hour: 2, LookbackDays: 3})
+	for i := 0; i < 10; i++ {
+		if err := c.recordScheduleFailure(t.Context(), plan, failure("storage", 500)); err != nil {
+			t.Fatal(err)
+		}
+		plan, _ = c.Schedule(src.ID)
+	}
+	if plan.Failures != 10 {
+		t.Fatal("真实失败计数被退避阶数截断", plan.Failures)
+	}
+	if err := c.Service.Delete(src.ID); err != nil {
+		t.Fatal("坏任务阻止删除来源", err)
+	}
+	if _, err := c.Service.Store.GetKV(jobKind, "broken"); err != nil {
+		t.Fatal("删除来源不应删坏任务证据", err)
 	}
 }

@@ -45,7 +45,7 @@ export const reconciliation = {
     lookback: "Recheck previous days (1–31)",
     timezone: "Uses {timezone}; the current day is excluded.",
     scheduleRetry: "Schedule retry after: {time}. The original billing window is retained.",
-    schedulePaused: "The schedule is paused. Review the source and save the schedule to resume.",
+    schedulePaused: "The schedule is paused. Review the source, enable daily collection again, and save the schedule.",
     next: "Next collection: {time}",
     save: "Save collection schedule",
     saved: "Collection schedule saved.",
@@ -165,6 +165,7 @@ export const reconciliation = {
   errors: {
     reconciliation_collection_incomplete:
       "Upstream data contains indistinguishable records or duplicate/missing stable record IDs. Collection completeness could not be verified; no batch was published.",
+    reconciliation_schedule_corrupt: "Stored schedule data is damaged. Review the audit record and save a corrected schedule.",
     reconciliation_schedule_changed: "The schedule was changed elsewhere. Reload the page before saving again.",
     reconciliation_collection_busy: "A collection job is already active for this source.",
     reconciliation_job_finished: "This job has already finished. Refresh its status.",

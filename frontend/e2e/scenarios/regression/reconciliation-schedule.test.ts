@@ -86,11 +86,16 @@ test("reconciliation schedules preserve in-flight bills and isolate invalid plan
     runStorageSQL(
       `UPDATE kv SET body=(body::jsonb || jsonb_build_object('next_run', to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"')))::text WHERE kind='reconciliation_schedule' AND id='${sourceID}';`,
     );
-    await expect(page.getByText("计划已暂停。请核对来源并重新保存计划后恢复。", { exact: true })).toBeVisible();
+    await expect(
+      page.getByText("计划已暂停。请核对来源，重新勾选启用每日采集并保存计划。", { exact: true }),
+    ).toBeVisible();
     await expect(enabled).not.toBeChecked();
     await page.getByRole("button", { name: "English", exact: true }).click();
     await expect(
-      page.getByText("The schedule is paused. Review the source and save the schedule to resume.", { exact: true }),
+      page.getByText(
+        "The schedule is paused. Review the source, enable daily collection again, and save the schedule.",
+        { exact: true },
+      ),
     ).toBeVisible();
     // 故意损坏另一个来源的元数据；健康来源的真实手动采集必须仍能经过后台发布结果。
     runStorageSQL(
@@ -115,6 +120,23 @@ test("reconciliation schedules preserve in-flight bills and isolate invalid plan
         ),
       ),
     ).toBe(1);
+    await stableGoto(page, "/audit-logs");
+    await expect(page.getByRole("row").filter({ hasText: "Isolate corrupt reconciliation record" })).toHaveCount(1);
+    await page.getByRole("button", { name: "中文", exact: true }).click();
+    await expect(page.getByRole("row").filter({ hasText: "隔离损坏的对账记录" })).toHaveCount(1);
+    runStorageSQL(
+      `INSERT INTO kv(kind,id,body) VALUES ('reconciliation_job','own-broken-${suffix}','{"id":"own-broken-${suffix}","source_id":"${sourceID}","attempts":{}}');`,
+    );
+    await stableGoto(page, "/reconciliation");
+    await page.getByLabel("数据源", { exact: true }).selectOption(sourceID);
+    page.once("dialog", (dialog) => dialog.accept());
+    const deleted = page.waitForResponse(
+      (response) =>
+        response.request().method() === "DELETE" && response.url().endsWith("/reconciliation/sources/" + sourceID),
+    );
+    await page.getByRole("button", { name: "删除数据源", exact: true }).click();
+    expect((await deleted).status()).toBe(200);
+    sourceID = "";
   } finally {
     hold = false;
     release?.();

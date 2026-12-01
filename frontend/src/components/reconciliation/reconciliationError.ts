@@ -15,6 +15,7 @@ const errors = new Set(
     "job_finished",
     "source_changed",
     "schedule_changed",
+    "schedule_corrupt",
     "retry_exhausted",
     "reauthorization_required",
     "refresh_busy",

@@ -42,7 +42,7 @@ export const reconciliation = {
     lookback: "复查前几天（1–31）",
     timezone: "按 {timezone} 执行，不含当天。",
     scheduleRetry: "计划将在 {time} 后重试，保留原账单窗口。",
-    schedulePaused: "计划已暂停。请核对来源并重新保存计划后恢复。",
+    schedulePaused: "计划已暂停。请核对来源，重新勾选启用每日采集并保存计划。",
     next: "下次采集：{time}",
     save: "保存采集计划",
     saved: "采集计划已保存。",
@@ -158,6 +158,7 @@ export const reconciliation = {
   errors: {
     reconciliation_collection_incomplete:
       "上游数据存在不可区分的记录，或重复、缺失的稳定流水编号，无法验证采集完整性，未发布对账批次。",
+    reconciliation_schedule_corrupt: "已保存的计划数据损坏。请检查审计记录并重新保存正确计划。",
     reconciliation_schedule_changed: "采集计划已在其他位置修改，请刷新页面后重新保存。",
     reconciliation_collection_busy: "此数据源已有正在执行的采集任务。",
     reconciliation_job_finished: "任务已经结束，请刷新状态。",

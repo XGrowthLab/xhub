@@ -51,7 +51,7 @@ describe("异步采集管理", () => {
   /** 验证后台计划错误/下次时刻持续刷新，同时保留未保存草稿；手动触发轮询，结束释放计时器。 */
   it("refreshes schedule health without overwriting an unsaved draft", async () => {
     const interval = vi.spyOn(globalThis, "setInterval");
-    let serverPlan = { enabled: false, hour: 2, lookback_days: 3, next_run: "first", last_error: "", not_before: "" };
+    let serverPlan = { enabled: true, hour: 2, lookback_days: 3, next_run: "first", last_error: "", not_before: "" };
     api.get.mockImplementation(async (path: string) => (path.endsWith("/schedule") ? serverPlan : { data: [] }));
     const user = userEvent.setup();
     render(
@@ -64,6 +64,7 @@ describe("异步采集管理", () => {
     await user.type(hour, "5");
     serverPlan = {
       ...serverPlan,
+      enabled: false,
       hour: 9,
       next_run: "second",
       last_error: "reconciliation_source_changed",
@@ -78,9 +79,23 @@ describe("异步采集管理", () => {
       screen.getByText("The source configuration changed. Submit a new job with the current scope."),
     ).toBeVisible();
     expect(
-      screen.getByText("The schedule is paused. Review the source and save the schedule to resume."),
+      screen.getByText(
+        "The schedule is paused. Review the source, enable daily collection again, and save the schedule.",
+      ),
     ).toBeVisible();
-    serverPlan = { ...serverPlan, last_error: "reconciliation_collection_busy", not_before: "retry-time" };
+    const enabled = screen.getByRole("checkbox", { name: "Enable daily collection" });
+    expect(enabled).not.toBeChecked();
+    await user.click(enabled);
+    await act(async () => {
+      tick();
+    });
+    expect(enabled).toBeChecked();
+    serverPlan = {
+      ...serverPlan,
+      enabled: true,
+      last_error: "reconciliation_collection_busy",
+      not_before: "retry-time",
+    };
     await act(async () => {
       tick();
     });
@@ -88,7 +103,9 @@ describe("异步采集管理", () => {
       await screen.findByText("Schedule retry after: retry-time. The original billing window is retained."),
     ).toBeVisible();
     expect(
-      screen.queryByText("The schedule is paused. Review the source and save the schedule to resume."),
+      screen.queryByText(
+        "The schedule is paused. Review the source, enable daily collection again, and save the schedule.",
+      ),
     ).not.toBeInTheDocument();
     expect(hour).toHaveValue(5);
   });
