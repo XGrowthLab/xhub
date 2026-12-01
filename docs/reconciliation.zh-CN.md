@@ -84,6 +84,14 @@ curl --fail-with-body "$XHUB_BASE/reconciliation/sources/$SOURCE_ID/jobs" \
 
 返回 `202` 与任务 ID，读取 `GET /reconciliation/jobs/{id}` 直到终态，再读取 `GET /reconciliation/runs/{run_id}` 或其 `/export`。文件导入调用 `POST /reconciliation/sources/{id}/runs`，字段为 `from`、`to`、`records` 及需要时的 `quota_per_unit`。来源、任务、批次、导出和人工处理接口都要求平台管理员权限。
 
+## 浏览历史批次
+
+历史列表按时间从新到旧，每次加载 50 条摘要。点击**加载更多批次**查看更早的记录；打开单个批次或导出时仍返回完整证据。切换来源会重新开始分页，不能复用另一来源的游标。
+
+`GET /reconciliation/runs?source_id=SOURCE_ID&limit=50` 返回 `data`，还有下一页时同时返回 `next_cursor`。下一次请求携带相同 `source_id` 和该游标，`limit` 最大为 100。摘要不包含明细或凭据，直接保留批次冻结的范围和金额汇总，不重新计价。
+
+升级时会在同一数据库建立摘要索引，新批次与摘要在同一事务提交。历史证据按小批次投影并保存进度，不将全量历史明细读入应用内存。初始化失败或超过启动时间预算时，列表和新增对账批次明确报存储错误，推理与已有批次详情仍可用。检查服务端 `reconciliation_storage` 日志，如有数据库故障先修复，再重启从已保存位置续填；原始证据始终保留。
+
 ## 读懂金额与证据
 
 | 内容 | 含义 |

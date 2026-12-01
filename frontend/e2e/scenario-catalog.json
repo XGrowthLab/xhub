@@ -3511,5 +3511,12 @@
     "title": "request logs distinguish actionable errors and warnings",
     "kind": "implemented",
     "environment": "default offline; E2E_REDIS=1 also validates cooling down after an upstream failure"
+  },
+  {
+    "id": "REG-reconciliation-pagination",
+    "file": "e2e/scenarios/regression/reconciliation-pagination.test.ts",
+    "title": "reconciliation history pages preserve full evidence and supplier scope",
+    "kind": "implemented",
+    "environment": "default offline"
   }
 ]

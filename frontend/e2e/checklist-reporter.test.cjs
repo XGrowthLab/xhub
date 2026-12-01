@@ -485,3 +485,24 @@ test('model view scenarios are registered and failures stay failures', () => {
   assert.equal(evaluateScenarios(catalog, results).passed, 1);
   assert.equal(evaluateScenarios(catalog, [{...results[1],title:'unknown model view'}]).unregistered.length, 1);
 });
+
+/** 目的：历史分页必须登记真实浏览器标题与文件；只列出测试、不启动服务，不写业务数据。 */
+test('对账历史分页场景精确登记', () => {
+  const {spawnSync} = require('node:child_process');
+  const path = require('node:path');
+  const {evaluateScenarios} = require('./scenario-coverage.cjs');
+  const root = path.resolve(__dirname, '..');
+  const file = 'e2e/scenarios/regression/reconciliation-pagination.test.ts';
+  const run = spawnSync(process.execPath,
+    [path.join(root, 'node_modules/@playwright/test/cli.js'), 'test', '--list', '--reporter=json', file],
+    {cwd: root, encoding: 'utf8', timeout: 30000, maxBuffer: 2 * 1024 * 1024});
+  assert.equal(run.status, 0, run.stderr || String(run.error || ''));
+  const listed = JSON.parse(run.stdout);
+  const results = listed.suites.flatMap(suite => suite.specs.map(spec => ({
+    file: `e2e/${suite.file}`, title: spec.title, status: 'passed',
+  })));
+  assert.equal(results.length, 1);
+  const report = evaluateScenarios(require('./scenario-catalog.json'), results);
+  assert.deepEqual(report.unregistered, []);
+  assert.equal(report.passed, 1);
+});

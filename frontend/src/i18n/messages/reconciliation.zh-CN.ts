@@ -99,6 +99,8 @@ export const reconciliation = {
   import: "确认导入并核对",
   collected: "账单已采集并保存核对结果。",
   runs: "对账批次",
+  loadingRuns: "正在加载批次历史…",
+  loadMoreRuns: "加载更多批次",
   noRuns: "此数据源尚无对账批次。",
   results: "核对结果",
   collectedScope: "指定范围已完成本次采集。",

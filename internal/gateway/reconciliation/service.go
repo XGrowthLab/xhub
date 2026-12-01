@@ -342,25 +342,10 @@ func (s *Service) credential(key string, row map[string]any) (string, error) {
 	return string(v), nil
 }
 
-// Runs 返回批次摘要，不返回大量行证据；来源被删除仍可通过 source_id 查看历史。
+// Runs 返回默认第一页摘要，保留内部调用签名；需要后续历史的 HTTP 调用必须使用 RunsPage 游标。
 func (s *Service) Runs(source string) ([]Run, error) {
-	rows, e := s.Store.ListKV(runKind)
-	if e != nil {
-		return nil, failure("storage", 500)
-	}
-	out := []Run{}
-	for _, row := range rows {
-		var run Run
-		if e = decode(row, &run); e != nil {
-			return nil, e
-		}
-		if source == "" || run.SourceID == source {
-			run.Findings = nil
-			out = append(out, run)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt > out[j].CreatedAt })
-	return out, nil
+	page, err := s.RunsPage(context.Background(), source, "", 0)
+	return page.Data, err
 }
 
 // GetRun 读取不可变批次详情，用于页面和导出；缺失与存储错误分别返回。
