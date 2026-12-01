@@ -209,6 +209,9 @@ x-litellm-call-id 关联调用与日志，x-litellm-response-cost 表示这次�
 | `GET /price/catalog` | `PriceList` | [mount.go](../../../internal/gateway/models/mount.go) |
 | `GET /price/deployments` | `DeploymentPrices` | [mount.go](../../../internal/gateway/models/mount.go) |
 | `POST /price/deployments/apply` | `ApplyDeploymentPrices` | [mount.go](../../../internal/gateway/models/mount.go) |
+| `POST /price/deployments/policy` | `SetDeploymentPricePolicy` | [mount.go](../../../internal/gateway/models/mount.go) |
+| `GET /price/deployments/history` | `DeploymentPriceHistory` | [mount.go](../../../internal/gateway/models/mount.go) |
+| `POST /price/deployments/reference` | `SetDeploymentPriceReference` | [mount.go](../../../internal/gateway/models/mount.go) |
 | `POST /price/model` | `UpsertPriceModel` | [mount.go](../../../internal/gateway/models/mount.go) |
 | `POST /price/model/listing` | `SetPriceListing` | [mount.go](../../../internal/gateway/models/mount.go) |
 | `POST /price/model/reset` | `ResetPriceModel` | [mount.go](../../../internal/gateway/models/mount.go) |
