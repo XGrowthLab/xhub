@@ -31,6 +31,7 @@ interface Schedule {
   next_run?: string;
   last_error?: string;
   last_attempt?: string;
+  not_before?: string;
 }
 
 /** 在来源内管理异步任务与显式定时策略；成功回调只展示结果，不改计费或用户输入。
@@ -57,6 +58,7 @@ export default function ReconciliationJobs({
   const [saved, setSaved] = useState(false);
   const shown = useRef("");
   const edited = useRef(false);
+  const lastServerEnabled = useRef<boolean | null>(null);
 
   /** 读取当前来源任务列表；只返回数据，调用者负责卸载保护与错误展示。 */
   const fetchJobs = useCallback(
@@ -81,16 +83,20 @@ export default function ReconciliationJobs({
           api.get<Schedule>(`/reconciliation/sources/${encodeURIComponent(source.id)}/schedule`, { accessToken }),
         ]);
         if (!active) return;
+        const pausedSinceLastPoll = lastServerEnabled.current === true && !schedule.enabled;
+        lastServerEnabled.current = schedule.enabled;
         setJobs(result.data);
         setPollError("");
-        // 轮询只更新未保存表单的运行状态，不能覆盖管理员正在编辑的小时/开关/窗口。
+        // 轮询保留小时/窗口草稿；服务器刚停用时同步关闭开关，管理员知情后可重新勾选并显式保存。
         setPlan((previous) =>
           edited.current && previous
             ? {
                 ...previous,
+                enabled: pausedSinceLastPoll ? false : previous.enabled,
                 next_run: schedule.next_run,
                 last_error: schedule.last_error,
                 last_attempt: schedule.last_attempt,
+                not_before: schedule.not_before,
               }
             : schedule,
         );
@@ -200,6 +206,8 @@ export default function ReconciliationJobs({
           </div>
           <p>{t("reconciliation.jobs.timezone", { timezone: source.timezone })}</p>
           {plan.next_run && <p>{t("reconciliation.jobs.next", { time: plan.next_run })}</p>}
+          {plan.not_before && <p role="status">{t("reconciliation.jobs.scheduleRetry", { time: plan.not_before })}</p>}
+          {plan.last_error && !plan.enabled && <p role="status">{t("reconciliation.jobs.schedulePaused")}</p>}
           {plan.last_error && <p role="status">{t(`reconciliation.errors.${plan.last_error}`)}</p>}
           <Button
             variant="outline"

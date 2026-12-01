@@ -630,6 +630,7 @@ export const en = {
       reconciliationCanceled: "Cancel billing collection",
       reconciliationAccepted: "Accept explained difference",
       reconciliationWaiting: "Wait for supplier explanation",
+      reconciliationCorrupt: "Isolate corrupt reconciliation record",
       reconciliationReopened: "Reopen difference review",
       syncUser: "Sync directory user",
       syncGroup: "Sync directory group",

@@ -625,6 +625,7 @@ export const zhCN = {
       reconciliationCanceled: "取消账单采集",
       reconciliationAccepted: "确认合理差异",
       reconciliationWaiting: "等待供应商说明",
+      reconciliationCorrupt: "隔离损坏的对账记录",
       reconciliationReopened: "重新打开差异处理",
       syncUser: "同步目录用户",
       syncGroup: "同步目录用户组",
