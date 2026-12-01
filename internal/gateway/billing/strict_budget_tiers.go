@@ -227,11 +227,8 @@ func budgetTierRates(raw any) ([]catalog.Rate, error) {
 		}
 		if key == "ex_cache" {
 			// 原始报价保留显式缓存证据；聚合命中量只能在已知同价时共用普通缓存桶。
-			// cache自身仍由主循环完整校验，未知条件不能靠别名跳过；只接受未带额外时段的精确键。
-			implicit, ok := details["cache"].(map[string]any)
-			implicitUSD, implicitUSDOK := floatParam(implicit, "unit_price_usd")
-			implicitSize, implicitSizeOK := floatParam(implicit, "unit_size")
-			if !ok || !implicitUSDOK || !implicitSizeOK || implicit["unit_name"] != "token" || unit["unit_name"] != "token" || !catalog.SameTokenUnitPrice(implicitUSD, implicitSize, usd, size) {
+			// 共用目录的完整判定；有峰谷缓存覆盖时保守拒绝，避免全天同价却实际按另一时段价收费。
+			if !catalog.EquivalentExplicitCachePrice(details) {
 				return nil, budgetFailure("unsupported_budget", "explicit cache price requires an identical ordinary cache token price")
 			}
 			continue

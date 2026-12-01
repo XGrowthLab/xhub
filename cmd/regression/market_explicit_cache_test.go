@@ -21,6 +21,7 @@ func TestModelContractMarketExplicitCacheAlias(t *testing.T) {
 	admin := h.adminSession()
 	tenant := h.provision(t, admin, "explicit-cache")
 	var different atomic.Bool
+	var temporal atomic.Bool
 	// 每档缓存普通价和显式价同价；原子开关用于失败路径，不改变已有冻结报价。
 	feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		unit := func(value float64) map[string]any {
@@ -33,7 +34,11 @@ func TestModelContractMarketExplicitCacheAlias(t *testing.T) {
 			if different.Load() {
 				explicit *= .5
 			}
-			rules = append(rules, map[string]any{"input_range": bounds, "output_range": []int{0, -1}, "details_v2": map[string]any{"ncache": unit(f), "output": unit(5), "cache": unit(.1 * f), "ex_cache": unit(explicit)}})
+			details := map[string]any{"ncache": unit(f), "output": unit(5), "cache": unit(.1 * f), "ex_cache": unit(explicit)}
+			if temporal.Load() {
+				details["cache_peak"], details["cache_offpeak"] = unit(.2*f), unit(.1*f)
+			}
+			rules = append(rules, map[string]any{"input_range": bounds, "output_range": []int{0, -1}, "details_v2": details})
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": true, "data": []any{map[string]any{"id": "explicit-cache-base", "issuer": map[string]any{"name": "OpenAI"}, "model_constraints": map[string]any{"context_length": 100, "max_completion_tokens": 20}, "pricing_rules_v2": rules}}})
 	}))
@@ -99,10 +104,24 @@ func TestModelContractMarketExplicitCacheAlias(t *testing.T) {
 	if r := h.do("POST", "/model/new", admin, request); r.status != 400 {
 		t.Fatalf("不同价缺少独立计量时不应接受：%s", r.describe())
 	}
+	found := false
 	for _, p := range listField(h.ok("GET", "/price/deployments", admin, nil).json(), "deployments") {
-		if p["id"] == id && p["reason"] != "unsupported_pricing" {
-			t.Fatalf("不兼容新报价应明确提示：%v", p)
+		if p["id"] == id {
+			found = true
+			if p["reason"] != "unsupported_pricing" {
+				t.Fatalf("不兼容新报价应明确提示：%v", p)
+			}
 		}
+	}
+	if !found {
+		t.Fatal("价格预览遗漏了待核对部署，不能当作不兼容断言通过")
+	}
+	// 全天cache与ex_cache同价但峰时覆盖异价时，真实创建接口仍必须拒绝，旧账单冻结不变。
+	different.Store(false)
+	temporal.Store(true)
+	h.ok("POST", "/reload/model_cost_map", admin, nil)
+	if r := h.do("POST", "/model/new", admin, request); r.status != 400 {
+		t.Fatalf("分时缓存覆盖不能凭全天同价接受：%s", r.describe())
 	}
 	call(22, .0000575)
 }

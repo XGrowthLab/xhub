@@ -62,6 +62,9 @@ func TestBudgetTierExplicitCacheRejectsAmbiguity(t *testing.T) {
 		{"unknown condition", func(d map[string]any) { d["ex_cache"].(map[string]any)["condition"] = "batch" }, false},
 		{"ordinary condition", func(d map[string]any) { d["cache"].(map[string]any)["condition"] = "batch" }, false},
 		{"wrong unit", func(d map[string]any) { d["ex_cache"].(map[string]any)["unit_name"] = "request" }, false},
+		{"peak override", func(d map[string]any) { d["cache_peak"] = tierUnit(.0002); d["cache_offpeak"] = tierUnit(.0001) }, false},
+		{"offpeak override", func(d map[string]any) { d["cache_peak"] = tierUnit(.0001); d["cache_offpeak"] = tierUnit(.0002) }, false},
+		{"same windows conservative", func(d map[string]any) { d["cache_peak"] = tierUnit(.0001); d["cache_offpeak"] = tierUnit(.0001) }, false},
 		{"window alias", func(d map[string]any) { d["ex_cache_peak"] = d["ex_cache"]; delete(d, "ex_cache") }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
