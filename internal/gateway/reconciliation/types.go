@@ -71,10 +71,12 @@ type Finding struct {
 
 // Totals 区分所有已知来源金额和匹配差额；UnknownAmounts 防止缺金额被解释为零。
 type Totals struct {
-	XHubUSD        string `json:"xhub_usd"`
-	SupplierUSD    string `json:"supplier_usd"`
-	DifferenceUSD  string `json:"difference_usd"`
-	UnknownAmounts int    `json:"unknown_amounts"`
+	// NoncomparableCurrencyRecords 解释差额与两侧总额可能不直接相减：本地USD仍显示，配对外币不进入美元差额。
+	NoncomparableCurrencyRecords int    `json:"noncomparable_currency_records,omitempty"`
+	XHubUSD                      string `json:"xhub_usd"`
+	SupplierUSD                  string `json:"supplier_usd"`
+	DifferenceUSD                string `json:"difference_usd"`
+	UnknownAmounts               int    `json:"unknown_amounts"`
 }
 
 // Run 是不可变核对快照；包含当次来源映射、证据、覆盖限制，不修改原有账单。

@@ -392,7 +392,7 @@ func (c *Collector) finish(ctx context.Context, owned CollectionJob, prepared Ru
 			switch code {
 			case "reconciliation_credential_required", "reconciliation_reauthorization_required":
 				job.State = "needs_auth"
-			case "reconciliation_upstream", "reconciliation_storage", "reconciliation_refresh_busy", "reconciliation_rate_limited":
+			case "reconciliation_upstream", "reconciliation_storage", "reconciliation_refresh_busy", "reconciliation_rate_limited", "reconciliation_collection_incomplete":
 				if job.Attempts < 3 {
 					job.State = "retry_wait"
 					delay := time.Minute

@@ -1,6 +1,7 @@
 import { pricing } from "./reconciliationPricing.en";
 import { resolution } from "./reconciliationResolution.en";
 export const reconciliation = {
+  noncomparableCurrencies: "{count} records cannot be compared in USD. XHub totals retain their known USD bills; supplier USD totals and USD differences exclude the foreign-currency pairs. The difference therefore may not equal the two totals subtracted.",
   pricing,
   resolution,
   runCreatedAt: "Run created: {time}",
@@ -134,6 +135,8 @@ export const reconciliation = {
     unsupported: "Insufficient evidence",
   },
   reasons: {
+    unsupported_currency:
+      "This record declares a currency other than USD (or an unknown currency). Its original amount is preserved and excluded from USD totals and differences.",
     attempt_result_unconfirmed: "Attempt outcome has not been confirmed; missing amounts remain unknown",
     unsupported_precision: "The conversion cannot be represented exactly with supported decimal precision",
     no_sample_records: "No historical sample records",
@@ -155,6 +158,8 @@ export const reconciliation = {
     out_of_scope: "Record is outside the configured scope",
   },
   errors: {
+    reconciliation_collection_incomplete:
+      "Upstream pages contain duplicate or missing stable record IDs. Collection completeness could not be verified; no batch was published.",
     reconciliation_schedule_changed: "The schedule was changed elsewhere. Reload the page before saving again.",
     reconciliation_collection_busy: "A collection job is already active for this source.",
     reconciliation_job_finished: "This job has already finished. Refresh its status.",

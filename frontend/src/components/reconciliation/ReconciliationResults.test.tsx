@@ -25,6 +25,7 @@ it("preserves precision and distinguishes unknown amounts from zero", async () =
       supplier_usd: "0.000000000000000001",
       difference_usd: "0.000000000000000001",
       unknown_amounts: 1,
+      noncomparable_currency_records: 1,
     },
     findings: [
       {
@@ -43,6 +44,7 @@ it("preserves precision and distinguishes unknown amounts from zero", async () =
     </I18nProvider>,
   );
   expect(screen.getByText(/1 records lack a verified amount/)).toBeVisible();
+  expect(screen.getByText(/XHub totals retain their known USD bills/)).toBeVisible();
   expect(screen.getAllByText("Unknown")).toHaveLength(2);
   expect(screen.getAllByText("0.000000000000000001 USD")).toHaveLength(2);
   expect(screen.getByText("Collection is incomplete. Full agreement cannot be verified.")).toBeVisible();
