@@ -4,6 +4,7 @@ import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { Run } from "./types";
+import PricingAnalysis from "./PricingAnalysis";
 
 /** 显示持久化批次的金额、完整性、差异与原始证据；参数为批次、忙碌状态和导出回调。
  * 只在本地筛选，不计算或改写费用；未知金额与明确零值分别呈现，无网络副作用。 */
@@ -93,6 +94,7 @@ export default function ReconciliationResults({
                         {JSON.stringify({ supplier: finding.supplier_record, xhub: finding.xhub_record }, null, 2)}
                       </pre>
                     </details>
+                    <PricingAnalysis analysis={finding.pricing_analysis} />
                   </td>
                 </tr>
               ))}

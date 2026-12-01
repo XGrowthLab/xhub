@@ -7,7 +7,7 @@ import (
 	"sort"
 )
 
-const Version = "official-reference-2026-12-01-v1"
+const Version = "official-reference-2026-12-01-v2"
 
 var dimensions = []string{"ordinary_input", "cache_read", "cache_write_5m", "cache_write_1h", "cache_write_30m", "cache_write_12h", "output_total"}
 
@@ -25,6 +25,7 @@ func Profiles() []Profile {
 		{ID: "gpt62sol", MaxContextTokens: 1050000, MaxInputTokens: 922000, MaxOutputTokens: 128000, ThresholdExclusive: 272000, LongMultiplier: "2", LongOutputMultiplier: "1.5", Provider: "openai", ModelVersion: "gpt-6.2-sol", Rates: map[string]string{"ordinary_input": "2", "cache_read": "0.1", "cache_write_30m": "2.5", "cache_write_12h": "5", "output_total": "10"}, Reference: Reference{SourceURLs: []string{"https://developers.openai.com/api/docs/models/gpt-6.2-sol", "https://developers.openai.com/api/docs/pricing", "https://developers.openai.com/api/docs/guides/prompt-caching", "https://developers.openai.com/api/docs/guides/reasoning"}}},
 		{ID: "deepseek_flash", Provider: "deepseek", ModelVersion: "deepseek-flash", Rates: map[string]string{"ordinary_input": "0.15", "cache_read": "0.003", "output_total": "0.6"}, TimePolicy: "deepseek_peak_utc", RequiredContext: []string{"billing_at", "holiday_calendar"}, Reference: Reference{SourceURLs: []string{"https://api-docs.deepseek.com/quick_start/pricing/", "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/"}}},
 	}
+	result = append(result, claudeProfiles()...)
 	for i := range result {
 		p := &result[i]
 		p.Currency = "USD"

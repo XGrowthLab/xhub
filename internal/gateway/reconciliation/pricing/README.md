@@ -6,6 +6,7 @@
 
 - `GET /reconciliation/pricing/profiles`：`{version,data:Profile[]}`，返回快照费率、模型精确身份、官方来源、抓取日、摘要、已知生效日/容量及未支持条件。
 - `GET /reconciliation/pricing/capabilities`：`{version,contracts,limitations}`。契约为 `newapi_04dfcbb7`、`sub2api_f53641e5`；源码完整 revision 随能力返回。声明契约不是声称所有历史行均来自当前版本。
+- `GET /reconciliation/pricing/coverage`：`{version,data:CoverageRow[]}`，保留每个部署（含停用和未知）；仅使用精确上游型号，不用显示名或手工计价名补猜。`reference_available` 不等于已认证部署价，缺项不视为免费。
 - `POST /reconciliation/pricing/analyze`：输入 `Input`，返回 `Analysis`；平台管理员权限，有界严格 JSON，未知规则返回 200 + `unknown` 和原因，非法结构返回 400。
 - `Source.usage_contract` 保存明确选择。空/`unknown` 是未知，不从模型名默认最新版。`Finding.pricing_analysis` 保存当次分析；规则 `Version` 进入批次指纹，升级分析不能被旧批次幂等缓存遮住。
 
@@ -40,12 +41,13 @@
 
 ## 当前支持及边界
 
-- 精确模型：Claude Haiku3.5历史价、Haiku4.5、Haiku5.5、Sonnet4.6；GPT6.2Sol；DeepSeek Flash。未知别名及Haiku3不猜价。
+- 20个精确模型：Claude Haiku3.5历史价、Haiku4.5/5.5、Sonnet4.6/5/5.5、Opus4.5（固定20251101）/4.6/4.7/4.8/5/5.5、Fable5/5.1/5.2、Mythos5/5.1/5.2；GPT6.2Sol；DeepSeek Flash。未知别名及Haiku3不猜价。
+- 14个新增Claude价卡逐项按对应`/docs/en/models/{model}/overview`核验精确ID、输入、输出、缓存5m/1h/读取和容量。Fable/Mythos5.1/5.2读取价是输入的0.025倍，Opus/Sonnet5.5是0.05倍，不统一假定0.1倍。新价卡仍仅标准、全球、官方渠道文本参考。
 - Haiku5.5严格总输入>100000；GPT6.2Sol严格>272000，输入/全部缓存×2，输出×1.5，均整笔采用对应档位；全部输入缓存桶参与阈值，已知容量越界拒绝。
 - DeepSeek按北京时间工作日9-12/14-18，实际处于候选峰时才要求明确法定假日值及日历依据。未内置声称权威的日历，缺证据返回unknown；非峰时不强求无关日历。
 - NewAPI `billing_tokens` 是可能并桶/折倍率的表达式操作数，只保留为证据，不拿它填补原始usage。Claude缺 `usage_semantic` 的历史行有歧义，即使当前实例源码已更新也不猜旧数据。
 - 服务等级/地区/云平台/批次/工具/多模态/订阅/税汇率尚未全面支持。出现非零独立模态或已知非standard/global/first-party条件时拒绝直接套标准价。不执行 `expr_b64`。
-- 页面价卡/覆盖列表和契约选择由独立UI批次接入；本批通过API、已有导入流程和证据导出交付分析。
+- 对账页可展开官方价卡、精确型号覆盖、固定网关契约限制；逐笔展示互斥用量、参考费用分项、XHub快照费率/数量差与三项守恒差额。所有未知均有原因，中英文均可读；价格广场同步仍只对接Modelink。
 
 ## 证据及维护
 

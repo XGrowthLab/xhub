@@ -1,3 +1,4 @@
+import type { PricingAnalysisData } from "./pricingTypes";
 /** 账单来源公开字段；凭据仅在保存请求携带，读接口只返回是否已配置。 */
 export interface Source {
   id: string;
@@ -33,6 +34,7 @@ export interface Finding {
   xhub_amount?: string;
   difference?: string;
   reasons: string[];
+  pricing_analysis?: PricingAnalysisData;
   supplier_record?: unknown;
   xhub_record?: unknown;
 }

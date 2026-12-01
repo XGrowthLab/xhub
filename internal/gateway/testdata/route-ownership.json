@@ -939,6 +939,7 @@
     "reconciliation": [
       "DELETE /reconciliation/sources/{id}",
       "GET /reconciliation/pricing/capabilities",
+      "GET /reconciliation/pricing/coverage",
       "GET /reconciliation/pricing/profiles",
       "GET /reconciliation/runs",
       "GET /reconciliation/runs/{id}",

@@ -168,7 +168,7 @@ func TestReferenceConditions(t *testing.T) {
 // TestProfilesAndMoney 验证公开规则可审计且副本隔离、精确小额及金额分解守恒；不写外部状态。
 func TestProfilesAndMoney(t *testing.T) {
 	profiles := Profiles()
-	if len(profiles) != 6 || len(Capabilities()) != 2 {
+	if len(profiles) != 20 || len(Capabilities()) != 2 {
 		t.Fatal("能力清单遗漏")
 	}
 	for _, p := range profiles {

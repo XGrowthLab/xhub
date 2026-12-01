@@ -12,7 +12,7 @@ import (
 // mountReconciliationPricing 在独立对账下挂载只读规则/能力和参考试算API；不修改目录、部署或账单。
 // 参数为服务及当前路由注册器，平台管理员鉴权由统一handler执行；新路由属于reconciliation模块。
 func mountReconciliationPricing(s *Server, reg util.Registrar) {
-	for _, path := range []string{"GET /reconciliation/pricing/profiles", "GET /reconciliation/pricing/capabilities", "POST /reconciliation/pricing/analyze"} {
+	for _, path := range []string{"GET /reconciliation/pricing/profiles", "GET /reconciliation/pricing/capabilities", "GET /reconciliation/pricing/coverage", "POST /reconciliation/pricing/analyze"} {
 		reg.Handle(path, s.reconciliationPricingHTTP)
 	}
 }
@@ -28,6 +28,21 @@ func (s *Server) reconciliationPricingHTTP(w http.ResponseWriter, r *http.Reques
 		util.WriteJSON(w, 200, map[string]any{"version": pricing.Version, "data": pricing.Profiles()})
 	case "/reconciliation/pricing/capabilities":
 		util.WriteJSON(w, 200, map[string]any{"version": pricing.Version, "contracts": pricing.Capabilities(), "limitations": []string{"reference_snapshots_not_historical_invoices", "no_automatic_official_fetch", "no_arbitrary_expression_execution", "text_token_scope", "unknown_conditions_remain_unknown"}})
+	case "/reconciliation/pricing/coverage":
+		rows := []pricing.DeploymentIdentity{}
+		for _, m := range s.Models() {
+			if m.ModelName == "" || m.ModelInfo["role"] == "provider" {
+				continue
+			}
+			id, _ := m.ModelInfo["id"].(string)
+			if id == "" {
+				id = m.ModelName
+			}
+			base, _ := m.ModelInfo["base_model"].(string)
+			source, _ := m.ModelInfo["pricing_source"].(string)
+			rows = append(rows, pricing.DeploymentIdentity{ID: id, Name: m.ModelName, UpstreamModel: m.ParamString("model", ""), PricingModel: base, PricingSource: source, Supplier: m.ParamString("litellm_credential_name", ""), Disabled: m.Disabled()})
+		}
+		util.WriteJSON(w, 200, map[string]any{"version": pricing.Version, "data": pricing.Coverage(rows)})
 	default:
 		var input pricing.Input
 		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512<<10))

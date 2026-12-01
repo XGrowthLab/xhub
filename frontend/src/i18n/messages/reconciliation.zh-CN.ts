@@ -1,4 +1,6 @@
+import { pricing } from "./reconciliationPricing.zh-CN";
 export const reconciliation = {
+  pricing,
   unknownAmounts: "有 {count} 条记录缺少可验证金额，汇总仅含已知金额。",
   title: "对账",
   description: "统一核对多个供应商的用量账单、价格依据和金额差异。核对结果不自动修改计费。",

@@ -1,4 +1,6 @@
+import { pricing } from "./reconciliationPricing.en";
 export const reconciliation = {
+  pricing,
   unknownAmounts: "{count} records lack a verified amount. Totals include known amounts only.",
   title: "Reconciliation",
   description:

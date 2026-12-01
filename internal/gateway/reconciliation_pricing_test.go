@@ -15,7 +15,7 @@ func TestReconciliationPricingHandler(t *testing.T) {
 	server := httptest.NewServer(s.Handler())
 	t.Cleanup(server.Close)
 	admin := loginAdmin(t, server.URL, db)
-	for _, path := range []string{"/reconciliation/pricing/profiles", "/reconciliation/pricing/capabilities"} {
+	for _, path := range []string{"/reconciliation/pricing/profiles", "/reconciliation/pricing/capabilities", "/reconciliation/pricing/coverage"} {
 		anonymous := httptest.NewRecorder()
 		s.reconciliationPricingHTTP(anonymous, httptest.NewRequest("GET", path, nil))
 		if anonymous.Code != http.StatusUnauthorized {

@@ -25,12 +25,40 @@ func TestReconciliationPricingHTTP(t *testing.T) {
 		rates = append(rates, map[string]any{"measure": "token", "unit_size": 1, "window": "all", "side": rate.side, "variant": rate.variant, "usd": rate.usd, "source_key": rate.key})
 	}
 	h.ok("POST", "/model/update", admin, map[string]any{"id": modelID, "litellm_params": map[string]any{"model": model, "rates": rates}, "model_info": map[string]any{"pricing_source": "manual"}})
-	for _, path := range []string{"/reconciliation/pricing/profiles", "/reconciliation/pricing/capabilities"} {
+	for _, path := range []string{"/reconciliation/pricing/profiles", "/reconciliation/pricing/capabilities", "/reconciliation/pricing/coverage"} {
 		if r := h.do("GET", path, owner.key, nil); r.status != 403 {
 			t.Fatalf("普通用户可读管理能力: %s", r.describe())
 		}
 		h.ok("GET", path, admin, nil)
 	}
+	coverage := h.ok("GET", "/reconciliation/pricing/coverage", admin, nil)
+	if strings.Contains(coverage.text(), "api_key") || strings.Contains(coverage.text(), "api_base") {
+		t.Fatal("覆盖盘点泄漏部署秘密字段")
+	}
+	found := false
+	for _, item := range coverage.json()["data"].([]any) {
+		row := item.(map[string]any)
+		if row["id"] == modelID {
+			found = row["status"] == "reference_available" && row["profile_id"] == "haiku45" && len(row["supported_dimensions"].([]any)) == 5
+		}
+	}
+	if !found {
+		t.Fatalf("真实部署没有出现在精确型号覆盖盘点: %s", coverage.describe())
+	}
+	// 更新到未支持身份后必须仍有一行unknown；同名手工计价不得令盘点伪装已支持。
+	h.ok("POST", "/model/update", admin, map[string]any{"id": modelID, "litellm_params": map[string]any{"model": "custom-unknown-model"}})
+	unknownCoverage := h.ok("GET", "/reconciliation/pricing/coverage", admin, nil)
+	found = false
+	for _, item := range unknownCoverage.json()["data"].([]any) {
+		row := item.(map[string]any)
+		if row["id"] == modelID {
+			found = row["status"] == "unknown" && len(row["missing_dimensions"].([]any)) == 7
+		}
+	}
+	if !found {
+		t.Fatalf("未知型号被隐藏或强行套价: %s", unknownCoverage.describe())
+	}
+	h.ok("POST", "/model/update", admin, map[string]any{"id": modelID, "litellm_params": map[string]any{"model": model}})
 	body := map[string]any{"platform": "newapi", "usage_contract": "newapi_04dfcbb7", "model": model, "record": map[string]any{"prompt_tokens": 100, "completion_tokens": 10, "other": map[string]any{"usage_semantic": "anthropic"}, "api_key": "secret-not-returned"}, "observed_usd": "0.0003"}
 	analysis := h.ok("POST", "/reconciliation/pricing/analyze", admin, body)
 	if strings.Contains(analysis.text(), "secret-not-returned") || analysis.json()["estimate"].(map[string]any)["reference_usd"] != "0.00015" {
