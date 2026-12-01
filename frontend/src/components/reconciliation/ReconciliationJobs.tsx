@@ -149,7 +149,8 @@ export default function ReconciliationJobs({
 
   const activeJob = jobs.some((job) => ["queued", "running", "retry_wait"].includes(job.state));
   const invalidPeriod = [from, to].includes("") || from > to;
-  const disabled = busy || !source.has_credential || invalidPeriod || activeJob;
+  const invalidSource = !source.has_credential || invalidPeriod;
+  const disabled = busy || invalidSource || activeJob;
   return (
     <section className="space-y-3 rounded-md border p-4" aria-label={t("reconciliation.jobs.title")}>
       <h3 className="font-semibold">{t("reconciliation.jobs.title")}</h3>

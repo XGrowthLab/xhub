@@ -122,7 +122,8 @@ describe("异步采集管理", () => {
   /** 验证定时默认关闭、明确启用和中英文动态时区/成功提示；清理DOM停止轮询。 */
   it("requires explicit scheduling and translates dynamic state", async () => {
     const user = userEvent.setup();
-    api.request.mockResolvedValue({ enabled: true, hour: 2, lookback_days: 3, next_run: "2026-12-02T18:00:00Z" });
+    const scheduled = { enabled: true, hour: 2, lookback_days: 3, next_run: "2026-12-02T18:00:00Z" };
+    api.request.mockResolvedValue(scheduled);
     render(
       <I18nProvider initialLocale="zh-CN">
         <English />

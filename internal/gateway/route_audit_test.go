@@ -40,6 +40,12 @@ type routeAuditRegistrar struct {
 func newRouteAuditServer() *Server {
 	s := &Server{Cfg: &config.Config{}, Store: &store.Store{}, engine: newEngine(), registered: map[string]struct{}{}, catalog: catalog.Load()}
 	s.installModules()
+	// 对账入口在生产构造器单独挂载，审计必须覆盖来源、批次、队列和定时计划。
+	for _, module := range []util.Module{reconciliationModule(s), reconciliationJobsModule(s)} {
+		if err := s.Use(module); err != nil {
+			panic(err)
+		}
+	}
 	return s
 }
 

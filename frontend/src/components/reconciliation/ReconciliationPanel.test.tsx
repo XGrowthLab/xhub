@@ -37,13 +37,11 @@ describe("对账管理工作流", () => {
     vi.clearAllMocks();
     localStorage.clear();
     document.cookie = "xhub_locale=; max-age=0; path=/";
-    api.get.mockImplementation(async (path: string) =>
-      path.endsWith("/schedule")
-        ? { enabled: false, hour: 2, lookback_days: 3 }
-        : path === "/credentials"
-          ? { data: [{ id: "connection-a", credential_name: "Connection A" }] }
-          : { data: path === "/reconciliation/sources" ? [source] : [] },
-    );
+    api.get.mockImplementation(async (path: string) => {
+      if (path.endsWith("/schedule")) return { enabled: false, hour: 2, lookback_days: 3 };
+      if (path === "/credentials") return { data: [{ id: "connection-a", credential_name: "Connection A" }] };
+      return { data: path === "/reconciliation/sources" ? [source] : [] };
+    });
   });
   afterEach(cleanup);
 
