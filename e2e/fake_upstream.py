@@ -284,7 +284,7 @@ class Handler(BaseHTTPRequestHandler):
                     # 较长但有效的来源价格规则，用于验证详情跨页时不会一次性返回整个事件。
                     rows[-1]["pricing_rules_v2"][0]["details_v2"]["input"]["e2e_padding"] = "x" * 20000
             if os.environ.get("E2E_MARKET_TIER") == "1":
-                # 专属浏览器样例使用来源的 -1 开放上界；价格、用量和模型均为合成数据。
+                # 专属浏览器样例使用三档及同价显式缓存别名；全部是合成数据，不宣称真实Qwen3.7两种缓存同价。
                 def token_rate(price):
                     """生成每百万 Token 的合成美元价，参数为单价；无外部副作用。"""
                     return {"unit_name": "token", "unit_size": 1000000, "unit_price_usd": price}
@@ -292,8 +292,9 @@ class Handler(BaseHTTPRequestHandler):
                     "model_constraints": {"context_length": 128000, "max_tokens": 8192},
                     "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
                     "pricing_rules_v2": [
-                        {"input_range": [0, 5], "output_range": [0, -1], "details_v2": {"ncache": token_rate(1), "output": token_rate(2)}},
-                        {"input_range": [5, -1], "output_range": [0, -1], "details_v2": {"ncache": token_rate(2), "output": token_rate(3)}},
+                        {"input_range": [0, 5], "output_range": [0, -1], "details_v2": {"ncache": token_rate(1), "output": token_rate(2), "cache": token_rate(.1), "ex_cache": token_rate(.1)}},
+                        {"input_range": [5, 64000], "output_range": [0, -1], "details_v2": {"ncache": token_rate(2), "output": token_rate(3), "cache": token_rate(.2), "ex_cache": token_rate(.2)}},
+                        {"input_range": [64000, -1], "output_range": [0, -1], "details_v2": {"ncache": token_rate(3), "output": token_rate(4), "cache": token_rate(.3), "ex_cache": token_rate(.3)}},
                     ]})
             if os.environ.get("E2E_MARKET_PRICE_POLICY") == "1":
                 # 自动跟价的独立合成目录；不改变已有通知/分档夹具，通过既有测试控制接口切换报价。
