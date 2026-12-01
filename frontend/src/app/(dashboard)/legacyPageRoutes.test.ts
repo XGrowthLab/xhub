@@ -5,6 +5,11 @@ import { legacyPageRedirectHref } from "./legacyPageRoutes";
 const redirect = (query: string) => legacyPageRedirectHref(new URLSearchParams(query));
 
 describe("legacyPageRedirectHref", () => {
+  /** 验证对账书签保留来源参数并拒绝近似路径；纯函数，无外部资源需要清理。 */
+  it("opens reconciliation bookmarks with the original source query", () => {
+    expect(redirect("page=reconciliation&source_id=supplier-a")).toBe("/ui/reconciliation?source_id=supplier-a");
+    expect(redirect("page=reconciliation-private")).toBeNull();
+  });
   it("sends an old ?page= bookmark to the path route that replaced it", () => {
     expect(redirect("page=logs")).toBe("/ui/logs");
     expect(redirect("page=models")).toBe("/ui/models-and-endpoints");
