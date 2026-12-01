@@ -13,7 +13,7 @@ export const marketSync = {
     historyEmpty: "暂无调价记录。", historyFailed: "无法加载调价记录，请重新打开窗口重试。",
     before: "调整前价格", after: "调整后价格", modeChange: "{before} → {after}",
     event: { price_reference_check: "已核对官网快照", price_policy_changed: "计价策略已变更", price_auto_applied: "已采用 Modelink 价格", price_reference_review: "已记录参考核验" },
-    state: { official_unknown: "官网依据不足，保留当前价格", official_expired: "官网快照需要重新核验，保留当前价格", manual: "等待人工确认", waiting_sync: "等待市场同步成功", updated: "价格已更新", unchanged: "价格已一致", official_conflict: "官网参考存在冲突，保留当前价格", deployment_changed: "部署已变化，请核对后重新启用策略", unknown: "无法获取更新状态" },
+    state: { official_unknown: "官网依据不足，保留当前价格", official_expired: "官网参考已过期，需更新参考价卡，保留当前价格", manual: "等待人工确认", waiting_sync: "等待市场同步成功", updated: "价格已更新", unchanged: "价格已一致", official_conflict: "官网参考存在冲突，保留当前价格", deployment_changed: "部署已变化，请核对后重新启用策略", unknown: "无法获取更新状态" },
   },
 
   variant: { uncached: "非缓存", cached: "缓存", "1h": "1 小时", "30m": "30 分钟", "12h": "12 小时", search: "联网搜索" },

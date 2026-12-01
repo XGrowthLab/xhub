@@ -13,7 +13,7 @@ export const marketSync = {
     historyEmpty: "No pricing history yet.", historyFailed: "Could not load pricing history. Reopen this dialog to retry.",
     before: "Prices before update", after: "Prices after update", modeChange: "{before} → {after}",
     event: { price_reference_check: "Official snapshot checked", price_policy_changed: "Pricing policy changed", price_auto_applied: "Modelink prices applied", price_reference_review: "Reference review recorded" },
-    state: { official_unknown: "Official evidence incomplete; current prices retained", official_expired: "Official snapshot needs a new review; current prices retained", manual: "Awaiting manual confirmation", waiting_sync: "Waiting for a successful market sync", updated: "Prices updated", unchanged: "Prices match", official_conflict: "Official reference conflict; current prices retained", deployment_changed: "Deployment changed; enable the policy again after review", unknown: "Update status unavailable" },
+    state: { official_unknown: "Official evidence incomplete; current prices retained", official_expired: "Official reference expired; update the price cards to resume automatic pricing", manual: "Awaiting manual confirmation", waiting_sync: "Waiting for a successful market sync", updated: "Prices updated", unchanged: "Prices match", official_conflict: "Official reference conflict; current prices retained", deployment_changed: "Deployment changed; enable the policy again after review", unknown: "Update status unavailable" },
   },
 
   variant: {

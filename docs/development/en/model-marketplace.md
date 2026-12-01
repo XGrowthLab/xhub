@@ -65,3 +65,11 @@ A later Modelink sync cannot erase a detected conflict. Review the source and se
 Administrators can still explicitly review and adopt supplier prices when the official reference is unknown or differs. The confirmation warns about this and does not clear a recorded conflict. New requests use the new deployment prices; historical bills are unchanged. Pricing history includes authorization, reference decisions and before/after price snapshots. A failed audit or storage write rolls back the pricing transaction.
 
 This comparison covers first-party global standard text pricing. It does not certify batch, priority, regional, tool or multimodal charges. The pure comparator accepts trusted, versioned price cards for future registry integration; there is currently no endpoint that accepts a user's assertion of official status or imports an arbitrary URL as an official price card.
+
+### Recovering from expired references in this version
+
+Official price cards currently exist only in the compiled `pricing.Profiles()` registry. There is no standalone rule-package upload, reference-data management or online official-source refresh. Price-data edits/imports and Modelink refreshes update quoted prices, not the official review date. Rechecking the same expired snapshot therefore continues to return expired and retains deployed prices.
+
+Ask your maintainer for an XHub version containing newly reviewed official price cards and upgrade. Refresh the deployment comparison, explicitly recheck, and let the existing automatic policy reevaluate on the next successful market sync. Until such a version is available, retain current prices or manually review and confirm agreed supplier prices; this does not certify official pricing. Changing a date, resolving a manual conflict or refreshing Modelink is not a new review of an official source.
+
+A later phase can reuse the price-data management UI and audit interactions for an independent versioned official-reference registry with validated evidence import and activation. An editable quote must never become a trusted official reference solely by assertion; source, rule completeness and freshness need verification, while old versions remain available for historical replay. This data maintenance feature is not implemented yet; see [#368](https://github.com/XGrowthLab/xhub/issues/368).
