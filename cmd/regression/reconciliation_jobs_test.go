@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -286,5 +287,209 @@ func TestReconciliationJobAtomicPublishRollbackHTTP(t *testing.T) {
 	runs, e = service.Runs(id)
 	if e != nil || job["state"] != "succeeded" || len(runs) != 1 {
 		t.Fatal("恢复后未原子发布一份证据", job, len(runs), e)
+	}
+}
+
+// TestReconciliationSchedulePublicationHTTP 验证真实管理员编辑计划期间已出站任务继续提交，显式停用仍撤销。
+// 单连接 PostgreSQL、阻塞账单 HTTP 和受控调度时钟覆盖持久化边界；结束释放请求并删除隔离 schema。
+func TestReconciliationSchedulePublicationHTTP(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		name := "disable"
+		if enabled {
+			name = "edit_enabled"
+		}
+		t.Run(name, func(t *testing.T) {
+			entered, release := make(chan struct{}), make(chan struct{})
+			billing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/status" {
+					writeJSON(w, map[string]any{"success": true, "data": map[string]any{"quota_per_unit": 500000}})
+					return
+				}
+				close(entered)
+				<-release
+				_, _ = w.Write([]byte("{\"success\":true,\"data\":{\"count\":0}}\n"))
+			}))
+			defer billing.Close()
+			var once sync.Once
+			defer once.Do(func() { close(release) })
+			h := newHarness(t)
+			h.store.DB.SetMaxOpenConns(1)
+			admin := h.adminSession()
+			h.ok("POST", "/credentials", admin, map[string]any{"credential_name": "schedule-fixture"})
+			source := h.ok("POST", "/reconciliation/sources", admin, map[string]any{"name": "Schedule", "platform": "newapi", "base_url": billing.URL, "account_id": "7", "supplier_ids": []string{"schedule-fixture"}, "credential": "fixture-pat", "timezone": "UTC"}).json()
+			id := source["id"].(string)
+			path := "/reconciliation/sources/" + id
+			plan := h.ok("PUT", path+"/schedule", admin, map[string]any{"enabled": true, "hour": 2, "lookback_days": 3}).json()
+			now, _ := time.Parse(time.RFC3339Nano, plan["next_run"].(string))
+			svc := &reconciliation.Service{Store: h.store, Key: h.gw.Cfg.GeneralSettings.MasterKey, ReadLocal: func(context.Context, reconciliation.Source, time.Time, time.Time) ([]reconciliation.LocalRecord, error) {
+				return nil, nil
+			}}
+			collector := &reconciliation.Collector{Service: svc, Now: func() time.Time { return now }}
+			done := make(chan error, 1)
+			go func() { done <- collector.Tick(t.Context()) }()
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("定时采集没有出站")
+			}
+			h.ok("PUT", path+"/schedule", admin, map[string]any{"version": plan["version"], "enabled": enabled, "hour": 5, "lookback_days": 7})
+			once.Do(func() { close(release) })
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("调度提交死锁")
+			}
+			jobs := h.ok("GET", "/reconciliation/jobs?source_id="+id, admin, nil).json()["data"].([]any)
+			if len(jobs) != 1 {
+				t.Fatal("定时窗口任务数异常", len(jobs))
+			}
+			job := jobs[0].(map[string]any)
+			runs := h.ok("GET", "/reconciliation/runs?source_id="+id, admin, nil).json()["data"].([]any)
+			if enabled {
+				if job["state"] != "succeeded" || len(runs) != 1 {
+					t.Fatal("启用计划编辑丢弃账单结果", job)
+				}
+			} else if job["state"] != "canceled" || len(runs) != 0 {
+				t.Fatal("停用计划仍发布新账单", job)
+			}
+		})
+	}
+}
+
+// TestReconciliationScheduleIsolationHTTP 验证损坏行不会阻塞健康来源，摘要审计幂等且存储失败不伪报成功。
+// 真实 PG 最多一连接，CHECK 模拟审计失败并验证隔离标记回滚；harness 自动删除全部诊断和测试数据。
+func TestReconciliationScheduleIsolationHTTP(t *testing.T) {
+	h := newHarness(t)
+	h.store.DB.SetMaxOpenConns(1)
+	admin := h.adminSession()
+	billing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/status" {
+			writeJSON(w, map[string]any{"success": true, "data": map[string]any{"quota_per_unit": 500000}})
+			return
+		}
+		_, _ = w.Write([]byte("{\"success\":true,\"data\":{\"count\":0}}\n"))
+	}))
+	defer billing.Close()
+	h.ok("POST", "/credentials", admin, map[string]any{"credential_name": "isolation-fixture"})
+	source := h.ok("POST", "/reconciliation/sources", admin, map[string]any{"name": "Isolation", "platform": "newapi", "base_url": billing.URL, "account_id": "7", "supplier_ids": []string{"isolation-fixture"}, "credential": "fixture-pat", "timezone": "UTC"}).json()
+	id := source["id"].(string)
+	path := "/reconciliation/sources/" + id
+	plan := h.ok("PUT", path+"/schedule", admin, map[string]any{"enabled": true, "hour": 2, "lookback_days": 3}).json()
+	now, _ := time.Parse(time.RFC3339Nano, plan["next_run"].(string))
+	svc := &reconciliation.Service{Store: h.store, Key: h.gw.Cfg.GeneralSettings.MasterKey, ReadLocal: func(context.Context, reconciliation.Source, time.Time, time.Time) ([]reconciliation.LocalRecord, error) {
+		return nil, nil
+	}}
+	collector := &reconciliation.Collector{Service: svc, Now: func() time.Time { return now }}
+	if err := h.store.PutKV("reconciliation_schedule", "broken", `{"source_id":"broken","hour":{}}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.DB.Exec(`ALTER TABLE audit_logs ADD CONSTRAINT reject_corruption_audit CHECK (action <> 'reconciliation.storage.corrupt') NOT VALID`); err != nil {
+		t.Fatal(err)
+	}
+	if err := collector.Tick(t.Context()); err == nil {
+		t.Fatal("坏行及审计失败必须可观察")
+	}
+	markers, _ := h.store.ListKV("reconciliation_corruption")
+	if len(markers) != 0 {
+		t.Fatal("审计失败未回滚诊断标记")
+	}
+	if _, err := h.store.DB.Exec(`ALTER TABLE audit_logs DROP CONSTRAINT reject_corruption_audit`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := collector.Tick(t.Context()); err == nil {
+			t.Fatal("坏行必须继续报告")
+		}
+	}
+	markers, _ = h.store.ListKV("reconciliation_corruption")
+	if len(markers) != 1 {
+		t.Fatal("重复扫描写了多份诊断", len(markers))
+	}
+	var audits int
+	if err := h.store.DB.QueryRow(`SELECT count(*) FROM audit_logs WHERE action='reconciliation.storage.corrupt'`).Scan(&audits); err != nil || audits != 1 {
+		t.Fatal("诊断审计没有恰好一次", audits, err)
+	}
+	jobs := h.ok("GET", "/reconciliation/jobs?source_id="+id, admin, nil).json()["data"].([]any)
+	if len(jobs) != 1 || jobs[0].(map[string]any)["state"] != "succeeded" {
+		t.Fatal("其他来源坏行阻塞了健康账单", jobs)
+	}
+}
+
+// TestReconciliationScheduleBackoffHTTP 验证正在等待的手动任务令计划持久退避，重启不重复审计，恢复保留原窗口。
+// 实际 HTTP 配置及 PostgreSQL 存储不 mock，受控时钟避免真实等待一分钟；harness 清理 schema。
+func TestReconciliationScheduleBackoffHTTP(t *testing.T) {
+	h := newHarness(t)
+	h.store.DB.SetMaxOpenConns(1)
+	admin := h.adminSession()
+	billing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/status" {
+			writeJSON(w, map[string]any{"success": true, "data": map[string]any{"quota_per_unit": 500000}})
+			return
+		}
+		_, _ = w.Write([]byte("{\"success\":true,\"data\":{\"count\":0}}\n"))
+	}))
+	defer billing.Close()
+	h.ok("POST", "/credentials", admin, map[string]any{"credential_name": "backoff-fixture"})
+	source := h.ok("POST", "/reconciliation/sources", admin, map[string]any{"name": "Backoff", "platform": "newapi", "base_url": billing.URL, "account_id": "7", "supplier_ids": []string{"backoff-fixture"}, "credential": "fixture-pat", "timezone": "UTC"}).json()
+	id := source["id"].(string)
+	path := "/reconciliation/sources/" + id
+	plan := h.ok("PUT", path+"/schedule", admin, map[string]any{"enabled": true, "hour": 2, "lookback_days": 3}).json()
+	now, _ := time.Parse(time.RFC3339Nano, plan["next_run"].(string))
+	queued := h.do("POST", path+"/jobs", admin, map[string]any{"from": "2026-11-30", "to": "2026-11-30"})
+	if queued.status != 202 {
+		t.Fatal(queued.describe())
+	}
+	jobID := queued.json()["id"].(string)
+	// fixture 冻结该已登记手动任务的下次执行时刻；不改采集服务或来源鉴权。
+	if _, err := h.store.DB.Exec(`UPDATE kv SET body=(body::jsonb || jsonb_build_object('not_before',$1::text))::text WHERE kind='reconciliation_job' AND id=$2`, now.Add(time.Hour).Format(time.RFC3339Nano), jobID); err != nil {
+		t.Fatal(err)
+	}
+	svc := &reconciliation.Service{Store: h.store, Key: h.gw.Cfg.GeneralSettings.MasterKey, ReadLocal: func(context.Context, reconciliation.Source, time.Time, time.Time) ([]reconciliation.LocalRecord, error) {
+		return nil, nil
+	}}
+	collector := &reconciliation.Collector{Service: svc, Now: func() time.Time { return now }}
+	if err := collector.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	delayed := h.ok("GET", path+"/schedule", admin, nil).json()
+	if delayed["not_before"] == nil || delayed["next_run"] != plan["next_run"] || delayed["last_error"] != "reconciliation_collection_busy" {
+		t.Fatal("忙碌未保留窗口并退避", delayed)
+	}
+	var countBefore, countAfter int
+	if err := h.store.DB.QueryRow(`SELECT count(*) FROM audit_logs WHERE action='reconciliation.schedule.update' AND object_id=$1`, id).Scan(&countBefore); err != nil {
+		t.Fatal(err)
+	}
+	restarted := &reconciliation.Collector{Service: svc, Now: collector.Now}
+	if err := restarted.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.DB.QueryRow(`SELECT count(*) FROM audit_logs WHERE action='reconciliation.schedule.update' AND object_id=$1`, id).Scan(&countAfter); err != nil || countAfter != countBefore {
+		t.Fatal("重启扫描绕过退避并刷审计", countBefore, countAfter, err)
+	}
+	h.ok("POST", "/reconciliation/jobs/"+jobID+"/cancel", admin, nil)
+	now, _ = time.Parse(time.RFC3339Nano, delayed["not_before"].(string))
+	if err := restarted.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	advanced := h.ok("GET", path+"/schedule", admin, nil).json()
+	if advanced["next_run"] == plan["next_run"] || advanced["not_before"] != nil || advanced["last_error"] != nil {
+		t.Fatal("退避结束未推进并恢复健康", advanced)
+	}
+	jobs := h.ok("GET", "/reconciliation/jobs?source_id="+id, admin, nil).json()["data"].([]any)
+	found := false
+	for _, item := range jobs {
+		job := item.(map[string]any)
+		if job["trigger"] == "schedule" {
+			found = true
+			if job["state"] != "succeeded" {
+				t.Fatal("恢复后定时任务未发布", job)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("没有恢复定时窗口")
 	}
 }

@@ -477,3 +477,151 @@ func TestCollectionScheduleVersion(t *testing.T) {
 		t.Fatal("旧API省略版本应兼容", e)
 	}
 }
+
+// TestScheduleEditPreservesRunning 验证修改启用计划不会使已发送窗口失效，显式停用仍取消；内存夹具无持久数据。
+func TestScheduleEditPreservesRunning(t *testing.T) {
+	c, src, clock := jobFixture(t, emptyBilling)
+	plan, err := c.SaveSchedule(t.Context(), src.ID, CollectionSchedule{Enabled: true, Hour: 1, LookbackDays: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	*clock, _ = time.Parse(time.RFC3339Nano, plan.NextRun)
+	if err = c.queueSchedule(t.Context(), plan); err != nil {
+		t.Fatal(err)
+	}
+	jobs, _ := c.Jobs(src.ID)
+	owned, claimed, err := c.claim(t.Context(), jobs[0].ID)
+	if err != nil || !claimed {
+		t.Fatal("未领取定时窗口", err)
+	}
+	prepared, err := c.Service.PrepareRun(t.Context(), src.ID, RunInput{From: owned.From, To: owned.To}, owned.SourceRevision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.SaveSchedule(t.Context(), src.ID, CollectionSchedule{Enabled: true, Hour: 4, LookbackDays: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.finish(t.Context(), owned, prepared, nil); err != nil {
+		t.Fatal(err)
+	}
+	finished, _ := c.Job(owned.ID)
+	if finished.State != "succeeded" || finished.RunID == "" {
+		t.Fatal("编辑计划丢弃了已完成采集", finished)
+	}
+}
+
+// TestScheduleFailureBackoff 验证忙碌退避持久化且不改变账期，重启不重复审计，范围变更停用待确认；夹具自动释放。
+func TestScheduleFailureBackoff(t *testing.T) {
+	c, src, clock := jobFixture(t, emptyBilling)
+	plan, _ := c.SaveSchedule(t.Context(), src.ID, CollectionSchedule{Enabled: true, Hour: 1, LookbackDays: 3})
+	*clock, _ = time.Parse(time.RFC3339Nano, plan.NextRun)
+	if _, err := c.Enqueue(t.Context(), src.ID, RunInput{From: "2026-11-30", To: "2026-11-30"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	delayed, _ := c.Schedule(src.ID)
+	if delayed.NotBefore == "" || delayed.NextRun != plan.NextRun || delayed.Failures != 1 || !delayed.Enabled {
+		t.Fatal("忙碌应保留原窗口并退避", delayed)
+	}
+	audit, _ := c.Service.Store.ListKV("audit")
+	restarted := &Collector{Service: c.Service, Now: c.Now}
+	if err := restarted.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	same, _ := restarted.Schedule(src.ID)
+	nextAudit, _ := c.Service.Store.ListKV("audit")
+	if same != delayed || len(audit) != len(nextAudit) {
+		t.Fatal("重启或扫描绕过退避", same)
+	}
+	*clock, _ = time.Parse(time.RFC3339Nano, delayed.NotBefore)
+	if err := restarted.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	advanced, _ := c.Schedule(src.ID)
+	if advanced.NextRun == plan.NextRun || advanced.NotBefore != "" || advanced.Failures != 0 {
+		t.Fatal("恢复后未清除退避", advanced)
+	}
+	src.UpstreamKeyIDs = []string{"new-key"}
+	if _, err := c.Service.Save(t.Context(), src.ID, src); err != nil {
+		t.Fatal(err)
+	}
+	*clock, _ = time.Parse(time.RFC3339Nano, advanced.NextRun)
+	if err := c.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	stopped, _ := c.Schedule(src.ID)
+	if stopped.Enabled || stopped.LastError != "reconciliation_source_changed" {
+		t.Fatal("范围变化必须停用等待确认", stopped)
+	}
+	audit, _ = c.Service.Store.ListKV("audit")
+	*clock = clock.Add(2 * time.Second)
+	if err := c.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	same, _ = c.Schedule(src.ID)
+	nextAudit, _ = c.Service.Store.ListKV("audit")
+	if same != stopped || len(audit) != len(nextAudit) {
+		t.Fatal("确定错误仍反复写审计")
+	}
+}
+
+// TestScheduleCorruptionIsolation 验证损坏计划/任务只登记一次摘要审计且不阻塞健康来源，原行保持供排查；内存清理。
+func TestScheduleCorruptionIsolation(t *testing.T) {
+	c, src, clock := jobFixture(t, emptyBilling)
+	plan, _ := c.SaveSchedule(t.Context(), src.ID, CollectionSchedule{Enabled: true, Hour: 1, LookbackDays: 3})
+	*clock, _ = time.Parse(time.RFC3339Nano, plan.NextRun)
+	_ = c.Service.Store.PutKV(scheduleKind, "broken-plan", `{"id":"broken-plan","source_id":"broken","hour":{}}`)
+	_ = c.Service.Store.PutKV(jobKind, "broken-job", `{"id":"broken-job","source_id":"broken","attempts":{}}`)
+	for i := 0; i < 2; i++ {
+		if err := c.Tick(t.Context()); err == nil {
+			t.Fatal("损坏必须报告给宿主")
+		}
+	}
+	jobs, err := c.Jobs(src.ID)
+	if err != nil || len(jobs) != 1 || jobs[0].State != "succeeded" {
+		t.Fatal("损坏行阻断健康来源", jobs, err)
+	}
+	markers, _ := c.Service.Store.ListKV("reconciliation_corruption")
+	if len(markers) != 2 {
+		t.Fatal("重复扫描应仅两条隔离诊断", len(markers))
+	}
+	if _, err := c.Service.Store.GetKV(scheduleKind, "broken-plan"); err != nil {
+		t.Fatal("不能删除原始损坏证据")
+	}
+}
+
+// TestScheduleFailureStaleAndCap 验证迟到错误不覆盖新计划，临时错误退避封顶并对非法日期停用；无外部网络。
+func TestScheduleFailureStaleAndCap(t *testing.T) {
+	c, src, clock := jobFixture(t, emptyBilling)
+	original, _ := c.SaveSchedule(t.Context(), src.ID, CollectionSchedule{Enabled: true, Hour: 1, LookbackDays: 3})
+	newer, _ := c.SaveSchedule(t.Context(), src.ID, CollectionSchedule{Enabled: true, Hour: 2, LookbackDays: 3})
+	if err := c.recordScheduleFailure(t.Context(), original, failure("source_changed", 409)); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := c.Schedule(src.ID)
+	if got != newer {
+		t.Fatal("迟到错误覆盖新版本")
+	}
+	for i := 0; i < 8; i++ {
+		if err := c.recordScheduleFailure(t.Context(), got, failure("storage", 500)); err != nil {
+			t.Fatal(err)
+		}
+		got, _ = c.Schedule(src.ID)
+		due, _ := time.Parse(time.RFC3339Nano, got.NotBefore)
+		if due.Sub(*clock) > time.Hour {
+			t.Fatal("退避超过一小时")
+		}
+		*clock = due
+	}
+	got.NotBefore = "bad"
+	_ = c.put(scheduleKind, src.ID, got)
+	if err := c.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = c.Schedule(src.ID)
+	if got.Enabled || got.LastError != "reconciliation_invalid" {
+		t.Fatal("损坏调度日期应停用", got)
+	}
+}

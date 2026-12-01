@@ -41,6 +41,8 @@ export const reconciliation = {
     hour: "采集小时（0–23）",
     lookback: "复查前几天（1–31）",
     timezone: "按 {timezone} 执行，不含当天。",
+    scheduleRetry: "计划将在 {time} 后重试，保留原账单窗口。",
+    schedulePaused: "计划已暂停。请核对来源并重新保存计划后恢复。",
     next: "下次采集：{time}",
     save: "保存采集计划",
     saved: "采集计划已保存。",

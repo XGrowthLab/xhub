@@ -44,6 +44,8 @@ export const reconciliation = {
     hour: "Collection hour (0–23)",
     lookback: "Recheck previous days (1–31)",
     timezone: "Uses {timezone}; the current day is excluded.",
+    scheduleRetry: "Schedule retry after: {time}. The original billing window is retained.",
+    schedulePaused: "The schedule is paused. Review the source and save the schedule to resume.",
     next: "Next collection: {time}",
     save: "Save collection schedule",
     saved: "Collection schedule saved.",

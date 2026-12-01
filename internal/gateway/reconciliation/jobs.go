@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"sort"
 	"sync"
 	"time"
@@ -45,6 +46,8 @@ type CollectionSchedule struct {
 	NextRun        string `json:"next_run,omitempty"`
 	UpdatedAt      string `json:"updated_at"`
 	LastAttempt    string `json:"last_attempt,omitempty"`
+	NotBefore      string `json:"not_before,omitempty"`
+	Failures       int    `json:"failures,omitempty"`
 	LastError      string `json:"last_error,omitempty"`
 }
 
@@ -154,6 +157,10 @@ func (c *Collector) Jobs(source string) ([]CollectionJob, error) {
 	}
 	out := []CollectionJob{}
 	for _, row := range rows {
+		// 已知不属于目标来源的坏记录不能阻塞其他供应商入队；全局管理读取仍明确报告损坏。
+		if source != "" && textValue(row["source_id"]) != source {
+			continue
+		}
 		var job CollectionJob
 		if err = decode(row, &job); err != nil {
 			return nil, err
@@ -439,7 +446,8 @@ func nextDaily(now time.Time, hour int, loc *time.Location) time.Time {
 	return next
 }
 
-// SaveSchedule 保存明确启停的计划；停用同时取消尚未开始的定时任务，手动任务不受影响。
+// SaveSchedule 保存明确启停的计划；保持启用的编辑不影响已登记窗口。
+// 显式停用取消尚未完成的定时任务并使在途响应失效；手动任务与已发布批次不受影响。
 func (c *Collector) SaveSchedule(ctx context.Context, source string, input CollectionSchedule) (CollectionSchedule, error) {
 	var result CollectionSchedule
 	err := c.withSourceLock(ctx, source, func(c *Collector) error {
@@ -472,6 +480,9 @@ func (c *Collector) SaveSchedule(ctx context.Context, source string, input Colle
 		if err = c.put(scheduleKind, source, result); err != nil {
 			return err
 		}
+		if result.Enabled {
+			return nil
+		}
 		jobs, err := c.Jobs(source)
 		if err != nil {
 			return err
@@ -500,8 +511,20 @@ func (c *Collector) queueSchedule(ctx context.Context, plan CollectionSchedule) 
 		if !current.Enabled || current.Version != plan.Version || current.NextRun != plan.NextRun {
 			return nil
 		}
+		if current.NotBefore != "" {
+			retry, parseErr := time.Parse(time.RFC3339Nano, current.NotBefore)
+			if parseErr != nil {
+				return failure("invalid", 400)
+			}
+			if c.now().Before(retry) {
+				return nil
+			}
+		}
 		due, err := time.Parse(time.RFC3339Nano, current.NextRun)
-		if err != nil || c.now().Before(due) {
+		if err != nil {
+			return failure("invalid", 400)
+		}
+		if c.now().Before(due) {
 			return nil
 		}
 		src, _, err := c.Service.Source(plan.SourceID)
@@ -522,46 +545,101 @@ func (c *Collector) queueSchedule(ctx context.Context, plan CollectionSchedule) 
 		}
 		current.NextRun = stamp(nextDaily(due, current.Hour, loc))
 		current.LastAttempt, current.LastError = stamp(c.now()), ""
+		current.NotBefore, current.Failures = "", 0
 		return c.put(scheduleKind, plan.SourceID, current)
 	})
 }
 
-// Tick 扫描启用计划和可执行任务；两条来源并行采集，每条来源的持久化租约阻止多进程重复执行。
-// 清理仅针对九十天前的终态任务元数据，不删除来源、不可变批次或任何资金记录。
+// recordScheduleFailure 在原计划版本和窗口仍有效时保存失败；确定配置错误停用等待管理员确认。
+// 短暂冲突使用持久化指数退避，NextRun 仍是原账期，不用重试时刻改变账单范围。
+func (c *Collector) recordScheduleFailure(ctx context.Context, plan CollectionSchedule, cause error) error {
+	return c.withLock(ctx, plan.SourceID, func(c *Collector) error {
+		current, err := c.Schedule(plan.SourceID)
+		if err != nil {
+			return err
+		}
+		if !current.Enabled || current.Version != plan.Version || current.NextRun != plan.NextRun || current.NotBefore != plan.NotBefore {
+			return nil
+		}
+		_, current.LastError = StringError(cause)
+		current.LastAttempt = stamp(c.now())
+		current.Failures = min(max(current.Failures, 0), 6) + 1
+		switch current.LastError {
+		case "reconciliation_source_changed", "reconciliation_credential_required", "reconciliation_not_found", "reconciliation_invalid":
+			current.Enabled, current.NotBefore = false, ""
+		default:
+			exponent := min(current.Failures-1, 6)
+			current.NotBefore = stamp(c.now().Add(min(time.Minute*time.Duration(1<<exponent), time.Hour)))
+		}
+		return c.put(scheduleKind, plan.SourceID, current)
+	})
+}
+
+// recordCorruption 为无法解码的持久化行登记一次隔离诊断；只保留类型、键和摘要，不复制损坏正文。
+// 原行保留供修复，相同内容跨进程/重启只写一条审计；诊断与审计在同一事务内提交。
+func (c *Collector) recordCorruption(ctx context.Context, kind string, row map[string]any) error {
+	raw, err := json.Marshal(row)
+	if err != nil {
+		return failure("storage", 500)
+	}
+	digest := sha256.Sum256(append([]byte(kind+"\x00"), raw...))
+	key := hex.EncodeToString(digest[:])
+	return c.withLock(ctx, "corruption:"+key, func(c *Collector) error {
+		detail := map[string]any{"kind": kind, "record_id": textValue(row["id"]), "sha256": key}
+		body, err := encode(detail)
+		if err != nil {
+			return err
+		}
+		created, err := c.Service.Store.CreateKVIfAbsent(ctx, "reconciliation_corruption", key, body)
+		if err != nil {
+			return failure("storage", 500)
+		}
+		if !created {
+			return nil
+		}
+		return c.Service.audit(ctx, "storage.corrupt", kind, textValue(row["id"]), detail)
+	})
+}
+
+// Tick 扫描启用计划和可执行任务；损坏行隔离并留下审计，不能阻断其他来源。
+// 两条来源并行采集；返回本轮存储/执行错误供宿主报告，不删除原始账单或损坏证据。
 func (c *Collector) Tick(ctx context.Context) error {
 	rows, err := c.Service.Store.ListKV(scheduleKind)
 	if err != nil {
 		return failure("storage", 500)
 	}
+	var failures []error
 	for _, row := range rows {
 		var plan CollectionSchedule
-		if decode(row, &plan) != nil {
-			return failure("storage", 500)
+		if decode(row, &plan) != nil || plan.SourceID == "" {
+			failures = append(failures, failure("storage", 500), c.recordCorruption(ctx, scheduleKind, row))
+			continue
+		}
+		if !plan.Enabled {
+			continue
 		}
 		if queueErr := c.queueSchedule(ctx, plan); queueErr != nil {
-			// 未能建任务（如授权已撤销）也持久化计划失败，不能在总览表现为无事发生。
-			_ = c.withLock(ctx, plan.SourceID, func(c *Collector) error {
-				current, err := c.Schedule(plan.SourceID)
-				if err != nil || current.Version != plan.Version {
-					return err
-				}
-				_, current.LastError = StringError(queueErr)
-				current.LastAttempt = stamp(c.now())
-				return c.put(scheduleKind, plan.SourceID, current)
-			})
+			// 已持久化的业务错误在计划上可见；存储失败必须对宿主报告，不能吞掉后继续伪报健康。
+			failures = append(failures, c.recordScheduleFailure(ctx, plan, queueErr))
 		}
 	}
-	jobs, err := c.Jobs("")
+	rows, err = c.Service.Store.ListKV(jobKind)
 	if err != nil {
-		return err
+		return errors.Join(append(failures, failure("storage", 500))...)
 	}
 	var workers sync.WaitGroup
+	workerErrors := make(chan error, len(rows))
 	semaphore := make(chan struct{}, 2)
-	for _, job := range jobs {
+	for _, row := range rows {
+		var job CollectionJob
+		if decode(row, &job) != nil || job.ID == "" || job.SourceID == "" {
+			failures = append(failures, failure("storage", 500), c.recordCorruption(ctx, jobKind, row))
+			continue
+		}
 		if !pending(job.State) {
 			updated, parseErr := time.Parse(time.RFC3339Nano, job.UpdatedAt)
 			if parseErr == nil && updated.Before(c.now().AddDate(0, 0, -90)) {
-				_ = c.Service.Store.DeleteKV(jobKind, job.ID)
+				failures = append(failures, c.Service.Store.DeleteKV(jobKind, job.ID))
 			}
 			continue
 		}
@@ -572,18 +650,33 @@ func (c *Collector) Tick(ctx context.Context) error {
 		case semaphore <- struct{}{}:
 		}
 		workers.Add(1)
-		go func(key string) { defer workers.Done(); defer func() { <-semaphore }(); _ = c.Process(ctx, key) }(job.ID)
+		go func(key string) {
+			defer workers.Done()
+			defer func() { <-semaphore }()
+			if err := c.Process(ctx, key); err != nil {
+				workerErrors <- err
+			}
+		}(job.ID)
 	}
 	workers.Wait()
-	return nil
+	close(workerErrors)
+	for err := range workerErrors {
+		failures = append(failures, err)
+	}
+	return errors.Join(failures...)
 }
 
 // Run 在服务监听期间每两秒推进持久化队列；退出取消外部采集并等待租约状态保存。
 func (c *Collector) Run(ctx context.Context) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	var lastReported time.Time
 	for {
-		_ = c.Tick(ctx)
+		if err := c.Tick(ctx); err != nil && ctx.Err() == nil && (lastReported.IsZero() || c.now().Sub(lastReported) >= time.Minute) {
+			// 仅报告固定错误码，不把外部响应或凭据写日志；持续故障限频，逐行证据已入审计。
+			slog.ErrorContext(ctx, "reconciliation collector failed", "code", "reconciliation_storage")
+			lastReported = c.now()
+		}
 		select {
 		case <-ctx.Done():
 			return

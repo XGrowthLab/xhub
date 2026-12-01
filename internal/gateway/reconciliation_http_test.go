@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sunqirui1987/xhub/internal/gateway/reconciliation"
 	"github.com/sunqirui1987/xhub/internal/iam"
 )
 
@@ -71,6 +72,11 @@ func TestReconciliationManagementBoundary(t *testing.T) {
 	diagnostic := `{"headers":{"X-Oneapi-Request-Id":["upstream-one"],"X-Client-Request-Id":["sub-two"]},"usage":{"input_tokens":10,"output_tokens":2,"credential":"do-not-export"}}`
 	if err := f.db.RecordUsage(ctx, []iam.UsageRecord{{RequestID: "bill-local", TS: now, OwnerType: iam.OwnerPersonal, UserID: f.member.user.ID, Model: "display-name", UpstreamModel: "fixture-model", Supplier: "bill-connection", CallType: "messages", Status: "success", PromptTokens: 10, CompletionTokens: 2, Cost: .001, UpstreamResponse: diagnostic, PriceSnapshot: `{"rates":[]}`}}); err != nil {
 		t.Fatal(err)
+	}
+	// 直接读取真实 PostgreSQL 旧账单路径，时间应来自自己的账本而非供应商日志。
+	local, localErr := (&Server{IAM: f.db}).reconciliationLocal(ctx, reconciliation.Source{Platform: "newapi", SupplierNames: []string{"bill-connection"}}, now.Add(-time.Hour), now.Add(time.Hour))
+	if localErr != nil || len(local) != 1 || local[0].Timestamp.IsZero() || now.Sub(local[0].Timestamp).Abs() > time.Second {
+		t.Fatalf("旧账单时间未从数据库正确读取: %+v %v", local, localErr)
 	}
 	for _, platform := range []string{"newapi", "sub2api"} {
 		if platform == "sub2api" {

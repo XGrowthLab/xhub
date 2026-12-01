@@ -31,6 +31,7 @@ interface Schedule {
   next_run?: string;
   last_error?: string;
   last_attempt?: string;
+  not_before?: string;
 }
 
 /** 在来源内管理异步任务与显式定时策略；成功回调只展示结果，不改计费或用户输入。
@@ -91,6 +92,7 @@ export default function ReconciliationJobs({
                 next_run: schedule.next_run,
                 last_error: schedule.last_error,
                 last_attempt: schedule.last_attempt,
+                not_before: schedule.not_before,
               }
             : schedule,
         );
@@ -200,6 +202,8 @@ export default function ReconciliationJobs({
           </div>
           <p>{t("reconciliation.jobs.timezone", { timezone: source.timezone })}</p>
           {plan.next_run && <p>{t("reconciliation.jobs.next", { time: plan.next_run })}</p>}
+          {plan.not_before && <p role="status">{t("reconciliation.jobs.scheduleRetry", { time: plan.not_before })}</p>}
+          {plan.last_error && !plan.not_before && <p role="status">{t("reconciliation.jobs.schedulePaused")}</p>}
           {plan.last_error && <p role="status">{t(`reconciliation.errors.${plan.last_error}`)}</p>}
           <Button
             variant="outline"
