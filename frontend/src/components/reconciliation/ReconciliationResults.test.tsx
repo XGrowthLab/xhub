@@ -46,6 +46,7 @@ it("preserves precision and distinguishes unknown amounts from zero", async () =
   expect(screen.getByText(/1 records lack a verified amount/)).toBeVisible();
   expect(screen.getByText(/XHub totals retain their known USD bills/)).toBeVisible();
   expect(screen.getAllByText("Unknown")).toHaveLength(2);
+  expect(screen.getByText("supplier-request-20261201-18164533191410008268d9d6BjK9swhB")).toBeVisible();
   expect(screen.getAllByText("0.000000000000000001 USD")).toHaveLength(2);
   expect(screen.getByText("Collection is incomplete. Full agreement cannot be verified.")).toBeVisible();
   await user.type(screen.getByLabelText("Filter by model, request, attempt or supplier"), "no-match");

@@ -147,7 +147,7 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     await expect(requestCell).toBeVisible();
     const requestBox = await requestCell.boundingBox();
     expect(requestBox?.width, "长请求编号应保持至少160px可读宽度").toBeGreaterThanOrEqual(160);
-    const ledgerTable = page.getByRole("table");
+    const ledgerTable = page.getByRole("region", { name: "核对结果", exact: true }).getByRole("table");
     const overflow = await ledgerTable.evaluate((table) => ({
       content: table.scrollWidth,
       container: table.parentElement!.clientWidth,
@@ -173,6 +173,9 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     const exported = Buffer.concat(chunks).toString();
     expect(exported).not.toContain("must-not-export");
     expect(JSON.parse(exported).id).toBe(run.id);
+    expect(JSON.parse(exported).totals).toEqual(run.totals);
+    expect(JSON.parse(exported).findings[0].supplier_amount).toBe(run.findings[0].supplier_amount);
+    expect(JSON.parse(exported).findings[0].xhub_amount).toBe(run.findings[0].xhub_amount);
 
     // 人工动作只追加解释：核对金额、原始批次和实际余额均保持原样，版本冲突不能覆盖别人意见。
     await page.getByRole("button", { name: "处理差异", exact: true }).click();
