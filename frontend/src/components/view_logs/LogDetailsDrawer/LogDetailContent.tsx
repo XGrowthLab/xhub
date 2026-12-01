@@ -69,12 +69,15 @@ export interface LogDetailContentProps {
  * 返回请求、响应、费用和护栏视图。失败请求有正文时展示完整响应，否则显示保留的摘要；
  * 加载详情时不显示缺失捕获提示。
  * 上游响应默认折叠，用户通过标题按钮展开；切换请求时重置折叠状态，复制始终保留完整诊断。
+ * 供应商客户端和 CloudFront 的查单 ID 来自各自的响应头，直接显示并独立复制。
  * 推理强度只展示明确快照，缺省为未知；金额格式化不修改计费或用户内容。
  */
 /** 日志抽屉正文：按 logEntry 展示原始协议证据与国际化诊断，读取失败时说明正文省略；返回详情组件，不修改请求或费用。 */
 export function LogDetailContent({ logEntry, isLoadingDetails = false, isDetailsError = false, accessToken }: LogDetailContentProps) {
   const t = useT();
   const metadata = logEntry.metadata || {};
+  const upstreamHeaders = metadata.upstream_response?.headers;
+  const requestId = upstreamRequestId(upstreamHeaders, ["x-oneapi-request-id", "request-id", "x-amzn-requestid", "x-request-id"]);
   const earlyClose = metadata.upstream_response?.usage_parse_error === "upstream body closed before EOF";
   const hasError = isRequestFailure(logEntry);
   const errorDetails = hasError ? fullErrorDetails(logEntry) : "";
@@ -291,6 +294,7 @@ export function LogDetailContent({ logEntry, isLoadingDetails = false, isDetails
               </CollapsibleTrigger>
               <CopyButton getText={() => JSON.stringify(metadata.upstream_response, null, 2)} label={t("Copy upstream response")} />
             </div>
+            <UpstreamCorrelationIDs headers={upstreamHeaders} />
             {Array.isArray(metadata.upstream_response.dropped_capabilities) && metadata.upstream_response.dropped_capabilities.length > 0 && (
               <p role="status" className="mt-2 text-sm text-muted-foreground">{t("providerGuideUI.searchDropped", { capabilities: metadata.upstream_response.dropped_capabilities.join(", ") })}</p>
             )}
@@ -299,7 +303,7 @@ export function LogDetailContent({ logEntry, isLoadingDetails = false, isDetails
               <p>{t("HTTP Status")}: {metadata.upstream_response.status_code || t("logDiagnostics.noResponse")}</p>
               {metadata.upstream_response.read_error && <p role="alert" className="my-2 break-words rounded-md border-l-2 border-amber-500 bg-muted px-3 py-2 text-sm">{metadata.upstream_response.read_error}</p>}
               {metadata.upstream_response.usage_parse_error && <p role="alert" className="my-2 break-words rounded-md border-l-2 border-amber-500 bg-muted px-3 py-2 text-sm">{earlyClose ? t("logsUX.earlyClose") : metadata.upstream_response.usage_parse_error}</p>}
-              {upstreamRequestId(metadata.upstream_response.headers) && <p className="break-all">{t("logsUX.upstreamRequestId")}: {upstreamRequestId(metadata.upstream_response.headers)}</p>}
+              {requestId && <p className="break-all">{t("logsUX.upstreamRequestId")}: {requestId}</p>}
               <div className="mt-4 grid grid-cols-[repeat(auto-fit,minmax(min(100%,15rem),1fr))] gap-3">
                 <UsageSummary title={t("Upstream Usage")} help={t("logsUX.upstreamUsageHelp")} usage={metadata.upstream_response.usage_reported ? metadata.upstream_response.usage : undefined} missing={metadata.upstream_response.usage_reported ? t("logsUX.usageUnavailable") : t("Not reported")} />
                 <UsageSummary billing title={t("Billing Usage")} help={t("logsUX.billingUsageHelp")} usage={metadata.upstream_response.billing_usage} missing={t("logsUX.usageUnavailable")} />
@@ -335,16 +339,39 @@ export function LogDetailContent({ logEntry, isLoadingDetails = false, isDetails
 // Helper Components
 // ============================================================================
 
-/** 日志详情从原始响应头取供应商查单 ID；返回第一个有效值或空值，避免通用追踪头遮住 New API 的请求号。 */
-function upstreamRequestId(headers: unknown): string | undefined {
+/** 日志详情按 names 顺序从脱敏响应头取查单 ID，忽略名称大小写和空值，返回原值或 undefined；不修改头。 */
+function upstreamRequestId(headers: unknown, names: readonly string[]): string | undefined {
   if (!headers || typeof headers !== "object" || Array.isArray(headers)) return undefined;
   const entries = new Map(Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value]));
-  for (const key of ["x-oneapi-request-id", "request-id", "x-amzn-requestid", "x-request-id"]) {
+  for (const key of names) {
     const value = entries.get(key);
-    const id = Array.isArray(value) ? value[0] : value;
-    if (typeof id === "string" && id) return id;
+    const values = Array.isArray(value) ? value : [value];
+    const id = values.find((candidate): candidate is string => typeof candidate === "string" && candidate.trim().length > 0);
+    if (id !== undefined) return id;
   }
   return undefined;
+}
+
+/** 上游响应摘要直接展示可查单的脱敏头；参数为原始诊断头，缺失时返回空，否则返回独立的复制操作。 */
+function UpstreamCorrelationIDs({ headers }: { headers: unknown }) {
+  const t = useT();
+  const ids = ["X-Client-Request-Id", "X-Amz-Cf-Id"].flatMap((header) => {
+    const value = upstreamRequestId(headers, [header.toLowerCase()]);
+    return value ? [{ header, value }] : [];
+  });
+  if (ids.length === 0) return null;
+  return (
+    <dl className="mt-3 space-y-2">
+      {ids.map(({ header, value }) => (
+        <DescriptionItem key={header} label={header}>
+          <div className="flex items-center gap-2">
+            <code className="min-w-0 text-xs">{value}</code>
+            <CopyButton getText={() => value} label={t("logsUX.copyUpstreamHeader", { header })} />
+          </div>
+        </DescriptionItem>
+      ))}
+    </dl>
+  );
 }
 
 /** 上游详情按来源展示可比较的 Token 数值。title/help 为本地化标题与提示，usage 为原始对象；billing 标记计费区，missing 为缺失提示。保留真实零值与原始数据。 */

@@ -180,6 +180,33 @@ it.each(["zh-CN", "en"] as const)("%s 以可读字段显示上游用量", async 
   expect(screen.getByRole("region", { name: translate(locale, "Upstream Response") })).toHaveTextContent(translate(locale, "logDiagnostics.noResponse"));
 });
 
+/** 前置包含不同大小写和空值的 502 诊断；双语核对两种 ID 独立复制，切到 504 后只展示实际存在的头。组件自动卸载。 */
+it.each(["zh-CN", "en"] as const)("%s copies the two upstream correlation IDs independently", async (locale) => {
+  const user = userEvent.setup();
+  const log = logEntry({ metadata: { upstream_response: { status_code: 502, headers: {
+    "X-Request-Id": ["gateway-id"],
+    "x-client-request-id": ["", "vendor-id"],
+    "X-Amz-CF-ID": ["edge-id=="],
+  } } } });
+  const { rerender } = render(<I18nProvider initialLocale={locale}><LogDetailContent logEntry={log} /></I18nProvider>);
+  const region = screen.getByRole("region", { name: translate(locale, "Upstream Response") });
+  const clientLabel = translate(locale, "logsUX.copyUpstreamHeader", { header: "X-Client-Request-Id" });
+  const edgeLabel = translate(locale, "logsUX.copyUpstreamHeader", { header: "X-Amz-Cf-Id" });
+  for (const [label, id] of [[clientLabel, "vendor-id"], [edgeLabel, "edge-id=="]]) {
+    expect(within(region).getByText(id, { exact: true })).toBeVisible();
+    await user.click(within(region).getByRole("button", { name: label, exact: true }));
+    expect(await navigator.clipboard.readText()).toBe(id);
+  }
+  const timeout = logEntry({ request_id: "timeout", metadata: { upstream_response: { status_code: 504, headers: {
+    "X-Client-Request-Id": [" "],
+    "x-amz-cf-id": "other-edge==",
+  } } } });
+  rerender(<I18nProvider initialLocale={locale}><LogDetailContent logEntry={timeout} /></I18nProvider>);
+  expect(within(region).queryByRole("button", { name: clientLabel, exact: true })).not.toBeInTheDocument();
+  await user.click(within(region).getByRole("button", { name: edgeLabel, exact: true }));
+  expect(await navigator.clipboard.readText()).toBe("other-edge==");
+});
+
 /** 前置带缓存用量和响应缓存标识的日志；验证问号提示随语言切换且不把价格折扣当作保证，组件自动卸载。 */
 it.each(["zh-CN", "en"] as const)("%s 缓存解释按语言显示", async (locale) => {
   const user = userEvent.setup();

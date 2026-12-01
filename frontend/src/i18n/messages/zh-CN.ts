@@ -107,6 +107,7 @@ export const zhCN = {
     captureStorageFailed: "正文记录或设置读取失败；其他已记录的信息仍可查看。",
     upstreamSummary: "上游返回的状态和用量；状态成功不代表客户端已收到完整回复。",
     upstreamRequestId: "上游请求 ID",
+    copyUpstreamHeader: "复制 {header}",
     upstreamRaw: "查看原始响应头和用量数据",
     upstreamUsageHelp: "供应商实际报告的用量，未上报时不会推算为零。",
     billingUsageHelp: "XHub 用于计费的规范化用量，可能与供应商字段名称不同。",

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -17,6 +18,66 @@ import (
 	"github.com/sunqirui1987/xhub/internal/config"
 	"github.com/sunqirui1987/xhub/internal/router"
 )
+
+// TestUpstreamErrorCorrelationIDs 通过真实接口校验标准及原生 Chat 的 502/504、原始正文和查单头。
+// 参数 t 为测试上下文。使用本地上游和关闭正文捕获的隔离数据库，验证日志 API 仍可查原始诊断；清理上游及专属 schema。
+func TestUpstreamErrorCorrelationIDs(t *testing.T) {
+	const model = "regression-upstream-correlation"
+	for _, tc := range []struct {
+		name, path, contentType, body, clientID, edgeID string
+		status                                          int
+	}{
+		{"standard-502", "/v1/chat/completions", "application/json", " { \"error\":{\"message\":\"Upstream service temporarily unavailable\"} }\n", "vendor-client-502", "edge-502==", http.StatusBadGateway},
+		{"native-504", "/bypass/openai/v1/chat/completions", "text/html; charset=UTF-8", "<!DOCTYPE html><h1>504 Gateway Timeout ERROR</h1>\n", "", "edge-504==", http.StatusGatewayTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", tc.contentType)
+				w.Header().Set("X-Amz-Cf-Id", tc.edgeID)
+				if tc.clientID != "" {
+					w.Header().Set("X-Client-Request-Id", tc.clientID)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			t.Cleanup(up.Close)
+			dep := chatDeployment(model)
+			dep.LiteLLMParams["api_base"] = up.URL
+			h := openHarness(t, false, dep)
+			admin := h.adminSession()
+			owner := h.openScope(t, admin, tc.name)
+
+			reply := h.doHeaders(http.MethodPost, tc.path, owner.key, chatRequest(model, "Check the upstream error response."),
+				map[string]string{"Origin": "https://console.example.test"})
+			if reply.status != tc.status || reply.text() != tc.body || reply.header("Content-Type") != tc.contentType {
+				t.Fatalf("上游 HTTP 状态、类型或正文未原样返回: %s", reply.describe())
+			}
+			if reply.header("X-Client-Request-Id") != tc.clientID || reply.header("X-Amz-Cf-Id") != tc.edgeID {
+				t.Fatalf("调用方收到的供应商查单头不符: %v", reply.headers)
+			}
+			exposed := strings.Split(strings.ToLower(reply.header("Access-Control-Expose-Headers")), ", ")
+			for _, name := range []string{"x-client-request-id", "x-amz-cf-id"} {
+				if !slices.Contains(exposed, name) {
+					t.Errorf("跨域调用无法读取 %s", name)
+				}
+			}
+
+			detail := logDetail(t, h, admin, reply.header("X-Litellm-Call-Id"))
+			metadata, _ := detail["metadata"].(map[string]any)
+			upstream, _ := metadata["upstream_response"].(map[string]any)
+			headers, _ := upstream["headers"].(map[string]any)
+			if firstFloat(upstream, "status_code") != float64(tc.status) ||
+				fmt.Sprint(headers["X-Amz-Cf-Id"]) != "["+tc.edgeID+"]" ||
+				firstFloat(detail, "spend") != 0 {
+				t.Fatalf("未保留上游状态、CloudFront 查单 ID 或零费用: %v", detail)
+			}
+			if value, present := headers["X-Client-Request-Id"]; present != (tc.clientID != "") ||
+				(present && fmt.Sprint(value) != "["+tc.clientID+"]") {
+				t.Fatalf("日志中的供应商客户端请求 ID 不符: %v", headers)
+			}
+		})
+	}
+}
 
 // TestCoolingRoutesPreserveUpstreamErrors 验证单部署不进入冷却，多部署全部冷却时仍向上游发出下一次请求。
 // 参数 t 为测试上下文。真实 HTTP、隔离 PostgreSQL 与 Redis 校验冷却预览、原始 529、查单 ID 和零费用。

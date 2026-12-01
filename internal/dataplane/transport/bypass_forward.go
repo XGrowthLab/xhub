@@ -110,7 +110,7 @@ func ForwardOfficial(upstreamClient *http.Client, r *http.Request, method, addre
 		result.Streamed = true
 		// 写状态码即已开始客户端响应，即使还没收到 data，也不能再换
 		// 部署或由 WriteThrough 重写状态；Streamed 必须在这里提前置位。
-		copyBypassResponseHeaders(w, result.Header)
+		copyBypassResponseHeaders(w, result.Header, result.StatusCode)
 		w.WriteHeader(resp.StatusCode)
 		scanner := bufio.NewScanner(resp.Body)
 		scanner.Split(sseLines)
@@ -228,11 +228,16 @@ func bypassHeader(k string, headers http.Header) bool {
 }
 
 // copyBypassResponseHeaders 将允许的供应商响应头复制到客户端。
-// 参数 w 为尚可修改头的写入器，header 为完整上游头；返回值无，流开始和 WriteThrough 调用。
-// 按白名单保留协议需要的多值头，避免转发上游 Cookie/逐跳字段；完整诊断头仍单独保存在 ForwardResponse。
+// 参数 w 为尚可修改头的写入器，header 为完整上游头，status 为原始上游状态；无返回值。
+// 流开始和 WriteThrough 调用；按白名单保留多值头，收到 HTTP 错误时额外传回供应商和 CloudFront 的查单 ID。
+// 上游 Cookie 和逐跳字段仍不对调用方公开；完整诊断头单独保存在 ForwardResponse。
 // 副作用为响应头修改，必须在 WriteHeader/正文写出前调用，不负责正文或状态码。
-func copyBypassResponseHeaders(w http.ResponseWriter, header http.Header) {
-	for _, k := range []string{"Content-Type", "Content-Encoding", "Cache-Control", "X-Accel-Buffering", "Retry-After", "Request-Id", "X-Request-Id", "X-Oneapi-Request-Id", "X-Amzn-RequestId"} {
+func copyBypassResponseHeaders(w http.ResponseWriter, header http.Header, status int) {
+	names := []string{"Content-Type", "Content-Encoding", "Cache-Control", "X-Accel-Buffering", "Retry-After", "Request-Id", "X-Request-Id", "X-Oneapi-Request-Id", "X-Amzn-RequestId"}
+	if status >= http.StatusBadRequest {
+		names = append(names, "X-Client-Request-Id", "X-Amz-Cf-Id")
+	}
+	for _, k := range names {
 		if values := header.Values(k); len(values) > 0 {
 			w.Header()[http.CanonicalHeaderKey(k)] = append([]string(nil), values...)
 		}
@@ -246,12 +251,12 @@ func copyBypassResponseHeaders(w http.ResponseWriter, header http.Header) {
 // WriteThrough 写出尚未流式发送的原生响应。
 // 参数 w 为客户端写入器，response 为转发结果；返回值无，原生执行器完成记账后调用。
 // Streamed 为 true 时立即返回，防止复制流或再次写状态；状态零回退为 502，其余保留上游状态和原正文。
-// 先复制允许头再写正文；当前接口不返回客户端写入错误，调用方不能据返回推断客户端完整接收。
+// 先按原始上游状态复制允许的响应头再写正文；不返回客户端写入错误。
 func WriteThrough(w http.ResponseWriter, response ForwardResponse) {
 	if response.Streamed {
 		return
 	}
-	copyBypassResponseHeaders(w, response.Header)
+	copyBypassResponseHeaders(w, response.Header, response.StatusCode)
 	status := response.StatusCode
 	if status == 0 {
 		status = http.StatusBadGateway

@@ -968,7 +968,7 @@ class Handler(BaseHTTPRequestHandler):
     def _error_log_response(self, model: str) -> bool:
         """为错误日志 E2E 返回可辨识的上游失败；参数为请求模型，返回是否已处理。
 
-        调用场景：数据面转发到本地上游后，在页面验证 JSON 长正文、纯文本正文或断网失败。
+        调用场景：数据面转发到本地上游后，在页面验证 JSON 或 HTML 失败的查单头、原始正文及断网失败。
         副作用与边界：只匹配 e2e-error-log-* 测试模型；断网分支主动关闭当前连接，服务仍可处理后续请求。
         """
         if model.startswith("e2e-error-log-json-"):
@@ -985,8 +985,18 @@ class Handler(BaseHTTPRequestHandler):
                 }
             }
             call_id = self.headers.get("X-Litellm-Call-Id")
+            headers = {
+                "X-Oneapi-Request-Id": f"e2e-supplier-{call_id}",
+                "X-Client-Request-Id": f"e2e-client-{call_id}",
+                "X-Amz-Cf-Id": f"e2e-edge-{call_id}==",
+            } if call_id else None
             self._response(502, json.dumps(payload).encode(), "application/json",
-                           headers={"X-Oneapi-Request-Id": f"e2e-supplier-{call_id}"} if call_id else None)
+                           headers=headers)
+            return True
+        if model.startswith("e2e-error-log-html-"):
+            call_id = self.headers.get("X-Litellm-Call-Id")
+            self._response(504, b"<!DOCTYPE html><h1>504 Gateway Timeout ERROR</h1>\n", "text/html; charset=UTF-8",
+                           headers={"X-Amz-Cf-Id": f"e2e-edge-{call_id}=="} if call_id else None)
             return True
         if model.startswith("e2e-error-log-text-"):
             self._response(502, ERROR_LOG_TEXT_DIAGNOSTIC.encode(), "text/plain; charset=utf-8")

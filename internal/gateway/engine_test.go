@@ -21,7 +21,7 @@ func TestCORSExposesUpstreamRequestIDs(t *testing.T) {
 	response := httptest.NewRecorder()
 	setCORS(response, request)
 	exposed := "," + strings.ReplaceAll(strings.ToLower(response.Header().Get("Access-Control-Expose-Headers")), " ", "") + ","
-	for _, name := range []string{"x-litellm-call-id", "x-oneapi-request-id", "request-id", "x-request-id", "x-amzn-requestid"} {
+	for _, name := range []string{"x-litellm-call-id", "x-oneapi-request-id", "request-id", "x-request-id", "x-amzn-requestid", "x-client-request-id", "x-amz-cf-id"} {
 		if !strings.Contains(exposed, ","+name+",") {
 			t.Errorf("浏览器无法读取查单头 %s", name)
 		}
