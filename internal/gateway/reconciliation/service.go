@@ -110,7 +110,8 @@ func (s *Service) Source(key string) (Source, map[string]any, error) {
 	return publicSource(src), row, e
 }
 
-// Save 创建或替换来源元数据；空凭据保留旧密文，secret 与来源原子写入同一私有记录。
+// Save 创建或替换来源元数据；仅地址、平台和账号均不变时空凭据保留旧密文，否则清空旧授权。
+// secret 与来源原子写入同一私有记录；身份变更必须重新提供凭据，避免向新地址发送旧授权。
 // 参数 key 为空表示创建；验证账号/Key/供应商映射及地址后持久化，返回脱敏来源。
 func (s *Service) Save(ctx context.Context, key string, input Source) (Source, error) {
 	var result Source

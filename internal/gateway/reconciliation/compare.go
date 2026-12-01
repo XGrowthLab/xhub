@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"math/big"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -163,6 +164,42 @@ func evidence(row map[string]any) map[string]any {
 	return out
 }
 
+// eventFingerprint 生成来源、账号和平台隔离的账单内容指纹，供去重和批次幂等使用。
+// NewAPI 的 self 日志 id 是动态展示序号，不能参与事件身份；Sub2API 持久 id 保留。
+// 除展示序号外所有原始字段均参与指纹，同 request_id 的费用或其他证据变化仍产生冲突。
+// 调用不修改输入，原始整行哈希另由 evidence 保存，不能用规范化指纹冒充原文哈希。
+func eventFingerprint(src Source, row map[string]any) string {
+	canonical := make(map[string]any, len(row))
+	for key, value := range row {
+		if src.Platform == "newapi" && key == "id" {
+			continue
+		}
+		canonical[key] = value
+	}
+	raw, _ := json.Marshal(struct {
+		SourceID, Platform, AccountID string
+		Record                        map[string]any
+	}{src.ID, src.Platform, src.AccountID, canonical})
+	digest := sha256.Sum256(raw)
+	return hex.EncodeToString(digest[:])
+}
+
+// eventFingerprints 返回去重并排序的内容指纹集合，避免上游展示序号、导入重排和重叠行改变批次身份。
+// 同 request_id 的不同内容仍保留多个指纹，让 compare 明确报告歧义；输入记录不受修改。
+func eventFingerprints(src Source, rows []map[string]any) []string {
+	seen := make(map[string]bool, len(rows))
+	result := make([]string, 0, len(rows))
+	for _, row := range rows {
+		fingerprint := eventFingerprint(src, row)
+		if !seen[fingerprint] {
+			result = append(result, fingerprint)
+			seen[fingerprint] = true
+		}
+	}
+	sort.Strings(result)
+	return result
+}
+
 // recordTime 读取原始发生时刻；数字是 Unix 秒，字符串为带时区 RFC3339，缺时区拒绝推断。
 func recordTime(v any) (time.Time, error) {
 	text := textValue(v)
@@ -255,9 +292,9 @@ func (s *Service) Execute(ctx context.Context, key string, input RunInput) (Run,
 	hashInput := struct {
 		Source         Source
 		From, To, Unit string
-		Records        []map[string]any
+		Events         []string
 		Local          []LocalRecord
-	}{src, input.From, input.To, unit, records, local}
+	}{src, run.From, run.To, unit, eventFingerprints(src, records), local}
 	b, e := json.Marshal(hashInput)
 	if e != nil {
 		return Run{}, failure("invalid", 400)
@@ -295,9 +332,7 @@ func compare(src Source, records []map[string]any, local []LocalRecord, unit str
 		if !rowInScope(src, r, from, to) {
 			continue
 		}
-		raw, _ := json.Marshal(r)
-		digest := sha256.Sum256(raw)
-		fingerprint := hex.EncodeToString(digest[:])
+		fingerprint := eventFingerprint(src, r)
 		if !countSeen[fingerprint] {
 			counts[textValue(r["request_id"])]++
 			countSeen[fingerprint] = true
@@ -309,7 +344,8 @@ func compare(src Source, records []map[string]any, local []LocalRecord, unit str
 	sx, ss := new(big.Rat), new(big.Rat)
 	for _, raw := range records {
 		ev := evidence(raw)
-		fingerprint := textValue(ev["evidence_sha256"])
+		fingerprint := eventFingerprint(src, raw)
+		ev["event_sha256"] = fingerprint
 		if seen[fingerprint] {
 			continue
 		}
