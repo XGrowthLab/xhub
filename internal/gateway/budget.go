@@ -96,13 +96,14 @@ func (s *Server) PrepareBudgetAttempt(w http.ResponseWriter, r *http.Request, p 
 		}
 		return nil, false
 	}
+	// 价格复制及最终正文解析只使用当前尝试的输入，放在全局锁外，避免大请求阻塞其他调用的账务状态更新。
+	tokenOnly := billing.SoftTokenOnly(dep, protocol)
+	plan := billing.NewSoftPricePlan(dep, start, tokenOnly).WithRequestContext(protocol, body).WithSearchRequest(billing.WebSearchRequested(protocol, body))
+	searchBilling := tokenOnly && plan.IncludesSearch()
 	s.mu.Lock()
 	if s.budgetCalls == nil {
 		s.budgetCalls = map[string]*budgetAttempt{}
 	}
-	tokenOnly := billing.SoftTokenOnly(dep, protocol)
-	plan := billing.NewSoftPricePlan(dep, start, tokenOnly).WithRequestContext(protocol, body).WithSearchRequest(billing.WebSearchRequested(protocol, body))
-	searchBilling := tokenOnly && plan.IncludesSearch()
 	s.budgetCalls[callID] = &budgetAttempt{SoftPrice: plan, TokenOnly: tokenOnly, SearchBilling: searchBilling}
 	s.mu.Unlock()
 	w.Header().Set("X-XHub-Budget-State", "token_only")

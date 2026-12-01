@@ -107,7 +107,9 @@ Pricing analysis shows disjoint usage, cache TTLs, reasoning as part of output, 
 
 Regular dialogue uses real-time token prices, even when the same tariff lists batch discounts. Soft billing may exclude an unused `a_input` quote only when the final outgoing Chat, Responses or Messages request is recognized as standard non-audio dialogue and measured usage contains no audio or video dimension. Image input is billed as a reported subset of input tokens; no separate image rate is invented. Unknown extensions, audio requests, measured audio and missing required dimensions remain unpriced. A zero recorded amount does not mean free usage.
 
-`ex_cache` is charged once with ordinary `cache` only when their per-token USD rates are exactly equal and there are no time-window cache overrides or higher-priority `input/cached` prices. The frozen snapshot retains the original tariff and request facts. This compatibility fix does not relax strict budgets or rewrite earlier bills.
+`ex_cache` is charged once with ordinary `cache` only when their per-token USD rates are exactly equal and there are no time-window cache overrides or higher-priority `input/cached` prices. The frozen snapshot retains the original tariff and request facts. Strict budgets separately support verified equivalent aliases in raw catalog tiers. This fix extends manual rates only for soft billing; strict flat rates still conservatively reject that variant, and earlier bills remain unchanged.
+
+An explicit zero audio/video count differs from `null`: zero establishes no usage in that dimension; `null` does not. Soft token billing leaves nonzero, null or malformed audio/video measurements unpriced instead of substituting a text rate.
 
 ## Retries, caches and multiple suppliers
 
