@@ -1,0 +1,181 @@
+import { expect, test, type Page } from "@playwright/test";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { GATEWAY, loginAdmin, sessionBearer, stableGoto } from "../../helpers";
+
+/** 在真实页面创建账单源；参数为页面、来源名称和既有供应商名称，返回保存后的来源 ID。
+ * 只写本测试隔离库，调用方负责删除来源；与模型真实调用形成完整 UI/后台/数据面验收。 */
+async function createSource(page: Page, name: string, supplier: string, account: string) {
+  await page.getByRole("button", { name: "新增数据源", exact: true }).click();
+  await page.getByLabel("名称", { exact: true }).fill(name);
+  await page.getByLabel("上游账号标识", { exact: true }).fill(account);
+  await page.getByLabel("上游 Key 标识（逗号分隔）", { exact: true }).fill("3");
+  await page.getByLabel("账期时区", { exact: true }).fill("UTC");
+  await page.getByRole("checkbox", { name: supplier, exact: true }).check();
+  const response = page.waitForResponse(
+    (res) => res.url().endsWith("/reconciliation/sources") && res.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: "保存数据源", exact: true }).click();
+  const saved = await response;
+  expect(saved.status(), await saved.text()).toBe(200);
+  return (await saved.json()).id as string;
+}
+
+/** 验证平台独立入口、多供应商范围、真实推理账单、重复导入、双语错误/结果和证据导出。
+ * 上游只固定模型响应，不 mock XHub API；所有来源/部署/凭据在 finally 删除，批次随隔离 schema 清理。 */
+test("platform reconciliation links real bills and keeps suppliers isolated", async ({ page }) => {
+  const now = new Date();
+  const day = now.toISOString().slice(0, 10);
+  const suffix = String(Date.now());
+  const upstream = createServer((request, response) => {
+    request.resume();
+    response.writeHead(200, { "Content-Type": "application/json", "X-Oneapi-Request-Id": "shared-upstream-reference" });
+    const message = {
+      id: "message-fixture",
+      type: "message",
+      role: "assistant",
+      model: "fixture",
+      stop_reason: "end_turn",
+      content: [{ type: "text", text: "Hello." }],
+      usage: { input_tokens: 100, output_tokens: 20 },
+    };
+    response.end(JSON.stringify(message));
+  });
+  upstream.listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+  const port = (upstream.address() as { port: number }).port;
+  const sources: string[] = [];
+  const models: string[] = [];
+  const credentials: string[] = [];
+  let headers: Record<string, string> = {};
+  try {
+    await loginAdmin(page);
+    headers = { Authorization: "Bearer " + (await sessionBearer(page)) };
+    for (const index of [1, 2]) {
+      const name = `bill-supplier-${index}-${suffix}`;
+      const created = await page.request.post(GATEWAY + "/credentials", {
+        headers,
+        data: {
+          credential_name: name,
+          credential_values: {
+            api_base: `http://127.0.0.1:${port}/v1`,
+            api_key: "fixture",
+            custom_llm_provider: "anthropic",
+          },
+        },
+      });
+      expect(created.status(), await created.text()).toBe(200);
+      credentials.push(name);
+      const model = `bill-model-${index}-${suffix}`;
+      const deployment = await page.request.post(GATEWAY + "/model/new", {
+        headers,
+        data: {
+          model_name: model,
+          litellm_params: {
+            model: "fixture",
+            litellm_credential_name: name,
+            custom_llm_provider: "anthropic",
+            input_cost_per_token: 0.000001,
+            output_cost_per_token: 0.000002,
+          },
+          model_info: {
+            transport: "bypass_anthropic_messages",
+            pricing_source: "manual",
+            endpoint_types: ["messages"],
+          },
+        },
+      });
+      expect(deployment.status(), await deployment.text()).toBe(200);
+      models.push((await deployment.json()).model_info.id);
+      const call = await page.request.post(GATEWAY + "/v1/messages", {
+        headers,
+        data: { model, max_tokens: 20, messages: [{ role: "user", content: "Verify this supplier bill." }] },
+      });
+      expect(call.status(), await call.text()).toBe(200);
+      const callID = call.headers()["x-litellm-call-id"];
+      await expect
+        .poll(async () => (await page.request.get(GATEWAY + "/spend/logs/ui/" + callID, { headers })).status())
+        .toBe(200);
+    }
+    await stableGoto(page, "/reconciliation");
+    await expect(page.getByRole("heading", { name: "对账", exact: true })).toBeVisible();
+    sources.push(await createSource(page, "Source A " + suffix, credentials[0], "7"));
+    await page.getByLabel("开始日期", { exact: true }).fill(day);
+    await page.getByLabel("结束日期", { exact: true }).fill(day);
+    await page.getByLabel("每美元 quota 数量（历史文件换算依据）", { exact: true }).fill("500000");
+    const records = [
+      {
+        request_id: "shared-upstream-reference",
+        user_id: 7,
+        token_id: 3,
+        type: 2,
+        created_at: Math.floor(now.getTime() / 1000),
+        model_name: "fixture",
+        quota: 70,
+        prompt_tokens: 100,
+        completion_tokens: 20,
+        credential: "must-not-export",
+      },
+    ];
+    await page.getByLabel("选择账单文件", { exact: true }).setInputFiles({
+      name: "supplier-a.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify(records)),
+    });
+    await expect(page.getByText(/已解析 1 条/)).toBeVisible();
+    const runResponse = page.waitForResponse(
+      (res) => res.url().endsWith(`/sources/${sources[0]}/runs`) && res.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "确认导入并核对", exact: true }).click();
+    const response = await runResponse;
+    expect(response.status(), await response.text()).toBe(200);
+    const run = await response.json();
+    expect(run.matched_count).toBe(1);
+    expect(run.findings).toHaveLength(1);
+    expect(run.findings[0].supplier_amount).toBe("0.00014");
+    await expect(page.getByText("供应商记录 1 条，已关联 1 条。")).toBeVisible();
+    await expect(page.getByText("采集范围尚不完整，不能判断全部一致。")).toBeVisible();
+    const repeated = page.waitForResponse(
+      (res) => res.url().endsWith(`/sources/${sources[0]}/runs`) && res.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "确认导入并核对", exact: true }).click();
+    expect((await (await repeated).json()).id).toBe(run.id);
+    const download = page.waitForEvent("download");
+    await page.getByRole("button", { name: "导出证据", exact: true }).click();
+    const stream = await (await download).createReadStream();
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream!) chunks.push(Buffer.from(chunk));
+    const exported = Buffer.concat(chunks).toString();
+    expect(exported).not.toContain("must-not-export");
+    expect(JSON.parse(exported).id).toBe(run.id);
+
+    sources.push(await createSource(page, "Source B " + suffix, credentials[1], "8"));
+    await expect(page.getByText("此数据源尚无对账批次。")).toBeVisible();
+    await expect(page.getByRole("table")).toHaveCount(0);
+    await page.getByRole("button", { name: "English", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Reconciliation", exact: true })).toBeVisible();
+    await page.getByLabel("Source", { exact: true }).selectOption(sources[0]);
+    await page.getByRole("button", { name: /· 1$/ }).click();
+    await expect(page.getByText("1 supplier records; 1 linked.")).toBeVisible();
+    await expect(page.getByText("Imported file coverage has not been verified")).toBeVisible();
+    await page
+      .getByLabel("Choose billing file", { exact: true })
+      .setInputFiles({ name: "invalid.json", mimeType: "application/json", buffer: Buffer.from("not valid JSON") });
+    await expect(page.getByRole("alert").filter({ hasText: "Invalid billing file or record count." })).toHaveText(
+      "Invalid billing file or record count.",
+    );
+    const persisted = await page.request.get(GATEWAY + "/reconciliation/runs/" + run.id, { headers });
+    expect((await persisted.json()).matched_count).toBe(1);
+  } finally {
+    for (const id of sources)
+      expect((await page.request.delete(GATEWAY + "/reconciliation/sources/" + id, { headers })).status()).toBe(200);
+    for (const id of models)
+      expect((await page.request.post(GATEWAY + "/model/delete", { headers, data: { id } })).status()).toBe(200);
+    for (const name of credentials)
+      expect(
+        (await page.request.delete(GATEWAY + "/credentials/" + encodeURIComponent(name), { headers })).status(),
+      ).toBe(200);
+    upstream.closeAllConnections();
+    await new Promise<void>((resolve, reject) => upstream.close((error) => (error ? reject(error) : resolve())));
+  }
+});

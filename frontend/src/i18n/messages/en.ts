@@ -1,3 +1,4 @@
+import { reconciliation } from "./reconciliation.en";
 import { consoleDetailsEn } from "./consoleDetailsMessages";
 import { usagePolishEn } from "./usagePolish";
 import { consoleUi } from "./consoleUi.en";
@@ -15,6 +16,7 @@ import { routeTemplatesEn } from "./routeTemplates.en";
 import { cacheAdminEn } from "./cacheAdmin.en";
 
 export const en = {
+  reconciliation,
   versionUpdates: {
     "title": "Version updates",
     "description": "Check releases, update the gateway and console, or restore the previous version.",
