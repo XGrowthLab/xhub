@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"github.com/sunqirui1987/xhub/internal/store"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -508,4 +510,51 @@ func TestAttemptEvidenceStatuses(t *testing.T) {
 			}
 		})
 	}
+}
+
+// ReadRunSummaries 为内存单元夹具模拟摘要分页；真实数据库投影/原子性由 store 与后台回归验证。
+func (m memoryStore) ReadRunSummaries(_ context.Context, q store.RunSummaryQuery) ([]map[string]any, error) {
+	rows, err := m.ListKV(runKind)
+	if err != nil {
+		return nil, err
+	}
+	type entry struct {
+		row       map[string]any
+		order, id string
+	}
+	entries := []entry{}
+	for _, row := range rows {
+		if q.Source != "" && textValue(row["source_id"]) != q.Source {
+			continue
+		}
+		key, e := runOrderKey(textValue(row["created_at"]))
+		if e != nil {
+			return nil, e
+		}
+		id := textValue(row["id"])
+		if q.BeforeTime != "" && (key > q.BeforeTime || (key == q.BeforeTime && id >= q.BeforeID)) {
+			continue
+		}
+		copy := map[string]any{}
+		for k, v := range row {
+			if k != "findings" {
+				copy[k] = v
+			}
+		}
+		entries = append(entries, entry{copy, key, id})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].order == entries[j].order {
+			return entries[i].id > entries[j].id
+		}
+		return entries[i].order > entries[j].order
+	})
+	out := []map[string]any{}
+	for _, entry := range entries {
+		if len(out) >= q.Limit {
+			break
+		}
+		out = append(out, entry.row)
+	}
+	return out, nil
 }

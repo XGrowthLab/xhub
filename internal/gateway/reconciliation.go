@@ -104,9 +104,15 @@ func (s *Server) reconciliationHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		result, err = svc.Execute(r.Context(), key, body)
 	case r.Method == http.MethodGet && r.URL.Path == "/reconciliation/runs":
-		var rows []reconciliation.Run
-		rows, err = svc.Runs(r.URL.Query().Get("source_id"))
-		result = map[string]any{"data": rows}
+		limit := 0
+		if raw := r.URL.Query().Get("limit"); raw != "" {
+			limit, err = strconv.Atoi(raw)
+			if err != nil || limit < 1 || limit > 100 {
+				err = &reconciliation.Error{Code: "reconciliation_invalid", Status: 400}
+				break
+			}
+		}
+		result, err = svc.RunsPage(r.Context(), r.URL.Query().Get("source_id"), r.URL.Query().Get("cursor"), limit)
 	case r.Method == http.MethodGet:
 		if strings.HasSuffix(r.URL.Path, "/export") {
 			result, err = svc.ExportRun(r.Context(), key)

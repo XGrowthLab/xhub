@@ -34,6 +34,7 @@ export const AUDIT_RESOURCE_TYPES: Record<string, string> = {
   log: "request_log",
 };
 const SPECIAL_ACTIONS: Record<string, string> = {
+  "reconciliation.storage.corrupt": "reconciliationCorrupt",
   "reconciliation.source.verify": "reconciliationVerify",
   "reconciliation.source.authorization": "reconciliationAuthorization",
   "reconciliation.run.export": "reconciliationExport",
@@ -108,6 +109,7 @@ export function auditAction(log: AuditLogEntry): string {
 }
 /** 根据审计动作返回统一状态色；失败和删除用危险色，创建用成功色，未知事件保留信息色。 */
 export function auditTone(log: AuditLogEntry): StatusTone {
+  if (log.action === "reconciliation.storage.corrupt") return "warning";
   const suffix = log.action.split(".").at(-1) ?? "";
   if (["create", "created", "add", "admin_add"].includes(suffix)) return "success";
   if (["delete", "deleted", "failed", "remove", "admin_remove", "revoke_team"].includes(suffix)) return "error";

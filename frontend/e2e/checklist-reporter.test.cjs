@@ -485,3 +485,45 @@ test('model view scenarios are registered and failures stay failures', () => {
   assert.equal(evaluateScenarios(catalog, results).passed, 1);
   assert.equal(evaluateScenarios(catalog, [{...results[1],title:'unknown model view'}]).unregistered.length, 1);
 });
+
+/** 目的：历史分页必须登记真实浏览器标题与文件；只列出测试、不启动服务，不写业务数据。 */
+test('对账历史分页场景精确登记', () => {
+  const {spawnSync} = require('node:child_process');
+  const path = require('node:path');
+  const {evaluateScenarios} = require('./scenario-coverage.cjs');
+  const root = path.resolve(__dirname, '..');
+  const file = 'e2e/scenarios/regression/reconciliation-pagination.test.ts';
+  const run = spawnSync(process.execPath,
+    [path.join(root, 'node_modules/@playwright/test/cli.js'), 'test', '--list', '--reporter=json', file],
+    {cwd: root, encoding: 'utf8', timeout: 30000, maxBuffer: 2 * 1024 * 1024});
+  assert.equal(run.status, 0, run.stderr || String(run.error || ''));
+  const listed = JSON.parse(run.stdout);
+  const results = listed.suites.flatMap(suite => suite.specs.map(spec => ({
+    file: `e2e/${suite.file}`, title: spec.title, status: 'passed',
+  })));
+  assert.equal(results.length, 1);
+  const report = evaluateScenarios(require('./scenario-catalog.json'), results);
+  assert.deepEqual(report.unregistered, []);
+  assert.equal(report.passed, 1);
+});
+
+/** 对账页面和每条业务流程必须独立登记；真实列出 Playwright 测试，覆盖正常、失败与未知标题，不启动服务或写业务数据。 */
+test('reconciliation scenarios are individually registered in the full coverage catalog', () => {
+  const {spawnSync} = require('node:child_process');
+  const path = require('node:path');
+  const {evaluateScenarios} = require('./scenario-coverage.cjs');
+  const catalog = require('./scenario-catalog.json');
+  const root = path.resolve(__dirname, '..');
+  const files = catalog.filter(row => /\/reconciliation(?:-|\.)/.test(row.file)).map(row => row.file);
+  const run = spawnSync(process.execPath, [path.join(root, 'node_modules/@playwright/test/cli.js'), 'test', '--list', '--reporter=json', ...files], {cwd:root, encoding:'utf8', timeout:30000, maxBuffer:2*1024*1024});
+  assert.equal(run.status,0,run.stderr || run.error || '');
+  const listed=JSON.parse(run.stdout);
+  const results=listed.suites.flatMap(suite=>suite.specs.map(spec=>({file:`e2e/${suite.file}`,title:spec.title,status:'passed'})));
+  const report=evaluateScenarios(catalog,results);
+  assert.deepEqual(report.unregistered,[]);
+  assert.ok(results.some(row=>row.title==='页面可用 /reconciliation'));
+  assert.equal(report.passed,results.length);
+  const failed=results.map((row,index)=>index===0?{...row,status:'failed'}:row);
+  assert.equal(evaluateScenarios(catalog,failed).passed,results.length-1);
+  assert.equal(evaluateScenarios(catalog,[{...results[0],title:'Unregistered reconciliation flow'}]).unregistered.length,1);
+});

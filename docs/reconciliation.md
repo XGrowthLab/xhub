@@ -54,7 +54,7 @@ Dates include both selected days in the source timezone. For example, `2026-12-0
 
 **Sync and reconcile** queues an asynchronous job. The page shows queued, running, retry-wait, succeeded, failed, needs-authorization or canceled status. Closing the page does not cancel it. Transient failures are attempted at most three times. A canceled or unsuccessful job does not publish a successful run. Resolve the cause, then use **Retry this window**.
 
-**Daily collection is disabled by default.** Enable it explicitly, choose an hour from 0–23 and a lookback of 1–31 days, then save. It uses the source timezone and reviews complete days before the scheduled day, excluding that day. A lookback helps revisit late usage but does not prove all refunds or financial adjustments are exposed. Task metadata is retained for 90 days; this does not delete saved billing evidence. Disabling or changing a schedule cancels its pending scheduled jobs.
+**Daily collection is disabled by default.** Enable it explicitly, choose an hour from 0–23 and a lookback of 1–31 days, then save. It uses the source timezone and reviews complete days before the scheduled day, excluding that day. A lookback helps revisit late usage but does not prove all refunds or financial adjustments are exposed. Task metadata is retained for 90 days; this does not delete saved billing evidence. Editing a schedule while it remains enabled preserves already registered jobs, including in-flight collection. Explicitly disabling it cancels unfinished scheduled jobs; manual jobs and saved runs remain. Temporary queue conflicts retry after a persistent delay (1 minute, doubling up to 1 hour) without changing the original billing window. An invalid source scope or damaged schedule pauses collection; review the audit record, enable daily collection again, and save. Corrupt rows are retained and audited once by content digest while healthy sources continue.
 
 ### Import a file
 
@@ -85,6 +85,14 @@ curl --fail-with-body "$XHUB_BASE/reconciliation/sources/$SOURCE_ID/jobs" \
 ```
 
 The response is `202` with a job ID. Read `GET /reconciliation/jobs/{id}` to terminal status, then `GET /reconciliation/runs/{run_id}` or its `/export` endpoint. File ingestion uses `POST /reconciliation/sources/{id}/runs` with `from`, `to`, `records` and, when needed, `quota_per_unit`. Source, job, run, export and resolution management require platform-administrator permission.
+
+## Browse historical runs
+
+Run history loads 50 summaries at a time, newest first. Select **Load more runs** to see older batches. Opening a run or exporting it still returns its complete evidence. Switching sources starts a new history page; a cursor from another source is rejected.
+
+`GET /reconciliation/runs?source_id=SOURCE_ID&limit=50` returns `data` and, when more rows exist, `next_cursor`. Pass that cursor with the same `source_id` in the next request. The maximum `limit` is 100. Summaries omit findings and credentials; they preserve the run's frozen scope and totals without recalculation.
+
+An upgrade creates a separate summary index in the same database. New runs and their summaries commit together. Existing evidence is projected in resumable batches without loading full historical findings into application memory. If initialization fails or its startup time budget expires, run lists and new reconciliation batches report a storage error, while inference and existing run details remain available. Check the server's `reconciliation_storage` log, resolve the database issue if present, and restart to resume from the saved position. Original evidence is retained.
 
 ## Read amounts and evidence
 

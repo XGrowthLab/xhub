@@ -51,7 +51,7 @@ describe("异步采集管理", () => {
   /** 验证后台计划错误/下次时刻持续刷新，同时保留未保存草稿；手动触发轮询，结束释放计时器。 */
   it("refreshes schedule health without overwriting an unsaved draft", async () => {
     const interval = vi.spyOn(globalThis, "setInterval");
-    let serverPlan = { enabled: false, hour: 2, lookback_days: 3, next_run: "first", last_error: "" };
+    let serverPlan = { enabled: true, hour: 2, lookback_days: 3, next_run: "first", last_error: "", not_before: "" };
     api.get.mockImplementation(async (path: string) => (path.endsWith("/schedule") ? serverPlan : { data: [] }));
     const user = userEvent.setup();
     render(
@@ -62,7 +62,14 @@ describe("异步采集管理", () => {
     const hour = await screen.findByRole("spinbutton", { name: "Collection hour (0–23)" });
     await user.clear(hour);
     await user.type(hour, "5");
-    serverPlan = { ...serverPlan, hour: 9, next_run: "second", last_error: "reconciliation_source_changed" };
+    serverPlan = {
+      ...serverPlan,
+      enabled: false,
+      hour: 9,
+      next_run: "second",
+      last_error: "reconciliation_source_changed",
+      not_before: "",
+    };
     const tick = interval.mock.calls[0][0] as () => void;
     await act(async () => {
       tick();
@@ -71,7 +78,61 @@ describe("异步采集管理", () => {
     expect(
       screen.getByText("The source configuration changed. Submit a new job with the current scope."),
     ).toBeVisible();
+    expect(
+      screen.getByText(
+        "The schedule is paused. Review the source, enable daily collection again, and save the schedule.",
+      ),
+    ).toBeVisible();
+    const enabled = screen.getByRole("checkbox", { name: "Enable daily collection" });
+    expect(enabled).not.toBeChecked();
+    await user.click(enabled);
+    await act(async () => {
+      tick();
+    });
+    expect(enabled).toBeChecked();
+    serverPlan = {
+      ...serverPlan,
+      enabled: true,
+      last_error: "reconciliation_collection_busy",
+      not_before: "retry-time",
+    };
+    await act(async () => {
+      tick();
+    });
+    expect(
+      await screen.findByText("Schedule retry after: retry-time. The original billing window is retained."),
+    ).toBeVisible();
+    expect(
+      screen.queryByText(
+        "The schedule is paused. Review the source, enable daily collection again, and save the schedule.",
+      ),
+    ).not.toBeInTheDocument();
     expect(hour).toHaveValue(5);
+  });
+
+  /** 验证计划退避在中文和英文都解释保留原窗口；使用确定接口数据，无计时等待或持久化副作用。 */
+  it.each(["zh-CN", "en"] as const)("explains persisted schedule backoff in %s", async (locale) => {
+    api.get.mockImplementation(async (path: string) =>
+      path.endsWith("/schedule")
+        ? {
+            enabled: true,
+            hour: 2,
+            lookback_days: 3,
+            not_before: "2026-12-02T02:01:00Z",
+            last_error: "reconciliation_collection_busy",
+          }
+        : { data: [] },
+    );
+    render(
+      <I18nProvider initialLocale={locale}>
+        <ReconciliationJobs source={source} from="2026-12-01" to="2026-12-01" accessToken="fixture" onRun={vi.fn()} />
+      </I18nProvider>,
+    );
+    const text =
+      locale === "en"
+        ? "Schedule retry after: 2026-12-02T02:01:00Z. The original billing window is retained."
+        : "计划将在 2026-12-02T02:01:00Z 后重试，保留原账单窗口。";
+    expect(await screen.findByText(text)).toBeVisible();
   });
 
   /** 验证用户提交窗口、展示队列和取消，接口mock只测组件契约；E2E覆盖后台真实执行。 */
