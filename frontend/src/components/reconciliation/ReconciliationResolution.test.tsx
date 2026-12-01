@@ -63,7 +63,7 @@ it("appends a reviewed explanation without changing original evidence", async ()
   expect(screen.getByText("Review state: Difference accepted · Revision 1")).toBeVisible();
   expect(screen.getByText("用户原始说明")).toBeVisible();
   expect(screen.getByText(/管理员原名 · 2026/)).toBeVisible();
-  expect(screen.getByRole("option", { name: "Reopen review" })).not.toBeDisabled();
+  expect(screen.getByRole("option", { name: "Reopen review" })).toBeEnabled();
 });
 
 /** 验证并发版本冲突保留理由并读取新版本，审计失败不显示成功；未知内部错误正文永不显示。 */
