@@ -21,17 +21,19 @@ import (
 
 // deploymentPrice 描述一个部署的当前费率和市场候选，不返回凭据或上游连接秘密。
 type deploymentPrice struct {
-	ID            string               `json:"id"`
-	Name          string               `json:"name"`
-	Base          string               `json:"base_model"`
-	Manual        bool                 `json:"manual"`
-	Current       []catalog.Rate       `json:"current"`
-	Proposed      []catalog.Rate       `json:"proposed"`
-	CurrentTiers  []catalog.MarketTier `json:"current_tiers,omitempty"`
-	ProposedTiers []catalog.MarketTier `json:"proposed_tiers,omitempty"`
-	Changed       bool                 `json:"changed"`
-	Reason        string               `json:"reason"`
-	Version       string               `json:"version"`
+	OfficialReference priceReferenceCheck   `json:"official_reference"`
+	Policy            deploymentPricePolicy `json:"policy"`
+	ID                string                `json:"id"`
+	Name              string                `json:"name"`
+	Base              string                `json:"base_model"`
+	Manual            bool                  `json:"manual"`
+	Current           []catalog.Rate        `json:"current"`
+	Proposed          []catalog.Rate        `json:"proposed"`
+	CurrentTiers      []catalog.MarketTier  `json:"current_tiers,omitempty"`
+	ProposedTiers     []catalog.MarketTier  `json:"proposed_tiers,omitempty"`
+	Changed           bool                  `json:"changed"`
+	Reason            string                `json:"reason"`
+	Version           string                `json:"version"`
 }
 
 // priceVersion 对部署和候选生成不可逆版本号；参数可以含秘密但输出不含原文。
@@ -96,7 +98,7 @@ func pricePreview(dep config.ModelEntry, doc catalog.PriceDocument) deploymentPr
 	}
 	p.Changed = p.Reason == "" && (!samePrices(p.Current, p.Proposed) || !samePriceTiers(p.CurrentTiers, p.ProposedTiers))
 	// 版本只包含影响价格决策的非敏感字段；不把 API Key 等凭据送入可见摘要。
-	p.Version = priceVersion(p.ID, p.Name, p.Base, p.Manual, dep.ParamString("model", ""), dep.ParamString("custom_llm_provider", ""), dep.ParamString("litellm_credential_name", ""), dep.ModelInfo["transport"], dep.ModelInfo["endpoint_types"], p.Current, p.Proposed, p.CurrentTiers, p.ProposedTiers, p.Reason)
+	p.Version = priceVersion(p.ID, p.Name, p.Base, p.Manual, dep.ParamString("model", ""), dep.ParamString("api_base", ""), dep.ParamString("custom_llm_provider", ""), dep.ParamString("litellm_credential_name", ""), dep.ModelInfo["transport"], dep.ModelInfo["endpoint_types"], p.Current, p.Proposed, p.CurrentTiers, p.ProposedTiers, p.Reason)
 	// 现价供管理员核对实际单位。保留上面原始快照版本，兼容发布前打开的确认窗口。
 	p.Current = displayDeploymentRates(p.Current)
 	for i := range p.CurrentTiers {
@@ -192,7 +194,29 @@ func DeploymentPrices(s Host, w http.ResponseWriter, r *http.Request) {
 		}
 		info["id"] = row.ID
 		info["db_model"] = true
-		out = append(out, pricePreview(config.ModelEntry{ModelName: row.ModelName, LiteLLMParams: row.Params, ModelInfo: info}, doc))
+		dep := config.ModelEntry{ModelName: row.ModelName, LiteLLMParams: row.Params, ModelInfo: info}
+		preview := pricePreview(dep, doc)
+		preview.Policy, err = readPricePolicy(r.Context(), s.RecordStore().DB, row.ID)
+		if err != nil {
+			util.WriteError(w, 500, "internal", "price policy unavailable")
+			return
+		}
+		preview.OfficialReference, err = readPriceReferenceCheck(r.Context(), s.RecordStore().DB, row.ID, preview.Base)
+		if err != nil {
+			util.WriteError(w, 500, "internal", "price reference unavailable")
+			return
+		}
+		reference := preview.OfficialReference.Status
+		preview.Policy.ReferenceStatus = reference
+		if preview.Policy.Mode == "auto_modelink" {
+			state := automaticPriceState(preview.Policy, dep, preview, reference)
+			preview.Policy.State = state
+			if state == "updated" {
+				preview.Policy.State = "waiting_sync"
+			}
+		}
+		preview.Policy.Guard = ""
+		out = append(out, preview)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	util.WriteJSON(w, 200, map[string]any{"deployments": out, "generated_at": doc.GeneratedAt})
@@ -303,26 +327,7 @@ func ApplyDeploymentPrices(s Host, w http.ResponseWriter, r *http.Request) {
 			if preview.Version != item.Version || preview.Reason != "" {
 				return errPriceConflict
 			}
-			if dep.LiteLLMParams == nil {
-				dep.LiteLLMParams = map[string]any{}
-			}
-			clearMarketTierSnapshot(dep.LiteLLMParams)
-			if len(preview.ProposedTiers) > 0 {
-				row := doc.Models[preview.Base]
-				dep.LiteLLMParams["pricing_rules_v2"] = row["pricing_rules_v2"]
-				dep.LiteLLMParams["market_price_tiers"] = preview.ProposedTiers
-				dep.LiteLLMParams["market_tier_semantics"] = "modelink_open_closed_v1"
-				dep.ModelInfo["pricing_source"] = "catalog"
-				delete(dep.LiteLLMParams, "rates")
-			} else {
-				dep.LiteLLMParams["rates"] = preview.Proposed
-			}
-			// 平铺旧价清除，避免管理表单显示另一套数字；全部候选维度保存为费率表。
-			for _, field := range rateFields {
-				delete(dep.LiteLLMParams, field)
-			}
-			dep.ModelInfo["market_price_confirmed_at"] = time.Now().UTC().Format(time.RFC3339)
-			dep.ModelInfo["market_price_revision"] = priceVersion(preview.Proposed, preview.ProposedTiers)
+			applyPriceSnapshot(&dep, preview, doc)
 			params, _ := json.Marshal(dep.LiteLLMParams)
 			info, _ := json.Marshal(dep.ModelInfo)
 			if _, err = tx.ExecContext(ctx, `UPDATE proxy_models SET litellm_params_json=$1, model_info_json=$2,updated_at=$3 WHERE id=$4`, string(params), string(info), time.Now().UTC().Format(time.RFC3339), item.ID); err != nil {

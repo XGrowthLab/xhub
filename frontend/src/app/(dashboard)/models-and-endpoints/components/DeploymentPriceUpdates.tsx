@@ -8,6 +8,7 @@ import { apiClient } from "@/components/networking";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { useT } from "@/i18n";
+import { DeploymentPricePolicy, type PricePolicy } from "./DeploymentPricePolicy";
 
 export type DeploymentRate = {
   measure: string;
@@ -23,6 +24,7 @@ export type DeploymentTier = {
   rates: DeploymentRate[];
 };
 export type DeploymentPrice = {
+  policy?: PricePolicy;
   id: string;
   name: string;
   base_model: string;
@@ -132,7 +134,7 @@ function priceChanges({ current, proposed }: PriceItem): string[] {
 }
 
 /** 以计费项为行、现价和市场价为列显示预览。两侧独立说明档位；不合并不同输入或输出区间，也不参与计费写入。 */
-function DeploymentPriceComparisonTable({ row }: { row: DeploymentPrice }) {
+function DeploymentPriceComparisonTable({ row, historical = false }: { row: DeploymentPrice; historical?: boolean }) {
   const t = useT();
   const items = groupPrices(row);
 
@@ -200,8 +202,8 @@ function DeploymentPriceComparisonTable({ row }: { row: DeploymentPrice }) {
             <thead className="bg-muted/55">
               <tr className="divide-x divide-border">
                 <th scope="col" className="w-[28%] wrap-anywhere p-2 font-semibold sm:w-1/4 sm:px-3">{t("marketSync.priceItem")}</th>
-                <th scope="col" className="w-[36%] wrap-anywhere p-2 font-semibold sm:w-[37.5%] sm:px-3">{t("marketSync.current")}</th>
-                <th scope="col" className="wrap-anywhere p-2 font-semibold sm:px-3">{t("marketSync.proposed")}</th>
+                <th scope="col" className="w-[36%] wrap-anywhere p-2 font-semibold sm:w-[37.5%] sm:px-3">{t(historical ? "marketSync.policy.before" : "marketSync.current")}</th>
+                <th scope="col" className="wrap-anywhere p-2 font-semibold sm:px-3">{t(historical ? "marketSync.policy.after" : "marketSync.proposed")}</th>
               </tr>
             </thead>
             <tbody>
@@ -234,7 +236,7 @@ function DeploymentPriceComparisonTable({ row }: { row: DeploymentPrice }) {
 }
 
 /** 展示部署现价与市场候选并提供单个/批量确认；参数为管理会话，返回完整操作区。
- * 所有价格与权限由后台重查；默认只显示待更新且不勾选，全部与需配置视图保留依据；确认后刷新收敛，失败提示重试，无自动调价。 */
+ * 所有价格与权限由后台重查；默认只显示待更新且不勾选，全部与需配置视图保留依据；确认后刷新收敛，失败提示重试；逐部署策略允许显式授权自动跟随 Modelink。 */
 export function DeploymentPriceUpdates({ accessToken }: { accessToken: string | null }) {
   const t = useT();
   const cache = useQueryClient();
@@ -386,6 +388,7 @@ export function DeploymentPriceUpdates({ accessToken }: { accessToken: string | 
                       )}
                     </span>
                   </label>
+                  <DeploymentPricePolicy row={row} accessToken={accessToken} renderComparison={(snapshot) => <DeploymentPriceComparisonTable row={snapshot} historical />} />
                 </td>
                 <td className="p-4">
                   <DeploymentPriceComparisonTable row={row} />
