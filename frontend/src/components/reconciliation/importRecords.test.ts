@@ -7,13 +7,14 @@ describe("账单导入解析", () => {
     const record =
       '{"id":9007199254740993,"actual_cost":0.000000000000000000123456789,"quota":1.25e+3,"zero":0,"note":"用户\\"123"}';
     const rows = parseRecords(filename.endsWith(".ndjson") ? record + "\n" + record : "[" + record + "]", filename);
-    expect(rows[0]).toEqual({
+    const expected = {
       id: "9007199254740993",
       actual_cost: "0.000000000000000000123456789",
       quota: "1.25e+3",
       zero: "0",
       note: '用户"123',
-    });
+    };
+    expect(rows[0]).toEqual(expected);
   });
   /** 验证 CSV 十进制原文和用户文字不被改写；纯内存输入，无外部资源需清理。 */
   it("preserves CSV money, zero and original text", () => {

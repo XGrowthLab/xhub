@@ -936,6 +936,25 @@
       "GET /public/v1/model_hub",
       "GET /public/v1/model_hub/{facet}"
     ],
+    "reconciliation": [
+      "DELETE /reconciliation/sources/{id}",
+      "GET /reconciliation/runs",
+      "GET /reconciliation/runs/{id}",
+      "GET /reconciliation/runs/{id}/export",
+      "GET /reconciliation/sources",
+      "POST /reconciliation/sources",
+      "POST /reconciliation/sources/{id}/runs",
+      "POST /reconciliation/sources/{id}/verify",
+      "PUT /reconciliation/sources/{id}"
+    ],
+    "reconciliation-jobs": [
+      "GET /reconciliation/jobs",
+      "GET /reconciliation/jobs/{id}",
+      "GET /reconciliation/sources/{id}/schedule",
+      "POST /reconciliation/jobs/{id}/cancel",
+      "POST /reconciliation/sources/{id}/jobs",
+      "PUT /reconciliation/sources/{id}/schedule"
+    ],
     "session": [
       "GET /auth/me",
       "GET /bootstrap/status",

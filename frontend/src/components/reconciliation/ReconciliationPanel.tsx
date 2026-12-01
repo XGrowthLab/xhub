@@ -435,12 +435,7 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
         <section aria-label={t("reconciliation.collection")} className="space-y-4 rounded-lg border p-4">
           <h2 className="text-lg font-semibold">{t("reconciliation.collection")}</h2>
           <p>{t("reconciliation.periodHelp", { timezone: activeSource.timezone })}</p>
-          <p>
-            {t(
-              `reconciliation.authorization.${activeSource.authorization_status || (activeSource.has_credential ? "configured" : "credential_required")}`,
-            )}
-          </p>
-          {activeSource.has_refresh_token && <p>{t("reconciliation.refreshConfigured")}</p>}
+          <ReconciliationAuthorization source={activeSource} />
           <div className="flex flex-wrap gap-4">
             <label>
               {t("reconciliation.from")}
@@ -527,5 +522,17 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
         />
       )}
     </main>
+  );
+}
+
+/** 显示来源公开授权状态；参数只有脱敏来源，返回双语状态文案，不读取或回显任何令牌。 */
+function ReconciliationAuthorization({ source }: { source: Source }) {
+  const t = useT();
+  const status = source.authorization_status || (source.has_credential ? "configured" : "credential_required");
+  return (
+    <>
+      <p>{t(`reconciliation.authorization.${status}`)}</p>
+      {source.has_refresh_token && <p>{t("reconciliation.refreshConfigured")}</p>}
+    </>
   );
 }
