@@ -7,6 +7,7 @@ export interface Source {
   account_id: string;
   upstream_key_ids: string[];
   supplier_ids: string[];
+  supplier_names?: string[];
   timezone: string;
   has_credential: boolean;
   created_at?: string;
@@ -22,6 +23,26 @@ export interface Capability {
   limitations: string[];
   sample_count: number;
 }
+/** 一次授权范围内的 XHub 账单证据；缺 attempt_id 表示历史日志，不能推断为零出站。 */
+export interface LocalRecord {
+  request_id: string;
+  supplier: string;
+  model: string;
+  amount: string;
+  timestamp: string;
+  upstream_id: string;
+  attempt_id?: string;
+  attempt_ordinal?: number;
+  attempt_state?: "dispatch_started" | "response_observed" | "transport_failed";
+  attempt_finalized?: boolean;
+  status_code?: number;
+  protocol?: string;
+  usage_reported?: boolean;
+  usage?: Record<string, unknown>;
+  raw_usage?: Record<string, unknown>;
+  price_source?: unknown;
+  price_snapshot?: unknown;
+}
 /** 一条关联结果保留双方事实及独立状态，金额使用十进制字符串。 */
 export interface Finding {
   id: string;
@@ -34,12 +55,13 @@ export interface Finding {
   difference?: string;
   reasons: string[];
   supplier_record?: unknown;
-  xhub_record?: unknown;
+  xhub_record?: LocalRecord;
 }
 /** 持久化对账批次；完整采集和逐笔相同是不同条件。 */
 export interface Run {
   id: string;
   source_id: string;
+  source?: Source;
   created_at: string;
   from: string;
   to: string;

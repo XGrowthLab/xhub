@@ -21,6 +21,21 @@ export default function ReconciliationResults({
   return (
     <section aria-label={t("reconciliation.results")} className="space-y-4 rounded-lg border p-4">
       <h2 className="text-lg font-semibold">{t("reconciliation.results")}</h2>
+      {!!detail.created_at && <p>{t("reconciliation.runCreatedAt", { time: detail.created_at })}</p>}
+      {detail.source && (
+        <dl aria-label={t("reconciliation.sourceSnapshot")} className="rounded-md bg-muted/40 p-3 text-sm">
+          <dt className="font-semibold">{t("reconciliation.sourceSnapshot")}</dt>
+          <dd>{t("reconciliation.snapshotName", { name: detail.source.name })}</dd>
+          {!!detail.source.updated_at && (
+            <dd>{t("reconciliation.snapshotUpdatedAt", { time: detail.source.updated_at })}</dd>
+          )}
+          <dd>
+            {t("reconciliation.snapshotSuppliers", {
+              names: (detail.source.supplier_names ?? detail.source.supplier_ids).join(", "),
+            })}
+          </dd>
+        </dl>
+      )}
       <p>{t(detail.collection_complete ? "reconciliation.collectedScope" : "reconciliation.incompleteScope")}</p>
       <p className="text-sm text-muted-foreground">{t("reconciliation.verificationBoundary")}</p>
       <ul>
@@ -40,6 +55,7 @@ export default function ReconciliationResults({
         ))}
       </dl>
       <p>{t("reconciliation.counts", { records: detail.record_count, matched: detail.matched_count })}</p>
+      <p className="text-sm text-muted-foreground">{t("reconciliation.noDispatchBoundary")}</p>
       <div className="flex flex-wrap gap-3">
         <label>
           {t("reconciliation.filter")}
@@ -53,11 +69,13 @@ export default function ReconciliationResults({
         <table className="w-full text-left">
           <thead>
             <tr>
-              {["request", "model", "status", "xhub_usd", "supplier_usd", "difference_usd", "evidence"].map((key) => (
-                <th key={key} className="border-b p-2">
-                  {t(`reconciliation.${key}`)}
-                </th>
-              ))}
+              {["request", "attempt", "model", "status", "xhub_usd", "supplier_usd", "difference_usd", "evidence"].map(
+                (key) => (
+                  <th key={key} className="border-b p-2">
+                    {t(`reconciliation.${key}`)}
+                  </th>
+                ),
+              )}
             </tr>
           </thead>
           <tbody>
@@ -65,14 +83,41 @@ export default function ReconciliationResults({
               .filter(
                 (f) =>
                   !filter ||
-                  [f.model, f.request_id, f.xhub_request_id].some((value) =>
-                    value?.toLowerCase().includes(filter.toLowerCase()),
+                  [f.model, f.request_id, f.xhub_request_id, f.xhub_record?.attempt_id, f.xhub_record?.supplier].some(
+                    (value) => value?.toLowerCase().includes(filter.toLowerCase()),
                   ),
               )
               .map((finding) => (
                 <tr key={finding.id}>
                   <td className="max-w-52 break-all border-b p-2">
                     {finding.request_id || finding.xhub_request_id || t("reconciliation.unknown")}
+                  </td>
+                  <td className="min-w-56 border-b p-2 text-sm">
+                    {finding.xhub_record?.attempt_id ? (
+                      <div className="space-y-1">
+                        <p className="font-semibold">
+                          {t("reconciliation.attemptNumber", { count: finding.xhub_record.attempt_ordinal ?? 0 })}
+                        </p>
+                        <p>{finding.xhub_record.supplier}</p>
+                        <p>{t(`reconciliation.attemptStates.${finding.xhub_record.attempt_state ?? "unknown"}`)}</p>
+                        {!!finding.xhub_record.status_code && (
+                          <p>{t("reconciliation.upstreamStatus", { status: finding.xhub_record.status_code })}</p>
+                        )}
+                        <p>
+                          {t(
+                            finding.xhub_record.attempt_finalized
+                              ? "reconciliation.attemptFinalized"
+                              : "reconciliation.attemptUnconfirmed",
+                          )}
+                        </p>
+                        <p className="break-all font-mono text-xs">{finding.xhub_record.attempt_id}</p>
+                        <p className="break-all text-muted-foreground">
+                          {t("reconciliation.callIdentifier", { id: finding.xhub_record.request_id })}
+                        </p>
+                      </div>
+                    ) : (
+                      <span>{t("reconciliation.logEvidence")}</span>
+                    )}
                   </td>
                   <td className="border-b p-2">{finding.model}</td>
                   <td className="border-b p-2">{t(`reconciliation.statuses.${finding.status}`)}</td>

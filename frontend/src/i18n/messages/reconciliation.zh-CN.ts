@@ -1,4 +1,19 @@
 export const reconciliation = {
+  runCreatedAt: "批次创建时间：{time}",
+  sourceSnapshot: "本批次冻结的数据源范围",
+  snapshotName: "数据源：{name}",
+  snapshotUpdatedAt: "数据源配置更新时间：{time}",
+  snapshotSuppliers: "供应商范围：{names}",
+
+  attempt: "上游尝试",
+  attemptNumber: "尝试 {count}",
+  upstreamStatus: "上游 HTTP {status}",
+  attemptFinalized: "本次尝试已随账单入库",
+  attemptUnconfirmed: "本次尝试结果尚未确认",
+  callIdentifier: "XHub 请求：{id}",
+  logEvidence: "仅有日志证据",
+  noDispatchBoundary: "本地响应缓存命中不会请求上游，也不会生成上游尝试。历史证据缺失不能视为零出站。",
+
   unknownAmounts: "有 {count} 条记录缺少可验证金额，汇总仅含已知金额。",
   title: "对账",
   description: "统一核对多个供应商的用量账单、价格依据和金额差异。核对结果不自动修改计费。",
@@ -49,7 +64,7 @@ export const reconciliation = {
   supplier_usd: "供应商账单",
   difference_usd: "差额",
   counts: "供应商记录 {records} 条，已关联 {matched} 条。",
-  filter: "筛选模型或请求 ID",
+  filter: "筛选模型、请求、尝试或供应商",
   export: "导出证据",
   request: "请求",
   model: "模型",
@@ -57,6 +72,12 @@ export const reconciliation = {
   evidence: "查看证据",
   unknown: "未知",
   loading: "读取对账权限…",
+  attemptStates: {
+    dispatch_started: "已进入发送边界，上游受理状态未知",
+    response_observed: "已观察到上游响应",
+    transport_failed: "上游传输失败",
+    unknown: "尝试状态未知",
+  },
   statuses: {
     amounts_equal: "金额相同（仍需验证规则）",
     difference: "存在差异",
@@ -66,6 +87,7 @@ export const reconciliation = {
     unsupported: "依据不足",
   },
   reasons: {
+    attempt_result_unconfirmed: "尝试结果尚未确认，缺失金额保持未知",
     unsupported_precision: "换算结果无法用支持的十进制精度精确表示",
     no_sample_records: "没有可验证的历史样本",
     upstream_logs_not_financial_receipts: "上游用量日志不等于资金结算凭证",

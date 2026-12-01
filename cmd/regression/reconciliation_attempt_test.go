@@ -92,6 +92,35 @@ func TestReconciliationAttemptProtocols(t *testing.T) {
 					t.Fatal("已捕获尝试仍标记为历史缺失")
 				}
 			}
+			// 两条原生执行链和适配执行链均必须遵守现有 billing 503 策略：失败不外发，恢复可继续。
+			if _, err = h.db.Engine.Exec(`ALTER TABLE upstream_attempts ADD CONSTRAINT reject_protocol_attempt CHECK(FALSE) NOT VALID`); err != nil {
+				t.Fatal(err)
+			}
+			recoveryBody := chatRequest("history-model", "Continue after attempt marker storage recovery.")
+			recoveryPath := "/v1/chat/completions"
+			if protocol == "messages" {
+				recoveryPath = "/v1/messages"
+				recoveryBody["max_tokens"] = 8
+				recoveryBody["stream"] = true
+			}
+			if protocol == "responses" {
+				recoveryPath = "/v1/responses"
+				recoveryBody = map[string]any{"model": "history-model", "input": "Continue after attempt marker storage recovery.", "max_output_tokens": 8}
+			}
+			blocked := h.do("POST", recoveryPath, owner.key, recoveryBody)
+			if _, err = h.db.Engine.Exec(`ALTER TABLE upstream_attempts DROP CONSTRAINT reject_protocol_attempt`); err != nil {
+				t.Fatal(err)
+			}
+			if blocked.status != 503 || calls.Load() != 2 {
+				t.Fatalf("%s 持久化拒绝错误地请求上游: %s calls=%d", protocol, blocked.describe(), calls.Load())
+			}
+			h.ok("POST", recoveryPath, owner.key, recoveryBody)
+			h.flushSpend()
+			if calls.Load() != 3 {
+				t.Fatal("恢复后没有继续调用上游")
+			}
+			assertUsageQueuesEmpty(t, h, "")
+
 		})
 	}
 }
@@ -123,6 +152,12 @@ func TestReconciliationAttemptNoDispatch(t *testing.T) {
 	if blocked.status != 503 || len(h.upstreamCalls()) != 1 {
 		t.Fatalf("出站标记不可持久化时仍请求供应商: %s", blocked.describe())
 	}
+	h.ok("POST", "/v1/chat/completions", owner.key, chatRequest("attempt-cache", "Continue after attempt storage recovery."))
+	h.flushSpend()
+	if len(h.upstreamCalls()) != 2 {
+		t.Fatal("尝试持久化恢复后请求仍被阻塞")
+	}
+	assertUsageQueuesEmpty(t, h, "")
 }
 
 // TestReconciliationAttemptSuppliers 验证同一次调用跨供应商回退，以及同会话切换模型后仍以 call/attempt 独立关联。

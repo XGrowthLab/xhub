@@ -1,4 +1,20 @@
 export const reconciliation = {
+  runCreatedAt: "Run created: {time}",
+  sourceSnapshot: "Source snapshot for this run",
+  snapshotName: "Source: {name}",
+  snapshotUpdatedAt: "Source last updated: {time}",
+  snapshotSuppliers: "Supplier scope: {names}",
+
+  attempt: "Upstream attempt",
+  attemptNumber: "Attempt {count}",
+  upstreamStatus: "Upstream HTTP {status}",
+  attemptFinalized: "Attempt recorded with the bill",
+  attemptUnconfirmed: "Attempt result is unconfirmed",
+  callIdentifier: "XHub request: {id}",
+  logEvidence: "Log evidence only",
+  noDispatchBoundary:
+    "Local response cache hits send no upstream request and create no upstream attempt. Missing historical evidence does not mean zero dispatches.",
+
   unknownAmounts: "{count} records lack a verified amount. Totals include known amounts only.",
   title: "Reconciliation",
   description:
@@ -51,7 +67,7 @@ export const reconciliation = {
   supplier_usd: "Supplier bill",
   difference_usd: "Difference",
   counts: "{records} supplier records; {matched} linked.",
-  filter: "Filter by model or request ID",
+  filter: "Filter by model, request, attempt or supplier",
   export: "Export evidence",
   request: "Request",
   model: "Model",
@@ -59,6 +75,12 @@ export const reconciliation = {
   evidence: "View evidence",
   unknown: "Unknown",
   loading: "Checking reconciliation permissions…",
+  attemptStates: {
+    dispatch_started: "Dispatch started; supplier acceptance unknown",
+    response_observed: "Upstream response observed",
+    transport_failed: "Upstream transport failed",
+    unknown: "Attempt state unknown",
+  },
   statuses: {
     amounts_equal: "Amounts equal (rules require verification)",
     difference: "Differences found",
@@ -68,6 +90,7 @@ export const reconciliation = {
     unsupported: "Insufficient evidence",
   },
   reasons: {
+    attempt_result_unconfirmed: "Attempt outcome has not been confirmed; missing amounts remain unknown",
     unsupported_precision: "The conversion cannot be represented exactly with supported decimal precision",
     no_sample_records: "No historical sample records",
     upstream_logs_not_financial_receipts: "Usage logs are not financial settlement receipts",
