@@ -462,3 +462,30 @@ func TestEventFingerprint(t *testing.T) {
 		t.Fatal("账号之间不能共享事件身份")
 	}
 }
+
+// TestAttemptEvidenceStatuses 验证已采集尝试、旧日志与未确认结果分别报告能力，不把缺金额当作零。
+// 纯内存对账覆盖正常、未知和失败边界，无外部服务或数据清理。
+func TestAttemptEvidenceStatuses(t *testing.T) {
+	from, _ := time.Parse(time.RFC3339, "2026-12-01T00:00:00Z")
+	for _, name := range []string{"legacy", "finalized", "unconfirmed"} {
+		t.Run(name, func(t *testing.T) {
+			local := LocalRecord{RequestID: "call", Supplier: "supplier-a", Model: "fixture-model", Amount: "0.001", UpstreamID: "upstream-1"}
+			if name != "legacy" {
+				local.AttemptID = "attempt"
+				local.AttemptOrdinal = 1
+				local.AttemptFinalized = name == "finalized"
+			}
+			if name == "unconfirmed" {
+				local.Amount = ""
+			}
+			run := compare(fixtureSource(), []map[string]any{fixtureRecord()}, []LocalRecord{local}, "500000", from, from.Add(24*time.Hour))
+			reasons := run.Findings[0].Reasons
+			if contains(reasons, "attempt_history_incomplete") != (name == "legacy") || contains(reasons, "attempt_result_unconfirmed") != (name == "unconfirmed") {
+				t.Fatalf("尝试能力被错误声明: %s %+v", name, reasons)
+			}
+			if name == "unconfirmed" && (run.Findings[0].Status == "amounts_equal" || run.Totals.UnknownAmounts != 1) {
+				t.Fatal("未确认结果不能伪装零金额一致")
+			}
+		})
+	}
+}

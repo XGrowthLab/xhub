@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"github.com/sunqirui1987/xhub/internal/usageattempt"
 	"github.com/sunqirui1987/xhub/internal/util"
 )
 
@@ -424,6 +425,8 @@ return tostring(total)
 // SpendLog 是网关发送到 Redis 队列的单次用量载荷，消费者转换为 iam.UsageRecord 写 PostgreSQL。
 // RequestID 用于去重结算，SessionID 用于授权范围内归组，字段记录调用时事实而非刷库时配置。
 type SpendLog struct {
+	// UpstreamAttempts 是完整出站尝试快照，随可靠队列重放；空值兼容旧账单和零出站缓存命中。
+	UpstreamAttempts []usageattempt.Record `json:",omitempty"`
 	// DeliverySnapshot 仅用于数据库中断后的已确认同步响应，保存按原正文策略冻结的用量快照。
 	DeliverySnapshot string `json:"delivery_snapshot,omitempty"`
 	// 正文保存在独立存储；实时账单队列只保存结果与到期时刻。

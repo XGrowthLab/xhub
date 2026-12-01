@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sunqirui1987/xhub/internal/gateway/reconciliation"
+	"github.com/sunqirui1987/xhub/internal/usageattempt"
 	"github.com/sunqirui1987/xhub/internal/util"
 )
 
@@ -104,7 +105,7 @@ func (s *Server) reconciliationLocal(ctx context.Context, src reconciliation.Sou
 		marks[i] = "?"
 		args = append(args, key)
 	}
-	query := `SELECT u.request_id, u.supplier, u.upstream_model, u.cost::text AS amount, u.ts, u.price_snapshot, COALESCE(l.upstream_response,'') AS diagnostic FROM usage_events u LEFT JOIN request_logs l ON l.request_id=u.request_id WHERE u.ts >= ? AND u.ts < ? AND u.supplier IN (` + strings.Join(marks, ",") + `) ORDER BY u.ts,u.request_id LIMIT 10001`
+	query := `SELECT u.request_id, u.supplier, u.upstream_model, u.cost::text AS amount, u.ts, u.price_snapshot, COALESCE(l.upstream_response,'') AS diagnostic FROM usage_events u LEFT JOIN request_logs l ON l.request_id=u.request_id WHERE u.ts >= ? AND u.ts < ? AND NOT EXISTS (SELECT 1 FROM upstream_attempts a WHERE a.request_id=u.request_id) AND u.supplier IN (` + strings.Join(marks, ",") + `) ORDER BY u.ts,u.request_id LIMIT 10001`
 	rows, e := s.IAM.Engine.Context(ctx).SQL(query, args...).QueryString()
 	if e != nil {
 		return nil, &reconciliation.Error{Code: "reconciliation_storage", Status: 500}
@@ -134,6 +135,46 @@ func (s *Server) reconciliationLocal(ctx context.Context, src reconciliation.Sou
 			snapshot = json.RawMessage(row["price_snapshot"])
 		}
 		out = append(out, reconciliation.LocalRecord{RequestID: row["request_id"], Supplier: row["supplier"], Model: row["upstream_model"], Amount: row["amount"], Timestamp: stamp, UpstreamID: upstream, Usage: reconciliation.SafeLocalUsage(diagnostic.Usage), PriceSnapshot: snapshot})
+	}
+	// 新记录逐次读取发送边界事实；没有最终账单的崩溃/在途标记仍可见，金额保持未知。
+	attemptRows, e := s.IAM.Engine.Context(ctx).SQL(`SELECT a.snapshot::text AS snapshot,
+ CASE WHEN a.finalized AND u.request_id IS NOT NULL THEN
+   CASE WHEN a.ordinal=(SELECT MAX(last.ordinal) FROM upstream_attempts last WHERE last.request_id=a.request_id)
+        THEN u.cost::text ELSE '0' END ELSE '' END AS amount,
+ CASE WHEN a.ordinal=(SELECT MAX(last.ordinal) FROM upstream_attempts last WHERE last.request_id=a.request_id)
+      THEN COALESCE(u.price_snapshot,'') ELSE '' END AS billed_price
+ FROM upstream_attempts a LEFT JOIN usage_events u ON u.request_id=a.request_id
+ WHERE a.started_at>=? AND a.started_at<? AND a.supplier IN (`+strings.Join(marks, ",")+`) ORDER BY a.started_at,a.id LIMIT 10001`, args...).QueryString()
+	if e != nil {
+		return nil, &reconciliation.Error{Code: "reconciliation_storage", Status: 500}
+	}
+	if len(out)+len(attemptRows) > 10000 {
+		return nil, &reconciliation.Error{Code: "reconciliation_limit", Status: 422}
+	}
+	for _, row := range attemptRows {
+		var a usageattempt.Record
+		decoder := json.NewDecoder(strings.NewReader(row["snapshot"]))
+		decoder.UseNumber()
+		if decoder.Decode(&a) != nil {
+			return nil, &reconciliation.Error{Code: "reconciliation_storage", Status: 500}
+		}
+		upstream := a.NewAPIRequestID
+		if src.Platform == "sub2api" {
+			upstream = ""
+			if a.ClientRequestID != "" {
+				upstream = "client:" + a.ClientRequestID
+			}
+		}
+		usage := a.BillingUsage
+		if len(usage) == 0 {
+			usage = a.Usage
+		}
+		// 客户写出失败可能取消原费用，实际分项以同事务账本为准，不能回显预先计算的正费用快照。
+		actualPrice := json.RawMessage(nil)
+		if json.Valid([]byte(row["billed_price"])) {
+			actualPrice = json.RawMessage(row["billed_price"])
+		}
+		out = append(out, reconciliation.LocalRecord{RequestID: a.RequestID, Supplier: a.Supplier, Model: a.Model, Amount: row["amount"], Timestamp: a.StartedAt, UpstreamID: upstream, Usage: usage, PriceSnapshot: actualPrice, AttemptID: a.ID, AttemptOrdinal: a.Ordinal, AttemptState: a.State, AttemptFinalized: a.Finalized, StatusCode: a.StatusCode, Protocol: a.Protocol, UsageReported: a.UsageReported, RawUsage: a.Usage, PriceSource: a.PriceSource})
 	}
 	return out, nil
 }

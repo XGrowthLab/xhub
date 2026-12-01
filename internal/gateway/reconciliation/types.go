@@ -86,6 +86,17 @@ type Run struct {
 
 // LocalRecord 只包含授权范围的账单事实；Amount 从数据库 NUMERIC 原文读取，避免浮点转义。
 type LocalRecord struct {
+	// 以下字段仅来自逐尝试账本；旧账单为空，不能把没有采集能力的历史视为零出站。
+	AttemptID        string          `json:"attempt_id,omitempty"`
+	AttemptOrdinal   int             `json:"attempt_ordinal,omitempty"`
+	AttemptState     string          `json:"attempt_state,omitempty"`
+	AttemptFinalized bool            `json:"attempt_finalized,omitempty"`
+	StatusCode       int             `json:"status_code,omitempty"`
+	Protocol         string          `json:"protocol,omitempty"`
+	UsageReported    bool            `json:"usage_reported,omitempty"`
+	RawUsage         map[string]any  `json:"raw_usage,omitempty"`
+	PriceSource      json.RawMessage `json:"price_source,omitempty"`
+
 	RequestID     string          `json:"request_id"`
 	Supplier      string          `json:"supplier"`
 	Model         string          `json:"model"`

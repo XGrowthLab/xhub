@@ -343,3 +343,10 @@ type CallNote struct {
 	// cache_key/prompt 在日志中标为推断；不参与权限判断。空值表示未记录来源；本字段通过日志载体序列化。
 	SessionSource string
 }
+
+// AttemptHost 是真实网关可选的逐次出站记录能力，测试宿主不必接入持久化。
+// BeginUpstreamAttempt 只在请求构造完成后、client.Do 之前调用；返回错误必须阻断发送，返回可信独立 ID。
+// 标记仅表示进入发送边界，进程崩溃后的供应商受理状态未知，不代表已经收费。
+type AttemptHost interface {
+	BeginUpstreamAttempt(context.Context, string, config.ModelEntry, string, string) (string, error)
+}

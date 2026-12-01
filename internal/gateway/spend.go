@@ -299,6 +299,10 @@ func (s *Server) recordSpend(w http.ResponseWriter, p *auth.Principal, callID, a
 	if note.TaskRequestID != "" {
 		row.RequestID, row.Status = note.TaskRequestID, note.TaskStatus
 	}
+	// 同步调用将全部尝试与原账单共同确认；异步轮询不能将自己的出站事实写成创建请求的尝试。
+	if row.RequestID == callID {
+		row.UpstreamAttempts = s.takeUpstreamAttempts(callID, usage, row.PriceSnapshot)
+	}
 	// 正文在独立存储中按实际用户选择保存，账单队列只携带状态，不携带正文，避免过期后重放恢复。
 	// 异步任务的查询复用初始日志，先保留初始请求的正文关联；不能用后续轮询覆盖原请求。
 	if note.TaskRequestID == "" || note.TaskInitial {
@@ -494,6 +498,7 @@ func usageFromSpend(row live.SpendLog, spend float64, messages, response, proxy 
 		response = ""
 	}
 	return iam.UsageRecord{
+		UpstreamAttempts:  row.UpstreamAttempts,
 		BodyCaptureStatus: row.BodyCaptureStatus, BodyCaptureExpiresAt: row.BodyCaptureExpiresAt, BodyCaptureID: row.BodyCaptureID,
 		BudgetReservationID: row.BudgetReservationID,
 		InboundEndpoint:     row.InboundEndpoint, OutboundEndpoint: row.OutboundEndpoint,

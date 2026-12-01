@@ -86,6 +86,8 @@ type Server struct {
 	guardrailNotes  map[string]string
 	// budgetCalls 仅保存活跃请求最新尝试；冻结价格只用于实际计费，不预占额度。
 	budgetCalls map[string]*budgetAttempt
+	// upstreamAttempts 仅在真实发送边界追加，保存同一次调用的全部重试而非最后供应商。
+	upstreamAttempts map[string][]*trackedAttempt
 	// State 独立管理会话与任务归属；通过组合提供数据面需要的路由接口。
 	affinity.State
 }

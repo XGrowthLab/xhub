@@ -102,3 +102,47 @@ func TestSetUpstreamCallID(t *testing.T) {
 		t.Fatalf("已有标准请求 ID 被覆盖: %v", header)
 	}
 }
+
+// TestForwardOfficialAttemptBoundary 验证观察器只在本地构造完成后触发，失败时完全不出站。
+// 本机 HTTP 夹具自动关闭，覆盖正常发送、存储拒绝和无效 URL，不需要外部凭据。
+func TestForwardOfficialAttemptBoundary(t *testing.T) {
+	var sent, observed int
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent++
+		w.WriteHeader(400)
+		_, _ = w.Write([]byte(`{"error":"fixture"}`))
+	}))
+	defer up.Close()
+	transport := providercontract.Transport{Protocol: "openai-chat", Auth: providercontract.AuthConfig{Header: "Authorization"}}
+	for _, name := range []string{"ok", "blocked", "invalid_url", "missing_auth"} {
+		t.Run(name, func(t *testing.T) {
+			previousSent, previousObserved := sent, observed
+			address := up.URL
+			selected := transport
+			if name == "invalid_url" {
+				address = "http://%"
+			}
+			if name == "missing_auth" {
+				selected.Auth.Header = ""
+			}
+			_, err := ForwardOfficial(up.Client(), httptest.NewRequest("POST", "/", nil), "POST", address, "test", "call", []byte(`{}`), http.Header{}, selected, nil, func(r *http.Request) error {
+				observed++
+				if name == "blocked" {
+					return errors.New("database unavailable")
+				}
+				return nil
+			})
+			if name == "ok" {
+				if err != nil || sent != previousSent+1 || observed != previousObserved+1 {
+					t.Fatalf("实际发送边界错误: %v", err)
+				}
+			} else if name == "blocked" {
+				if !errors.Is(err, ErrAttemptTracking) || sent != previousSent || observed != previousObserved+1 {
+					t.Fatal("持久化失败仍发送了请求")
+				}
+			} else if err == nil || sent != previousSent || observed != previousObserved {
+				t.Fatal("本地构造失败被记为出站")
+			}
+		})
+	}
+}

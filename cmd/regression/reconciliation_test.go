@@ -2,6 +2,7 @@ package regression
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -90,6 +91,15 @@ func TestReconciliationImportHTTP(t *testing.T) {
 	a, _ := json.Marshal(after)
 	if string(a) != string(b) {
 		t.Fatal("对账读取不能改变用户费用")
+	}
+	// 模拟升级前只有最终日志的历史记录：删除本测试的新增尝试行，不能将历史能力推断为已完整捕获。
+	if _, err = h.db.Engine.Exec("DELETE FROM upstream_attempts WHERE request_id=?", reply.header("X-LiteLLM-Call-Id")); err != nil {
+		t.Fatal(err)
+	}
+	legacyRun := h.ok("POST", "/reconciliation/sources/"+id+"/runs", admin, body).json()
+	legacyFinding := legacyRun["findings"].([]any)[0].(map[string]any)
+	if legacyRun["matched_count"] != float64(1) || !strings.Contains(fmt.Sprint(legacyFinding["reasons"]), "attempt_history_incomplete") {
+		t.Fatal("升级前账单未按历史日志能力核对", legacyRun)
 	}
 	h.ok("DELETE", "/reconciliation/sources/"+id, admin, nil)
 	h.ok("GET", "/reconciliation/runs/"+run["id"].(string), admin, nil)

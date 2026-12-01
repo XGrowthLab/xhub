@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/sunqirui1987/xhub/internal/catalog"
@@ -201,4 +202,22 @@ func SoftTokenOnly(dep config.ModelEntry, protocol string) bool {
 		}
 	}
 	return true
+}
+
+// EvidenceSnapshot 导出冻结价格源的有限字段，用于逐尝试对账，不能将含凭据的整个部署写入证据。
+// 无参数，返回独立 JSON；只读单次计划，缺失价格仍保留来源说明，不据此宣称定价完整。
+func (p SoftPricePlan) EvidenceSnapshot() json.RawMessage {
+	source := budgetPriceSource(p.dep, p.row)
+	prices := map[string]any{}
+	for key, value := range source {
+		if strings.Contains(key, "cost_per_") || strings.Contains(key, "_token_cost") || key == "rates" || key == "pricing_rules_v2" || key == "market_tier_semantics" {
+			prices[key] = value
+		}
+	}
+	result := map[string]any{"model": p.dep.ParamString("model", ""), "pricing_source": p.dep.ModelInfo["pricing_source"], "prices": prices, "frozen_at": p.started.UTC().Format(time.RFC3339Nano), "token_only": p.tokenOnly, "search_requested": p.searchRequested}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return nil
+	}
+	return raw
 }

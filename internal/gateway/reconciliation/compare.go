@@ -411,7 +411,12 @@ func compare(src Source, records []map[string]any, local []LocalRecord, unit str
 			if model != "" && model != r.Model {
 				f.Reasons = append(f.Reasons, "model_difference")
 			}
-			f.Reasons = append(f.Reasons, "usage_semantics_unverified", "pricing_rule_not_verified", "attempt_history_incomplete")
+			f.Reasons = append(f.Reasons, "usage_semantics_unverified", "pricing_rule_not_verified")
+			if r.AttemptID == "" {
+				f.Reasons = append(f.Reasons, "attempt_history_incomplete")
+			} else if !r.AttemptFinalized {
+				f.Reasons = append(f.Reasons, "attempt_result_unconfirmed")
+			}
 		}
 		run.Findings = append(run.Findings, f)
 	}
@@ -420,7 +425,17 @@ func compare(src Source, records []map[string]any, local []LocalRecord, unit str
 			continue
 		}
 		v := r
-		f := Finding{ID: "xhub:" + r.RequestID, Status: "unmatched_xhub", RequestID: r.UpstreamID, XHubRequestID: r.RequestID, Model: r.Model, XHubRecord: &v, Reasons: []string{"attempt_history_incomplete"}}
+		findingID := r.RequestID
+		reasons := []string{}
+		if r.AttemptID != "" {
+			findingID = r.AttemptID
+			if !r.AttemptFinalized {
+				reasons = append(reasons, "attempt_result_unconfirmed")
+			}
+		} else {
+			reasons = append(reasons, "attempt_history_incomplete")
+		}
+		f := Finding{ID: "xhub:" + findingID, Status: "unmatched_xhub", RequestID: r.UpstreamID, XHubRequestID: r.RequestID, Model: r.Model, XHubRecord: &v, Reasons: reasons}
 		if amount, e := decimal(r.Amount); e == nil {
 			sx.Add(sx, amount)
 			f.XHubAmount = amountText(amount)
