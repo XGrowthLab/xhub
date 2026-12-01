@@ -1,4 +1,4 @@
-// Package models 每日同步市场资料；手动和定时同步均不替换部署计费价格。
+// Package models 每日同步市场资料；只有显式授权的部署可在成功同步后自动跟价。
 package models
 
 import (
@@ -57,7 +57,7 @@ func priceFeedURL() string {
 	return catalog.MarketURL
 }
 
-// scheduledReloadLoop 每分钟检查同步计划，到期只更新市场资料；修改开关与间隔无需重启。
+// scheduledReloadLoop 每分钟检查同步计划，到期更新市场资料及已授权部署价格；修改开关与间隔无需重启。
 // 参数 s（Host）：能读和保存重载计划的宿主。
 // 返回：无。这个循环一直跑到进程退出。失败保留快照和部署价，下一次重试安排在一小时后。
 // 调用：StartScheduledReload 在计划已启用时。
@@ -136,6 +136,7 @@ func refreshCatalog(ctx context.Context, s Host, scheduled bool) (int, error) {
 	doc, fetchErr := catalog.FetchMarket(fetchCtx, priceFeedURL())
 	cancel()
 	var count int
+	committed := false
 	err = s.RecordStore().MarketTransaction(ctx, func(tx *sql.Tx) error {
 		var attemptRaw string
 		if err := tx.QueryRowContext(ctx, `SELECT value_json FROM proxy_config WHERE namespace=$1 AND key='active_attempt'`, marketSnapshotNS).Scan(&attemptRaw); err != nil {
@@ -206,10 +207,46 @@ func refreshCatalog(ctx context.Context, s Host, scheduled bool) (int, error) {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO proxy_config(namespace,key,value_json) VALUES($1,'catalog',$2) ON CONFLICT(namespace,key) DO NOTHING`, priceSnapshotNS, string(raw)); err != nil {
 			return err
 		}
-		return writeCatalogJSON(ctx, tx, marketSnapshotNS, "catalog", retainDelisted(doc, prior))
+		if err := writeCatalogJSON(ctx, tx, marketSnapshotNS, "catalog", retainDelisted(doc, prior)); err != nil {
+			return err
+		}
+		committed = true
+		return nil
 	})
 	if err == nil {
 		err = fetchErr
+	}
+	if err == nil && committed {
+		err = applyAutomaticPrices(ctx, s, attemptID)
+		if err != nil {
+			// 市场资料已保存，但价格/审计事务失败；保留旧部署价并单独暴露失败，不伪装调价成功。
+			_ = s.RecordStore().MarketTransaction(ctx, func(tx *sql.Tx) error {
+				// 更晚轮次已开始时，不让旧自动任务的失败提示覆盖新一轮状态。
+				var raw string
+				if readErr := tx.QueryRowContext(ctx, `SELECT value_json FROM proxy_config WHERE namespace=$1 AND key='active_attempt'`, marketSnapshotNS).Scan(&raw); readErr != nil {
+					return readErr
+				}
+				var active struct {
+					ID string `json:"id"`
+				}
+				if readErr := json.Unmarshal([]byte(raw), &active); readErr != nil {
+					return readErr
+				}
+				if active.ID != attemptID {
+					return nil
+				}
+				plan, readErr := readCostReload(ctx, tx)
+				if readErr != nil {
+					return readErr
+				}
+				plan.LastError = "market_auto_update_failed"
+				if plan.Scheduled {
+					next := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+					plan.NextRun = &next
+				}
+				return writeCatalogJSON(ctx, tx, costReloadNS, costReloadKey, plan.public())
+			})
+		}
 	}
 	return count, err
 }

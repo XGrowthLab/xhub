@@ -142,6 +142,44 @@ func TestModelContractMarketTierPriceRealGateway(t *testing.T) {
 	}
 	h.ok("POST", "/price/deployments/apply", admin, map[string]any{"items": []any{selected}})
 	assertVisibleTiers(2)
+	// 数据库旧快照只改变排列及展示来源时，真实预览路由必须仍报告已一致。
+	var paramsRaw string
+	if err := h.store.DB.QueryRow(`SELECT litellm_params_json FROM proxy_models WHERE id=$1`, id).Scan(&paramsRaw); err != nil {
+		t.Fatal(err)
+	}
+	var params map[string]any
+	if err := json.Unmarshal([]byte(paramsRaw), &params); err != nil {
+		t.Fatal(err)
+	}
+	storedTiers := params["market_price_tiers"].([]any)
+	storedTiers[0], storedTiers[1] = storedTiers[1], storedTiers[0]
+	for _, rawTier := range storedTiers {
+		rates := rawTier.(map[string]any)["rates"].([]any)
+		rates[0], rates[1] = rates[1], rates[0]
+		for _, rawRate := range rates {
+			rawRate.(map[string]any)["label"] = "Display label"
+			rawRate.(map[string]any)["source_key"] = "legacy_name"
+		}
+	}
+	encoded, err := json.Marshal(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.DB.Exec(`UPDATE proxy_models SET litellm_params_json=$1 WHERE id=$2`, string(encoded), id); err != nil {
+		t.Fatal(err)
+	}
+	matched := false
+	for _, row := range listField(h.ok("GET", "/price/deployments", admin, nil).json(), "deployments") {
+		if row["id"] == id {
+			matched = true
+			if row["changed"] != false || row["reason"] != "" {
+				t.Fatalf("确认后相同分档仍显示待更新: %#v", row)
+			}
+		}
+	}
+	if !matched {
+		t.Fatal("更新后预览丢失部署")
+	}
 	if got := call(12, 0); math.Abs(got-.000123) > 1e-10 {
 		t.Fatalf("确认后的第二档价格未生效: %g", got)
 	}
