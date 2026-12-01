@@ -55,6 +55,15 @@ type priceReferenceCheck struct {
 	Reasons          []string                  `json:"reasons,omitempty"`
 }
 
+// priceReferenceRevision 为核验决策生成独立乐观版本；raw是本次读取的完整持久化JSON，空记录也有非空摘要。
+// 纳秒时间和全部证据参与摘要，重复审核不能复用旧授权；只读函数由读记录和CAS使用，无数据库副作用。
+func priceReferenceRevision(raw string) string {
+	if raw == "" {
+		return priceVersion("no_reference_record")
+	}
+	return priceVersion(raw)
+}
+
 // priceBindingVersion 对部署身份、路由与当前价生成不含凭据的指纹；用于自动调价授权校验。
 // 参数为当前部署，返回稳定摘要；市场新报价不参与，普通说明编辑不影响授权。
 func priceBindingVersion(dep config.ModelEntry) string {
@@ -102,7 +111,7 @@ func readPriceReference(ctx context.Context, db catalogReader, id, base string) 
 // readPriceReferenceCheck 返回部署的本地参考证据；无记录/不同基准为未核验，冲突保留不随市场变化消失。
 // 同次读取派生CAS修订，未核验状态仍保留来源；当前候选必须重新计算，不能沿用旧verified授权新价格。
 func readPriceReferenceCheck(ctx context.Context, db catalogReader, id, base string) (priceReferenceCheck, error) {
-	empty := priceReferenceCheck{Base: base, Status: "unverified", Revision: priceVersion("no_reference_record")}
+	empty := priceReferenceCheck{Base: base, Status: "unverified", Revision: priceReferenceRevision("")}
 	var raw string
 	err := db.QueryRowContext(ctx, `SELECT value_json FROM proxy_config WHERE namespace=$1 AND key=$2`, priceReferenceNS, id).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -115,7 +124,7 @@ func readPriceReferenceCheck(ctx context.Context, db catalogReader, id, base str
 	if err = json.Unmarshal([]byte(raw), &check); err != nil {
 		return empty, err
 	}
-	empty.Revision = priceVersion(raw)
+	empty.Revision = priceReferenceRevision(raw)
 	check.Revision = empty.Revision
 	if check.Base != base {
 		return empty, nil
@@ -435,7 +444,7 @@ func SetDeploymentPriceReference(s Host, w http.ResponseWriter, r *http.Request)
 		Note             string `json:"note"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body) != nil || body.ID == "" || body.Version == "" || body.ReferenceVersion == "" || (body.Status != "conflict" && body.Status != "cleared") || len(body.Note) == 0 || len(body.Note) > 2000 || !validReferenceURL(body.Source) {
-		util.WriteError(w, 400, "invalid_request", "deployment, version, reference URL and review note required")
+		util.WriteError(w, 400, "invalid_request", "deployment, version, reference version, reference URL and review note required")
 		return
 	}
 	if s.RecordStore() == nil {
