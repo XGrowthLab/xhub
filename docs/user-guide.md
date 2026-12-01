@@ -157,6 +157,8 @@ Deployments of the same public model can fail over. Configure cross-public-model
 
 ## 8. Read usage, costs, and logs
 
+Platform administrators compare NewAPI or Sub2API bills at **Platform management → Reconciliation**. The [reconciliation guide](reconciliation.md) explains authorization, scope, imports, collection and evidence boundaries.
+
 Use `/usage` for trends and breakdowns and `/logs` for individual calls. Visibility follows the current account's role and scope. Keep the response's `x-litellm-call-id` when investigating a call. Platform administrators can read administrative audit records through `GET /audit`.
 
 [![English Usage time range, scope, cost and request metrics](assets/workflow-guide/usage-en.jpg)](assets/workflow-guide/usage-en.jpg)

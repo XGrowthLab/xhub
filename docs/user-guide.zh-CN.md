@@ -157,6 +157,8 @@ print(response.choices[0].message.content)
 
 ## 8. 查看用量、费用和日志
 
+平台管理员通过**平台管理 → 对账**核对 NewAPI 或 Sub2API 账单。[对账使用说明](reconciliation.zh-CN.md)介绍授权、范围、导入、采集与证据边界。
+
 在 `/usage` 查看趋势和维度统计，在 `/logs` 查看单次调用。可见范围随账号角色与权限变化。排查请求时保留响应头中的 `x-litellm-call-id`。平台管理员可通过 `GET /audit` 查看管理审计记录。
 
 [![中文用量页面：时间范围、权限维度、成本与请求指标](assets/workflow-guide/usage-zh.jpg)](assets/workflow-guide/usage-zh.jpg)
