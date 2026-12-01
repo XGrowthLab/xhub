@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { GATEWAY, UPSTREAM, loginAdmin, sessionBearer, stableGoto } from "../../helpers";
 
@@ -9,6 +11,9 @@ test("per-deployment Modelink policy updates actual bills with evidence", async 
   await loginAdmin(page);
   const headers = { Authorization: "Bearer " + await sessionBearer(page) };
   const ids: string[] = [];
+  const control=JSON.parse(readFileSync(join(process.env.E2E_RUN_DIR!,"enterprise-fixture.json"),"utf8")).control;
+  /** 仅切换测试二进制的资料核验时钟，生产无该入口；finally恢复，账单与认证时钟不变。 */
+  const referenceClock=async(state:"fresh"|"expired")=>{expect((await page.request.post(control+"/pricing-reference/clock",{data:{state}})).status()).toBe(200);};
   /** 只切换本地合成来源，真实执行同步事务；结束时恢复来源，不访问供应商。 */
   const sync = async (enabled: boolean) => {
     expect((await page.request.post(UPSTREAM + "/e2e/market-variant", { data: { enabled } })).status()).toBe(200);
@@ -63,7 +68,11 @@ test("per-deployment Modelink policy updates actual bills with evidence", async 
     await sync(true);expect(await cost("e2e-policy-auto")).toBeCloseTo(before/2,10);
     // 来源已变化而页面未刷新，旧版本确认必须显式失败，不得静默授权。
     await updatedRow.getByRole("button",{name:"Enable automatic pricing"}).click();await page.getByRole("dialog").getByRole("button",{name:"Confirm pricing policy"}).click();await expect(page.getByRole("alert")).toContainText("Policy was not saved");expect((await preview()).policy.mode).toBe("manual");
+    // 资料过期不能靠同一快照反复重核恢复，页面必须给出真实升级步骤与人工处理边界。
+    await page.getByRole("dialog").getByRole("button",{name:"Cancel",exact:true}).click();await referenceClock("expired");await english.getByRole("button",{name:"Refresh comparison"}).click();await expect(updatedRow).toContainText("Reference snapshot expired");await expect(updatedRow).toContainText("has no separate reference import or online update");await updatedRow.getByRole("button",{name:"Recheck official reference"}).click();await expect(updatedRow.getByRole("status")).toContainText("Reference check completed: Reference snapshot expired");let expired=await preview();expect(expired.official_reference.status).toBe("expired");expect(expired.proposed_official_comparison.reference.checked_at).toBe("2026-12-01");expect(await cost("e2e-policy-auto")).toBeCloseTo(before/2,10);
+    await page.getByRole("button",{name:"中文",exact:true}).click();await page.getByRole("tab",{name:"部署价格更新",exact:true}).click();await section.getByRole("button",{name:/^全部部署/}).click();await expect(row).toContainText("暂不支持单独导入或在线更新");await row.getByRole("button",{name:"重新核验官网参考"}).click();await expect(row.getByRole("status")).toContainText("参考核验完成：参考快照已过期");await row.getByRole("button",{name:"核对并更新",exact:true}).click();await expect(page.getByRole("dialog")).toContainText("尚未确认与有效官网参考一致");await page.getByRole("dialog").getByRole("button",{name:"确认更新价格",exact:true}).click();await expect(page.getByRole("dialog")).toHaveCount(0);expect(await cost("e2e-policy-auto")).toBeCloseTo(before,10);expired=await preview();expect(expired.proposed_official_comparison.status).toBe("expired");expect(expired.proposed_official_comparison.reference.checked_at).toBe("2026-12-01");
   } finally {
+    await referenceClock("fresh");
     for (const id of ids) expect((await page.request.post(GATEWAY + "/model/delete", { headers, data: { id } })).status()).toBe(200);
     await sync(false);
   }

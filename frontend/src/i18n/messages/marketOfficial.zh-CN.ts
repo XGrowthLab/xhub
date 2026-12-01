@@ -1,4 +1,10 @@
 export const official = {
+  expiredHelpTitle: "需更新参考价卡后才能恢复自动跟价",
+  expiredRecovery:
+    "本版本的官网参考内置于 XHub，暂不支持单独导入或在线更新。请联系维护者提供含重新核验价卡的 XHub 版本，升级后刷新价格对比并重新核验参考。反复核验或刷新 Modelink 都不会延长过期资料的日期。",
+  expiredManual:
+    "新参考版本提供前，可保留当前计费价格，或人工核对供应商报价后明确确认更新。人工调价不代表已经通过官网核验。",
+
   recordedReview: "已记录的人工核验",
   recordedSource: "人工核验来源",
   checkResult: "参考核验完成：{status}",
@@ -15,7 +21,7 @@ export const official = {
   status: {
     verified: "与已核验快照一致",
     conflict: "发现价格差异",
-    expired: "参考资料需要重新核验",
+    expired: "参考快照已过期",
     unknown: "依据不足",
   },
   candidateStatus: "Modelink 与官网参考：{status}",

@@ -167,6 +167,13 @@ export function DeploymentOfficialReference({
         </div>
       )}
       <p className="text-muted-foreground">{t("marketSync.official.boundary")}</p>
+      {proposed.status === "expired" && (
+        <div className="rounded-md border border-amber-400/40 p-3">
+          <p className="font-medium">{t("marketSync.official.expiredHelpTitle")}</p>
+          <p>{t("marketSync.official.expiredRecovery")}</p>
+          <p>{t("marketSync.official.expiredManual")}</p>
+        </div>
+      )}
       <details>
         <summary className="cursor-pointer">{t("marketSync.official.details")}</summary>
         <div className="space-y-2 py-2">

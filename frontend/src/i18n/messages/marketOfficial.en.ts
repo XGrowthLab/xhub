@@ -1,4 +1,10 @@
 export const official = {
+  expiredHelpTitle: "Automatic pricing is paused until the reference is updated",
+  expiredRecovery:
+    "This version bundles official references with XHub and has no separate reference import or online update. Ask your maintainer for an XHub version containing newly reviewed price cards, upgrade, refresh this comparison and recheck the reference. Rechecking or refreshing Modelink cannot renew an expired source snapshot.",
+  expiredManual:
+    "Until a reviewed update is available, keep the current prices or explicitly review and confirm supplier prices manually. Manual updates do not certify official pricing.",
+
   recordedReview: "Recorded manual review",
   recordedSource: "Recorded review source",
   checkResult: "Reference check completed: {status}",
@@ -17,7 +23,7 @@ export const official = {
   status: {
     verified: "Matches the reviewed snapshot",
     conflict: "Price differences detected",
-    expired: "Reference needs a new review",
+    expired: "Reference snapshot expired",
     unknown: "Insufficient evidence",
   },
   candidateStatus: "Modelink vs official reference: {status}",
