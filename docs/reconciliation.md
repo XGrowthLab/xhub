@@ -1,0 +1,122 @@
+# Reconcile NewAPI and Sub2API bills
+
+**English** | [简体中文](reconciliation.zh-CN.md) · [Documentation](README.md)
+
+Platform administrators open **Platform management → Reconciliation** (`/reconciliation`) to compare XHub accounting with a supplier's NewAPI or Sub2API usage logs. A run preserves the selected account, connections, period, recorded amounts and evidence. Reconciliation does not change charges, provider balances or deployment prices.
+
+The result separates request matching, recorded-amount comparison, and usage/price-rule verification. **Amounts equal** does not certify all pricing dimensions or make a usage log a financial receipt.
+
+## Configure a billing source
+
+First configure the XHub provider and model deployment using the [customer guide](user-guide.md#2-connect-models-correctly). Select **Add source** in Reconciliation.
+
+| Field | What to enter |
+| --- | --- |
+| Name | A recognizable label, such as `Supplier A production` |
+| Platform | NewAPI or Sub2API |
+| Billing backend URL | The backend origin, for example `https://billing.example.invalid`; this is separate from an inference URL ending in `/v1` |
+| Upstream account ID | The numeric ID of the account whose logs you are authorized to read |
+| Upstream key IDs | Identifiers such as `8,9`, not secret values. Empty means no key filter inside this account. |
+| XHub suppliers | Existing connections that use this billing account |
+| Billing timezone | An IANA timezone, such as `Asia/Shanghai` or `UTC` |
+| Usage contract | A tested field version, only after confirming the deployment uses those semantics; otherwise keep **Unknown / not verified** |
+
+Use one source for a billing account shared by several XHub connections, selecting all relevant connections. Separate accounts or installations need separate sources. Do not add totals from overlapping sources: the same charge can appear in both. Narrow key IDs when other applications share the account; an unmatched supplier record may belong to another application.
+
+A run freezes its source mapping. Renaming a source or rotating its token preserves the scope. Changing the platform, address, account, key filters, supplier mapping, timezone or usage contract changes the scope: review it and save the daily plan again. An old-scope job cannot publish under the new scope. Deleting a source cancels its pending jobs and removes its schedule; saved runs remain historical evidence.
+
+### Authorize NewAPI or Sub2API
+
+| Platform | Credential and interfaces |
+| --- | --- |
+| NewAPI | Use the same account's personal access token (PAT) with `usage:read`. The connector reads `/api/status`, `/api/log/self` and `/api/log/self/export`. An inference key is not a billing PAT. |
+| Sub2API | Use the account's access JWT, optionally with its corresponding refresh token. The connector reads `/api/v1/auth/me` and `/api/v1/usage`; authorized renewal uses `/api/v1/auth/refresh`. An inference key is not an access JWT. |
+
+Select **Verify connection** to check identity and interface capability. Stored tokens are encrypted and not returned by source lists or exports; XHub needs a configured master key. File-only sources may omit credentials but cannot synchronize until authorization is provided.
+
+On a Sub2API `401`, XHub can refresh once, save the rotated pair, then retry. **Refreshing authorization** is temporary; **Reauthorization required** needs new administrator-supplied authorization. Do not reuse a consumed refresh token. Leaving both fields blank preserves existing authorization when address/account are unchanged. Entering a new access token without a new refresh token clears the previous refresh token. Changing the backend or account also prevents reuse of old authorization.
+
+### Choose the usage contract conservatively
+
+| Contract | Meaning and boundary |
+| --- | --- |
+| `unknown` | No field-semantics assertion. Amounts can still be compared when their unit is known; normalized usage remains unknown. |
+| `newapi_04dfcbb7` | Tested against NewAPI `04dfcbb7128982d78b63a2ecb15f6d20c7305f44`. Claude requires explicit `usage_semantic` evidence; expression `billing_tokens` are not automatically disjoint raw usage. |
+| `sub2api_f53641e5` | Tested against Sub2API `f53641e53c8da5efd959595c1eac696bdc0a3a57`. Self-log `input_tokens` already excludes cache buckets; subtracting cache again undercounts input. |
+
+A contract describes log fields, not every model supported by a gateway. Missing cache TTL, an unknown alias or absent semantic evidence remains unknown.
+
+## Collect or import a period
+
+Dates include both selected days in the source timezone. For example, `2026-12-01` to `2026-12-01` means that local calendar day. API callers may use RFC3339 timestamps with a half-open interval: start included, end excluded. The limit is 31 source-calendar days and 10,000 supplier records; exceeding it fails instead of silently truncating a successful result.
+
+**Sync and reconcile** queues an asynchronous job. The page shows queued, running, retry-wait, succeeded, failed, needs-authorization or canceled status. Closing the page does not cancel it. Transient failures are attempted at most three times. A canceled or unsuccessful job does not publish a successful run. Resolve the cause, then use **Retry this window**.
+
+**Daily collection is disabled by default.** Enable it explicitly, choose an hour from 0–23 and a lookback of 1–31 days, then save. It uses the source timezone and reviews complete days before the scheduled day, excluding that day. A lookback helps revisit late usage but does not prove all refunds or financial adjustments are exposed. Task metadata is retained for 90 days; this does not delete saved billing evidence. Disabling or changing a schedule cancels its pending scheduled jobs.
+
+### Import a file
+
+Select a JSON array, NDJSON or CSV file, inspect its fields, then **Confirm import and reconcile**. The limit is 10 MB / 10,000 records. Export XLSX to CSV first. Preserve account/key/request IDs, timestamps, models and original amount precision. Keep the source file separately: a run stores selected evidence and hashes, not a complete archival copy of the spreadsheet. File completeness is explicitly unverified.
+
+For NewAPI, API collection reads current `quota_per_unit`; a historical import needs an explicit **Quota per USD** and verification that it applied then. This fictional CSV assumes `500000` quota per USD:
+
+```csv
+user_id,token_id,type,request_id,created_at,model_name,quota
+42,8,2,example-request-001,2026-12-01T09:00:00+08:00,example-model,500
+```
+
+The configured source must actually select account `42`, key `8`, the matching supplier and period. Missing amount or unit evidence is unknown, never zero. The workflow does not perform foreign-exchange conversion; do not relabel a non-USD amount as USD.
+
+### Management API example
+
+Use a platform administrator's session token, not an inference key. These values are placeholders:
+
+```bash
+export XHUB_BASE="http://localhost:4000"
+export XHUB_SESSION_TOKEN="YOUR_ADMIN_SESSION_TOKEN"
+export SOURCE_ID="YOUR_SAVED_SOURCE_ID"
+
+curl --fail-with-body "$XHUB_BASE/reconciliation/sources/$SOURCE_ID/jobs" \
+  -H "Authorization: Bearer $XHUB_SESSION_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"from":"2026-12-01","to":"2026-12-01"}'
+```
+
+The response is `202` with a job ID. Read `GET /reconciliation/jobs/{id}` to terminal status, then `GET /reconciliation/runs/{run_id}` or its `/export` endpoint. File ingestion uses `POST /reconciliation/sources/{id}/runs` with `from`, `to`, `records` and, when needed, `quota_per_unit`. Source, job, run, export and resolution management require platform-administrator permission.
+
+## Read amounts and evidence
+
+| Value | Meaning |
+| --- | --- |
+| XHub booked amount | Actual local accounting and its historical price snapshot where available; reference calculations do not overwrite it |
+| Supplier bill | NewAPI quota converted using the recorded unit, or Sub2API `actual_cost`. Sub2API `total_cost` is a separate base-cost reference and may differ due to a multiplier. |
+| Difference | Supplier amount minus XHub amount; positive means the supplier amount is greater |
+| Official reference | A separate versioned, conditional calculation, not a third paid invoice or a replacement for recorded amounts |
+
+Totals include known in-scope amounts, including one-sided records; out-of-scope records are excluded. An unknown-amount count means the total is partial. Equal totals can conceal offsetting row differences: inspect findings.
+
+- **Amounts equal (rules require verification):** linked amounts agree; usage, pricing and completeness still need evidence.
+- **Difference:** inspect the exact delta. NewAPI integer-quota rounding or an older floating-point ledger can explain tiny differences; no implicit tolerance hides them.
+- **Supplier record without a match / XHub record without a match:** check key scope, IDs, timing and other applications before alleging missing accounting. Request start and provider completion can cross a period boundary; retry with an appropriate overlapping period.
+- **Ambiguous:** duplicate or conflicting identities prevent safe one-to-one matching.
+- **Insufficient evidence / unknown:** a missing amount or unsupported billing dimension is not free.
+
+Pricing analysis shows disjoint usage, cache TTLs, reasoning as part of output, reference components, local applied rates and difference decomposition. Reference sources, check dates and rule versions remain visible. `reference_only` is a conditional snapshot calculation; `billed_reference_only` uses quantities XHub charged, not independently measured provider usage. Missing historical effective dates, execution tier, region, holiday evidence and unsupported dimensions remain limitations. This is not certification of current official prices for every model.
+
+## Retries, caches and multiple suppliers
+
+One client call can create multiple XHub outbound attempts, possibly switching connections or models. Match each attempt with its supplier and provider request ID. A dispatch marker proves entry into the send boundary, not provider acceptance or payment. An unconfirmed attempt keeps an unknown result.
+
+An XHub local response-cache hit creates no outbound attempt or new supplier bill. A provider prompt-cache hit still calls upstream and may charge cache reads, writes and output. NewAPI or Sub2API may also retry internally: XHub records **XHub → gateway** attempts while self logs may expose only the final charge. A match cannot prove complete internal-attempt disclosure. Older XHub records may lack attempt evidence too.
+
+## Record decisions without rewriting history
+
+For a finding, append a reason with **Accept explained difference**, **Wait for supplier** or **Reopen review**. History records the administrator, time and revision. A concurrent edit requires a refresh before resubmission. Original amounts, matching and evidence remain unchanged; accepting a difference does not make it equal or adjust a balance.
+
+Export evidence and retain original supplier files where applicable. Exports contain selected billing evidence, not provider secrets or request/response bodies. Free-text decision reasons are review history: never paste credentials or private prompts. Changed facts create a new collection snapshot; an old decision is not automatic proof that a new revision is resolved.
+
+## Keep Modelink price maintenance separate
+
+**AI Model Marketplace → Deployment price updates** uses Qiniu Modelink data and its own policy. Reconciliation sources read NewAPI or Sub2API billing evidence. Adding a source does not change the Modelink feed, enable price following or rewrite charges.
+
+If a price or cache rule is wrong, preserve evidence, confirm the actual model and intended rate, then use deployment price management for future requests. Official execution conditions, supplier multipliers and quota rounding are separate explanations. See [pricing behavior](development/en/pricing.md) and [usage and logs](user-guide.md#8-read-usage-costs-and-logs).
