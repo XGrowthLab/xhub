@@ -1,11 +1,16 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { I18nProvider, useI18n } from "@/i18n";
 import PricingAnalysis, { PricingReferenceEvidence } from "./PricingAnalysis";
 import { PricingReasons } from "./PricingReasons";
 import type { PricingAnalysisData } from "./pricingTypes";
 afterEach(cleanup);
+/** 每例清理语言偏好，避免双语场景串扰；仅清理测试浏览器存储。 */
+beforeEach(() => {
+  localStorage.clear();
+  document.cookie = "xhub_locale=; max-age=0; path=/";
+});
 const analysis: PricingAnalysisData = {
   version: "rule-v2",
   normalization: {
@@ -43,6 +48,27 @@ function SwitchLanguage() {
   const { setLocale } = useI18n();
   return <button onClick={() => setLocale("en")}>EN</button>;
 }
+
+/** 缺少other的提示必须指导补全日志，与契约选择未知区分；验证双语切换，测试后清理DOM。 */
+it("explains missing NewAPI log evidence separately from a contract problem", async () => {
+  const user = userEvent.setup();
+  render(
+    <I18nProvider initialLocale="zh-CN">
+      <SwitchLanguage />
+      <PricingReasons reasons={["usage_other_evidence_missing", "price_snapshot_unpriced"]} />
+    </I18nProvider>,
+  );
+  expect(screen.getByText("NewAPI 缓存证据（other）缺失或损坏，请获取完整日志")).toBeVisible();
+  expect(screen.getByText("XHub 未完成此请求计价；入账金额为零不代表免费使用")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "EN" }));
+  expect(
+    screen.getByText("NewAPI cache evidence (other) is missing or invalid; obtain the complete log"),
+  ).toBeVisible();
+  expect(screen.queryByText("用量语义或版本契约未知")).not.toBeInTheDocument();
+  expect(
+    screen.getByText("XHub did not price this request; a zero recorded amount does not mean free usage"),
+  ).toBeVisible();
+});
 
 /** 验证分项、互斥桶、未知推理及三项守恒证据在中英文可见；不重算金额，结束清理DOM。 */
 it("shows exact components, unknown reasoning and conserving differences in both languages", async () => {

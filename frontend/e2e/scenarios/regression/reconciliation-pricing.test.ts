@@ -8,9 +8,14 @@ import { GATEWAY, loginAdmin, sessionBearer, stableGoto } from "../../helpers";
  */
 test("reconciliation exports exact cache pricing reference and snapshot differences", async ({ page }) => {
   const model = "claude-haiku-4-5-20251001";
+  let upstreamCalls = 0;
   const upstream = createServer((request, response) => {
     request.resume();
-    response.writeHead(200, { "Content-Type": "application/json", "X-Oneapi-Request-Id": "pricing-e2e-reference" });
+    upstreamCalls++;
+    response.writeHead(200, {
+      "Content-Type": "application/json",
+      "X-Oneapi-Request-Id": upstreamCalls === 1 ? "pricing-e2e-reference" : "unpriced-e2e-reference",
+    });
     response.end(
       JSON.stringify({
         id: "msg_fixture",
@@ -78,7 +83,7 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
           model: "unknown-model",
           litellm_credential_name: credential,
           custom_llm_provider: "anthropic",
-          rates,
+          rates: rates.map((rate) => (rate.side === "input" ? { ...rate, variant: "unsupported-fixture" } : rate)),
         },
         model_info: { transport: "bypass_anthropic_messages", pricing_source: "manual", endpoint_types: ["messages"] },
       },
@@ -94,6 +99,24 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
     const callID = call.headers()["x-litellm-call-id"];
     await expect
       .poll(async () => (await page.request.get(GATEWAY + "/spend/logs/ui/" + callID, { headers })).status())
+      .toBe(200);
+    const unpricedCall = await page.request.post(GATEWAY + "/v1/messages", {
+      headers,
+      data: {
+        model: deploymentName + "-unknown",
+        max_tokens: 10,
+        messages: [{ role: "user", content: "Verify unpriced evidence." }],
+      },
+    });
+    expect(unpricedCall.status(), await unpricedCall.text()).toBe(200);
+    // 未计价响应不发送已知费用头；账本保留零金额，后续对账必须明确该零不是免费。
+    expect(unpricedCall.headers()["x-litellm-response-cost"]).toBeUndefined();
+    await expect
+      .poll(async () =>
+        (
+          await page.request.get(GATEWAY + "/spend/logs/ui/" + unpricedCall.headers()["x-litellm-call-id"], { headers })
+        ).status(),
+      )
       .toBe(200);
     const sourceResponse = await page.request.post(GATEWAY + "/reconciliation/sources", {
       headers,
@@ -185,7 +208,7 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
         user_id: 7,
         token_id: 3,
         type: 2,
-        request_id: "unknown-pricing-record",
+        request_id: "unpriced-e2e-reference",
         created_at: Math.floor(now.getTime() / 1000),
         model_name: "unknown-model",
         quota: 0,
@@ -217,6 +240,18 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
         completion_tokens: 0,
         other: { cache_creation_tokens: 100, cache_creation_tokens_30m: 100 },
       },
+      {
+        user_id: 7,
+        token_id: 3,
+        type: 2,
+        request_id: "audio-evidence",
+        created_at: Math.floor(now.getTime() / 1000),
+        model_name: "gpt-6.2-sol",
+        quota: 0,
+        prompt_tokens: 110,
+        completion_tokens: 0,
+        other: { audio_tokens: 1 },
+      },
     ];
     await page.getByLabel("选择账单文件", { exact: true }).setInputFiles({
       name: "pricing.json",
@@ -230,7 +265,7 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
     const runResponse = await response;
     expect(runResponse.status(), await runResponse.text()).toBe(200);
     const run = await runResponse.json();
-    expect(run.matched_count).toBe(1);
+    expect(run.matched_count).toBe(2);
     const analysis = run.findings.find(
       (finding: { request_id: string }) => finding.request_id === "pricing-e2e-reference",
     ).pricing_analysis;
@@ -256,7 +291,7 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
       run.findings.find((finding: { request_id: string }) => finding.request_id === "explicit-30m-evidence")
         .pricing_analysis.estimate.reference_usd,
     ).toBe("0.00027");
-    await expect(page.getByText("供应商记录 4 条，已关联 1 条。")).toBeVisible();
+    await expect(page.getByText("供应商记录 5 条，已关联 2 条。")).toBeVisible();
     const matchedRow = page.getByRole("row").filter({ hasText: "pricing-e2e-reference" });
     await matchedRow.getByText("价格与用量分析", { exact: true }).click();
     await expect(matchedRow.getByText("三项守恒差额", { exact: true })).toBeVisible();
@@ -264,22 +299,40 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
       "缓存写入（1 小时）",
     );
     await expect(matchedRow.getByText("-0.0002695 USD", { exact: true })).toBeVisible();
-    const unknownRow = page.getByRole("row").filter({ hasText: "unknown-pricing-record" });
+    const unknownRow = page.getByRole("row").filter({ hasText: "unpriced-e2e-reference" });
     await unknownRow.getByText("价格与用量分析", { exact: true }).click();
     await expect(unknownRow.getByText("没有匹配精确型号的官方参考", { exact: true })).toBeVisible();
+    await expect(
+      unknownRow.getByText("XHub 未完成此请求计价；入账金额为零不代表免费使用", { exact: true }),
+    ).toBeVisible();
     const brokenRow = page.getByRole("row").filter({ hasText: "broken-cache-evidence" });
     await brokenRow.getByText("价格与用量分析", { exact: true }).click();
     // 归一化与参考试算各自展示同一证据缺口；检查可见原因而不依赖重复项数量。
-    await expect(brokenRow.getByText("用量语义或版本契约未知", { exact: true }).first()).toBeVisible();
+    await expect(
+      brokenRow.getByText("NewAPI 缓存证据（other）缺失或损坏，请获取完整日志", { exact: true }).first(),
+    ).toBeVisible();
     const shortTTLRow = page.getByRole("row").filter({ hasText: "explicit-30m-evidence" });
     await shortTTLRow.getByText("价格与用量分析", { exact: true }).click();
     await expect(shortTTLRow.getByRole("table", { name: "参考费用分项", exact: true })).toContainText(
       "缓存写入（30 分钟）",
     );
+    const audioRow = page.getByRole("row").filter({ hasText: "audio-evidence" });
+    await audioRow.getByText("价格与用量分析", { exact: true }).click();
+    await expect(audioRow.getByText("存在未支持的独立多模态计费量", { exact: true }).first()).toBeVisible();
     await page.getByRole("button", { name: "English", exact: true }).click();
-    await expect(page.getByText("4 supplier records; 1 linked.")).toBeVisible();
+    await expect(page.getByText("5 supplier records; 2 linked.")).toBeVisible();
     await expect(
-      brokenRow.getByText("Usage semantics or version contract is unknown", { exact: true }).first(),
+      unknownRow.getByText("XHub did not price this request; a zero recorded amount does not mean free usage", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(
+      audioRow.getByText("Unsupported independent multimodal usage is present", { exact: true }).first(),
+    ).toBeVisible();
+    await expect(
+      brokenRow
+        .getByText("NewAPI cache evidence (other) is missing or invalid; obtain the complete log", { exact: true })
+        .first(),
     ).toBeVisible();
     await expect(shortTTLRow.getByRole("table", { name: "Reference cost components", exact: true })).toContainText(
       "Cache write (30 minutes)",
@@ -304,6 +357,15 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
     for await (const chunk of stream!) chunks.push(Buffer.from(chunk));
     const exported = Buffer.concat(chunks).toString();
     expect(exported).not.toContain("must-not-export");
+    expect(
+      JSON.parse(exported).findings.find(
+        (finding: { request_id: string }) => finding.request_id === "unpriced-e2e-reference",
+      ).pricing_analysis.xhub_snapshot.xhub_amount_usd,
+    ).toBe("0");
+    expect(
+      JSON.parse(exported).findings.find((finding: { request_id: string }) => finding.request_id === "audio-evidence")
+        .supplier_record.other.audio_tokens,
+    ).toBe("1");
     expect(
       JSON.parse(exported).findings.find(
         (finding: { request_id: string }) => finding.request_id === "pricing-e2e-reference",

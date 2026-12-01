@@ -79,10 +79,10 @@ func Normalize(platform, contract, model string, row map[string]any) Normalizati
 	}
 	other, otherValid := DecodeUsageObject(row["other"])
 	if platform == "newapi" && !otherValid {
-		return fail("usage_semantics_unknown")
+		return fail("usage_other_evidence_missing")
 	}
 	// 本批只对标准文本Token价卡核对。存在独立模态计量时不能把整项误算成普通文本。
-	for _, source := range []map[string]any{row, other, object(row["prompt_tokens_details"]), object(other["prompt_tokens_details"])} {
+	for _, source := range []map[string]any{row, other, object(row["prompt_tokens_details"]), object(other["prompt_tokens_details"]), object(row["completion_tokens_details"]), object(other["completion_tokens_details"])} {
 		for _, key := range []string{"image_input_tokens", "image_output_tokens", "image_tokens", "audio_tokens", "image_count", "audio_input_tokens", "audio_output_tokens"} {
 			value, present, reason := count(source, key, false)
 			if reason != "" {
@@ -158,7 +158,7 @@ func Normalize(platform, contract, model string, row map[string]any) Normalizati
 			if writes > 0 && !has12h && !has30m {
 				return fail("cache_write_ttl_unknown")
 			}
-			if write12h > writes || write30m > writes {
+			if write12h > writes || write30m > writes || has12h && has30m && write12h+write30m != writes {
 				return fail("cache_write_breakdown_invalid")
 			}
 			// 总创建量与任一明确TTL桶构成独立证据；缺少另一桶时以守恒求差，不把缺字段直接当零。

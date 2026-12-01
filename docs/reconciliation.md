@@ -46,7 +46,7 @@ On a Sub2API `401`, XHub can refresh once, save the rotated pair, then retry. **
 
 A contract describes log fields, not every model supported by a gateway. Missing cache TTL, an unknown alias or absent semantic evidence remains unknown.
 
-NewAPI `other` must be a valid JSON object (including an empty object). Missing, malformed or `null` evidence cannot mean “zero cache”; normalized usage and reference cost remain unknown. Under a confirmed OpenAI usage contract, total cache creation plus one explicit `30m` or `12h` bucket can determine the other bucket by conservation. Missing both buckets or inconsistent totals do not establish a TTL.
+NewAPI `other` must be a valid JSON object (including an empty object). Missing, malformed or `null` evidence cannot mean “zero cache”; normalized usage and reference cost remain unknown. Under a confirmed OpenAI usage contract, total cache creation plus one explicit `30m` or `12h` bucket can determine the other bucket by conservation. Missing both buckets or inconsistent totals do not establish a TTL. This derivation applies only to the OpenAI two-bucket contract above; provided Anthropic 5m/1h buckets must still sum to total creation. Sub2API cache counters follow that version’s optional-zero semantics and are not required on every row.
 
 ## Collect or import a period
 
@@ -101,7 +101,7 @@ Totals include known in-scope amounts, including one-sided records; out-of-scope
 - **Difference:** inspect the exact delta. NewAPI integer-quota rounding or an older floating-point ledger can explain tiny differences; no implicit tolerance hides them.
 - **Supplier record without a match / XHub record without a match:** check key scope, IDs, timing and other applications before alleging missing accounting. Request start and provider completion can cross a period boundary; retry with an appropriate overlapping period.
 - **Ambiguous:** duplicate or conflicting identities prevent safe one-to-one matching.
-- **Insufficient evidence / unknown:** a missing amount or unsupported billing dimension is not free.
+- **Insufficient evidence / unknown:** a missing amount or unsupported billing dimension is not free. An XHub snapshot marked unpriced is explained separately, even when its recorded amount is zero or the model has no official price profile.
 
 Pricing analysis shows disjoint usage, cache TTLs, reasoning as part of output, reference components, local applied rates and difference decomposition. Reference sources, check dates and rule versions remain visible. `reference_only` is a conditional snapshot calculation; `billed_reference_only` uses quantities XHub charged, not independently measured provider usage. Missing historical effective dates, execution tier, region, holiday evidence and unsupported dimensions remain limitations. This is not certification of current official prices for every model.
 

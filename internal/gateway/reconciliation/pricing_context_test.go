@@ -48,6 +48,15 @@ func TestEvidenceKeepsOtherValidity(t *testing.T) {
 				row["other"] = tc.other
 			}
 			clean := evidence(row)
+			value, present := clean["other"]
+			if present != (tc.other != nil) || (tc.name == "broken" || tc.name == "trailing") && value != nil {
+				t.Fatalf("脱敏没有保留缺失与损坏的证据形状：%#v", clean)
+			}
+			if tc.valid {
+				if _, ok := value.(map[string]any); !ok {
+					t.Fatalf("合法other对象没有保留：%#v", clean)
+				}
+			}
 			raw, _ := json.Marshal(clean)
 			if strings.Contains(string(raw), "must-not-export") {
 				t.Fatal("导入失败原文泄漏秘密")
@@ -57,6 +66,37 @@ func TestEvidenceKeepsOtherValidity(t *testing.T) {
 				t.Fatalf("脱敏改变证据有效性: %+v %+v", clean, n)
 			}
 		})
+	}
+}
+
+// TestEvidencePreservesUnsupportedModalCounts 验证全部已识别图像/音频字段在各已支持位置脱敏后仍拒绝文本官价试算。
+// 输入为纯计数，不携带内容；原行和脱敏行都必须unknown，避免导出记录比原始账单看起来更完整，无需清理。
+func TestEvidencePreservesUnsupportedModalCounts(t *testing.T) {
+	for _, key := range strings.Fields("image_input_tokens image_output_tokens image_tokens audio_tokens image_count audio_input_tokens audio_output_tokens") {
+		for _, path := range []string{"row", "other", "prompt_tokens_details", "completion_tokens_details", "other.prompt_tokens_details", "other.completion_tokens_details"} {
+			t.Run(path+"/"+key, func(t *testing.T) {
+				other := map[string]any{}
+				row := map[string]any{"prompt_tokens": 100, "completion_tokens": 10, "other": other}
+				switch path {
+				case "row":
+					row[key] = 1
+				case "other":
+					other[key] = 1
+				default:
+					if strings.HasPrefix(path, "other.") {
+						other[strings.TrimPrefix(path, "other.")] = map[string]any{key: 1}
+					} else {
+						row[path] = map[string]any{key: 1}
+					}
+				}
+				for _, input := range []map[string]any{row, evidence(row)} {
+					n := pricing.Normalize("newapi", "newapi_04dfcbb7", "gpt-6.2-sol", input)
+					if n.Status != "unknown" || len(n.Reasons) != 1 || n.Reasons[0] != "unsupported_usage_dimension" {
+						t.Fatalf("脱敏改变了已识别模态证据：%v %+v", input, n)
+					}
+				}
+			})
+		}
 	}
 }
 

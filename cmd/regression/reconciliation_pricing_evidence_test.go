@@ -8,6 +8,37 @@ import (
 	"time"
 )
 
+// TestReconciliationUnpricedUnknownModelHTTP 验证真实请求遇到不支持费率后，零元账单必须明确未计价，不能被缺少官方价卡遮盖。
+// 使用独占PG与本地上游，来源显式删除、harness清理schema；不补价、不修改原实记零元或余额。
+func TestReconciliationUnpricedUnknownModelHTTP(t *testing.T) {
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Oneapi-Request-Id", "unpriced-upstream")
+		writeJSON(w, map[string]any{"id": "unpriced", "choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "Done."}, "finish_reason": "stop"}}, "usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}})
+	})
+	h, owner, admin, modelID := historyHarness(t, "chat", upstream)
+	rates := []any{map[string]any{"measure": "token", "side": "input", "variant": "unsupported-fixture", "window": "all", "unit_size": 1, "usd": .000001}, map[string]any{"measure": "token", "side": "output", "window": "all", "unit_size": 1, "usd": .000002}}
+	h.ok("POST", "/model/update", admin, map[string]any{"id": modelID, "litellm_params": map[string]any{"model": "unknown-unpriced-model", "rates": rates}, "model_info": map[string]any{"pricing_source": "manual"}})
+	reply := h.ok("POST", "/v1/chat/completions", owner.key, chatRequest("history-model", "Verify unpriced evidence."))
+	if reply.header("X-LiteLLM-Response-Cost") != "" {
+		t.Fatalf("夹具没有触发真实未计价：%s", reply.describe())
+	}
+	h.flushSpend()
+	source := h.ok("POST", "/reconciliation/sources", admin, map[string]any{"name": "Unpriced supplier", "platform": "newapi", "usage_contract": "newapi_04dfcbb7", "account_id": "7", "supplier_ids": []string{"history-credential"}, "timezone": "UTC"}).json()
+	id := source["id"].(string)
+	defer h.do("DELETE", "/reconciliation/sources/"+id, admin, nil)
+	now := time.Now().UTC()
+	row := map[string]any{"user_id": 7, "token_id": 3, "type": 2, "request_id": "unpriced-upstream", "created_at": now.Format(time.RFC3339Nano), "model_name": "unknown-unpriced-model", "quota": 10, "prompt_tokens": 10, "completion_tokens": 1, "other": map[string]any{}}
+	run := h.ok("POST", "/reconciliation/sources/"+id+"/runs", admin, map[string]any{"from": now.Add(-time.Hour).Format(time.RFC3339Nano), "to": now.Add(time.Hour).Format(time.RFC3339Nano), "quota_per_unit": "500000", "records": []any{row}}).json()
+	if run["matched_count"] != float64(1) {
+		t.Fatalf("未计价请求没有关联：%v", run)
+	}
+	f := run["findings"].([]any)[0].(map[string]any)
+	s := f["pricing_analysis"].(map[string]any)["xhub_snapshot"].(map[string]any)
+	if s["xhub_amount_usd"] != "0" || s["reasons"].([]any)[0] != "price_snapshot_unpriced" || s["recomputed_usd"] != nil {
+		t.Fatalf("真实未计价零元被当成免费或只显示未知官价：%v", s)
+	}
+}
+
 // TestReconciliationPricingEvidenceHTTP 验证真实HTTP归一化接口对坏other、缺证据和明确30m桶的金额行为。
 // 管理员使用独占PG；错误证据返回200+unknown而不补金额，完整30m写入可正常计价，harness自动清理schema。
 func TestReconciliationPricingEvidenceHTTP(t *testing.T) {
@@ -18,7 +49,7 @@ func TestReconciliationPricingEvidenceHTTP(t *testing.T) {
 		other any
 		want  string
 	}{
-		{"missing", nil, ""}, {"broken", `{"credential":"private-evidence"`, ""}, {"empty", map[string]any{}, "0.00022"}, {"only30m", map[string]any{"cache_creation_tokens": 100, "cache_creation_tokens_30m": 100}, "0.00027"},
+		{"missing", nil, ""}, {"broken", `{"credential":"private-evidence"`, ""}, {"audio", map[string]any{"audio_tokens": 1}, ""}, {"empty", map[string]any{}, "0.00022"}, {"only30m", map[string]any{"cache_creation_tokens": 100, "cache_creation_tokens_30m": 100}, "0.00027"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			record := map[string]any{"prompt_tokens": 110, "completion_tokens": 0}

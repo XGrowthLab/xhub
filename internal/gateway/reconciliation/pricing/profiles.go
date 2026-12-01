@@ -56,7 +56,7 @@ func ProfileForModel(model string) (Profile, bool) {
 func Capabilities() []ContractCapability {
 	return []ContractCapability{
 		{ID: "newapi_04dfcbb7", Platform: "newapi", Revision: "04dfcbb7128982d78b63a2ecb15f6d20c7305f44", RequiredFields: []string{"prompt_tokens", "completion_tokens", "other"}, Limitations: []string{"claude_requires_usage_semantic", "billing_tokens_are_expression_operands", "unknown_custom_models", "historical_rows_require_matching_contract"}},
-		{ID: "sub2api_f53641e5", Platform: "sub2api", Revision: "f53641e53c8da5efd959595c1eac696bdc0a3a57", RequiredFields: []string{"input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens", "cache_creation_*_tokens"}, Limitations: []string{"self_usage_input_is_disjoint", "requires_exact_model", "historical_rows_require_matching_contract"}},
+		{ID: "sub2api_f53641e5", Platform: "sub2api", Revision: "f53641e53c8da5efd959595c1eac696bdc0a3a57", RequiredFields: []string{"input_tokens", "output_tokens"}, Limitations: []string{"self_usage_input_is_disjoint", "requires_exact_model", "historical_rows_require_matching_contract"}},
 	}
 }
 
