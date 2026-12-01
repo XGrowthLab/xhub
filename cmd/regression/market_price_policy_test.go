@@ -140,7 +140,7 @@ func TestModelContractMarketPricePolicy(t *testing.T) {
 	reference := func(status string) {
 		t.Helper()
 		p := preview("policy-auto")
-		h.ok("POST", "/price/deployments/reference", admin, map[string]any{"id": p["id"], "version": p["version"], "status": status, "source_url": "https://provider.example/pricing", "note": "Fixture reference review"})
+		h.ok("POST", "/price/deployments/reference", admin, map[string]any{"id": p["id"], "version": p["version"], "reference_version": p["official_reference"].(map[string]any)["revision"], "status": status, "source_url": "https://provider.example/pricing", "note": "Fixture reference review"})
 	}
 	reference("conflict")
 	factor.Store(3)

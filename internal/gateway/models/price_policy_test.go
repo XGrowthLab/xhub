@@ -112,3 +112,25 @@ func TestValidReferenceURL(t *testing.T) {
 		}
 	}
 }
+
+// TestPriceReferenceRevision 验证无记录和完整原文的版本稳定性，以及纳秒时间、状态和证据变化都会失效旧授权。
+// 输入仅为内存 JSON；覆盖空记录边界和不可解析原文（读取器负责报错），不访问数据库，无需清理。
+func TestPriceReferenceRevision(t *testing.T) {
+	if got := priceReferenceRevision(""); len(got) != 64 || got != priceVersion("no_reference_record") {
+		t.Fatalf("无记录版本必须稳定且非空: %q", got)
+	}
+	raw := `{"status":"conflict","checked_at":"2026-12-02T00:00:00.000000001Z","reasons":["Review"]}`
+	if got := priceReferenceRevision(raw); got != priceVersion(raw) || got != priceReferenceRevision(raw) {
+		t.Fatal("同次读取的完整原文没有生成稳定版本")
+	}
+	for _, changed := range []string{
+		`{"status":"conflict","checked_at":"2026-12-02T00:00:00.000000002Z","reasons":["Review"]}`,
+		`{"status":"cleared","checked_at":"2026-12-02T00:00:00.000000001Z","reasons":["Review"]}`,
+		`{"status":"conflict","checked_at":"2026-12-02T00:00:00.000000001Z","reasons":["Other evidence"]}`,
+		`{"invalid":`,
+	} {
+		if priceReferenceRevision(changed) == priceReferenceRevision(raw) {
+			t.Fatalf("核验原文变化仍可复用旧版本: %s", changed)
+		}
+	}
+}

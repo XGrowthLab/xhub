@@ -66,8 +66,15 @@ test("per-deployment Modelink policy updates actual bills with evidence", async 
     for (const status of ["conflict", "cleared"]) {
       const current = await preview();
       const reference = await page.request.post(GATEWAY + "/price/deployments/reference", { headers, data: {
-        id: current.id, version: current.version, status, source_url: "https://provider.example/pricing", note: "Synthetic reference review",
+        id: current.id, version: current.version, reference_version: current.official_reference.revision, status, source_url: "https://provider.example/pricing", note: "Synthetic reference review",
       } }); expect(reference.status(), await reference.text()).toBe(200);
+      if (status === "conflict") {
+        // 已保存的新冲突不能被另一旧窗口解除；真实接口拒绝后，刷新页面仍展示原阻断且费用保持不变。
+        const stale = await page.request.post(GATEWAY + "/price/deployments/reference", { headers, data: {
+          id: current.id, version: current.version, reference_version: current.official_reference.revision,
+          status: "cleared", source_url: "https://provider.example/pricing", note: "Stale review must not clear a newer conflict",
+        } }); expect(stale.status(), await stale.text()).toBe(409);
+      }
       await sync(false); await section.getByRole("button", { name: "刷新对比" }).click();
       if (status === "conflict") { await expect(row).toContainText("存在官网参考冲突"); expect(await cost("e2e-policy-auto")).toBeCloseTo(before * 2, 10); }
       else { await expect(row).toContainText("尚未独立核验官网价格"); expect(await cost("e2e-policy-auto")).toBeCloseTo(before, 10); }
