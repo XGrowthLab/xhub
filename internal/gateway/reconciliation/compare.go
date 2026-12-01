@@ -239,12 +239,44 @@ func normalizedAmount(src Source, row map[string]any, unit string) (*big.Rat, er
 	return q, nil
 }
 
-// Execute 采集或导入账单，在限定账号、Key、供应商和半开账期内核对，再原子保存不可变批次。
-// 同一导入快照产生同一批次 ID，重复操作不会改写结果或重复产生费用；重新采集因证据变化可产生新版本。
+// Execute 保留直接采集和文件导入契约；计算在锁外完成，发布前复核来源范围，避免编辑期间发布错范围结果。
+// 参数 key/input 为已授权来源与账期；返回不可变批次，来源变更或存储失败不会留下半次发布。
 func (s *Service) Execute(ctx context.Context, key string, input RunInput) (Run, error) {
+	run, e := s.PrepareRun(ctx, key, input, "")
+	if e != nil {
+		return Run{}, e
+	}
+	var saved Run
+	e = s.Store.WithKVLock(ctx, authLock(key), func(tx Store) error {
+		bound := *s
+		bound.Store = tx
+		current, _, e := bound.Source(key)
+		if e != nil {
+			return e
+		}
+		if SourceScopeRevision(current) != SourceScopeRevision(run.Source) {
+			return failure("source_changed", 409)
+		}
+		saved, e = bound.PersistRun(ctx, run)
+		return e
+	})
+	if e != nil {
+		if _, ok := e.(*Error); !ok {
+			e = failure("storage", 500)
+		}
+	}
+	return saved, e
+}
+
+// PrepareRun 冻结一次来源/授权读取后计算批次但不落库；Collector 在任务租约事务中负责发布。
+// expectedScope 为空表示直接调用，否则必须匹配排队时的范围哈希；网络和本地账单读取均不持配置锁。
+func (s *Service) PrepareRun(ctx context.Context, key string, input RunInput, expectedScope string) (Run, error) {
 	src, row, e := s.Source(key)
 	if e != nil {
 		return Run{}, e
+	}
+	if expectedScope != "" && SourceScopeRevision(src) != expectedScope {
+		return Run{}, failure("source_changed", 409)
 	}
 	from, to, e := parseRange(src.Timezone, input.From, input.To)
 	if e != nil {
@@ -253,7 +285,7 @@ func (s *Service) Execute(ctx context.Context, key string, input RunInput) (Run,
 	records := input.Records
 	unit := input.QuotaPerUnit
 	complete := false
-	limitations := []string{"attempt_history_incomplete", "pricing_rule_not_verified", "manual_sync_only"}
+	limitations := []string{"attempt_history_incomplete", "pricing_rule_not_verified"}
 	if records == nil {
 		records, unit, complete, e = s.collect(ctx, src, row, from, to)
 		if e != nil {
@@ -302,6 +334,12 @@ func (s *Service) Execute(ctx context.Context, key string, input RunInput) (Run,
 	digest := sha256.Sum256(b)
 	run.ID = hex.EncodeToString(digest[:])
 	run.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	return run, nil
+}
+
+// PersistRun 幂等保存已经计算完成的不可变批次；调用方必须在来源/任务围栏事务中调用，不执行外部I/O。
+// 相同ID返回原始证据，存储失败由外层事务回滚，禁止与任务成功状态分两次提交。
+func (s *Service) PersistRun(ctx context.Context, run Run) (Run, error) {
 	body, e := encode(run)
 	if e != nil {
 		return Run{}, e

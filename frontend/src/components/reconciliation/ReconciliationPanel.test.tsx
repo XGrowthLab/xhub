@@ -38,9 +38,11 @@ describe("对账管理工作流", () => {
     localStorage.clear();
     document.cookie = "xhub_locale=; max-age=0; path=/";
     api.get.mockImplementation(async (path: string) =>
-      path === "/credentials"
-        ? { data: [{ id: "connection-a", credential_name: "Connection A" }] }
-        : { data: path === "/reconciliation/sources" ? [source] : [] },
+      path.endsWith("/schedule")
+        ? { enabled: false, hour: 2, lookback_days: 3 }
+        : path === "/credentials"
+          ? { data: [{ id: "connection-a", credential_name: "Connection A" }] }
+          : { data: path === "/reconciliation/sources" ? [source] : [] },
     );
   });
   afterEach(cleanup);

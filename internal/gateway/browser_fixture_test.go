@@ -610,7 +610,10 @@ func TestBrowserEnterpriseFixture(t *testing.T) {
 	probeCtx, stopProbe := context.WithCancel(ctx)
 	probeDone := make(chan struct{})
 	go func() { defer close(probeDone); s.protocolProbeLoop(probeCtx) }()
-	defer func() { stopProbe(); <-probeDone }()
+	// 与正式监听使用同一持久化采集循环，浏览器只提交任务，禁止测试直接替代任务执行。
+	collectionDone := make(chan struct{})
+	go func() { defer close(collectionDone); s.reconciliationCollector().Run(probeCtx) }()
+	defer func() { stopProbe(); <-probeDone; <-collectionDone }()
 	server := &http.Server{Addr: "127.0.0.1:" + os.Getenv("E2E_GW_PORT"), Handler: fixtureHandler}
 	go func() {
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {

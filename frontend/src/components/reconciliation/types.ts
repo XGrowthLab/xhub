@@ -9,6 +9,9 @@ export interface Source {
   supplier_ids: string[];
   timezone: string;
   has_credential: boolean;
+  has_refresh_token?: boolean;
+  authorization_status?: string;
+  usage_contract?: string;
   created_at?: string;
   updated_at?: string;
 }

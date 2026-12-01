@@ -341,7 +341,9 @@ func TestDateRanges(t *testing.T) {
 }
 
 // WithKVLock 单元夹具串行调用回调；跨连接竞争由 PostgreSQL regression 覆盖。
-func (m memoryStore) WithKVLock(_ context.Context, _ string, fn func() error) error { return fn() }
+func (m memoryStore) WithKVLock(_ context.Context, _ string, fn func(Store) error) error {
+	return fn(m)
+}
 
 // TestEvidencePrecision 验证二十四位小数和各 TTL/表达式计费依据不被证据白名单丢失，秘密仍排除。
 // 纯合成记录，无外部数据；循环小数单位应返回无法精确换算，不冒充有限金额。
