@@ -34,7 +34,7 @@ func TestExplicitBillingCurrency(t *testing.T) {
 				}
 				continue
 			}
-			if finding.Status != "unsupported" || finding.SupplierAmount != "" || finding.Difference != "" || !contains(finding.Reasons, "unsupported_currency") || run.Totals.SupplierUSD != "0" || run.Totals.XHubUSD != "0.001" || run.Totals.DifferenceUSD != "0" || run.Totals.UnknownAmounts != 1 {
+			if finding.Status != "unsupported" || finding.SupplierAmount != "" || finding.Difference != "" || !contains(finding.Reasons, "unsupported_currency") || run.Totals.SupplierUSD != "0" || run.Totals.XHubUSD != "0.001" || run.Totals.DifferenceUSD != "0" || run.Totals.UnknownAmounts != 1 || run.Totals.NoncomparableCurrencyRecords != 1 {
 				t.Fatalf("非美元误进入金额比较: %s %v %+v", platform, currency, run)
 			}
 			if finding.SupplierRecord["currency"] != currency || finding.SupplierRecord["actual_cost"] != "0.001" || finding.PricingAnalysis.BaseUSD != "" || finding.PricingAnalysis.ObservedUSD != "" {
@@ -92,6 +92,53 @@ func TestSub2PersistentPageIDs(t *testing.T) {
 			status, code := StringError(err)
 			if status != 502 || code != "reconciliation_collection_incomplete" || complete || len(rows) != 0 {
 				t.Fatalf("错误分页不得冒充完整: %s %v %v %+v", mode, err, complete, rows)
+			}
+		})
+	}
+}
+
+// TestNewAPISingleExportIdentity 验证单次完整API导出中不可区分事件被拒绝，而不同内容的同请求记录保留给歧义判断。
+// 展示id不同不代表两笔稳定事件；本机HTTP临时服务自动关闭，失败不得返回可发布的流水。
+func TestNewAPISingleExportIdentity(t *testing.T) {
+	for _, mode := range []string{"distinct", "same_display_id", "different_display_id"} {
+		t.Run(mode, func(t *testing.T) {
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/status" {
+					_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]any{"quota_per_unit": 500000}})
+					return
+				}
+				first := map[string]any{"id": 1, "request_id": "same-request", "quota": 7}
+				second := map[string]any{"id": 1, "request_id": "same-request", "quota": 7}
+				if mode == "different_display_id" {
+					second["id"] = 2
+				}
+				if mode == "distinct" {
+					second["quota"] = 8
+				}
+				enc := json.NewEncoder(w)
+				_ = enc.Encode(first)
+				_ = enc.Encode(second)
+				_ = enc.Encode(map[string]any{"success": true, "data": map[string]any{"count": 2}})
+			}))
+			defer up.Close()
+			svc := Service{Store: memoryStore{}, Key: "fixture"}
+			src := fixtureSource()
+			src.BaseURL, src.Credential = up.URL, "fixture"
+			src, err := svc.Save(context.Background(), "", src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, raw, _ := svc.Source(src.ID)
+			rows, _, complete, err := svc.collect(context.Background(), src, raw, time.Now().Add(-time.Hour), time.Now())
+			if mode == "distinct" {
+				if err != nil || !complete || len(rows) != 2 {
+					t.Fatalf("不同内容不能以请求ID合并: %v %v %+v", err, complete, rows)
+				}
+				return
+			}
+			status, code := StringError(err)
+			if status != 502 || code != "reconciliation_collection_incomplete" || complete || len(rows) != 0 {
+				t.Fatalf("不可区分事件不能去重后标完整: %s %v %v %+v", mode, err, complete, rows)
 			}
 		})
 	}

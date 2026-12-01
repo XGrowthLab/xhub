@@ -1,7 +1,8 @@
 import { pricing } from "./reconciliationPricing.zh-CN";
 import { resolution } from "./reconciliationResolution.zh-CN";
 export const reconciliation = {
-  noncomparableCurrencies: "有 {count} 条记录无法按美元比较。XHub 总额仍保留其已知美元账单；供应商美元总额和美元差额排除外币配对记录，因此差额可能不等于两侧总额直接相减。",
+  noncomparableCurrencies:
+    "有 {count} 条记录无法按美元比较。XHub 总额仍保留其已知美元账单；供应商美元总额和美元差额排除外币配对记录，因此差额可能不等于两侧总额直接相减。",
   pricing,
   resolution,
   runCreatedAt: "批次创建时间：{time}",
@@ -137,6 +138,7 @@ export const reconciliation = {
     upstream_logs_not_financial_receipts: "上游用量日志不等于资金结算凭证",
     current_quota_unit: "换算采用当前单位，历史单位仍需核实",
     import_completeness_unverified: "导入文件的账期完整性尚未证明",
+    import_event_deduplication: "文件按账单内容指纹去重；相同内容不能证明只有一个原始计费事件。",
     usage_semantics_unverified: "用量口径尚未完整验证",
     attempt_history_incomplete: "逐尝试历史尚不完整",
     pricing_rule_not_verified: "官方计费规则尚未验证",
@@ -152,7 +154,8 @@ export const reconciliation = {
     out_of_scope: "记录不属于已配置范围",
   },
   errors: {
-    reconciliation_collection_incomplete: "上游分页存在重复或缺失的稳定流水编号，无法验证采集完整性，未发布对账批次。",
+    reconciliation_collection_incomplete:
+      "上游数据存在不可区分的记录，或重复、缺失的稳定流水编号，无法验证采集完整性，未发布对账批次。",
     reconciliation_schedule_changed: "采集计划已在其他位置修改，请刷新页面后重新保存。",
     reconciliation_collection_busy: "此数据源已有正在执行的采集任务。",
     reconciliation_job_finished: "任务已经结束，请刷新状态。",

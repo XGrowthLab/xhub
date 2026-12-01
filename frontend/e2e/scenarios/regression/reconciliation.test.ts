@@ -135,6 +135,7 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     expect(run.findings[0].supplier_amount).toBe("0.00014");
     await expect(page.getByText("供应商记录 1 条，已关联 1 条。")).toBeVisible();
     await expect(page.getByText("采集范围尚不完整，不能判断全部一致。")).toBeVisible();
+    await expect(page.getByText("文件按账单内容指纹去重；相同内容不能证明只有一个原始计费事件。")).toBeVisible();
     const repeated = page.waitForResponse(
       (res) => res.url().endsWith(`/sources/${sources[0]}/runs`) && res.request().method() === "POST",
     );
@@ -180,6 +181,11 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     await review.getByRole("button", { name: "追加处理记录", exact: true }).click();
     await expect(review.getByText("处理状态：等待供应商 · 版本 2")).toBeVisible();
     await page.getByRole("button", { name: "English", exact: true }).click();
+    await expect(
+      page.getByText(
+        "Files are deduplicated by bill content fingerprints. Identical content does not prove that there was only one original billing event.",
+      ),
+    ).toBeVisible();
     const englishReview = page.getByRole("region", { name: "Manual review", exact: true });
     await expect(englishReview.getByText("等待供应商提供舍入规则")).toBeVisible();
     await englishReview.getByLabel("Review action", { exact: true }).selectOption("reopen");
