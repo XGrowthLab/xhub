@@ -3,6 +3,8 @@ package catalog
 import (
 	"encoding/json"
 	"math"
+	"math/big"
+	"strconv"
 )
 
 // MarketRates 为管理员调价提取可完整执行的市场费率。
@@ -71,6 +73,15 @@ func MarketRates(row map[string]any) ([]Rate, string) {
 		}
 	}
 	for key, unit := range rule.DetailsV2 {
+		// 上游只给聚合缓存命中量时无法区分显式缓存；仅在两种读取每token美元价严格相等时共用一个桶。
+		// 检查发生在全部原文字段/美元价校验之后，不能借别名忽略新条件、缺价或不同价。
+		if key == "ex_cache" {
+			implicit, present := rule.DetailsV2["cache"]
+			if !present || implicit.UnitName != "token" || unit.UnitName != "token" || !SameTokenUnitPrice(implicit.UnitPriceUSD, implicit.UnitSize, unit.UnitPriceUSD, unit.UnitSize) {
+				return nil, "unsupported_pricing"
+			}
+			continue
+		}
 		// 来源把搜索按次标为 time；明确映射 query，不能误记为每秒费用。
 		search := key == "web_search_req" && (unit.UnitName == "time" || unit.UnitName == "query" || unit.UnitName == "request")
 		spec, known := knownKeys[key]
@@ -83,6 +94,8 @@ func MarketRates(row map[string]any) ([]Rate, string) {
 			return nil, "unsupported_pricing"
 		}
 	}
+	// rule 来自本次JSON解码的副本；原始pricing_rules_v2完整保留供审计，执行快照只保留一个cache_read费率。
+	delete(rule.DetailsV2, "ex_cache")
 	rates := buildRates(rule.DetailsV2)
 	for i := range rates {
 		if rates[i].SourceKey == "web_search_req" {
@@ -119,4 +132,28 @@ func MarketRates(row map[string]any) ([]Rate, string) {
 		return nil, "incomplete_pricing"
 	}
 	return rates, ""
+}
+
+// SameTokenUnitPrice 判断两条Token报价是否能安全共用聚合用量桶。
+// 参数为两条报价的美元价格与单位大小；目录和预算解析器在检查美元价存在且单位为token后调用。
+// 返回单位大小有效且每token美元价严格相等的结果；不代替调用方的原始字段/币种/计价维度校验。
+// 使用十进制有理数精确归一化，避免perUnit舍入把细小价差误认为同价；不改变报价或计费规则。
+func SameTokenUnitPrice(implicitUSD, implicitSize, explicitUSD, explicitSize float64) bool {
+	prices := make([]*big.Rat, 0, 2)
+	for _, unit := range [][2]float64{{implicitUSD, implicitSize}, {explicitUSD, explicitSize}} {
+		usd, sizeValue := unit[0], unit[1]
+		if sizeValue <= 0 || sizeValue != math.Trunc(sizeValue) || math.IsNaN(sizeValue) || math.IsInf(sizeValue, 0) || usd < 0 || math.IsNaN(usd) || math.IsInf(usd, 0) {
+			return false
+		}
+		price, ok := new(big.Rat).SetString(strconv.FormatFloat(usd, 'g', -1, 64))
+		if !ok {
+			return false
+		}
+		size, ok := new(big.Rat).SetString(strconv.FormatFloat(sizeValue, 'g', -1, 64))
+		if !ok {
+			return false
+		}
+		prices = append(prices, price.Quo(price, size))
+	}
+	return prices[0].Cmp(prices[1]) == 0
 }

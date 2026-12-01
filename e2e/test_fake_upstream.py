@@ -34,6 +34,18 @@ class BrowserUpstreamQueueTest(unittest.TestCase):
 
 
 class ArkUpstreamTest(unittest.TestCase):
+    def test_market_explicit_cache_three_tier_fixture(self):
+        """验证浏览器专用合成报价保留三档和同价显式缓存，默认请求仍走正常市场目录。
+        前置为setUp的本机HTTP服务，环境变量由patch恢复，tearDown关闭服务器，不访问公网。
+        """
+        with patch.dict(os.environ, {"E2E_MARKET_TIER": "1"}):
+            response = self.request("/v1/market/models")
+        model = next(row for row in response["data"] if row["id"] == "e2e-market-tier")
+        rules = model["pricing_rules_v2"]
+        self.assertEqual([rule["input_range"] for rule in rules], [[0, 5], [5, 64000], [64000, -1]])
+        for rule in rules:
+            self.assertEqual(rule["details_v2"]["cache"], rule["details_v2"]["ex_cache"])
+
     def test_native_token_count(self):
         """本地HTTP验证计数无需生成上限，模型/凭据错误400；前置setUp服务，tearDown回收。"""
         body = {"model": "count-upstream", "messages": [{"role": "user", "content": "Count this input."}]}

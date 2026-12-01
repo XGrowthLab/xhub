@@ -1,0 +1,365 @@
+{
+  "status": true,
+  "data": [
+    {
+      "id": "qwen/qwen3.8-flash-next",
+      "issuer": {
+        "name": "Aliyun",
+        "avatar": "",
+        "model_page": ""
+      },
+      "model_constraints": {
+        "context_length": 1000000,
+        "max_completion_tokens": 0,
+        "max_tokens": 128000,
+        "max_default_completion_tokens": 0,
+        "max_chain_of_thought_length": 0
+      },
+      "pricing_rules_v2": [
+        {
+          "input_range": [
+            0,
+            -1
+          ],
+          "output_range": [
+            0,
+            -1
+          ],
+          "input_item_type": "",
+          "output_item_type": "",
+          "details": {},
+          "details_v2": {
+            "output": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.003,
+              "unit_price_usd": 0.00043478,
+              "name": "输出"
+            },
+            "cache": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.0001,
+              "unit_price_usd": 1.449e-05,
+              "name": "缓存输入"
+            },
+            "ex_cache": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.0001,
+              "unit_price_usd": 1.449e-05,
+              "name": "显式缓存输入"
+            },
+            "c_cache": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.00125,
+              "unit_price_usd": 0.00018116,
+              "name": "缓存创建"
+            },
+            "ncache": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.001,
+              "unit_price_usd": 0.00014493,
+              "name": "非缓存输入"
+            }
+          },
+          "item_order": [
+            "ncache",
+            "cache",
+            "ex_cache",
+            "output",
+            "c_cache"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "qwen/qwen3.7-flash",
+      "issuer": {
+        "name": "Aliyun",
+        "avatar": "",
+        "model_page": ""
+      },
+      "model_constraints": {
+        "context_length": 1000000,
+        "max_completion_tokens": 0,
+        "max_tokens": 128000,
+        "max_default_completion_tokens": 0,
+        "max_chain_of_thought_length": 0
+      },
+      "pricing_rules_v2": [
+        {
+          "input_range": [
+            0,
+            32000
+          ],
+          "output_range": [
+            0,
+            -1
+          ],
+          "input_item_type": "",
+          "output_item_type": "",
+          "details": {},
+          "details_v2": {
+            "output": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.0008,
+              "unit_price_usd": 0.00011594,
+              "name": "输出"
+            },
+            "cache": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 4e-05,
+              "unit_price_usd": 5.8e-06,
+              "name": "缓存输入"
+            },
+            "ex_cache": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 2e-05,
+              "unit_price_usd": 2.9e-06,
+              "name": "显式缓存输入"
+            },
+            "c_cache": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.00025,
+              "unit_price_usd": 3.623e-05,
+              "name": "缓存创建"
+            },
+            "ncache": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.0002,
+              "unit_price_usd": 2.899e-05,
+              "name": "非缓存输入"
+            }
+          },
+          "item_order": [
+            "ncache",
+            "cache",
+            "ex_cache",
+            "output",
+            "c_cache"
+          ]
+        },
+        {
+          "input_range": [
+            32000,
+            256000
+          ],
+          "output_range": [
+            0,
+            -1
+          ],
+          "input_item_type": "",
+          "output_item_type": "",
+          "details": {},
+          "details_v2": {
+            "output": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.0024,
+              "unit_price_usd": 0.00034783,
+              "name": "输出"
+            },
+            "cache": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.00012,
+              "unit_price_usd": 1.739e-05,
+              "name": "缓存输入"
+            },
+            "ex_cache": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 6e-05,
+              "unit_price_usd": 8.7e-06,
+              "name": "显式缓存输入"
+            },
+            "c_cache": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.00075,
+              "unit_price_usd": 0.0001087,
+              "name": "缓存创建"
+            },
+            "ncache": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.0006,
+              "unit_price_usd": 8.696e-05,
+              "name": "非缓存输入"
+            }
+          },
+          "item_order": [
+            "output",
+            "cache",
+            "c_cache",
+            "ncache",
+            "ex_cache"
+          ]
+        },
+        {
+          "input_range": [
+            256000,
+            -1
+          ],
+          "output_range": [
+            0,
+            -1
+          ],
+          "input_item_type": "",
+          "output_item_type": "",
+          "details": {},
+          "details_v2": {
+            "output": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.0048,
+              "unit_price_usd": 0.00069565,
+              "name": "输出"
+            },
+            "cache": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.00024,
+              "unit_price_usd": 3.478e-05,
+              "name": "缓存输入"
+            },
+            "ex_cache": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.00012,
+              "unit_price_usd": 1.739e-05,
+              "name": "显式缓存输入"
+            },
+            "c_cache": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.0015,
+              "unit_price_usd": 0.00021739,
+              "name": "缓存创建"
+            },
+            "ncache": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.0012,
+              "unit_price_usd": 0.00017391,
+              "name": "非缓存输入"
+            }
+          },
+          "item_order": [
+            "output",
+            "cache",
+            "ex_cache",
+            "c_cache",
+            "ncache"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "qwen/qwen4-max",
+      "issuer": {
+        "name": "Aliyun",
+        "avatar": "https://static.qiniu.com/ai-inference/model-icons/qwen.png",
+        "model_page": "https://www.qianwenai.com/models/qwen4-max"
+      },
+      "model_constraints": {
+        "context_length": 1000000,
+        "max_completion_tokens": 0,
+        "max_tokens": 393000,
+        "max_default_completion_tokens": 0,
+        "max_chain_of_thought_length": 262000
+      },
+      "pricing_rules_v2": [
+        {
+          "input_range": [
+            0,
+            -1
+          ],
+          "output_range": [
+            0,
+            -1
+          ],
+          "input_item_type": "",
+          "output_item_type": "",
+          "details": {},
+          "details_v2": {
+            "output": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.03,
+              "unit_price_usd": 0.00434783,
+              "name": "输出"
+            },
+            "bi_input": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.005,
+              "unit_price_usd": 0.00072464,
+              "name": "批量输入"
+            },
+            "bi_output": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.015,
+              "unit_price_usd": 0.00217391,
+              "name": "批量输出"
+            },
+            "cache": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.0005,
+              "unit_price_usd": 7.246e-05,
+              "name": "缓存输入"
+            },
+            "ex_cache": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.0005,
+              "unit_price_usd": 7.246e-05,
+              "name": "显式缓存输入"
+            },
+            "c_cache": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.0125,
+              "unit_price_usd": 0.00181159,
+              "name": "缓存创建"
+            },
+            "c_1h_cache": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.02,
+              "unit_price_usd": 0.00289855,
+              "name": "1h缓存创建"
+            },
+            "ncache": {
+              "unit_name": "token",
+              "unit_size": 1000,
+              "unit_price": 0.01,
+              "unit_price_usd": 0.00144928,
+              "name": "非缓存输入"
+            }
+          },
+          "item_order": [
+            "ncache",
+            "cache",
+            "ex_cache",
+            "c_cache",
+            "c_1h_cache",
+            "bi_input",
+            "bi_output",
+            "output"
+          ]
+        }
+      ]
+    }
+  ]
+}

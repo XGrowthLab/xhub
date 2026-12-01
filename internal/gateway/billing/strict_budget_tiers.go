@@ -199,6 +199,7 @@ func budgetTierRange(raw any, confirmed *[2]int) ([2]int, error) {
 
 // budgetTierRates 严格转换单档details_v2为每Token USD费率；参数必须有明确单位大小和美元价格。
 // CNY展示价格不作为USD后备，缺失价格不能视为零；只允许已知文字、缓存、批处理与搜索报价键。
+// ex_cache仅在与cache每Token美元价严格相等时作为读取别名，执行一次；不同价或缺少普通缓存价仍拒绝。
 // 硬预算请求层拒绝搜索/批处理预占；软预算可读取冻结的搜索单价，按实际用量结算。
 func budgetTierRates(raw any) ([]catalog.Rate, error) {
 	details, ok := raw.(map[string]any)
@@ -223,6 +224,17 @@ func budgetTierRates(raw any) ([]catalog.Rate, error) {
 		size, sizeOK := floatParam(unit, "unit_size")
 		if !usdOK || !sizeOK || math.IsNaN(usd) || math.IsInf(usd, 0) || usd < 0 || math.IsNaN(size) || math.IsInf(size, 0) || size <= 0 || size != math.Trunc(size) {
 			return nil, budgetFailure("unsupported_budget", "catalog tier requires explicit finite USD price and positive unit size")
+		}
+		if key == "ex_cache" {
+			// 原始报价保留显式缓存证据；聚合命中量只能在已知同价时共用普通缓存桶。
+			// cache自身仍由主循环完整校验，未知条件不能靠别名跳过；只接受未带额外时段的精确键。
+			implicit, ok := details["cache"].(map[string]any)
+			implicitUSD, implicitUSDOK := floatParam(implicit, "unit_price_usd")
+			implicitSize, implicitSizeOK := floatParam(implicit, "unit_size")
+			if !ok || !implicitUSDOK || !implicitSizeOK || implicit["unit_name"] != "token" || unit["unit_name"] != "token" || !catalog.SameTokenUnitPrice(implicitUSD, implicitSize, usd, size) {
+				return nil, budgetFailure("unsupported_budget", "explicit cache price requires an identical ordinary cache token price")
+			}
+			continue
 		}
 		base, window := key, "all"
 		for _, w := range []string{"peak", "offpeak"} {
