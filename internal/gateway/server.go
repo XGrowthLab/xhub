@@ -162,6 +162,10 @@ func New(cfg *config.Config, st *store.Store, db *iam.DB) *Server {
 	models.StartScheduledReload(s)
 	s.seedAdmin()
 	s.installModules()
+	// 对账单独挂载管理模块，不改变推理模块和模型广场的职责。
+	if err := s.Use(reconciliationModule(s)); err != nil {
+		panic(err)
+	}
 	s.mountModules()
 	// mountCatalog registers each catalog route on Gin by itself. Unregistered paths are not swallowed by a "/" handler that would hide 404s.
 	s.mountCatalog()
