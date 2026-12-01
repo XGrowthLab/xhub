@@ -181,7 +181,7 @@ func (s *Service) Verify(ctx context.Context, key string) (Capability, error) {
 	return cap, nil
 }
 
-// collect 读取有限账期全部记录；NewAPI 要求终止行，Sub2API 按稳定总量分页并客户端精确裁剪。
+// collect 读取有限账期全部记录；NewAPI要求终止行与单批内容唯一，Sub2API按稳定主键分页并客户端精确裁剪。
 // 返回原始账单、单位与采集完成状态；即使 API 完整，仍不保证其日志与全部资金事务原子一致。
 func (s *Service) collect(ctx context.Context, src Source, row map[string]any, from, to time.Time) ([]map[string]any, string, bool, error) {
 	token, e := s.credential(src.ID, row)
@@ -208,6 +208,7 @@ func (s *Service) collect(ctx context.Context, src Source, row map[string]any, f
 			return nil, "", false, e
 		}
 		rows := []map[string]any{}
+		seen := map[string]bool{}
 		scan := bufio.NewScanner(bytes.NewReader(b))
 		scan.Buffer(make([]byte, 4096), 1<<20)
 		ended := false
@@ -234,6 +235,13 @@ func (s *Service) collect(ctx context.Context, src Source, row map[string]any, f
 				ended = true
 				continue
 			}
+			// NewAPI的id只是展示序号；单次API导出中内容相同的两行无法证明是重传还是两笔收费。
+			// 必须拒绝发布完整批次，不能沿用文件重叠导入的幂等去重并吞掉不可区分的事件。
+			fingerprint := eventFingerprint(src, v)
+			if seen[fingerprint] {
+				return nil, "", false, failure("collection_incomplete", 502)
+			}
+			seen[fingerprint] = true
 			rows = append(rows, v)
 			if len(rows) > maxRecords {
 				return nil, "", false, failure("limit", 422)

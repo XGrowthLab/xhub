@@ -1,7 +1,8 @@
 import { pricing } from "./reconciliationPricing.en";
 import { resolution } from "./reconciliationResolution.en";
 export const reconciliation = {
-  noncomparableCurrencies: "{count} records cannot be compared in USD. XHub totals retain their known USD bills; supplier USD totals and USD differences exclude the foreign-currency pairs. The difference therefore may not equal the two totals subtracted.",
+  noncomparableCurrencies:
+    "{count} records cannot be compared in USD. XHub totals retain their known USD bills; supplier USD totals and USD differences exclude the foreign-currency pairs. The difference therefore may not equal the two totals subtracted.",
   pricing,
   resolution,
   runCreatedAt: "Run created: {time}",
@@ -143,6 +144,8 @@ export const reconciliation = {
     upstream_logs_not_financial_receipts: "Usage logs are not financial settlement receipts",
     current_quota_unit: "Conversion uses the current unit; verify historical applicability",
     import_completeness_unverified: "Imported file coverage has not been verified",
+    import_event_deduplication:
+      "Files are deduplicated by bill content fingerprints. Identical content does not prove that there was only one original billing event.",
     usage_semantics_unverified: "Usage semantics have not been fully verified",
     attempt_history_incomplete: "Attempt history is incomplete",
     pricing_rule_not_verified: "Official pricing rules are not verified",
@@ -159,7 +162,7 @@ export const reconciliation = {
   },
   errors: {
     reconciliation_collection_incomplete:
-      "Upstream pages contain duplicate or missing stable record IDs. Collection completeness could not be verified; no batch was published.",
+      "Upstream data contains indistinguishable records or duplicate/missing stable record IDs. Collection completeness could not be verified; no batch was published.",
     reconciliation_schedule_changed: "The schedule was changed elsewhere. Reload the page before saving again.",
     reconciliation_collection_busy: "A collection job is already active for this source.",
     reconciliation_job_finished: "This job has already finished. Refresh its status.",

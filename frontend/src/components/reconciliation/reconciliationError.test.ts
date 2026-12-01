@@ -13,6 +13,10 @@ it("localizes incomplete pages and unsupported currencies without exposing upstr
   expect(translate("zh-CN", `reconciliation.errors.${key}`)).toContain("未发布对账批次");
   expect(translate("en", "reconciliation.reasons.unsupported_currency")).toContain("excluded from USD");
   expect(translate("zh-CN", "reconciliation.reasons.unsupported_currency")).toContain("原金额已保留");
+  expect(translate("en", "reconciliation.reasons.import_event_deduplication")).toContain(
+    "only one original billing event",
+  );
+  expect(translate("zh-CN", "reconciliation.reasons.import_event_deduplication")).toContain("只有一个原始计费事件");
   expect(reconciliationError(new ApiError("private upstream body", 502, { error: { type: "secret-error" } }))).toBe(
     "failed",
   );

@@ -15,6 +15,7 @@ test("reconciliation jobs persist, collect real bills and recover visibly", asyn
   let failing = false;
   let refreshes = 0;
   let duplicatePages = false;
+  let duplicateExport = false;
   const record = {
     request_id: upstreamID,
     user_id: 7,
@@ -92,7 +93,18 @@ test("reconciliation jobs persist, collect real bills and recover visibly", asyn
       return;
     }
     if (path === "/api/log/self/export") {
-      response.end(JSON.stringify(record) + "\n" + JSON.stringify({ success: true, data: { count: 1 } }) + "\n");
+      const rows = duplicateExport
+        ? [
+            { ...record, id: 1 },
+            { ...record, id: 2 },
+          ]
+        : [record];
+      response.end(
+        rows.map((row) => JSON.stringify(row)).join("\n") +
+          "\n" +
+          JSON.stringify({ success: true, data: { count: rows.length } }) +
+          "\n",
+      );
       return;
     }
     if (path === "/api/log/self") {
@@ -204,6 +216,21 @@ test("reconciliation jobs persist, collect real bills and recover visibly", asyn
       (await (await page.request.get(GATEWAY + `/reconciliation/sources/${sourceID}/schedule`, { headers })).json())
         .enabled,
     ).toBe(false);
+    // NewAPI展示序号不同但内容相同的单批导出不可静默去重后发布完整批次。
+    failing = false;
+    duplicateExport = true;
+    const exportRunIDs = (
+      await (await page.request.get(GATEWAY + "/reconciliation/runs?source_id=" + sourceID, { headers })).json()
+    ).data.map((item: { id: string }) => item.id);
+    await page.getByRole("button", { name: "Sync and reconcile", exact: true }).click();
+    await expect(page.getByText(/Upstream data contains indistinguishable records/)).toBeVisible();
+    expect(
+      (
+        await (await page.request.get(GATEWAY + "/reconciliation/runs?source_id=" + sourceID, { headers })).json()
+      ).data.map((item: { id: string }) => item.id),
+    ).toEqual(exportRunIDs);
+    await page.getByRole("button", { name: "Cancel job", exact: true }).click();
+    duplicateExport = false;
     await page.getByRole("button", { name: "Edit", exact: true }).click();
     await page.getByLabel("Billing platform", { exact: true }).selectOption("sub2api");
     await page.getByLabel(/^Billing credential/).fill("expired-access");
@@ -234,7 +261,10 @@ test("reconciliation jobs persist, collect real bills and recover visibly", asyn
     await expect(
       page.getByText("1 records lack a verified amount. Totals include known amounts only.", { exact: true }),
     ).toBeVisible();
-    await page.getByText("View evidence", { exact: true, selector: "summary" }).click();
+    await page
+      .locator("summary")
+      .filter({ hasText: /^View evidence$/ })
+      .click();
     await expect(page.getByText(/This record declares a currency other than USD/)).toBeVisible();
     const currencyJob = await (
       await page.request.get(GATEWAY + "/reconciliation/jobs/" + currencyJobID, { headers })
@@ -254,9 +284,9 @@ test("reconciliation jobs persist, collect real bills and recover visibly", asyn
       await page.request.get(GATEWAY + "/reconciliation/runs?source_id=" + sourceID, { headers })
     ).json();
     await page.getByRole("button", { name: "Sync and reconcile", exact: true }).click();
-    await expect(page.getByText(/Upstream pages contain duplicate or missing stable record IDs/)).toBeVisible();
+    await expect(page.getByText(/Upstream data contains indistinguishable records/)).toBeVisible();
     await page.getByRole("button", { name: "中文", exact: true }).click();
-    await expect(page.getByText(/上游分页存在重复或缺失的稳定流水编号/)).toBeVisible();
+    await expect(page.getByText(/上游数据存在不可区分的记录/)).toBeVisible();
     const afterRuns = await (
       await page.request.get(GATEWAY + "/reconciliation/runs?source_id=" + sourceID, { headers })
     ).json();

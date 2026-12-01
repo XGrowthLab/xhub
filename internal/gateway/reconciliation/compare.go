@@ -308,7 +308,8 @@ func (s *Service) PrepareRun(ctx context.Context, key string, input RunInput, ex
 			limitations = append(limitations, "current_quota_unit")
 		}
 	} else {
-		limitations = append(limitations, "import_completeness_unverified")
+		// 文件内容指纹去重保证重叠导入幂等，但不能证明原始资金事件唯一，始终显式保留限制。
+		limitations = append(limitations, "import_completeness_unverified", "import_event_deduplication")
 	}
 	if len(records) > maxRecords {
 		return Run{}, failure("limit", 422)

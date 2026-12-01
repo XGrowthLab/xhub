@@ -247,6 +247,9 @@ func TestImportIdempotence(t *testing.T) {
 	if e != nil || one.ID != two.ID || one.CreatedAt != two.CreatedAt {
 		t.Fatal("重复导入必须幂等")
 	}
+	if !contains(one.Limitations, "import_event_deduplication") || !contains(two.Limitations, "import_event_deduplication") {
+		t.Fatal("重复导入必须保留内容去重不证明原始事件唯一的限制")
+	}
 	if one.CollectionComplete || one.Status != "incomplete" {
 		t.Fatal("单个导入文件不证明全账期完整")
 	}
