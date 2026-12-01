@@ -41,3 +41,4 @@ rg 'GET|POST|DELETE|PATCH' internal/gateway/*/mount.go
 | `POST /price/deployments/policy` | `SetDeploymentPricePolicy` | [mount.go](../../../internal/gateway/models/mount.go) |
 | `GET /price/deployments/history` | `DeploymentPriceHistory` | [mount.go](../../../internal/gateway/models/mount.go) |
 | `POST /price/deployments/reference` | `SetDeploymentPriceReference` | [mount.go](../../../internal/gateway/models/mount.go) |
+| `POST /price/deployments/reference/check` | `CheckDeploymentOfficialReference` | [mount.go](../../../internal/gateway/models/mount.go) |

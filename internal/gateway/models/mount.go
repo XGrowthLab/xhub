@@ -40,6 +40,7 @@ func Module(h Host) util.Module {
 		// operator adds or edits from the console.
 		reg.Handle("POST /price/deployments/policy", func(w http.ResponseWriter, r *http.Request) { SetDeploymentPricePolicy(h, w, r) })
 		reg.Handle("GET /price/deployments/history", func(w http.ResponseWriter, r *http.Request) { DeploymentPriceHistory(h, w, r) })
+		reg.Handle("POST /price/deployments/reference/check", func(w http.ResponseWriter, r *http.Request) { CheckDeploymentOfficialReference(h, w, r) })
 		reg.Handle("POST /price/deployments/reference", func(w http.ResponseWriter, r *http.Request) { SetDeploymentPriceReference(h, w, r) })
 		reg.Handle("GET /price/deployments", func(w http.ResponseWriter, r *http.Request) { DeploymentPrices(h, w, r) })
 		reg.Handle("POST /price/deployments/apply", func(w http.ResponseWriter, r *http.Request) { ApplyDeploymentPrices(h, w, r) })

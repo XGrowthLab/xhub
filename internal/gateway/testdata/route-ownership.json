@@ -921,6 +921,7 @@
       "POST /price/deployments/apply",
       "POST /price/deployments/policy",
       "POST /price/deployments/reference",
+      "POST /price/deployments/reference/check",
       "POST /price/model",
       "POST /price/model/listing",
       "POST /price/model/reset",

@@ -5297,6 +5297,14 @@
       "status": "peripheral-unmigrated"
     },
     {
+      "route": "POST /price/deployments/reference/check",
+      "sources": [
+        "internal/gateway/models/mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
       "route": "POST /price/model",
       "sources": [
         "internal/gateway/models/mount.go"

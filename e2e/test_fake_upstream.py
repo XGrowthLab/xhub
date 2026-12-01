@@ -536,7 +536,10 @@ class ArkUpstreamTest(unittest.TestCase):
                     row = next(row for row in self.request("/v1/market/models")["data"] if row["id"] == "e2e-policy-base")
                     details = row["pricing_rules_v2"][0]["details_v2"]
                     self.assertEqual(details["ncache"]["unit_price_usd"], factor)
-                    self.assertEqual(details["output"]["unit_price_usd"], 3 * factor)
+                    self.assertEqual(details["output"]["unit_price_usd"], 5 * factor)
+                    self.assertEqual(details["cache"]["unit_price_usd"], 0.1 * factor)
+                    self.assertEqual(details["c_cache"]["unit_price_usd"], 1.25 * factor)
+                    self.assertEqual(details["c_1h_cache"]["unit_price_usd"], 2 * factor)
         finally:
             Handler.market_variant = previous
 

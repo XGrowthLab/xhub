@@ -16,7 +16,8 @@ func TestAutomaticPriceState(t *testing.T) {
 		name, reason, reference, want string
 		changed                       bool
 	}{
-		{"complete", "", "unverified", "updated", true}, {"matched", "", "unverified", "unchanged", false},
+		{"complete", "", "verified", "updated", true}, {"matched", "", "verified", "unchanged", false},
+		{"unknown", "", "unknown", "official_unknown", true}, {"unverified", "", "unverified", "official_unknown", false}, {"expired", "", "expired", "official_expired", true},
 		{"official conflict", "", "conflict", "official_conflict", true}, {"incomplete", "incomplete_pricing", "unverified", "incomplete_pricing", true},
 		{"delisted", "delisted", "unverified", "delisted", false}, {"unsupported", "unsupported_pricing", "unverified", "unsupported_pricing", true},
 	} {

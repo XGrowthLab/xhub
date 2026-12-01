@@ -71,6 +71,10 @@ func TestBrowserEnterpriseFixture(t *testing.T) {
 	}
 	defer st.Engine.Close()
 	s := New(cfg, st, db)
+	// 仅测试二进制冻结官网快照核验时钟，认证与真实账单时间继续实时；生产无法读取此测试开关。
+	if os.Getenv("E2E_MARKET_PRICE_POLICY") == "1" {
+		s.OfficialPriceClock = func() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC) }
+	}
 	if cfg.GeneralSettings.RedisURL != "" {
 		if s.Live == nil {
 			t.Fatal("专属 Redis 未连接，浏览器验收不能降级为直接落库")

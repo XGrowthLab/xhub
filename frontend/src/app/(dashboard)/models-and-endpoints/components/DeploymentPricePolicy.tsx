@@ -11,7 +11,7 @@ import type { DeploymentPrice, DeploymentRate, DeploymentTier } from "./Deployme
 export type PricePolicy = { mode: "manual" | "auto_modelink"; state?: string; last_run?: string; reference_status: string };
 type Snapshot = { rates: DeploymentRate[] | null; tiers?: DeploymentTier[] };
 type History = { id: string; action: string; at: string; detail: { before?: Snapshot | string; after?: Snapshot | string; base_model?: string } };
-const knownStates = ["waiting_sync", "manual", "updated", "unchanged", "official_conflict", "deployment_changed"];
+const knownStates = ["waiting_sync", "manual", "updated", "unchanged", "official_conflict", "official_unknown", "official_expired", "deployment_changed"];
 const reasons = ["unmapped", "delisted", "config_model", "unsupported_pricing", "incomplete_pricing"];
 
 /** 显示并管理一个部署的调价策略及不可变证据；accessToken 由管理页提供，row 是版本化预览。
@@ -44,7 +44,7 @@ export function DeploymentPricePolicy({ row, accessToken, renderComparison }: {
   return <div className="mt-3 space-y-2 text-xs">
     <p className="font-medium">{t("marketSync.policy.mode." + (auto ? "auto_modelink" : "manual"))}</p>
     {auto && <p>{stateText}</p>}
-    <p className="text-muted-foreground">{t(row.policy?.reference_status === "conflict" ? "marketSync.policy.referenceConflict" : "marketSync.policy.referenceUnverified")}</p>
+    {!row.proposed_official_comparison && <p className="text-muted-foreground">{t(row.policy?.reference_status === "conflict" ? "marketSync.policy.referenceConflict" : "marketSync.policy.referenceUnverified")}</p>}
     <div className="flex flex-wrap gap-2">
       <Button size="sm" variant="outline" disabled={busy || (!auto && !!row.reason)} onClick={() => { setFailed(false); setConfirm(true); }}>
         {t(auto ? "marketSync.policy.disable" : "marketSync.policy.enable")}

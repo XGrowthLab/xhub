@@ -298,11 +298,11 @@ class Handler(BaseHTTPRequestHandler):
             if os.environ.get("E2E_MARKET_PRICE_POLICY") == "1":
                 # 自动跟价的独立合成目录；不改变已有通知/分档夹具，通过既有测试控制接口切换报价。
                 price_factor = 2 if Handler.market_variant else 1
-                rows.append({"id": "e2e-policy-base", "name": "e2e-policy-base", "issuer": {"name": "OpenAI"},
-                    "model_constraints": {"context_length": 128000},
+                rows.append({"id": "e2e-policy-base", "name": "e2e-policy-base", "issuer": {"name": "Anthropic"},
+                    "model_constraints": {"context_length": 200000, "max_completion_tokens": 64000},
                     "pricing_rules_v2": [{"input_range": [0, -1], "output_range": [0, -1], "details_v2": {
-                        "ncache": {"unit_name": "token", "unit_size": 1000000, "unit_price_usd": price_factor},
-                        "output": {"unit_name": "token", "unit_size": 1000000, "unit_price_usd": 3 * price_factor}
+                        key: {"unit_name": "token", "unit_size": 1000000, "unit_price_usd": value * price_factor}
+                        for key, value in {"ncache": 1, "output": 5, "cache": 0.1, "c_cache": 1.25, "c_1h_cache": 2}.items()
                     }}]})
             self._json({"status": True, "data": rows})
             return
