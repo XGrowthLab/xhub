@@ -21,7 +21,7 @@ async function createSource(page: Page, name: string, supplier: string, account:
   return (await saved.json()).id as string;
 }
 
-/** 验证平台独立入口、多供应商范围、真实推理账单、重复导入、双语错误/结果和证据导出。
+/** 验证平台独立入口、多供应商范围、真实推理账单、重复导入、双语错误/结果、人工处理审计和证据导出。
  * 上游只固定模型响应，不 mock XHub API；所有来源/部署/凭据在 finally 删除，批次随隔离 schema 清理。 */
 test("platform reconciliation links real bills and keeps suppliers isolated", async ({ page }) => {
   const now = new Date();
@@ -148,6 +148,55 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     const exported = Buffer.concat(chunks).toString();
     expect(exported).not.toContain("must-not-export");
     expect(JSON.parse(exported).id).toBe(run.id);
+
+    // 人工动作只追加解释：核对金额、原始批次和实际余额均保持原样，版本冲突不能覆盖别人意见。
+    await page.getByRole("button", { name: "处理差异", exact: true }).click();
+    const review = page.getByRole("region", { name: "人工差异处理", exact: true });
+    await expect(review.getByText("尚无人工处理记录。")).toBeVisible();
+    await review.getByLabel("理由与依据", { exact: true }).fill("上游 quota 舍入，保留原账单");
+    const resolutionResponse = page.waitForResponse(
+      (res) => res.url().endsWith(`/runs/${run.id}/resolutions`) && res.request().method() === "POST",
+    );
+    await review.getByRole("button", { name: "追加处理记录", exact: true }).click();
+    const resolution = await resolutionResponse;
+    expect(resolution.status(), await resolution.text()).toBe(200);
+    const accepted = await resolution.json();
+    expect(accepted.state).toBe("accepted");
+    expect(accepted.actor.id).toBeTruthy();
+    expect(accepted.created_at).toBeTruthy();
+    await expect(review.getByText("处理状态：已确认合理差异 · 版本 1")).toBeVisible();
+    const stale = await page.request.post(GATEWAY + `/reconciliation/runs/${run.id}/resolutions`, {
+      headers,
+      data: {
+        finding_id: run.findings[0].id,
+        action: "waiting_supplier",
+        reason: "Stale decision must not persist",
+        expected_revision: 0,
+      },
+    });
+    expect(stale.status()).toBe(409);
+    await review.getByLabel("处理动作", { exact: true }).selectOption("waiting_supplier");
+    await review.getByLabel("理由与依据", { exact: true }).fill("等待供应商提供舍入规则");
+    await review.getByRole("button", { name: "追加处理记录", exact: true }).click();
+    await expect(review.getByText("处理状态：等待供应商 · 版本 2")).toBeVisible();
+    await page.getByRole("button", { name: "English", exact: true }).click();
+    const englishReview = page.getByRole("region", { name: "Manual review", exact: true });
+    await expect(englishReview.getByText("等待供应商提供舍入规则")).toBeVisible();
+    await englishReview.getByLabel("Review action", { exact: true }).selectOption("reopen");
+    await englishReview.getByLabel("Reason and evidence", { exact: true }).fill("Supplier revised its explanation");
+    await englishReview.getByRole("button", { name: "Append review record", exact: true }).click();
+    await expect(englishReview.getByText("Review state: Open · Revision 3")).toBeVisible();
+    const history = await page.request.get(
+      GATEWAY + `/reconciliation/runs/${run.id}/resolutions?finding_id=${run.findings[0].id}&limit=2`,
+      { headers },
+    );
+    const historyBody = await history.json();
+    expect(historyBody.data).toHaveLength(2);
+    expect(historyBody.latest.revision).toBe(3);
+    expect(historyBody.next_before_revision).toBe(2);
+    const unchanged = await page.request.get(GATEWAY + `/reconciliation/runs/${run.id}`, { headers });
+    expect(await unchanged.json()).toEqual(run);
+    await page.getByRole("button", { name: "中文", exact: true }).click();
 
     sources.push(await createSource(page, "Source B " + suffix, credentials[1], "8"));
     await expect(page.getByText("此数据源尚无对账批次。")).toBeVisible();

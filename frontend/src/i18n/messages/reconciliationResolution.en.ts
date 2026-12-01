@@ -1,0 +1,33 @@
+export const resolution = {
+  title: "Manual review",
+  open: "Review finding",
+  close: "Close review",
+  boundary: "Manual review records an explanation only. It does not change the original comparison, bills or balances.",
+  target: "Finding: {id}",
+  current: "Review state: {state} · Revision {revision}",
+  action: "Review action",
+  reason: "Reason and evidence",
+  save: "Append review record",
+  refresh: "Refresh review history",
+  loading: "Loading review history…",
+  saved: "Review record saved with an audit entry.",
+  empty: "No manual review records yet.",
+  history: "Review history",
+  more: "Load earlier records",
+  actor: "{name} · {time} · Revision {revision}",
+  actions: {
+    accept_difference: "Accept explained difference",
+    waiting_supplier: "Wait for supplier",
+    reopen: "Reopen review",
+  },
+  states: { open: "Open", accepted: "Difference accepted", waiting_supplier: "Waiting for supplier" },
+  errors: {
+    failed: "Could not save or read review records. No success is assumed.",
+    invalid: "Select a valid action and provide a reason of up to 4,000 UTF-8 bytes.",
+    forbidden: "Only platform administrators may review findings.",
+    not_found: "The batch or finding no longer exists.",
+    conflict:
+      "Another administrator changed this review. History has been refreshed; check it before submitting again.",
+    storage: "Review storage or audit logging failed. The operation was not saved.",
+  },
+};

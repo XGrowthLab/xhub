@@ -480,6 +480,7 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
         <ReconciliationResults
           key={detail.id}
           detail={detail}
+          accessToken={accessToken}
           busy={busy}
           onExport={() => void perform(exportEvidence)}
         />

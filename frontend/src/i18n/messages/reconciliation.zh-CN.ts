@@ -1,4 +1,6 @@
+import { resolution } from "./reconciliationResolution.zh-CN";
 export const reconciliation = {
+  resolution,
   runCreatedAt: "批次创建时间：{time}",
   sourceSnapshot: "本批次冻结的数据源范围",
   snapshotName: "数据源：{name}",

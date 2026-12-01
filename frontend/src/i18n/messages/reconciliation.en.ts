@@ -1,4 +1,6 @@
+import { resolution } from "./reconciliationResolution.en";
 export const reconciliation = {
+  resolution,
   runCreatedAt: "Run created: {time}",
   sourceSnapshot: "Source snapshot for this run",
   snapshotName: "Source: {name}",

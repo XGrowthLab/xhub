@@ -4,20 +4,24 @@ import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { Run } from "./types";
+import ReconciliationResolution from "./ReconciliationResolution";
 
 /** 显示持久化批次的金额、完整性、差异与原始证据；参数为批次、忙碌状态和导出回调。
- * 只在本地筛选，不计算或改写费用；未知金额与明确零值分别呈现，无网络副作用。 */
+ * 本地筛选不计算或改写费用；带管理员会话时允许打开追加人工处理面板，未知金额与零值分别呈现。 */
 export default function ReconciliationResults({
   detail,
   busy,
   onExport,
+  accessToken,
 }: {
   detail: Run;
   busy: boolean;
   onExport: () => void;
+  accessToken?: string;
 }) {
   const t = useT();
   const [filter, setFilter] = useState("");
+  const [review, setReview] = useState("");
   return (
     <section aria-label={t("reconciliation.results")} className="space-y-4 rounded-lg border p-4">
       <h2 className="text-lg font-semibold">{t("reconciliation.results")}</h2>
@@ -127,6 +131,11 @@ export default function ReconciliationResults({
                     </td>
                   ))}
                   <td className="border-b p-2">
+                    {accessToken && (
+                      <Button variant="outline" onClick={() => setReview(finding.id)}>
+                        {t("reconciliation.resolution.open")}
+                      </Button>
+                    )}
                     <details>
                       <summary>{t("reconciliation.evidence")}</summary>
                       <ul>
@@ -144,6 +153,15 @@ export default function ReconciliationResults({
           </tbody>
         </table>
       </div>
+      {accessToken && review && (
+        <ReconciliationResolution
+          key={`${detail.id}:${review}`}
+          accessToken={accessToken}
+          runId={detail.id}
+          findingId={review}
+          onClose={() => setReview("")}
+        />
+      )}
     </section>
   );
 }
