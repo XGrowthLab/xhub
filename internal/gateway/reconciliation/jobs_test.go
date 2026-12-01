@@ -2,7 +2,9 @@ package reconciliation
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -484,4 +486,213 @@ func (m *jobMemory) ReadRunSummaries(ctx context.Context, q store.RunSummaryQuer
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.data.ReadRunSummaries(ctx, q)
+}
+
+// TestScheduleEditPreservesRunning 验证修改启用计划不会使已发送窗口失效，显式停用仍取消；内存夹具无持久数据。
+func TestScheduleEditPreservesRunning(t *testing.T) {
+	c, src, clock := jobFixture(t, emptyBilling)
+	plan, err := c.SaveSchedule(t.Context(), src.ID, CollectionSchedule{Enabled: true, Hour: 1, LookbackDays: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	*clock, _ = time.Parse(time.RFC3339Nano, plan.NextRun)
+	if err = c.queueSchedule(t.Context(), plan); err != nil {
+		t.Fatal(err)
+	}
+	jobs, _ := c.Jobs(src.ID)
+	owned, claimed, err := c.claim(t.Context(), jobs[0].ID)
+	if err != nil || !claimed {
+		t.Fatal("未领取定时窗口", err)
+	}
+	prepared, err := c.Service.PrepareRun(t.Context(), src.ID, RunInput{From: owned.From, To: owned.To}, owned.SourceRevision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.SaveSchedule(t.Context(), src.ID, CollectionSchedule{Enabled: true, Hour: 4, LookbackDays: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.finish(t.Context(), owned, prepared, nil); err != nil {
+		t.Fatal(err)
+	}
+	finished, _ := c.Job(owned.ID)
+	if finished.State != "succeeded" || finished.RunID == "" {
+		t.Fatal("编辑计划丢弃了已完成采集", finished)
+	}
+}
+
+// TestScheduleFailureBackoff 验证忙碌退避持久化且不改变账期，重启不重复审计，范围变更停用待确认；夹具自动释放。
+func TestScheduleFailureBackoff(t *testing.T) {
+	c, src, clock := jobFixture(t, emptyBilling)
+	plan, _ := c.SaveSchedule(t.Context(), src.ID, CollectionSchedule{Enabled: true, Hour: 1, LookbackDays: 3})
+	*clock, _ = time.Parse(time.RFC3339Nano, plan.NextRun)
+	if _, err := c.Enqueue(t.Context(), src.ID, RunInput{From: "2026-11-30", To: "2026-11-30"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	delayed, _ := c.Schedule(src.ID)
+	if delayed.NotBefore == "" || delayed.NextRun != plan.NextRun || delayed.Failures != 1 || !delayed.Enabled {
+		t.Fatal("忙碌应保留原窗口并退避", delayed)
+	}
+	audit, _ := c.Service.Store.ListKV("audit")
+	restarted := &Collector{Service: c.Service, Now: c.Now}
+	if err := restarted.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	same, _ := restarted.Schedule(src.ID)
+	nextAudit, _ := c.Service.Store.ListKV("audit")
+	if same != delayed || len(audit) != len(nextAudit) {
+		t.Fatal("重启或扫描绕过退避", same)
+	}
+	*clock, _ = time.Parse(time.RFC3339Nano, delayed.NotBefore)
+	if err := restarted.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	advanced, _ := c.Schedule(src.ID)
+	if advanced.NextRun == plan.NextRun || advanced.NotBefore != "" || advanced.Failures != 0 {
+		t.Fatal("恢复后未清除退避", advanced)
+	}
+	src.UpstreamKeyIDs = []string{"new-key"}
+	if _, err := c.Service.Save(t.Context(), src.ID, src); err != nil {
+		t.Fatal(err)
+	}
+	*clock, _ = time.Parse(time.RFC3339Nano, advanced.NextRun)
+	if err := c.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	stopped, _ := c.Schedule(src.ID)
+	if stopped.Enabled || stopped.LastError != "reconciliation_source_changed" {
+		t.Fatal("范围变化必须停用等待确认", stopped)
+	}
+	audit, _ = c.Service.Store.ListKV("audit")
+	*clock = clock.Add(2 * time.Second)
+	if err := c.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	same, _ = c.Schedule(src.ID)
+	nextAudit, _ = c.Service.Store.ListKV("audit")
+	if same != stopped || len(audit) != len(nextAudit) {
+		t.Fatal("确定错误仍反复写审计")
+	}
+}
+
+// TestScheduleCorruptionIsolation 验证损坏计划/任务只登记一次摘要审计且不阻塞健康来源，原行保持供排查；内存清理。
+func TestScheduleCorruptionIsolation(t *testing.T) {
+	c, src, clock := jobFixture(t, emptyBilling)
+	plan, _ := c.SaveSchedule(t.Context(), src.ID, CollectionSchedule{Enabled: true, Hour: 1, LookbackDays: 3})
+	*clock, _ = time.Parse(time.RFC3339Nano, plan.NextRun)
+	_ = c.Service.Store.PutKV(scheduleKind, "broken-plan", `{"id":"broken-plan","source_id":"broken","hour":{}}`)
+	_ = c.Service.Store.PutKV(jobKind, "broken-job", `{"id":"broken-job","source_id":"broken","attempts":{}}`)
+	for i := 0; i < 2; i++ {
+		if err := c.Tick(t.Context()); err == nil {
+			t.Fatal("损坏必须报告给宿主")
+		}
+	}
+	jobs, err := c.Jobs(src.ID)
+	if err != nil || len(jobs) != 1 || jobs[0].State != "succeeded" {
+		t.Fatal("损坏行阻断健康来源", jobs, err)
+	}
+	markers, _ := c.Service.Store.ListKV("reconciliation_corruption")
+	if len(markers) != 2 {
+		t.Fatal("重复扫描应仅两条隔离诊断", len(markers))
+	}
+	if _, err := c.Service.Store.GetKV(scheduleKind, "broken-plan"); err != nil {
+		t.Fatal("不能删除原始损坏证据")
+	}
+}
+
+// TestScheduleFailureStaleAndCap 验证迟到错误不覆盖新计划，临时错误退避封顶并对非法日期停用；无外部网络。
+func TestScheduleFailureStaleAndCap(t *testing.T) {
+	c, src, clock := jobFixture(t, emptyBilling)
+	original, _ := c.SaveSchedule(t.Context(), src.ID, CollectionSchedule{Enabled: true, Hour: 1, LookbackDays: 3})
+	newer, _ := c.SaveSchedule(t.Context(), src.ID, CollectionSchedule{Enabled: true, Hour: 2, LookbackDays: 3})
+	if err := c.recordScheduleFailure(t.Context(), original, failure("source_changed", 409)); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := c.Schedule(src.ID)
+	if got != newer {
+		t.Fatal("迟到错误覆盖新版本")
+	}
+	for i := 0; i < 8; i++ {
+		if err := c.recordScheduleFailure(t.Context(), got, failure("storage", 500)); err != nil {
+			t.Fatal(err)
+		}
+		got, _ = c.Schedule(src.ID)
+		due, _ := time.Parse(time.RFC3339Nano, got.NotBefore)
+		if due.Sub(*clock) > time.Hour {
+			t.Fatal("退避超过一小时")
+		}
+		*clock = due
+	}
+	got.NotBefore = "bad"
+	_ = c.put(scheduleKind, src.ID, got)
+	if err := c.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = c.Schedule(src.ID)
+	if got.Enabled || got.LastError != "reconciliation_schedule_corrupt" {
+		t.Fatal("损坏调度日期应停用", got)
+	}
+}
+
+// TestCollectorErrorSignals 验证已隔离坏行与真实I/O错误不混淆，混合错误优先保留存储故障；无需外部资源。
+func TestCollectorErrorSignals(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code string
+	}{{errCorruptRecord, "reconciliation_corrupt_record"}, {errors.Join(errCorruptRecord, errCorruptRecord), "reconciliation_corrupt_record"}, {errors.Join(errCorruptRecord, failure("storage", 500)), "reconciliation_storage"}, {sql.ErrConnDone, "reconciliation_storage"}} {
+		if got := collectorErrorCode(tc.err); got != tc.code {
+			t.Fatal("故障分类错误", got, tc.code)
+		}
+	}
+}
+
+// vanishedJobStore 模拟其他实例已经删除过期任务的良性竞态，只改变本单元夹具删除返回值。
+type vanishedJobStore struct{ *jobMemory }
+
+// DeleteKV 删除成功后返回sql.ErrNoRows，模拟扫描后另一实例先删除；测试不访问数据库。
+func (s vanishedJobStore) DeleteKV(kind, key string) error {
+	err := s.jobMemory.DeleteKV(kind, key)
+	if kind == jobKind {
+		return sql.ErrNoRows
+	}
+	return err
+}
+
+// TestCollectorConcurrentExpiry 验证过期任务已经被另一实例移除时不告警；内存夹具结束释放。
+func TestCollectorConcurrentExpiry(t *testing.T) {
+	c, src, clock := jobFixture(t, emptyBilling)
+	c.Service.Store = vanishedJobStore{c.Service.Store.(*jobMemory)}
+	job := CollectionJob{ID: "expired", SourceID: src.ID, State: "succeeded", UpdatedAt: stamp(clock.AddDate(0, 0, -91))}
+	body, _ := encode(job)
+	_ = c.Service.Store.PutKV(jobKind, job.ID, body)
+	if err := c.Tick(t.Context()); err != nil {
+		t.Fatal("良性清理竞态误报存储故障", err)
+	}
+}
+
+// TestCorruptJobCanBeDisabledAndDeleted 验证同来源坏任务保留证据但不阻止显式停用/删除；失败计数不截断为退避阶数。
+func TestCorruptJobCanBeDisabledAndDeleted(t *testing.T) {
+	c, src, _ := jobFixture(t, emptyBilling)
+	_ = c.Service.Store.PutKV(jobKind, "broken", `{"id":"broken","source_id":"`+src.ID+`","attempts":{}}`)
+	if _, err := c.SaveSchedule(t.Context(), src.ID, CollectionSchedule{Hour: 2, LookbackDays: 3}); err != nil {
+		t.Fatal("坏任务阻止停用", err)
+	}
+	plan, _ := c.SaveSchedule(t.Context(), src.ID, CollectionSchedule{Enabled: true, Hour: 2, LookbackDays: 3})
+	for i := 0; i < 10; i++ {
+		if err := c.recordScheduleFailure(t.Context(), plan, failure("storage", 500)); err != nil {
+			t.Fatal(err)
+		}
+		plan, _ = c.Schedule(src.ID)
+	}
+	if plan.Failures != 10 {
+		t.Fatal("真实失败计数被退避阶数截断", plan.Failures)
+	}
+	if err := c.Service.Delete(src.ID); err != nil {
+		t.Fatal("坏任务阻止删除来源", err)
+	}
+	if _, err := c.Service.Store.GetKV(jobKind, "broken"); err != nil {
+		t.Fatal("删除来源不应删坏任务证据", err)
+	}
 }

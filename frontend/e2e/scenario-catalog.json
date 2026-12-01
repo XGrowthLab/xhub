@@ -3513,6 +3513,48 @@
     "environment": "default offline; E2E_REDIS=1 also validates cooling down after an upstream failure"
   },
   {
+    "id": "REG-reconciliation-exports-exact-cache-pricing-reference-and-snapshot-differences",
+    "file": "e2e/scenarios/regression/reconciliation-pricing.test.ts",
+    "title": "reconciliation exports exact cache pricing reference and snapshot differences",
+    "kind": "implemented",
+    "environment": "default offline"
+  },
+  {
+    "id": "REG-platform-reconciliation-links-real-bills-and-keeps-suppliers-isolated",
+    "file": "e2e/scenarios/regression/reconciliation.test.ts",
+    "title": "platform reconciliation links real bills and keeps suppliers isolated",
+    "kind": "implemented",
+    "environment": "default offline"
+  },
+  {
+    "id": "REG-reconciliation-shows-each-fallback-attempt-and-excludes-local-cache-dispatches",
+    "file": "e2e/scenarios/regression/reconciliation-attempts.test.ts",
+    "title": "reconciliation shows each fallback attempt and excludes local cache dispatches",
+    "kind": "implemented",
+    "environment": "default offline"
+  },
+  {
+    "id": "REG-reconciliation-jobs-persist-collect-real-bills-and-recover-visibly",
+    "file": "e2e/scenarios/regression/reconciliation-jobs.test.ts",
+    "title": "reconciliation jobs persist, collect real bills and recover visibly",
+    "kind": "implemented",
+    "environment": "default offline"
+  },
+  {
+    "id": "PAGE-reconciliation",
+    "file": "e2e/scenarios/pages/reconciliation.test.ts",
+    "title": "页面可用 /reconciliation",
+    "kind": "implemented",
+    "environment": "default offline"
+  },
+  {
+    "id": "REG-reconciliation-schedule",
+    "file": "e2e/scenarios/regression/reconciliation-schedule.test.ts",
+    "title": "reconciliation schedules preserve in-flight bills and isolate invalid plans",
+    "kind": "implemented",
+    "environment": "default offline"
+  },
+  {
     "id": "REG-reconciliation-pagination",
     "file": "e2e/scenarios/regression/reconciliation-pagination.test.ts",
     "title": "reconciliation history pages preserve full evidence and supplier scope",

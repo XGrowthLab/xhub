@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { setActiveLocale } from "@/i18n/runtime";
-import { auditAction, auditOperator, auditResourceName } from "./auditPresentation";
+import { auditAction, auditOperator, auditResourceName, auditTone } from "./auditPresentation";
 import type { AuditLogEntry } from "./AuditLogsTableColumns";
 
 const row = (action: string, table_name: string): AuditLogEntry => ({
@@ -19,6 +19,12 @@ afterEach(() => setActiveLocale("en"));
 describe("Readable Chinese audit events", () => {
   /** 验证新对账审计动作与对象双语可读，不把状态原码或未知事件显示为人工结果；无外部资源。 */
   it.each([
+    [
+      "reconciliation.storage.corrupt",
+      "reconciliation_job",
+      "隔离损坏的对账记录",
+      "Isolate corrupt reconciliation record",
+    ],
     ["reconciliation.source.create", "reconciliation_source", "创建账单数据源", "Create Billing source"],
     ["reconciliation.run.export", "reconciliation_run", "导出对账证据", "Export reconciliation evidence"],
     ["reconciliation.job.succeeded", "reconciliation_job", "完成账单采集", "Complete billing collection"],
@@ -46,6 +52,7 @@ describe("Readable Chinese audit events", () => {
     expect(auditAction(row(action, type))).toBe(zh);
     setActiveLocale("en");
     expect(auditAction(row(action, type))).toBe(en);
+    if (action === "reconciliation.storage.corrupt") expect(auditTone(row(action, type))).toBe("warning");
   });
   /** 验证真实网关事件的中文动作与对象类型，使用内存夹具，结束后还原语言。 */
   it.each([
