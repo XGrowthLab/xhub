@@ -8,7 +8,57 @@ import (
 	"time"
 
 	"github.com/sunqirui1987/xhub/cmd/regression/testsupport"
+	"github.com/sunqirui1987/xhub/internal/iam"
 )
+
+// TestKVAtomicAudit 验证受限审计与配置修改共用单连接事务，失败回滚文档、成功与导出各留下审计。
+// 使用 IAM 初始化的私有 schema；所有连接和数据由夹具清理，失败详情不涉及真实凭据。
+func TestKVAtomicAudit(t *testing.T) {
+	dsn := testsupport.Postgres(t, "kv_atomic_audit")
+	db, err := iam.Open(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	st, err := Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Engine.Close()
+	st.DB.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	event := iam.Audit{Action: "reconciliation.source.update", ObjectType: "reconciliation_source", ObjectID: "source"}
+	for _, invalid := range []bool{true, false} {
+		err = st.WithKVLock(ctx, "audit-test", func(tx KVStore) error {
+			if err := tx.PutKV("fixture", "source", `{"name":"saved"}`); err != nil {
+				return err
+			}
+			input := event
+			if invalid {
+				input.Detail = map[string]any{"bad": make(chan int)}
+			}
+			return tx.AppendAudit(ctx, iam.Actor{Kind: "system"}, input)
+		})
+		if invalid {
+			if err == nil {
+				t.Fatal("坏审计必须失败")
+			}
+			if _, readErr := st.GetKV("fixture", "source"); !errors.Is(readErr, sql.ErrNoRows) {
+				t.Fatal("审计失败留下半次配置")
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = st.AppendAudit(ctx, iam.Actor{Kind: "system"}, event); err != nil {
+		t.Fatal("独立读取审计失败", err)
+	}
+	_, total, err := db.QueryAudit(ctx, iam.AuditFilter{ObjectID: "source"}, 10, 0)
+	if err != nil || total != 2 {
+		t.Fatalf("仅成功操作应有两条审计: %d %v", total, err)
+	}
+}
 
 // TestKVLockSingleConnection 验证单连接池内锁、嵌套锁与全部KV操作共享事务，不死锁且提交后可见。
 // 前置真实PostgreSQL独立schema；关闭连接并由testsupport删除所有测试数据。
