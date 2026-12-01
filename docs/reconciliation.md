@@ -103,6 +103,12 @@ Totals include known in-scope amounts, including one-sided records; out-of-scope
 
 Pricing analysis shows disjoint usage, cache TTLs, reasoning as part of output, reference components, local applied rates and difference decomposition. Reference sources, check dates and rule versions remain visible. `reference_only` is a conditional snapshot calculation; `billed_reference_only` uses quantities XHub charged, not independently measured provider usage. Missing historical effective dates, execution tier, region, holiday evidence and unsupported dimensions remain limitations. This is not certification of current official prices for every model.
 
+### A tariff contains text, batch or audio prices
+
+Regular dialogue uses real-time token prices, even when the same tariff lists batch discounts. Soft billing may exclude an unused `a_input` quote only when the final outgoing Chat, Responses or Messages request is recognized as standard non-audio dialogue and measured usage contains no audio or video dimension. Image input is billed as a reported subset of input tokens; no separate image rate is invented. Unknown extensions, audio requests, measured audio and missing required dimensions remain unpriced. A zero recorded amount does not mean free usage.
+
+`ex_cache` is charged once with ordinary `cache` only when their per-token USD rates are exactly equal and there are no time-window cache overrides or higher-priority `input/cached` prices. The frozen snapshot retains the original tariff and request facts. This compatibility fix does not relax strict budgets or rewrite earlier bills.
+
 ## Retries, caches and multiple suppliers
 
 One client call can create multiple XHub outbound attempts, possibly switching connections or models. Match each attempt with its supplier and provider request ID. A dispatch marker proves entry into the send boundary, not provider acceptance or payment. An unconfirmed attempt keeps an unknown result.

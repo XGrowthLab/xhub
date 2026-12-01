@@ -79,7 +79,8 @@ func budgetSelectPrices(rates []catalog.Rate, window, ttl string) (budgetTierPri
 
 // budgetTiers 从实际价格源冻结完整分档表；参数为部署、目录、声明窗口/输出cap和时段/TTL。
 // 返回可达档、是否有原始分档、错误；手工价格仍优先。来源有rules时绝不退回仅由首档派生的flat/rates。
-func budgetTiers(dep config.ModelEntry, row map[string]any, input, output int, window, ttl string) ([]budgetPriceTier, bool, error) {
+// inactiveAudio仅软结算传入，true表示已冻结非音频请求且实测无音频；严格预占不传，不能忽略音频报价。
+func budgetTiers(dep config.ModelEntry, row map[string]any, input, output int, window, ttl string, inactiveAudio ...bool) ([]budgetPriceTier, bool, error) {
 	source := budgetPriceSource(dep, row)
 	raw, exists := source["pricing_rules_v2"]
 	if !exists || raw == nil {
@@ -151,7 +152,7 @@ func budgetTiers(dep config.ModelEntry, row map[string]any, input, output int, w
 		if err != nil {
 			return nil, true, err
 		}
-		rates, err := budgetTierRates(rule["details_v2"])
+		rates, err := budgetTierRates(rule["details_v2"], inactiveAudio...)
 		if err != nil {
 			return nil, true, err
 		}
@@ -201,7 +202,8 @@ func budgetTierRange(raw any, confirmed *[2]int) ([2]int, error) {
 // CNY展示价格不作为USD后备，缺失价格不能视为零；只允许已知文字、缓存、批处理与搜索报价键。
 // ex_cache仅在与cache每Token美元价严格相等时作为读取别名，执行一次；不同价或缺少普通缓存价仍拒绝。
 // 硬预算请求层拒绝搜索/批处理预占；软预算可读取冻结的搜索单价，按实际用量结算。
-func budgetTierRates(raw any) ([]catalog.Rate, error) {
+// 可选inactiveAudio仅在请求及实测证据确认非音频时为true，允许跳过合法a_input；坏价格、未知单位仍返回错误。
+func budgetTierRates(raw any, inactiveAudio ...bool) ([]catalog.Rate, error) {
 	details, ok := raw.(map[string]any)
 	if !ok || len(details) == 0 {
 		return nil, budgetFailure("unsupported_budget", "catalog tier requires explicit USD prices")
@@ -224,6 +226,13 @@ func budgetTierRates(raw any) ([]catalog.Rate, error) {
 		size, sizeOK := floatParam(unit, "unit_size")
 		if !usdOK || !sizeOK || math.IsNaN(usd) || math.IsInf(usd, 0) || usd < 0 || math.IsNaN(size) || math.IsInf(size, 0) || size <= 0 || size != math.Trunc(size) {
 			return nil, budgetFailure("unsupported_budget", "catalog tier requires explicit finite USD price and positive unit size")
+		}
+		// 只在软结算已冻结标准非音频请求且原始用量也无音频时，忽略不参与本次计费的合法音频报价。
+		if key == "a_input" && len(inactiveAudio) > 0 && inactiveAudio[0] && unit["unit_name"] == "token" {
+			if math.IsNaN(usd/size) || math.IsInf(usd/size, 0) || usd > 0 && usd/size == 0 {
+				return nil, budgetFailure("unsupported_budget", "catalog audio price cannot be normalized")
+			}
+			continue
 		}
 		if key == "ex_cache" {
 			// 原始报价保留显式缓存证据；聚合命中量只能在已知同价时共用普通缓存桶。

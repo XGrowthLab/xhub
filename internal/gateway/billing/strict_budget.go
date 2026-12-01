@@ -558,8 +558,9 @@ func budgetOutputCap(body map[string]any, protocol string, dep config.ModelEntry
 	return cap, !found, nil
 }
 
-// budgetRates 选择完整可信费率源并复制所有值；手工价格不回落目录，条件价格与未知变体由后续精确选择拒绝。
-func budgetRates(dep config.ModelEntry, row map[string]any) ([]catalog.Rate, error) {
+// budgetRates 选择完整可信费率源并复制所有值；手工价格不回落目录，未知变体继续拒绝。
+// 可选soft参数只供软结算调用：存在时允许已证明同价的缓存别名，为true时允许排除已确认非音频请求的a_input；严格调用不传参。
+func budgetRates(dep config.ModelEntry, row map[string]any, soft ...bool) ([]catalog.Rate, error) {
 	source := budgetPriceSource(dep, row)
 	if source == nil {
 		return nil, budgetFailure("unsupported_budget", "strict budget requires complete token prices")
@@ -615,8 +616,10 @@ func budgetRates(dep config.ModelEntry, row map[string]any) ([]catalog.Rate, err
 			switch rate.Side {
 			case "input":
 				valid = rate.Variant == "" || rate.Variant == "uncached" || rate.Variant == "cached"
+				valid = valid || len(soft) > 0 && soft[0] && rate.Variant == "a" && rate.SourceKey == "a_input" && rate.Window == "all"
 			case "output", "cache_read", "batch_input", "batch_output":
 				valid = rate.Variant == ""
+				valid = valid || len(soft) > 0 && rate.Side == "cache_read" && rate.Variant == "ex" && rate.SourceKey == "ex_cache" && rate.Window == "all"
 			case "cache_write":
 				valid = rate.Variant == "" || rate.Variant == "1h"
 			}
@@ -632,6 +635,9 @@ func budgetRates(dep config.ModelEntry, row map[string]any) ([]catalog.Rate, err
 			return nil, budgetFailure("unsupported_budget", "strict budget rate table contains ambiguous duplicates")
 		}
 		seen[key] = true
+	}
+	if len(soft) > 0 {
+		return softTokenRates(rates, soft[0])
 	}
 	return rates, nil
 }
