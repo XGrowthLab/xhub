@@ -132,7 +132,7 @@ func TestHardBudgetTierCatalogChanges(t *testing.T) {
 	}
 }
 
-// TestHardBudgetTierRejectsIncompleteCatalog 验证有缺口的目录在出站前400且无占用，不回落过期首档flat；harness清理所有资源。
+// TestHardBudgetTierRejectsIncompleteCatalog 验证真实整数缺口的目录允许软预算出站但保留未定价，不回落过期首档flat；harness清理所有资源。
 func TestHardBudgetTierRejectsIncompleteCatalog(t *testing.T) {
 	t.Setenv("XHUB_REGRESSION_REDIS_URL", "")
 	dep := hardTierDeployment(t, "tier-http-gap")
@@ -140,13 +140,22 @@ func TestHardBudgetTierRejectsIncompleteCatalog(t *testing.T) {
 	admin := h.adminSession()
 	scope := h.openScope(t, admin, dep.ModelName)
 	h.setKeyBudget(t, admin, scope.key, 1)
-	catalog.SetModel(dep.ModelName, map[string]any{"input_cost_per_token": .001, "output_cost_per_token": .002, "pricing_rules_v2": []any{hardTierRule(0, 49, 1), hardTierRule(50, 200, 2)}})
+	catalog.SetModel(dep.ModelName, map[string]any{"input_cost_per_token": .001, "output_cost_per_token": .002, "pricing_rules_v2": []any{hardTierRule(0, 48, 1), hardTierRule(50, 200, 2)}})
+	h.mu.Lock()
+	h.rules = map[string]upstreamRule{dep.ModelName: {usage: map[string]any{"prompt_tokens": 49, "completion_tokens": 2}}}
+	h.mu.Unlock()
 	got := h.do(http.MethodPost, "/v1/chat/completions", scope.key, chatRequest(dep.ModelName, "Reject missing tier coverage."))
 	if got.status != 200 {
-		t.Fatalf("缺口未明确拒绝: %s", got.describe())
+		t.Fatalf("费用无法结算时软预算仍应返回模型回复: %s", got.describe())
 	}
 	if len(h.upstreamCalls()) != 1 {
-		t.Fatal("不完整价目仍访问上游")
+		t.Fatal("软预算应该只访问上游一次")
+	}
+	h.flushSpend()
+	log := h.ok(http.MethodGet, "/spend/logs/ui/"+got.header("X-LiteLLM-Call-Id"), admin, nil).json()
+	bill := log["metadata"].(map[string]any)["cost_breakdown"].(map[string]any)
+	if log["spend"] != float64(0) || bill["pricing_status"] != "unpriced" {
+		t.Fatalf("真实整数缺口不能回落到首档价格: %+v", bill)
 	}
 	holds, err := h.db.PendingKeyBudget(t.Context(), scope.keyID)
 	if err != nil || len(holds) != 0 {

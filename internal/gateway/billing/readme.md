@@ -91,3 +91,14 @@ recalculated or refunded using a new plan or the latest catalog.
 
 Coverage: `TestStrictBudgetAutomaticCacheTTL*`, `TestHardBudgetAutomaticCacheTTL`,
 `TestClaudeKeepAllBudgetAndStop`, and both `claude-client-compat-` browser locales.
+
+## Integer token pricing tiers
+
+For manual `pricing_rules_v2`, bounds include both endpoints. Use adjacent
+integers for consecutive prices. For Claude Haiku 5.5, configure input ranges
+`[0, 100000]` and `[100001, 1000000]`, each with output coverage and all five
+standard rates. Total input includes uncached input plus cache reads and cache
+writes, and the selected tier prices the whole request, including output and
+both cache write TTLs. An actual integer gap or a shared boundary with different
+prices is still rejected for settlement. See the
+[Claude pricing rule](https://platform.claude.com/docs/en/about-claude/pricing#long-context-pricing).
