@@ -18,7 +18,7 @@ import (
 	llmusage "github.com/sunqirui1987/xhub/internal/llm/usage"
 )
 
-// TestBudgetAttemptLifecycle 验证所有协议按余额放行，不改正文、不注入输出上限，取消请求不发送。
+// TestBudgetAttemptLifecycle 验证所有协议按余额放行并冻结保守请求事实，不改正文、不注入输出上限，取消请求不发送。
 // 前置独立数据库与有限额个人；覆盖正数/零/负余额，未知模型窗口与工具输入；自动清理schema。
 func TestBudgetAttemptLifecycle(t *testing.T) {
 	for _, protocol := range []string{"openai-chat", "openai-responses", "anthropic"} {
@@ -47,6 +47,11 @@ func TestBudgetAttemptLifecycle(t *testing.T) {
 				}
 				if !ok || string(out) != string(raw) || w.Header().Get("X-XHub-Budget-Guarantee") != "soft" {
 					t.Fatalf("正余额未原样放行: %d %s", w.Code, w.Body.String())
+				}
+				// 未识别的工具请求仍可按软预算放行，但冻结证据不得冒充已证明的标准非音频请求。
+				var evidence map[string]any
+				if err := json.Unmarshal(s.budgetCalls["call"].SoftPrice.EvidenceSnapshot(), &evidence); err != nil || evidence["standard_dialogue_request"] != false {
+					t.Fatalf("最终请求事实未保留保守边界: %+v %v", evidence, err)
 				}
 
 				ctx, cancel := context.WithCancel(r.Context())

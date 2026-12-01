@@ -15,12 +15,13 @@ import (
 // SoftPricePlan 冻结实际出站部署和目录价格，结算时使用实际token，不需要输入窗口或预占金额。
 // 内部快照独立于可变模型配置；仅供网关单次尝试使用，不写数据库。
 type SoftPricePlan struct {
-	dep             config.ModelEntry
-	row             map[string]any
-	started         time.Time
-	err             error
-	tokenOnly       bool
-	searchRequested bool
+	dep              config.ModelEntry
+	row              map[string]any
+	started          time.Time
+	err              error
+	tokenOnly        bool
+	searchRequested  bool
+	standardDialogue bool
 }
 
 // WithSearchRequest 冻结本次实际出站请求是否声明联网搜索；requested 为已解析标记，返回独立计费计划。
@@ -115,7 +116,10 @@ func (p SoftPricePlan) Charge(raw map[string]any) (catalog.Charge, error) {
 	}
 	input := u.PromptTokens + u.CacheWriteTokens
 	snapshot := budgetPriceSnapshot{InputImagesIncluded: true, InputBound: input, OutputCap: u.CompletionTokens, Amount: math.MaxFloat64, Window: catalog.WindowAt(p.started), Model: p.dep.ParamString("model", "")}
-	tiers, tiered, err := budgetTiers(p.dep, p.row, input, u.CompletionTokens, snapshot.Window, "")
+	if err := softAudioUsage(raw); err != nil {
+		return catalog.Charge{}, err
+	}
+	tiers, tiered, err := budgetTiers(p.dep, p.row, input, u.CompletionTokens, snapshot.Window, "", p.standardDialogue)
 	if err != nil {
 		return catalog.Charge{}, err
 	}
@@ -134,7 +138,7 @@ func (p SoftPricePlan) Charge(raw map[string]any) (catalog.Charge, error) {
 		}
 		searchRate = selected.Search
 	} else {
-		rates, e := budgetRates(p.dep, p.row)
+		rates, e := budgetRates(p.dep, p.row, p.standardDialogue)
 		if e != nil {
 			return catalog.Charge{}, e
 		}
@@ -214,7 +218,7 @@ func (p SoftPricePlan) EvidenceSnapshot() json.RawMessage {
 			prices[key] = value
 		}
 	}
-	result := map[string]any{"model": p.dep.ParamString("model", ""), "pricing_source": p.dep.ModelInfo["pricing_source"], "prices": prices, "frozen_at": p.started.UTC().Format(time.RFC3339Nano), "token_only": p.tokenOnly, "search_requested": p.searchRequested}
+	result := map[string]any{"model": p.dep.ParamString("model", ""), "pricing_source": p.dep.ModelInfo["pricing_source"], "prices": prices, "frozen_at": p.started.UTC().Format(time.RFC3339Nano), "token_only": p.tokenOnly, "search_requested": p.searchRequested, "standard_dialogue_request": p.standardDialogue}
 	raw, err := json.Marshal(result)
 	if err != nil {
 		return nil

@@ -115,6 +115,14 @@ Pricing analysis shows disjoint usage, cache TTLs, reasoning as part of output, 
 
 Each side uses its own evidence: supplier estimates use its log timestamp and execution conditions; XHub estimates use the local pricing plan’s frozen timestamp and billing snapshot, falling back to the local ledger timestamp only for older records without a frozen clock. Matching the same request does not turn the supplier's settlement timestamp, service tier or holiday assertion into XHub execution evidence. Crossing a peak/off-peak boundary can produce different reference results. Conditions not independently recorded by XHub remain unknown.
 
+### A tariff contains text, batch or audio prices
+
+Regular dialogue uses real-time token prices, even when the same tariff lists batch discounts. Soft billing may exclude an unused `a_input` quote only when the final outgoing Chat, Responses or Messages request is recognized as standard non-audio dialogue and measured usage contains no audio or video dimension. Image input is billed as a reported subset of input tokens; no separate image rate is invented. Unknown extensions, audio requests, measured audio and missing required dimensions remain unpriced. A zero recorded amount does not mean free usage.
+
+`ex_cache` is charged once with ordinary `cache` only when their per-token USD rates are exactly equal and there are no time-window cache overrides or higher-priority `input/cached` prices. The frozen snapshot retains the original tariff and request facts. Strict budgets separately support verified equivalent aliases in raw catalog tiers. This fix extends manual rates only for soft billing; strict flat rates still conservatively reject that variant, and earlier bills remain unchanged.
+
+An explicit zero audio/video count differs from `null`: zero establishes no usage in that dimension; `null` does not. Soft token billing leaves nonzero, null or malformed audio/video measurements unpriced instead of substituting a text rate.
+
 ## Retries, caches and multiple suppliers
 
 One client call can create multiple XHub outbound attempts, possibly switching connections or models. Match each attempt with its supplier and provider request ID. A dispatch marker proves entry into the send boundary, not provider acceptance or payment. An unconfirmed attempt keeps an unknown result.

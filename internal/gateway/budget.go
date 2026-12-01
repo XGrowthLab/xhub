@@ -56,7 +56,7 @@ func billingPendingCause(err error) string {
 
 // PrepareBudgetAttempt 为所有模型协议执行软预算准入，不再按输入窗口预占或改写输出上限。
 // 参数为已鉴权身份、最终出站正文及部署；返回原始正文和是否放行，余额耗尽返回403，存储不可读返回503。
-// 每次重试重新核对余额；放行后允许该请求完成并按实际token结算，并发调用可能使余额变负。
+// 每次重试重新核对余额并冻结最终请求的标准非音频事实；放行后按实际token结算，并发调用可能使余额变负。
 // 同步对话首次出站前还会持久化不含正文的交付标记；标记不可用时以 503 阻断上游调用。
 func (s *Server) PrepareBudgetAttempt(w http.ResponseWriter, r *http.Request, p *auth.Principal, callID string, dep config.ModelEntry, protocol string, body []byte, start time.Time) ([]byte, bool) {
 	// 每次重新冻结价格。首次尝试直接进入磁盘准入，旧尝试的普通槽由队列在同一次加锁时处理。
@@ -96,13 +96,14 @@ func (s *Server) PrepareBudgetAttempt(w http.ResponseWriter, r *http.Request, p 
 		}
 		return nil, false
 	}
+	// 价格复制及最终正文解析只使用当前尝试的输入，放在全局锁外，避免大请求阻塞其他调用的账务状态更新。
+	tokenOnly := billing.SoftTokenOnly(dep, protocol)
+	plan := billing.NewSoftPricePlan(dep, start, tokenOnly).WithRequestContext(protocol, body).WithSearchRequest(billing.WebSearchRequested(protocol, body))
+	searchBilling := tokenOnly && plan.IncludesSearch()
 	s.mu.Lock()
 	if s.budgetCalls == nil {
 		s.budgetCalls = map[string]*budgetAttempt{}
 	}
-	tokenOnly := billing.SoftTokenOnly(dep, protocol)
-	plan := billing.NewSoftPricePlan(dep, start, tokenOnly).WithSearchRequest(billing.WebSearchRequested(protocol, body))
-	searchBilling := tokenOnly && plan.IncludesSearch()
 	s.budgetCalls[callID] = &budgetAttempt{SoftPrice: plan, TokenOnly: tokenOnly, SearchBilling: searchBilling}
 	s.mu.Unlock()
 	w.Header().Set("X-XHub-Budget-State", "token_only")
