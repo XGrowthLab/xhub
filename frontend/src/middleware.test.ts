@@ -106,6 +106,13 @@ describe("dashboardAppPath", () => {
     expect(dashboardAppPath("/ui/price-data")).toBe("/price-data");
   });
 
+  /** 验证对账页面别名由 Next 处理，账单 API 子路径仍交网关；纯路由检查不产生数据。 */
+  it("routes reconciliation pages without swallowing billing APIs", () => {
+    expect(dashboardAppPath("/reconciliation")).toBe("/reconciliation");
+    expect(dashboardAppPath("/ui/reconciliation")).toBe("/reconciliation");
+    expect(dashboardAppPath("/reconciliation/sources")).toBeNull();
+  });
+
   it("renders the oauth callback in Next", () => {
     expect(dashboardAppPath("/mcp/oauth/callback")).toBe("/mcp/oauth/callback");
   });

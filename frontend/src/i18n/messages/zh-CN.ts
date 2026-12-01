@@ -1,3 +1,4 @@
+import { reconciliation } from "./reconciliation.zh-CN";
 import { consoleDetailsZhCN } from "./consoleDetailsMessages";
 import { usagePolishZhCN } from "./usagePolish";
 import { consoleUi } from "./consoleUi.zh-CN";
@@ -16,6 +17,7 @@ import { routeTemplatesZhCN } from "./routeTemplates.zh-CN";
 import { cacheAdminZhCN } from "./cacheAdmin.zh-CN";
 
 export const zhCN = {
+  reconciliation,
   versionUpdates: {
     "title": "版本更新",
     "description": "查看正式发布、更新网关与控制台，或恢复上一个版本。",

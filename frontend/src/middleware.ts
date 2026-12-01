@@ -14,6 +14,7 @@ const APP_PAGES = new Set([
   "/models-and-endpoints/mine",
   "/mine-models",
   "/price-data",
+  "/reconciliation",
   "/guardrails",
   "/usage",
   "/message-center",
