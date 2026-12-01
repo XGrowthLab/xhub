@@ -223,6 +223,11 @@ func TestImportIdempotence(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	// 模拟第二次导出重新编排展示 id，并混入同一事件的重叠行。
+	in.Records[0]["id"] = "77"
+	overlap := fixtureRecord()
+	overlap["id"] = "1"
+	in.Records = append(in.Records, overlap)
 	two, e := svc.Execute(context.Background(), src.ID, in)
 	if e != nil || one.ID != two.ID || one.CreatedAt != two.CreatedAt {
 		t.Fatal("重复导入必须幂等")
@@ -416,5 +421,44 @@ func TestCredentialOriginChange(t *testing.T) {
 				t.Fatal("旧密文未清理")
 			}
 		})
+	}
+}
+
+// TestEventFingerprint 验证 NewAPI 展示序号变化不重复计费、同请求证据冲突仍被识别，以及来源和平台隔离。
+// 纯内存夹具不调用外部服务，不写数据库；原始证据哈希必须区分两次抓取且不得修改输入。
+func TestEventFingerprint(t *testing.T) {
+	src := fixtureSource()
+	src.ID = "source"
+	one, two := fixtureRecord(), fixtureRecord()
+	one["id"], two["id"] = "1", "9"
+	if eventFingerprint(src, one) != eventFingerprint(src, two) || evidence(one)["evidence_sha256"] == evidence(two)["evidence_sha256"] || one["id"] != "1" {
+		t.Fatal("NewAPI 展示序号应只改变原始证据哈希，不改变事件指纹或输入")
+	}
+	from, _ := time.Parse(time.RFC3339, "2026-12-01T00:00:00Z")
+	local := []LocalRecord{{RequestID: "call-1", Supplier: "supplier-a", Model: "fixture-model", Amount: "0.001", UpstreamID: "upstream-1"}}
+	run := compare(src, []map[string]any{one, two}, local, "500000", from, from.Add(24*time.Hour))
+	if run.RecordCount != 1 || run.MatchedCount != 1 || len(run.Findings) != 1 || run.Findings[0].Status != "amounts_equal" || run.Totals.SupplierUSD != "0.001" {
+		t.Fatalf("NewAPI 重叠导入被重复计数: %+v", run)
+	}
+	two["quota"] = "501"
+	run = compare(src, []map[string]any{one, two}, local, "500000", from, from.Add(24*time.Hour))
+	if run.Findings[0].Status != "ambiguous" || run.MatchedCount != 0 {
+		t.Fatal("同请求不同金额必须保留冲突")
+	}
+	delete(one, "request_id")
+	delete(two, "request_id")
+	run = compare(src, []map[string]any{one}, nil, "500000", from, from.Add(24*time.Hour))
+	if run.Findings[0].Status != "unsupported" || !contains(run.Findings[0].Reasons, "missing_request_id") {
+		t.Fatal("没有稳定请求 ID 不能使用展示序号制造关联")
+	}
+	two["quota"] = one["quota"]
+	src.Platform = "sub2api"
+	if eventFingerprint(src, one) == eventFingerprint(src, two) {
+		t.Fatal("Sub2API 持久账单 ID 不能丢弃")
+	}
+	other := src
+	other.AccountID = "other-account"
+	if eventFingerprint(src, one) == eventFingerprint(other, one) {
+		t.Fatal("账号之间不能共享事件身份")
 	}
 }

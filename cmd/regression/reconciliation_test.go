@@ -57,6 +57,15 @@ func TestReconciliationImportHTTP(t *testing.T) {
 	if run["collection_complete"] != false || run["status"] != "incomplete" {
 		t.Fatal("单个导入文件不能证明全账期完整")
 	}
+	// NewAPI self 导出每次重新编号，同一流水的重叠行和展示 id 变化不能制造新批次。
+	record := body["records"].([]any)[0].(map[string]any)
+	record["id"] = 99
+	overlap := make(map[string]any, len(record))
+	for key, value := range record {
+		overlap[key] = value
+	}
+	overlap["id"] = 1
+	body["records"] = []any{overlap, record}
 	again := h.ok("POST", "/reconciliation/sources/"+id+"/runs", admin, body).json()
 	if again["id"] != run["id"] {
 		t.Fatal("同一快照重复导入必须返回原批次")
