@@ -5,6 +5,8 @@
 
 // Page descriptions for UI Settings configuration
 export const pageDescriptions: Record<string, string> = {
+  // 旧元数据只用于兼容性清单；实际显示由 page_utils 的 desc 翻译键解析。
+  reconciliation: "desc.reconciliation",
   "api-keys": "管理用于 API 访问与鉴权的虚拟密钥",
   "llm-playground": "交互式调试台，用于测试 LLM 请求",
   "my-models": "查看当前账号可使用的模型",
