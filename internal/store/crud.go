@@ -125,13 +125,20 @@ func (s *Store) DeleteKV(kind, id string) error {
 // 参数 kind（string）：要列出的行类型。
 // 返回：该类型下每一行的 JSON 对象。库错误时切片为 nil。Store 为 nil 时返回空切片和 nil 错误。
 // 调用：gateway 列出某类键值行。
-// 测试：无直接单测。
+// 对账计划/任务是跨实例运行状态，必须实时读；覆盖跨实例增删改及存储失败的测试为 TestReconciliationScanAcrossInstances。
 func (s *Store) ListKV(kind string) ([]map[string]any, error) {
 	if s == nil {
 		return nil, nil
 	}
 	var rows []kvRow
-	if err := s.Engine.Where(builder.Eq{"kind": kind}).Find(&rows); err != nil {
+	session := s.Engine.Where(builder.Eq{"kind": kind})
+	defer session.Close()
+	// 调度器跨实例认领任务；旧列表会与锁内新版本永久冲突，遗漏新窗口或新任务。
+	// 仅对这两类运行状态绕过进程缓存，其他框架配置维持原缓存行为。
+	if kind == "reconciliation_schedule" || kind == "reconciliation_job" {
+		session = session.NoCache()
+	}
+	if err := session.Find(&rows); err != nil {
 		return nil, err
 	}
 	out := make([]map[string]any, 0, len(rows))
