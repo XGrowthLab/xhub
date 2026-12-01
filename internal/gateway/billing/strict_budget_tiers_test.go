@@ -88,7 +88,7 @@ func TestStrictBudgetTierInvalidSource(t *testing.T) {
 			body := []byte(`{"messages":[{"role":"user","content":"Test invalid pricing."}],"max_tokens":10}`)
 			switch name {
 			case "gap":
-				b["input_range"] = []int{51, 200}
+				b["input_range"] = []int{52, 200}
 			case "overlap":
 				b["input_range"] = []int{49, 200}
 			case "negative":
@@ -152,7 +152,7 @@ func TestStrictBudgetTierInvalidSource(t *testing.T) {
 				a["input_range"] = []int{0, 200}
 				b["input_range"] = []int{0, 200}
 				a["output_range"] = []int{0, 5}
-				b["output_range"] = []int{6, 100}
+				b["output_range"] = []int{7, 100}
 			case "output overlap":
 				a["input_range"] = []int{0, 200}
 				b["input_range"] = []int{0, 200}
@@ -202,16 +202,20 @@ func TestStrictBudgetTierEqualBoundaryAndOutput(t *testing.T) {
 	})
 	t.Run("2d coverage", func(t *testing.T) {
 		rules := []map[string]any{}
-		for _, in := range [][2]int{{0, 50}, {50, 200}} {
-			for _, out := range [][2]int{{0, 5}, {5, 100}} {
+		for _, in := range [][2]int{{0, 50}, {51, 200}} {
+			for _, out := range [][2]int{{0, 5}, {6, 100}} {
 				r := tierRule(in[0], in[1], 1)
 				r["output_range"] = out
 				rules = append(rules, r)
 			}
 		}
 		p := tierPlan(t, tierDeployment(rules...))
-		if _, err := p.Charge(catalog.Usage{PromptTokens: 50, CompletionTokens: 5}); err != nil {
-			t.Fatal(err)
+		for _, in := range []int{50, 51} {
+			for _, out := range []int{5, 6} {
+				if _, err := p.Charge(catalog.Usage{PromptTokens: in, CompletionTokens: out}); err != nil {
+					t.Fatalf("相邻整数输入/输出档未能结算 %d/%d: %v", in, out, err)
+				}
+			}
 		}
 	})
 }
@@ -318,6 +322,56 @@ func TestStrictBudgetRuntimeTierShapes(t *testing.T) {
 			c, err := p.Charge(catalog.Usage{PromptTokens: 1000, CompletionTokens: 2})
 			if err != nil || p.InputBound != expectedInput || math.Abs(c.Total-expectedCharge) > 1e-12 {
 				t.Fatalf("运行时目录计价错误: %+v bound=%d err=%v", c, p.InputBound, err)
+			}
+		})
+	}
+}
+
+// TestSoftBudgetHaiku55IntegerTiers 使用官方标准两档费率冻结并结算实测 Messages 用量。
+// 参数 t 为测试上下文；普通输入加缓存读写触及阈值，核对两档整笔费用及独立 TTL 清单。
+// 纯内存部署与合成模型用量，不连接上游或目录，无外部文件需要清理。
+func TestSoftBudgetHaiku55IntegerTiers(t *testing.T) {
+	makeRule := func(low, high int, prices [5]float64) map[string]any {
+		rule := tierRule(low, high, 1)
+		details := rule["details_v2"].(map[string]any)
+		for i, field := range []string{"ncache", "output", "cache", "c_cache", "c_1h_cache"} {
+			details[field] = map[string]any{"unit_name": "token", "unit_size": 1_000_000, "unit_price_usd": prices[i]}
+		}
+		return rule
+	}
+	d := tierDeployment(
+		makeRule(0, 100_000, [5]float64{.10, .50, .01, .125, .20}),
+		makeRule(100_001, 1_000_000, [5]float64{.50, 2.50, .05, .625, 1.00}),
+	)
+	d.ModelInfo["pricing_source"] = "manual"
+	p := NewSoftPricePlan(d, time.Now())
+	for _, tc := range []struct {
+		name                      string
+		rawInput                  int
+		total, fiveRate, hourRate float64
+	}{
+		{"below", 19_999, .0057039, .125, .20},
+		{"at", 20_000, .005704, .125, .20},
+		{"above", 20_001, .0285205, .625, 1.00},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			usage := autoCacheRaw(tc.rawInput, 12_000, 8_000)
+			usage["output_tokens"] = float64(8)
+			usage["cache_read_input_tokens"] = float64(60_000)
+			c, err := p.Charge(usage)
+			if err != nil || math.Abs(c.Total-tc.total) > 1e-12 {
+				t.Fatalf("Haiku 整笔分档账单 = %.9f, err=%v, 期望 %.9f", c.Total, err, tc.total)
+			}
+			writes := map[string]catalog.AppliedRate{}
+			for _, rate := range c.Applied {
+				if rate.Side == "cache_write" {
+					writes[rate.Variant] = rate
+				}
+			}
+			if writes[""].Quantity != 12_000 || writes["1h"].Quantity != 8_000 ||
+				math.Abs(writes[""].USD*1e6-tc.fiveRate) > 1e-12 ||
+				math.Abs(writes["1h"].USD*1e6-tc.hourRate) > 1e-12 {
+				t.Fatalf("Haiku 两种写缓存费率或用量错误: %+v", writes)
 			}
 		})
 	}

@@ -280,8 +280,9 @@ func budgetTierRates(raw any) ([]catalog.Rate, error) {
 	return rates, nil
 }
 
-// budgetTierCoverage 检查声明输入/输出矩形被档位完整覆盖；允许共边界，禁止内部重叠及任意间隙。
-// 参数为已解析档和上界，返回错误。以所有边界及相邻中点验证覆盖，不依赖请求文本或启发式计数。
+// budgetTierCoverage 检查声明输入/输出矩形中的整数 Token 用量都被档位覆盖。
+// 参数为已解析档和输入/输出上界；返回内部重叠或遗漏整数时的错误。
+// budgetTiers 在冻结费率时调用。允许连续整数档和共边界，实际共边界费率的歧义由结算处理。
 func budgetTierCoverage(tiers []budgetPriceTier, input, output int) error {
 	for i, a := range tiers {
 		for _, b := range tiers[i+1:] {
@@ -290,7 +291,7 @@ func budgetTierCoverage(tiers []budgetPriceTier, input, output int) error {
 			}
 		}
 	}
-	samples := func(bound int, inputAxis bool) []float64 {
+	samples := func(bound int, inputAxis bool) []int {
 		points := []int{0, bound}
 		for _, tier := range tiers {
 			r := tier.OutputRange
@@ -304,15 +305,17 @@ func budgetTierCoverage(tiers []budgetPriceTier, input, output int) error {
 			}
 		}
 		sort.Ints(points)
-		values := []float64{}
+		values := make([]int, 0, len(points)*2)
 		for i, n := range points {
 			if i > 0 && points[i-1] == n {
 				continue
 			}
-			if len(values) > 0 {
-				values = append(values, (values[len(values)-1]+float64(n))/2)
+			// 两个边界之间的整数拥有相同的档位覆盖。如果确实存在中间整数，
+			// 只需抽查第一个；相邻整数之间无需检查小数 Token。
+			if i > 0 && n-points[i-1] > 1 {
+				values = append(values, points[i-1]+1)
 			}
-			values = append(values, float64(n))
+			values = append(values, n)
 		}
 		return values
 	}
@@ -320,7 +323,7 @@ func budgetTierCoverage(tiers []budgetPriceTier, input, output int) error {
 		for _, out := range samples(output, false) {
 			covered := false
 			for _, tier := range tiers {
-				if in >= float64(tier.InputRange[0]) && in <= float64(tier.InputRange[1]) && out >= float64(tier.OutputRange[0]) && out <= float64(tier.OutputRange[1]) {
+				if in >= tier.InputRange[0] && in <= tier.InputRange[1] && out >= tier.OutputRange[0] && out <= tier.OutputRange[1] {
 					covered = true
 					break
 				}

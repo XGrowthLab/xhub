@@ -2561,6 +2561,13 @@
     "environment": "default offline; E2E_REDIS=0"
   },
   {
+    "id": "REG-haiku-integer-price-tiers",
+    "file": "e2e/scenarios/regression/haiku-integer-price-tiers.test.ts",
+    "title": "Haiku 5.5 bills adjacent integer tiers with native cache usage",
+    "kind": "implemented",
+    "environment": "default offline"
+  },
+  {
     "id": "SC-422",
     "file": "e2e/scenarios/regression/user-bulk-budget-en.test.ts",
     "title": "atomic bulk user budgets control real API keys en",

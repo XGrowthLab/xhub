@@ -86,3 +86,12 @@ Messages 的 `context_management` 仅允许空 `edits` 或严格的
 
 覆盖：`TestStrictBudgetAutomaticCacheTTL*`、`TestHardBudgetAutomaticCacheTTL`、
 `TestClaudeKeepAllBudgetAndStop`，以及双语 `claude-client-compat-` 浏览器场景。
+
+## 整数 Token 费率分档
+
+手工 `pricing_rules_v2` 的上下界均包含在档位内。连续档使用相邻整数。
+例如 Claude Haiku 5.5 的输入档为 `[0, 100000]` 和
+`[100001, 1000000]`，每档都配置完整的输出范围和五项标准费率。
+总输入包含普通输入和缓存读写，命中的单个档位用于整笔结算，包括输出和
+两种缓存写入期限。遗漏实际整数或共有边界的两档价格不同仍无法结算。
+参见 [Claude 官方定价规则](https://platform.claude.com/docs/en/about-claude/pricing#long-context-pricing)。
