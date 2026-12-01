@@ -72,7 +72,9 @@ type Server struct {
 	idem     map[string]*idemRec
 	idemTTL  time.Duration
 	now      func() time.Time
-	mu       sync.Mutex
+	// OfficialPriceClock 为嵌入式宿主的核验时钟依赖；生产 nil 使用真实时间，隔离测试可冻结参考快照日期。不可通过 API 或配置设置。
+	OfficialPriceClock func() time.Time
+	mu                 sync.Mutex
 	// yamlStoreModelInDB is the startup flag. A database override can change
 	// the same behavior later through prefs.
 	yamlStoreModelInDB bool
@@ -258,4 +260,13 @@ func serveHTTPWithShutdown(ctx context.Context, server *http.Server, listener ne
 		}
 		return err
 	}
+}
+
+// OfficialPriceTime 为模型价格模块提供快照核验时刻，不影响账单或认证时间。
+// 生产默认真实 UTC 时钟；构造宿主的隔离测试可注入固定时间，不暴露给 HTTP 调用方。
+func (s *Server) OfficialPriceTime() time.Time {
+	if s.OfficialPriceClock != nil {
+		return s.OfficialPriceClock().UTC()
+	}
+	return time.Now().UTC()
 }

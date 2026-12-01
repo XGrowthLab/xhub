@@ -290,3 +290,8 @@ it.each([
   expect(screen.getAllByText(labels.unchanged, { exact: true })).toHaveLength(3);
   expect(apiClient.post).toHaveBeenCalledWith("/price/deployments/apply", { accessToken: "test", body: { items: [{ id: "id", version: "v1" }, { id: "second", version: "v1" }] } });
 });
+
+/** 候选虽与快照相同但人工冲突未解除时，手动确认仍明确提示冲突，不禁止管理员显式采用报价。 */
+it("warns about stored manual conflicts even when the candidate matches",async()=>{
+ vi.mocked(apiClient.get).mockResolvedValue({deployments:[{...row,official_reference:{status:"conflict",origin:"manual",revision:"r1",source_url:"https://provider.example/pricing"},proposed_official_comparison:{status:"verified",scope:"standard_global_first_party_text_snapshot",model_version:"known",pricing_rules_hash:"hash",reasons:[],missing_dimensions:[],differences:[]}}]});setup("en");await userEvent.click(await screen.findByRole("button",{name:"Review and update"}));expect(screen.getByRole("dialog")).toHaveTextContent("does not clear a recorded reference conflict");expect(screen.getByRole("button",{name:"Confirm price update"})).toBeEnabled();
+});

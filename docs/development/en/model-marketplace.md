@@ -53,3 +53,15 @@ bash scripts/e2e.sh e2e/scenarios/legacy/price-feed/sc-111.test.ts
 ~~~
 
 Tests use real PostgreSQL, local source and protocol servers, including actual billed requests before and after confirmation, atomic conflict handling, historical bills, delisting/restoration, failed syncs, restarts and Chinese/English browser operations. Supplier credentials and contractual prices are not assumed.
+
+## Official references and explicit manual updates
+
+Deployment price updates compare both deployed prices and the Modelink candidate against the exact upstream model's official reference. Ordinary input, output, cache reads and each cache-write TTL are separate dimensions. Unknown total-input boundaries, output conditions or time windows remain unknown. Modelink sync is independent of reconciliation source connections.
+
+Automatic pricing defaults off. An explicitly enabled deployment updates only with complete, supported prices matching an unexpired reviewed reference and no recorded conflict. The current bundled source review date is 2026-12-01 with a 7-day review lifetime. That lifetime measures evidence freshness, not the provider's price effective interval or continuous website verification. A newly reviewed, versioned price card is needed to refresh that evidence; rechecking only compares again and cannot renew its date. Unsupported exact models, historical models and DeepSeek time pricing without sufficient holiday evidence retain unknown status and the deployed prices.
+
+A later Modelink sync cannot erase a detected conflict. Review the source and select “Recheck official reference”; only an actual matching comparison permits recovery. For a manual conflict, first select “Resolve manual conflict”, enter a reason and confirm. The result remains unverified until explicitly rechecked. Neither action changes prices. If another reviewer changes the record while the dialog is open, the stale action returns 409 and preserves the entered reason. Both `/price/deployments/reference` and `/price/deployments/reference/check` require `reference_version` from the preview's `official_reference.revision`.
+
+Administrators can still explicitly review and adopt supplier prices when the official reference is unknown or differs. The confirmation warns about this and does not clear a recorded conflict. New requests use the new deployment prices; historical bills are unchanged. Pricing history includes authorization, reference decisions and before/after price snapshots. A failed audit or storage write rolls back the pricing transaction.
+
+This comparison covers first-party global standard text pricing. It does not certify batch, priority, regional, tool or multimodal charges. The pure comparator accepts trusted, versioned price cards for future registry integration; there is currently no endpoint that accepts a user's assertion of official status or imports an arbitrary URL as an official price card.

@@ -1,17 +1,19 @@
+import { official } from "./marketOfficial.en";
 export const marketSync = {
+  official,
   policy: {
     mode: { manual: "Manual confirmation", auto_modelink: "Automatically follow Modelink" },
     enable: "Enable automatic pricing", disable: "Use manual confirmation", confirm: "Confirm pricing policy",
     confirmTitle: "Pricing policy for {name}",
-    enableHelp: "Allow this deployment to adopt complete, supported Modelink prices after a successful market sync. Future bills use the new prices; existing bills stay unchanged. This does not certify official pricing. Missing prices, local reference conflicts or changes to this deployment pause updates. Other deployments keep their own policies.",
+    enableHelp: "Allow this deployment to adopt complete Modelink prices only when they match a supported, unexpired official snapshot. Future bills use the new prices; existing bills stay unchanged. Unknown rules, expired reviews, differences or deployment changes pause updates. This is not continuous website verification. Other deployments keep their own policies.",
     disableHelp: "Keep the current deployed prices. Future market syncs will require manual price confirmation for this deployment.",
     failed: "Policy was not saved. Refresh the comparison and review the latest configuration before retrying.",
     referenceUnverified: "Official pricing has not been independently verified.", referenceConflict: "Official reference conflict: automatic pricing is paused.",
     history: "Pricing history", historyTitle: "Pricing history for {name}", historyHelp: "Latest 100 policy changes, reference reviews and automatic updates. Each applied update retains its previous and new prices.",
     historyEmpty: "No pricing history yet.", historyFailed: "Could not load pricing history. Reopen this dialog to retry.",
     before: "Prices before update", after: "Prices after update", modeChange: "{before} → {after}",
-    event: { price_policy_changed: "Pricing policy changed", price_auto_applied: "Modelink prices applied", price_reference_review: "Reference review recorded" },
-    state: { manual: "Awaiting manual confirmation", waiting_sync: "Waiting for a successful market sync", updated: "Prices updated", unchanged: "Prices match", official_conflict: "Official reference conflict; current prices retained", deployment_changed: "Deployment changed; enable the policy again after review", unknown: "Update status unavailable" },
+    event: { price_reference_check: "Official snapshot checked", price_policy_changed: "Pricing policy changed", price_auto_applied: "Modelink prices applied", price_reference_review: "Reference review recorded" },
+    state: { official_unknown: "Official evidence incomplete; current prices retained", official_expired: "Official snapshot needs a new review; current prices retained", manual: "Awaiting manual confirmation", waiting_sync: "Waiting for a successful market sync", updated: "Prices updated", unchanged: "Prices match", official_conflict: "Official reference conflict; current prices retained", deployment_changed: "Deployment changed; enable the policy again after review", unknown: "Update status unavailable" },
   },
 
   variant: {

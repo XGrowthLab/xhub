@@ -16,24 +16,27 @@ import (
 
 	"github.com/sunqirui1987/xhub/internal/catalog"
 	"github.com/sunqirui1987/xhub/internal/config"
+	"github.com/sunqirui1987/xhub/internal/gateway/reconciliation/pricing"
 	"github.com/sunqirui1987/xhub/internal/util"
 )
 
 // deploymentPrice 描述一个部署的当前费率和市场候选，不返回凭据或上游连接秘密。
 type deploymentPrice struct {
-	OfficialReference priceReferenceCheck   `json:"official_reference"`
-	Policy            deploymentPricePolicy `json:"policy"`
-	ID                string                `json:"id"`
-	Name              string                `json:"name"`
-	Base              string                `json:"base_model"`
-	Manual            bool                  `json:"manual"`
-	Current           []catalog.Rate        `json:"current"`
-	Proposed          []catalog.Rate        `json:"proposed"`
-	CurrentTiers      []catalog.MarketTier  `json:"current_tiers,omitempty"`
-	ProposedTiers     []catalog.MarketTier  `json:"proposed_tiers,omitempty"`
-	Changed           bool                  `json:"changed"`
-	Reason            string                `json:"reason"`
-	Version           string                `json:"version"`
+	CurrentOfficial   pricing.TariffComparison `json:"current_official_comparison"`
+	ProposedOfficial  pricing.TariffComparison `json:"proposed_official_comparison"`
+	OfficialReference priceReferenceCheck      `json:"official_reference"`
+	Policy            deploymentPricePolicy    `json:"policy"`
+	ID                string                   `json:"id"`
+	Name              string                   `json:"name"`
+	Base              string                   `json:"base_model"`
+	Manual            bool                     `json:"manual"`
+	Current           []catalog.Rate           `json:"current"`
+	Proposed          []catalog.Rate           `json:"proposed"`
+	CurrentTiers      []catalog.MarketTier     `json:"current_tiers,omitempty"`
+	ProposedTiers     []catalog.MarketTier     `json:"proposed_tiers,omitempty"`
+	Changed           bool                     `json:"changed"`
+	Reason            string                   `json:"reason"`
+	Version           string                   `json:"version"`
 }
 
 // priceVersion 对部署和候选生成不可逆版本号；参数可以含秘密但输出不含原文。
@@ -71,6 +74,12 @@ func effectiveRates(dep config.ModelEntry) []catalog.Rate {
 // pricePreview 比较部署现价和指定市场快照，返回可确认状态及版本号。
 // 来源下架、无明确绑定或复杂计价只允许查看，不能快捷覆盖；YAML 部署由配置文件维护。
 func pricePreview(dep config.ModelEntry, doc catalog.PriceDocument) deploymentPrice {
+	return pricePreviewAt(dep, doc, time.Now().UTC())
+}
+
+// pricePreviewAt 为同一管理操作冻结核验时间；由生产系统时钟或隔离测试时钟提供，不受 API/配置参数控制。
+// 参数为部署、市场快照和时刻；返回含完整官方差价的版本化预览，不更改模型或账单。
+func pricePreviewAt(dep config.ModelEntry, doc catalog.PriceDocument, now time.Time) deploymentPrice {
 	p := deploymentPrice{ID: str(dep.ModelInfo["id"]), Name: dep.ModelName, Base: str(dep.ModelInfo["base_model"]), Manual: dep.ModelInfo["pricing_source"] == "manual", Current: effectiveRates(dep)}
 	if raw, err := json.Marshal(dep.LiteLLMParams["market_price_tiers"]); err == nil {
 		_ = json.Unmarshal(raw, &p.CurrentTiers)
@@ -87,7 +96,7 @@ func pricePreview(dep config.ModelEntry, doc catalog.PriceDocument) deploymentPr
 	case row["feed_unavailable"] == true || row["private"] == true:
 		p.Reason = "delisted"
 	default:
-		if retired, err := time.Parse(time.RFC3339, str(row["retirement_at"])); err == nil && !retired.After(time.Now()) {
+		if retired, err := time.Parse(time.RFC3339, str(row["retirement_at"])); err == nil && !retired.After(now) {
 			p.Reason = "delisted"
 		} else {
 			p.Proposed, p.Reason = catalog.MarketRates(row)
@@ -98,7 +107,8 @@ func pricePreview(dep config.ModelEntry, doc catalog.PriceDocument) deploymentPr
 	}
 	p.Changed = p.Reason == "" && (!samePrices(p.Current, p.Proposed) || !samePriceTiers(p.CurrentTiers, p.ProposedTiers))
 	// 版本只包含影响价格决策的非敏感字段；不把 API Key 等凭据送入可见摘要。
-	p.Version = priceVersion(p.ID, p.Name, p.Base, p.Manual, dep.ParamString("model", ""), dep.ParamString("api_base", ""), dep.ParamString("custom_llm_provider", ""), dep.ParamString("litellm_credential_name", ""), dep.ModelInfo["transport"], dep.ModelInfo["endpoint_types"], p.Current, p.Proposed, p.CurrentTiers, p.ProposedTiers, p.Reason)
+	attachOfficialComparisons(dep, &p, now)
+	p.Version = priceVersion(p.ID, p.Name, p.Base, p.Manual, dep.ParamString("model", ""), dep.ParamString("api_base", ""), dep.ParamString("custom_llm_provider", ""), dep.ParamString("litellm_credential_name", ""), dep.ModelInfo["transport"], dep.ModelInfo["endpoint_types"], p.Current, p.Proposed, p.CurrentTiers, p.ProposedTiers, p.Reason, pricing.Version, p.ProposedOfficial)
 	// 现价供管理员核对实际单位。保留上面原始快照版本，兼容发布前打开的确认窗口。
 	p.Current = displayDeploymentRates(p.Current)
 	for i := range p.CurrentTiers {
@@ -195,13 +205,13 @@ func DeploymentPrices(s Host, w http.ResponseWriter, r *http.Request) {
 		info["id"] = row.ID
 		info["db_model"] = true
 		dep := config.ModelEntry{ModelName: row.ModelName, LiteLLMParams: row.Params, ModelInfo: info}
-		preview := pricePreview(dep, doc)
+		preview := pricePreviewAt(dep, doc, priceReferenceNow(s))
 		preview.Policy, err = readPricePolicy(r.Context(), s.RecordStore().DB, row.ID)
 		if err != nil {
 			util.WriteError(w, 500, "internal", "price policy unavailable")
 			return
 		}
-		preview.OfficialReference, err = readPriceReferenceCheck(r.Context(), s.RecordStore().DB, row.ID, preview.Base)
+		preview.OfficialReference, err = effectivePriceReference(r.Context(), s.RecordStore().DB, row.ID, preview, doc)
 		if err != nil {
 			util.WriteError(w, 500, "internal", "price reference unavailable")
 			return
@@ -323,7 +333,7 @@ func ApplyDeploymentPrices(s Host, w http.ResponseWriter, r *http.Request) {
 			}
 			dep.ModelInfo["id"] = item.ID
 			dep.ModelInfo["db_model"] = true
-			preview := pricePreview(dep, doc)
+			preview := pricePreviewAt(dep, doc, priceReferenceNow(s))
 			if preview.Version != item.Version || preview.Reason != "" {
 				return errPriceConflict
 			}

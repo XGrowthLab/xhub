@@ -1,17 +1,19 @@
+import { official } from "./marketOfficial.zh-CN";
 export const marketSync = {
+  official,
   policy: {
     mode: { manual: "人工确认", auto_modelink: "自动跟随 Modelink" },
     enable: "启用自动跟价", disable: "改为人工确认", confirm: "确认计价策略",
     confirmTitle: "{name} 的计价策略",
-    enableHelp: "允许本部署在市场同步成功后采用完整且受支持的 Modelink 价格，后续账单使用新价格，历史账单不变。这不代表已经核实为官网价格。价格缺项、本地参考冲突或部署配置变化时暂停更新。其他部署保持各自策略。",
+    enableHelp: "允许本部署在市场同步成功后采用完整、受支持且与有效官网快照一致的 Modelink 价格。后续账单使用新价格，历史账单不变。未知规则、核验过期、价格差异或部署配置变化时暂停更新。这不是持续在线核验官网。其他部署保持各自策略。",
     disableHelp: "保留当前部署价格。之后市场同步不会调整本部署价格，需再次人工核对确认。",
     failed: "计价策略未保存。请刷新价格对比，核对最新配置后重试。",
     referenceUnverified: "尚未独立核验官网价格。", referenceConflict: "存在官网参考冲突，自动跟价已暂停。",
     history: "调价记录", historyTitle: "{name} 的调价记录", historyHelp: "最近 100 条策略变更、参考核验和自动调价记录。每次实际调价均保留调整前后的完整价格。",
     historyEmpty: "暂无调价记录。", historyFailed: "无法加载调价记录，请重新打开窗口重试。",
     before: "调整前价格", after: "调整后价格", modeChange: "{before} → {after}",
-    event: { price_policy_changed: "计价策略已变更", price_auto_applied: "已采用 Modelink 价格", price_reference_review: "已记录参考核验" },
-    state: { manual: "等待人工确认", waiting_sync: "等待市场同步成功", updated: "价格已更新", unchanged: "价格已一致", official_conflict: "官网参考存在冲突，保留当前价格", deployment_changed: "部署已变化，请核对后重新启用策略", unknown: "无法获取更新状态" },
+    event: { price_reference_check: "已核对官网快照", price_policy_changed: "计价策略已变更", price_auto_applied: "已采用 Modelink 价格", price_reference_review: "已记录参考核验" },
+    state: { official_unknown: "官网依据不足，保留当前价格", official_expired: "官网快照需要重新核验，保留当前价格", manual: "等待人工确认", waiting_sync: "等待市场同步成功", updated: "价格已更新", unchanged: "价格已一致", official_conflict: "官网参考存在冲突，保留当前价格", deployment_changed: "部署已变化，请核对后重新启用策略", unknown: "无法获取更新状态" },
   },
 
   variant: { uncached: "非缓存", cached: "缓存", "1h": "1 小时", "30m": "30 分钟", "12h": "12 小时", search: "联网搜索" },

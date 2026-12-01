@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { useT } from "@/i18n";
 import { DeploymentPricePolicy, type PricePolicy } from "./DeploymentPricePolicy";
+import { DeploymentOfficialReference, type OfficialComparison, type OfficialReference } from "./DeploymentOfficialReference";
 
 export type DeploymentRate = {
   measure: string;
@@ -24,6 +25,9 @@ export type DeploymentTier = {
   rates: DeploymentRate[];
 };
 export type DeploymentPrice = {
+ current_official_comparison?: OfficialComparison;
+ proposed_official_comparison?: OfficialComparison;
+ official_reference?: OfficialReference;
   policy?: PricePolicy;
   id: string;
   name: string;
@@ -273,6 +277,7 @@ export function DeploymentPriceUpdates({ accessToken }: { accessToken: string | 
   const loaded = !query.isPending && !query.isError;
   const chosen = candidates.filter((row) => selected.includes(row.id));
   const reviewed = confirm[reviewIndex];
+  const officialWarning = !!reviewed?.proposed_official_comparison && (reviewed.proposed_official_comparison.status !== "verified" || reviewed.official_reference?.status === "conflict");
 
   /** 提交确认窗口中冻结的版本；无参数，返回异步结果。
    * 冲突或网络失败不会报告成功；成功刷新部署和价格查询，关闭窗口并清空选择。 */
@@ -388,7 +393,8 @@ export function DeploymentPriceUpdates({ accessToken }: { accessToken: string | 
                       )}
                     </span>
                   </label>
-                  <DeploymentPricePolicy row={row} accessToken={accessToken} renderComparison={(snapshot) => <DeploymentPriceComparisonTable row={snapshot} historical />} />
+                  <DeploymentOfficialReference row={row} accessToken={accessToken} />
+                            <DeploymentPricePolicy row={row} accessToken={accessToken} renderComparison={(snapshot) => <DeploymentPriceComparisonTable row={snapshot} historical />} />
                 </td>
                 <td className="p-4">
                   <DeploymentPriceComparisonTable row={row} />
@@ -458,6 +464,7 @@ export function DeploymentPriceUpdates({ accessToken }: { accessToken: string | 
               {reviewed.manual && <p className="rounded-md bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
                 {t("marketSync.manualWarning")}
               </p>}
+              {officialWarning && <p role="note" className="rounded-md bg-amber-500/10 p-3 text-xs">{t("marketSync.official.manualWarning")}</p>}
               <DeploymentPriceComparisonTable row={reviewed} />
             </div>
           )}

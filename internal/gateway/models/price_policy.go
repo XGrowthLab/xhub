@@ -12,6 +12,7 @@ import (
 
 	"github.com/sunqirui1987/xhub/internal/catalog"
 	"github.com/sunqirui1987/xhub/internal/config"
+	"github.com/sunqirui1987/xhub/internal/gateway/reconciliation/pricing"
 	"github.com/sunqirui1987/xhub/internal/util"
 )
 
@@ -35,18 +36,23 @@ type deploymentPricePolicy struct {
 // priceReferenceCheck 是本地管理员/参考规则校验器记录的核验状态，不读取上游提供的断言。
 // 冲突绑定计价模型；来源下一次更新不能清除此记录，解除需新的本地核验。
 type priceReferenceCheck struct {
-	Base             string   `json:"base_model"`
-	Status           string   `json:"status"`
-	Provider         string   `json:"provider,omitempty"`
-	ModelVersion     string   `json:"model_version,omitempty"`
-	EffectiveFrom    string   `json:"effective_from,omitempty"`
-	EffectiveTo      string   `json:"effective_to,omitempty"`
-	Source           string   `json:"source_url,omitempty"`
-	CheckedAt        string   `json:"checked_at,omitempty"`
-	ReferenceHash    string   `json:"reference_hash,omitempty"`
-	CatalogRevision  string   `json:"catalog_revision,omitempty"`
-	PricingRulesHash string   `json:"pricing_rules_hash,omitempty"`
-	Reasons          []string `json:"reasons,omitempty"`
+	// Revision 是当前完整存储证据的 CAS 摘要，仅 API 响应填充，不存入证据本体。
+	Revision         string                    `json:"revision,omitempty"`
+	Origin           string                    `json:"origin,omitempty"`
+	ReviewExpiresAt  string                    `json:"review_expires_at,omitempty"`
+	Comparison       *pricing.TariffComparison `json:"comparison,omitempty"`
+	Base             string                    `json:"base_model"`
+	Status           string                    `json:"status"`
+	Provider         string                    `json:"provider,omitempty"`
+	ModelVersion     string                    `json:"model_version,omitempty"`
+	EffectiveFrom    string                    `json:"effective_from,omitempty"`
+	EffectiveTo      string                    `json:"effective_to,omitempty"`
+	Source           string                    `json:"source_url,omitempty"`
+	CheckedAt        string                    `json:"checked_at,omitempty"`
+	ReferenceHash    string                    `json:"reference_hash,omitempty"`
+	CatalogRevision  string                    `json:"catalog_revision,omitempty"`
+	PricingRulesHash string                    `json:"pricing_rules_hash,omitempty"`
+	Reasons          []string                  `json:"reasons,omitempty"`
 }
 
 // priceBindingVersion 对部署身份、路由与当前价生成不含凭据的指纹；用于自动调价授权校验。
@@ -94,9 +100,9 @@ func readPriceReference(ctx context.Context, db catalogReader, id, base string) 
 }
 
 // readPriceReferenceCheck 返回部署的本地参考证据；无记录/不同基准为未核验，冲突保留不随市场变化消失。
-// 管理预览和自动任务调用；本批只支持人工冲突/解除，完整 verified/expired 语义由后续参考校验器接入。
+// 同次读取派生CAS修订，未核验状态仍保留来源；当前候选必须重新计算，不能沿用旧verified授权新价格。
 func readPriceReferenceCheck(ctx context.Context, db catalogReader, id, base string) (priceReferenceCheck, error) {
-	empty := priceReferenceCheck{Base: base, Status: "unverified"}
+	empty := priceReferenceCheck{Base: base, Status: "unverified", Revision: priceVersion("no_reference_record")}
 	var raw string
 	err := db.QueryRowContext(ctx, `SELECT value_json FROM proxy_config WHERE namespace=$1 AND key=$2`, priceReferenceNS, id).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -109,6 +115,8 @@ func readPriceReferenceCheck(ctx context.Context, db catalogReader, id, base str
 	if err = json.Unmarshal([]byte(raw), &check); err != nil {
 		return empty, err
 	}
+	empty.Revision = priceVersion(raw)
+	check.Revision = empty.Revision
 	if check.Base != base {
 		return empty, nil
 	}
@@ -181,7 +189,7 @@ func SetDeploymentPricePolicy(s Host, w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		preview := pricePreview(dep, doc)
+		preview := pricePreviewAt(dep, doc, priceReferenceNow(s))
 		if preview.Version != body.Version {
 			return errPriceConflict
 		}
@@ -192,16 +200,20 @@ func SetDeploymentPricePolicy(s Host, w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		reference, err := readPriceReference(r.Context(), tx, body.ID, preview.Base)
+		check, err := effectivePriceReference(r.Context(), tx, body.ID, preview, doc)
 		if err != nil {
 			return err
 		}
+		reference := check.Status
 		p := deploymentPricePolicy{Mode: body.Mode, Guard: priceBindingVersion(dep), AuthorizedBy: actor.UserID, ActorKind: string(actor.Kind), UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), State: "waiting_sync", ReferenceStatus: reference}
 		if body.Mode == "manual" {
 			p.State = "manual"
 		}
-		if body.Mode == "auto_modelink" && reference == "conflict" {
-			p.State = "official_conflict"
+		if body.Mode == "auto_modelink" {
+			p.State = automaticPriceState(p, dep, preview, reference)
+			if p.State == "updated" {
+				p.State = "waiting_sync"
+			}
 		}
 		if err = recordPriceHistory(r.Context(), tx, "price_policy_changed", body.ID, actor.UserID, string(actor.Kind), map[string]any{"before": previous.Mode, "after": p.Mode, "base_model": preview.Base}); err != nil {
 			return err
@@ -294,11 +306,15 @@ func applyAutomaticPrices(ctx context.Context, s Host, attempt string) error {
 			if err != nil {
 				return err
 			}
-			preview := pricePreview(dep, doc)
-			reference, err := readPriceReference(ctx, tx, id, preview.Base)
+			preview := pricePreviewAt(dep, doc, priceReferenceNow(s))
+			check, err := effectivePriceReference(ctx, tx, id, preview, doc)
 			if err != nil {
 				return err
 			}
+			if err = persistReferenceDecision(ctx, tx, id, "", "system", check); err != nil {
+				return err
+			}
+			reference := check.Status
 			policy.LastRun = time.Now().UTC().Format(time.RFC3339Nano)
 			policy.ReferenceStatus = reference
 			policy.State = automaticPriceState(policy, dep, preview, reference)
@@ -316,7 +332,7 @@ func applyAutomaticPrices(ctx context.Context, s Host, attempt string) error {
 				if _, err = tx.ExecContext(ctx, `UPDATE proxy_models SET litellm_params_json=$1,model_info_json=$2,updated_at=$3 WHERE id=$4`, string(params), string(info), policy.LastRun, id); err != nil {
 					return err
 				}
-				detail := map[string]any{"before": before, "after": map[string]any{"rates": preview.Proposed, "tiers": preview.ProposedTiers}, "base_model": preview.Base, "source": doc.Source, "catalog_generated_at": doc.GeneratedAt, "catalog_revision": priceVersion(doc.Models[preview.Base]), "attempt_id": attempt, "authorized_by": policy.AuthorizedBy, "official_reference_status": reference}
+				detail := map[string]any{"before": before, "after": map[string]any{"rates": preview.Proposed, "tiers": preview.ProposedTiers}, "base_model": preview.Base, "source": doc.Source, "catalog_generated_at": doc.GeneratedAt, "catalog_revision": priceVersion(doc.Models[preview.Base]), "attempt_id": attempt, "authorized_by": policy.AuthorizedBy, "official_reference_status": reference, "official_reference": check}
 				if err = recordPriceHistory(ctx, tx, "price_auto_applied", id, "", "system", detail); err != nil {
 					return err
 				}
@@ -351,6 +367,12 @@ func automaticPriceState(policy deploymentPricePolicy, dep config.ModelEntry, pr
 	}
 	if preview.Reason != "" {
 		return preview.Reason
+	}
+	if reference == "expired" {
+		return "official_expired"
+	}
+	if reference != "verified" {
+		return "official_unknown"
 	}
 	if !preview.Changed {
 		return "unchanged"
@@ -398,20 +420,21 @@ func DeploymentPriceHistory(s Host, w http.ResponseWriter, r *http.Request) {
 }
 
 // SetDeploymentPriceReference 记录管理员提供的官方差异核验/解除说明，不冒充自动官网认证。
-// 请求绑定部署预览版本，conflict 阻断自动调价，cleared 只回到未核验；说明及授权与历史同事务保存。
+// 请求必须绑定部署预览和证据修订，锁内CAS拒绝并发旧解除；conflict阻断自动调价，cleared仅回未核验，审计同事务。
 func SetDeploymentPriceReference(s Host, w http.ResponseWriter, r *http.Request) {
 	actor := s.RequireManage(w, r)
 	if actor == nil {
 		return
 	}
 	var body struct {
-		ID      string `json:"id"`
-		Version string `json:"version"`
-		Status  string `json:"status"`
-		Source  string `json:"source_url"`
-		Note    string `json:"note"`
+		ID               string `json:"id"`
+		ReferenceVersion string `json:"reference_version"`
+		Version          string `json:"version"`
+		Status           string `json:"status"`
+		Source           string `json:"source_url"`
+		Note             string `json:"note"`
 	}
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body) != nil || body.ID == "" || body.Version == "" || (body.Status != "conflict" && body.Status != "cleared") || len(body.Note) == 0 || len(body.Note) > 2000 || !validReferenceURL(body.Source) {
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body) != nil || body.ID == "" || body.Version == "" || body.ReferenceVersion == "" || (body.Status != "conflict" && body.Status != "cleared") || len(body.Note) == 0 || len(body.Note) > 2000 || !validReferenceURL(body.Source) {
 		util.WriteError(w, 400, "invalid_request", "deployment, version, reference URL and review note required")
 		return
 	}
@@ -428,11 +451,18 @@ func SetDeploymentPriceReference(s Host, w http.ResponseWriter, r *http.Request)
 		if err != nil {
 			return err
 		}
-		preview := pricePreview(dep, doc)
+		preview := pricePreviewAt(dep, doc, priceReferenceNow(s))
 		if preview.Version != body.Version {
 			return errPriceConflict
 		}
-		check := priceReferenceCheck{Base: preview.Base, Status: body.Status, Source: body.Source, Reasons: []string{body.Note}, CheckedAt: time.Now().UTC().Format(time.RFC3339Nano), CatalogRevision: priceVersion(doc.Models[preview.Base]), PricingRulesHash: priceVersion(doc.Models[preview.Base]["pricing_rules_v2"]), ReferenceHash: priceVersion(body.Source, body.Note, body.Status)}
+		previous, err := readPriceReferenceCheck(r.Context(), tx, body.ID, preview.Base)
+		if err != nil {
+			return err
+		}
+		if previous.Revision != body.ReferenceVersion {
+			return errPriceConflict
+		}
+		check := priceReferenceCheck{Origin: "manual", Base: preview.Base, Status: body.Status, Source: body.Source, Reasons: []string{body.Note}, CheckedAt: time.Now().UTC().Format(time.RFC3339Nano), CatalogRevision: priceVersion(doc.Models[preview.Base]), PricingRulesHash: priceVersion(doc.Models[preview.Base]["pricing_rules_v2"]), ReferenceHash: priceVersion(body.Source, body.Note, body.Status)}
 		if err = recordPriceHistory(r.Context(), tx, "price_reference_review", body.ID, actor.UserID, string(actor.Kind), map[string]any{"reference": check}); err != nil {
 			return err
 		}
