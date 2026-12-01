@@ -129,15 +129,7 @@ func evidence(row map[string]any) map[string]any {
 			out[k] = scalarEvidence(v)
 		}
 	}
-	other := map[string]any{}
-	switch v := row["other"].(type) {
-	case string:
-		decoder := json.NewDecoder(strings.NewReader(v))
-		decoder.UseNumber()
-		_ = decoder.Decode(&other)
-	case map[string]any:
-		other = v
-	}
+	other, otherValid := pricing.DecodeUsageObject(row["other"])
 	clean := map[string]any{}
 	for _, k := range strings.Fields("model_ratio group_ratio completion_ratio cache_tokens cache_ratio cache_creation_tokens cache_creation_tokens_5m cache_creation_tokens_1h cache_creation_tokens_30m cache_creation_tokens_12h cache_creation_ratio_5m cache_creation_ratio_1h cache_creation_ratio_30m cache_creation_ratio_12h cache_creation_ratio usage_semantic model_price user_group_ratio billing_mode billing_source matched_tier billing_unit fixed_price expr_b64") {
 		if v, ok := other[k]; ok {
@@ -157,8 +149,11 @@ func evidence(row map[string]any) map[string]any {
 			out[key] = fields
 		}
 	}
-	if len(clean) > 0 {
+	// 保留合法空对象与损坏/缺失的区别；失败原文可能带秘密，只保留null，不把解析失败伪装成零缓存。
+	if otherValid {
 		out["other"] = clean
+	} else if _, present := row["other"]; present {
+		out["other"] = nil
 	}
 	raw, _ := json.Marshal(row)
 	hash := sha256.Sum256(raw)
@@ -456,7 +451,7 @@ func compare(src Source, records []map[string]any, local []LocalRecord, unit str
 			r := local[i]
 			f.XHubRequestID = r.RequestID
 			f.XHubRecord = &r
-			pricing.AttachSnapshot(f.PricingAnalysis, r.Model, r.PriceSnapshot, r.Amount, pricingInput(src, raw, f.SupplierAmount).Context)
+			pricing.AttachSnapshot(f.PricingAnalysis, r.Model, r.PriceSnapshot, r.Amount, localPricingContext(r))
 			run.MatchedCount++
 			x, xe := decimal(r.Amount)
 			if xe != nil {

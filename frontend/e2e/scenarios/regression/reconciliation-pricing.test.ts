@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { GATEWAY, loginAdmin, sessionBearer, stableGoto } from "../../helpers";
 
 /** 对真实Messages缓存账单执行页面导入和双语证据导出，验证参考逐桶价格和实际价差；不mock XHub接口。
- * 仅本地上游/隔离PG，finally删除来源、部署、凭据并关闭服务；同时在中英文页面验证价卡、部署覆盖、逐笔分项和unknown原因，不只检查导出。
+ * 仅本地上游/隔离PG，finally删除来源、部署、凭据并关闭服务；同时覆盖坏other不补零缓存、独立30m桶、双语原因和本地执行上下文，不只检查导出。
  */
 test("reconciliation exports exact cache pricing reference and snapshot differences", async ({ page }) => {
   const model = "claude-haiku-4-5-20251001";
@@ -193,6 +193,30 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
         completion_tokens: 1,
         other: { usage_semantic: "anthropic" },
       },
+      {
+        user_id: 7,
+        token_id: 3,
+        type: 2,
+        request_id: "broken-cache-evidence",
+        created_at: Math.floor(now.getTime() / 1000),
+        model_name: "gpt-6.2-sol",
+        quota: 0,
+        prompt_tokens: 110,
+        completion_tokens: 0,
+        other: '{"credential":"must-not-export-broken"',
+      },
+      {
+        user_id: 7,
+        token_id: 3,
+        type: 2,
+        request_id: "explicit-30m-evidence",
+        created_at: Math.floor(now.getTime() / 1000),
+        model_name: "gpt-6.2-sol",
+        quota: 270,
+        prompt_tokens: 110,
+        completion_tokens: 0,
+        other: { cache_creation_tokens: 100, cache_creation_tokens_30m: 100 },
+      },
     ];
     await page.getByLabel("选择账单文件", { exact: true }).setInputFiles({
       name: "pricing.json",
@@ -215,7 +239,16 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
     expect(analysis.estimate.status).toBe("reference_only");
     expect(analysis.xhub_snapshot.recomputed_usd).toBe("0.000539");
     expect(analysis.xhub_snapshot.rate_differences).toHaveLength(5);
-    await expect(page.getByText("供应商记录 2 条，已关联 1 条。")).toBeVisible();
+    const brokenAnalysis = run.findings.find(
+      (finding: { request_id: string }) => finding.request_id === "broken-cache-evidence",
+    ).pricing_analysis;
+    expect(brokenAnalysis.normalization.status).toBe("unknown");
+    expect(brokenAnalysis.estimate.reference_usd).toBeUndefined();
+    expect(
+      run.findings.find((finding: { request_id: string }) => finding.request_id === "explicit-30m-evidence")
+        .pricing_analysis.estimate.reference_usd,
+    ).toBe("0.00027");
+    await expect(page.getByText("供应商记录 4 条，已关联 1 条。")).toBeVisible();
     const matchedRow = page.getByRole("row").filter({ hasText: "pricing-e2e-reference" });
     await matchedRow.getByText("价格与用量分析", { exact: true }).click();
     await expect(matchedRow.getByText("三项守恒差额", { exact: true })).toBeVisible();
@@ -226,8 +259,23 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
     const unknownRow = page.getByRole("row").filter({ hasText: "unknown-pricing-record" });
     await unknownRow.getByText("价格与用量分析", { exact: true }).click();
     await expect(unknownRow.getByText("没有匹配精确型号的官方参考", { exact: true })).toBeVisible();
+    const brokenRow = page.getByRole("row").filter({ hasText: "broken-cache-evidence" });
+    await brokenRow.getByText("价格与用量分析", { exact: true }).click();
+    // 归一化与参考试算各自展示同一证据缺口；检查可见原因而不依赖重复项数量。
+    await expect(brokenRow.getByText("用量语义或版本契约未知", { exact: true }).first()).toBeVisible();
+    const shortTTLRow = page.getByRole("row").filter({ hasText: "explicit-30m-evidence" });
+    await shortTTLRow.getByText("价格与用量分析", { exact: true }).click();
+    await expect(shortTTLRow.getByRole("table", { name: "参考费用分项", exact: true })).toContainText(
+      "缓存写入（30 分钟）",
+    );
     await page.getByRole("button", { name: "English", exact: true }).click();
-    await expect(page.getByText("2 supplier records; 1 linked.")).toBeVisible();
+    await expect(page.getByText("4 supplier records; 1 linked.")).toBeVisible();
+    await expect(
+      brokenRow.getByText("Usage semantics or version contract is unknown", { exact: true }).first(),
+    ).toBeVisible();
+    await expect(shortTTLRow.getByRole("table", { name: "Reference cost components", exact: true })).toContainText(
+      "Cache write (30 minutes)",
+    );
     await expect(matchedRow.getByText("Three-part conserving difference", { exact: true })).toBeVisible();
     await expect(matchedRow.getByRole("table", { name: "Reference cost components", exact: true })).toContainText(
       "Cache write (1 hour)",
@@ -253,6 +301,15 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
         (finding: { request_id: string }) => finding.request_id === "pricing-e2e-reference",
       ).pricing_analysis.xhub_snapshot.difference_components,
     ).toHaveLength(3);
+    // 供应商独有priority等级只能阻断供应商参考，不能污染同一笔XHub既有账单的本地快照试算。
+    const independent = await page.request.post(GATEWAY + `/reconciliation/sources/${source}/runs`, {
+      headers,
+      data: { from: day, to: day, quota_per_unit: "1000000", records: [{ ...records[0], service_tier: "priority" }] },
+    });
+    expect(independent.status(), await independent.text()).toBe(200);
+    const independentAnalysis = (await independent.json()).findings[0].pricing_analysis;
+    expect(independentAnalysis.estimate.status).toBe("unknown");
+    expect(independentAnalysis.xhub_snapshot.estimate.reference_usd).toBe("0.0002695");
   } finally {
     if (source)
       expect((await page.request.delete(GATEWAY + "/reconciliation/sources/" + source, { headers })).status()).toBe(

@@ -46,6 +46,8 @@ On a Sub2API `401`, XHub can refresh once, save the rotated pair, then retry. **
 
 A contract describes log fields, not every model supported by a gateway. Missing cache TTL, an unknown alias or absent semantic evidence remains unknown.
 
+NewAPI `other` must be a valid JSON object (including an empty object). Missing, malformed or `null` evidence cannot mean “zero cache”; normalized usage and reference cost remain unknown. Under a confirmed OpenAI usage contract, total cache creation plus one explicit `30m` or `12h` bucket can determine the other bucket by conservation. Missing both buckets or inconsistent totals do not establish a TTL.
+
 ## Collect or import a period
 
 Dates include both selected days in the source timezone. For example, `2026-12-01` to `2026-12-01` means that local calendar day. API callers may use RFC3339 timestamps with a half-open interval: start included, end excluded. The limit is 31 source-calendar days and 10,000 supplier records; exceeding it fails instead of silently truncating a successful result.
@@ -102,6 +104,8 @@ Totals include known in-scope amounts, including one-sided records; out-of-scope
 - **Insufficient evidence / unknown:** a missing amount or unsupported billing dimension is not free.
 
 Pricing analysis shows disjoint usage, cache TTLs, reasoning as part of output, reference components, local applied rates and difference decomposition. Reference sources, check dates and rule versions remain visible. `reference_only` is a conditional snapshot calculation; `billed_reference_only` uses quantities XHub charged, not independently measured provider usage. Missing historical effective dates, execution tier, region, holiday evidence and unsupported dimensions remain limitations. This is not certification of current official prices for every model.
+
+Each side uses its own evidence: supplier estimates use its log timestamp and execution conditions; XHub estimates use the local request timestamp and billing snapshot. Matching the same request does not turn the supplier's settlement timestamp, service tier or holiday assertion into XHub execution evidence. Crossing a peak/off-peak boundary can produce different reference results. Conditions not independently recorded by XHub remain unknown.
 
 ## Retries, caches and multiple suppliers
 

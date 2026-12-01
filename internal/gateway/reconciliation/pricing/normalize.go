@@ -2,6 +2,7 @@ package pricing
 
 import (
 	"encoding/json"
+	"io"
 	"math"
 	"strconv"
 	"strings"
@@ -44,20 +45,28 @@ func count(row map[string]any, key string, required bool) (int64, bool, string) 
 	return n, true, ""
 }
 
-// object 解码NewAPI字符串other或原始对象，保留JSON数值原文；其他类型返回空对象，由必要字段校验报告未知。
-func object(value any) map[string]any {
+// DecodeUsageObject 严格解码账单对象或JSON字符串，保留数字原文并区分合法空对象和缺失/损坏证据。
+// 归一化与导入脱敏共用；参数为单个对象字段，返回对象及有效性，不接受null、数组或尾随第二个JSON，也不回显失败原文。
+func DecodeUsageObject(value any) (map[string]any, bool) {
 	if result, ok := value.(map[string]any); ok {
-		return result
+		return result, result != nil
 	}
 	if raw, ok := value.(string); ok {
 		var result map[string]any
 		d := json.NewDecoder(strings.NewReader(raw))
 		d.UseNumber()
-		if d.Decode(&result) == nil {
-			return result
+		if d.Decode(&result) == nil && result != nil && d.Decode(new(any)) == io.EOF {
+			return result, true
 		}
 	}
-	return map[string]any{}
+	return nil, false
+}
+
+// object 读取可选的细分用量对象；缺失时返回nil供计数器保留未提供状态，必需的other必须另用DecodeUsageObject校验。
+// 参数为可选字段，返回只读映射；不将缺失的必需账单证据替代成已知零缓存。
+func object(value any) map[string]any {
+	result, _ := DecodeUsageObject(value)
+	return result
 }
 
 // Normalize 按调用方明确声明的网关版本归一化互斥Token桶；空契约、未知Claude语义及未知TTL不猜测。
@@ -68,7 +77,10 @@ func Normalize(platform, contract, model string, row map[string]any) Normalizati
 	if !ValidContract(platform, contract) || contract == "" || contract == "unknown" {
 		return fail("usage_semantics_unknown")
 	}
-	other := object(row["other"])
+	other, otherValid := DecodeUsageObject(row["other"])
+	if platform == "newapi" && !otherValid {
+		return fail("usage_semantics_unknown")
+	}
 	// 本批只对标准文本Token价卡核对。存在独立模态计量时不能把整项误算成普通文本。
 	for _, source := range []map[string]any{row, other, object(row["prompt_tokens_details"]), object(other["prompt_tokens_details"])} {
 		for _, key := range []string{"image_input_tokens", "image_output_tokens", "image_tokens", "audio_tokens", "image_count", "audio_input_tokens", "audio_output_tokens"} {
@@ -135,14 +147,24 @@ func Normalize(platform, contract, model string, row map[string]any) Normalizati
 			if semantic != "openai" && (semantic != "" || !known || (profile.Provider != "openai" && profile.Provider != "deepseek")) {
 				return fail("usage_semantics_unknown")
 			}
-			if writes > 0 && other["cache_creation_tokens_12h"] == nil {
-				return fail("cache_write_ttl_unknown")
-			}
-			if reason := read(other, "cache_creation_tokens_12h", false, &u.CacheWrite12h); reason != "" {
+			write12h, has12h, reason := count(other, "cache_creation_tokens_12h", false)
+			if reason != "" {
 				return fail(reason)
 			}
-			if u.CacheWrite12h > writes {
+			write30m, has30m, reason := count(other, "cache_creation_tokens_30m", false)
+			if reason != "" {
+				return fail(reason)
+			}
+			if writes > 0 && !has12h && !has30m {
+				return fail("cache_write_ttl_unknown")
+			}
+			if write12h > writes || write30m > writes {
 				return fail("cache_write_breakdown_invalid")
+			}
+			// 总创建量与任一明确TTL桶构成独立证据；缺少另一桶时以守恒求差，不把缺字段直接当零。
+			u.CacheWrite12h = write12h
+			if !has12h && has30m {
+				u.CacheWrite12h = writes - write30m
 			}
 			u.CacheWrite30m = writes - u.CacheWrite12h
 			if prompt < u.CacheRead || prompt-u.CacheRead < writes {

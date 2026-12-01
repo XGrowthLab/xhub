@@ -1,0 +1,75 @@
+package reconciliation
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sunqirui1987/xhub/internal/gateway/reconciliation/pricing"
+)
+
+// TestEvidenceKeepsOtherValidity 验证导入脱敏不抹掉合法空对象，也不把坏JSON变成可试算的零缓存。
+// 使用含秘密的损坏文本和真实数字字段；只保存空值/白名单与哈希，纯内存无清理。
+func TestEvidenceKeepsOtherValidity(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		other any
+		valid bool
+	}{
+		{"empty", map[string]any{}, true}, {"zero omitted", `{"model_ratio":1}`, true}, {"broken", `{"secret":"must-not-export"`, false}, {"trailing", `{} {"secret":"must-not-export"}`, false}, {"missing", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := map[string]any{"prompt_tokens": 100, "completion_tokens": 10}
+			if tc.other != nil {
+				row["other"] = tc.other
+			}
+			clean := evidence(row)
+			raw, _ := json.Marshal(clean)
+			if strings.Contains(string(raw), "must-not-export") {
+				t.Fatal("导入失败原文泄漏秘密")
+			}
+			n := pricing.Normalize("newapi", "newapi_04dfcbb7", "gpt-6.2-sol", clean)
+			if (n.Status == "normalized") != tc.valid {
+				t.Fatalf("脱敏改变证据有效性: %+v %+v", clean, n)
+			}
+		})
+	}
+}
+
+// TestMatchedPricingUsesOwnContext 验证关联双方跨北京时间峰谷边界时各自使用自己的时刻，供应商执行等级也不能污染本地。
+// 日历未持久化则峰时参考保持unknown；非峰时按本地快照试算，零本地时间不能借供应商时间，无外部存储。
+func TestMatchedPricingUsesOwnContext(t *testing.T) {
+	for _, tc := range []struct{ name, supplierAt, localAt, supplierTier, supplierState, localState string }{
+		{"local offpeak supplier peak", "2026-12-01T01:00:01Z", "2026-12-01T00:59:59Z", "", "unknown", "reference_only"},
+		{"local peak supplier offpeak", "2026-12-01T00:59:59Z", "2026-12-01T01:00:01Z", "", "reference_only", "unknown"},
+		{"supplier priority", "2026-12-01T00:59:59Z", "2026-12-01T00:59:58Z", "priority", "unknown", "reference_only"},
+		{"local time missing", "2026-12-01T00:59:59Z", "", "", "reference_only", "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := fixtureSource()
+			src.UsageContract = "newapi_04dfcbb7"
+			row := fixtureRecord()
+			row["created_at"] = tc.supplierAt
+			row["model_name"] = "deepseek-flash"
+			row["prompt_tokens"] = 1000
+			row["completion_tokens"] = 0
+			row["other"] = map[string]any{}
+			row["service_tier"] = tc.supplierTier
+			stamp, _ := time.Parse(time.RFC3339, tc.localAt)
+			local := LocalRecord{RequestID: "local", Supplier: "supplier-a", UpstreamID: "upstream-1", Model: "deepseek-flash", Amount: "0.00015", Timestamp: stamp, PriceSnapshot: json.RawMessage(`{"applied":[{"measure":"token","side":"input","usd":0.00000015,"quantity":1000}]}`)}
+			from, _ := time.Parse(time.RFC3339, "2026-12-01T00:00:00Z")
+			run := compare(src, []map[string]any{row}, []LocalRecord{local}, "500000", from, from.Add(24*time.Hour))
+			a := run.Findings[0].PricingAnalysis
+			if a.Estimate.Status != tc.supplierState || a.Snapshot == nil || a.Snapshot.Estimate.Status != tc.localState {
+				t.Fatalf("双方执行证据混用: %+v", a)
+			}
+			if tc.localState == "reference_only" && a.Snapshot.Estimate.ReferenceUSD != "0.00015" {
+				t.Fatalf("本地非峰价错误: %+v", a.Snapshot)
+			}
+			if tc.localState == "unknown" && a.Snapshot.Estimate.ReferenceUSD != "" {
+				t.Fatal("缺本地时间/日历仍给出确定参考金额")
+			}
+		})
+	}
+}

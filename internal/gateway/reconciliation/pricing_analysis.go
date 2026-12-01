@@ -1,8 +1,20 @@
 package reconciliation
 
 import (
+	"time"
+
 	"github.com/sunqirui1987/xhub/internal/gateway/reconciliation/pricing"
 )
+
+// localPricingContext 仅从XHub自身记录构造快照试算条件，不能借供应商的结算时刻、等级或日历补造本地证据。
+// compare传入已关联的本地账单；返回真实开始时间，零时间及尚未独立持久化的服务等级/日历保持未知，无写入副作用。
+func localPricingContext(record LocalRecord) pricing.Context {
+	ctx := pricing.Context{}
+	if !record.Timestamp.IsZero() {
+		ctx.BillingAt = record.Timestamp.Format(time.RFC3339Nano)
+	}
+	return ctx
+}
 
 // pricingInput 将范围已核实的供应商账单转成只读参考请求；不从用户名、模型前缀或表达式猜测契约。
 // 原金额由核心对账按显式单位换算，实际执行等级只读账单字段；未提供日历/地域保留未知。
