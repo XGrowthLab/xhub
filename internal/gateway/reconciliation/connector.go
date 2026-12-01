@@ -13,9 +13,9 @@ import (
 	"time"
 )
 
-// get 仅向来源配置地址发送账单 GET，拒绝重定向，限制响应大小并隐藏上游错误正文。
-// client 可由隔离测试注入，生产默认 30 秒超时，不接受调用方指定任意 endpoint。
-func (s *Service) get(ctx context.Context, src Source, token, path string) ([]byte, error) {
+// requestHTTP 向已配置来源发送固定接口请求，拒绝重定向并限制响应大小；不会返回上游错误正文。
+// 调用方指定允许的账单或授权路径，返回状态码供一次刷新判断；任何外部请求都在存储锁之外。
+func (s *Service) requestHTTP(ctx context.Context, src Source, method, path string, body []byte, token string, limit int64) ([]byte, int, error) {
 	client := http.Client{Timeout: 30 * time.Second}
 	if s.Client != nil {
 		client = *s.Client
@@ -24,29 +24,68 @@ func (s *Service) get(ctx context.Context, src Source, token, path string) ([]by
 	if client.Timeout == 0 {
 		client.Timeout = 30 * time.Second
 	}
-	req, e := http.NewRequestWithContext(ctx, http.MethodGet, src.BaseURL+path, nil)
+	req, e := http.NewRequestWithContext(ctx, method, src.BaseURL+path, bytes.NewReader(body))
 	if e != nil {
-		return nil, failure("invalid", 400)
+		return nil, 0, failure("invalid", 400)
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	resp, e := client.Do(req)
 	if e != nil {
-		return nil, failure("upstream", 502)
+		return nil, 0, failure("upstream", 502)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, failure("upstream", 502)
+		return nil, resp.StatusCode, nil
 	}
-	b, e := io.ReadAll(io.LimitReader(resp.Body, 32<<20+1))
+	b, e := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if e != nil {
+		return nil, resp.StatusCode, failure("upstream", 502)
+	}
+	if int64(len(b)) > limit {
+		return nil, resp.StatusCode, failure("limit", 422)
+	}
+	return b, resp.StatusCode, nil
+}
+
+// get 读取账单；Sub2API 每页使用最新授权，401最多执行一次已配置 refresh 轮换并重试该页。
+// refresh 竞争和重新授权返回稳定错误；二次401不继续轮换，不回退旧token，也不暴露上游响应。
+func (s *Service) get(ctx context.Context, src Source, token, path string) ([]byte, error) {
+	var e error
+	if src.Platform == "sub2api" && token != "" {
+		token, e = s.currentAccess(ctx, src)
+		if e != nil {
+			return nil, e
+		}
+	}
+	body, status, e := s.requestHTTP(ctx, src, http.MethodGet, path, nil, token, 32<<20)
+	if e != nil {
+		return nil, e
+	}
+	if status == http.StatusUnauthorized && token != "" {
+		if src.Platform != "sub2api" {
+			return nil, failure("reauthorization_required", 401)
+		}
+		token, e = s.refreshAccess(ctx, src, token)
+		if e != nil {
+			return nil, e
+		}
+		body, status, e = s.requestHTTP(ctx, src, http.MethodGet, path, nil, token, 32<<20)
+		if e != nil {
+			return nil, e
+		}
+		if status == http.StatusUnauthorized {
+			return nil, s.invalidateAccess(ctx, src, token)
+		}
+	}
+	if status < 200 || status >= 300 {
 		return nil, failure("upstream", 502)
 	}
-	if len(b) > 32<<20 {
-		return nil, failure("limit", 422)
-	}
-	return b, nil
+	return body, nil
 }
 
 // object 使用 json.Number 解码外部金额和整数，拒绝尾随垃圾；不会把缺失 JSON 视为空对象。
@@ -105,7 +144,10 @@ func (s *Service) Verify(ctx context.Context, key string) (Capability, error) {
 	if e != nil {
 		return Capability{}, e
 	}
-	cap := Capability{Platform: src.Platform, Level: "logs", CanImport: true, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Limitations: []string{"attempt_history_incomplete", "pricing_rule_not_verified", "manual_sync_only"}}
+	cap := Capability{Platform: src.Platform, Level: "logs", CanImport: true, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Limitations: []string{"attempt_history_incomplete", "pricing_rule_not_verified"}}
+	if src.AuthorizationStatus == "reauthorization_required" {
+		return cap, failure("reauthorization_required", 401)
+	}
 	if !src.HasCredential {
 		cap.Limitations = append(cap.Limitations, "credential_required")
 		return cap, nil

@@ -3,12 +3,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useT } from "@/i18n";
 import { getProxyBaseUrl, getGlobalLitellmHeaderName } from "@/components/networking";
-import { ApiError, createApiClient } from "@/lib/http/client";
+import { createApiClient } from "@/lib/http/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { parseRecords, splitScope } from "./importRecords";
 import type { Capability, Run, Source } from "./types";
 import ReconciliationResults from "./ReconciliationResults";
+import ReconciliationJobs from "./ReconciliationJobs";
+import { reconciliationError as errorKey } from "./reconciliationError";
 
 const api = createApiClient({ getBaseUrl: getProxyBaseUrl, getAuthHeaderName: getGlobalLitellmHeaderName });
 const fieldClass = "w-full rounded-md border bg-background p-2";
@@ -21,6 +23,8 @@ const emptyForm = {
   supplier_ids: [] as string[],
   timezone: "Asia/Shanghai",
   credential: "",
+  refresh_token: "",
+  usage_contract: "unknown",
 };
 
 /** 独立对账管理页；参数为平台管理员会话，返回多来源、账期、导入/同步和证据视图。
@@ -47,27 +51,10 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
   const activeSource = sources.find((source) => source.id === selected);
   const generation = useRef(0);
 
-  /** 把接口错误映射为稳定翻译键；未知外部报错不回显可能含秘密的服务正文。 */
-  const errorKey = useCallback((cause: unknown): string => {
-    if (cause instanceof ApiError) {
-      const body = cause.body as { error?: { type?: string; code?: string } };
-      const code = body?.error?.type || body?.error?.code;
-      const known = [
-        "reconciliation_invalid",
-        "reconciliation_not_found",
-        "reconciliation_storage",
-        "reconciliation_upstream",
-        "reconciliation_credential_required",
-        "reconciliation_encryption_key_required",
-        "reconciliation_limit",
-        "reconciliation_scope_conflict",
-        "reconciliation_missing_unit",
-      ];
-      if (cause.status === 403) return "forbidden";
-      if (code && known.includes(code)) return code;
-    }
-    if (cause instanceof Error && ["invalidFile", "importTooLarge"].includes(cause.message)) return cause.message;
-    return "failed";
+  /** 后台采集完成后显示不可变批次并更新列表；稳定回调避免重复启动轮询。 */
+  const collected = useCallback((run: Run) => {
+    setDetail(run);
+    setRuns((previous) => [run, ...previous.filter((item) => item.id !== run.id)]);
   }, []);
 
   /** 获取来源和可映射供应商；读请求失败保留现有页面并显示错误，不创建空成功批次。 */
@@ -102,7 +89,7 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
     return () => {
       active = false;
     };
-  }, [loadSources, errorKey]);
+  }, [loadSources]);
   useEffect(() => {
     const version = ++generation.current;
 
@@ -115,7 +102,7 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
         .catch((cause) => {
           if (generation.current === version) setError(errorKey(cause));
         });
-  }, [selected, accessToken, errorKey]);
+  }, [selected, accessToken, activeSource?.updated_at]);
 
   /** 用户切换来源时清理上一来源结果和文件，避免把旧数据呈现为新账号账单。 */
   function selectSource(id: string) {
@@ -140,7 +127,14 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
   function startEdit() {
     if (!activeSource) return;
     setEditing(selected);
-    setForm({ ...activeSource, keys: activeSource.upstream_key_ids.join(", "), credential: "" });
+    const updated = {
+      ...activeSource,
+      keys: activeSource.upstream_key_ids.join(", "),
+      credential: "",
+      refresh_token: "",
+      usage_contract: activeSource.usage_contract || "unknown",
+    };
+    setForm(updated);
     setShowForm(true);
   }
   /** 选取账单后只解析和预览，不自动导入；大小/格式失败保留可见错误。 */
@@ -155,7 +149,6 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
       });
   }
   const periodInvalid = [from, to].includes("") || from > to;
-  const syncDisabled = busy || !activeSource?.has_credential || periodInvalid;
 
   /** 统一互斥执行用户操作；成功和失败均恢复控件，错误不冒充零账单。 */
   async function perform(action: () => Promise<void>) {
@@ -182,6 +175,8 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
       supplier_ids: form.supplier_ids,
       timezone: form.timezone,
       ...(form.credential ? { credential: form.credential } : {}),
+      ...(form.refresh_token ? { refresh_token: form.refresh_token } : {}),
+      usage_contract: form.usage_contract,
     };
     const source = await api.request<Source>(
       editing ? "PUT" : "POST",
@@ -309,7 +304,14 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
                 aria-label={t("reconciliation.platform")}
                 className={fieldClass}
                 value={form.platform}
-                onChange={(e) => setForm({ ...form, platform: e.target.value as Source["platform"] })}
+                onChange={(e) =>
+                  setForm((previous) => ({
+                    ...previous,
+                    platform: e.target.value as Source["platform"],
+                    usage_contract: "unknown",
+                    refresh_token: "",
+                  }))
+                }
               >
                 <option value="newapi">NewAPI</option>
                 <option value="sub2api">Sub2API</option>
@@ -350,6 +352,35 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
               <span className="text-sm text-muted-foreground">
                 {t(form.platform === "newapi" ? "reconciliation.newapiAuth" : "reconciliation.sub2apiAuth")}
               </span>
+            </label>
+            {form.platform === "sub2api" && (
+              <label className="md:col-span-2">
+                {t("reconciliation.refreshToken")}
+                <Input
+                  type="password"
+                  autoComplete="new-password"
+                  value={form.refresh_token}
+                  onChange={(event) => setForm({ ...form, refresh_token: event.target.value })}
+                />
+                <span className="text-sm text-muted-foreground">{t("reconciliation.refreshHelp")}</span>
+              </label>
+            )}
+            <label className="md:col-span-2">
+              {t("reconciliation.contract")}
+              <select
+                className={fieldClass}
+                aria-label={t("reconciliation.contract")}
+                value={form.usage_contract}
+                onChange={(event) => setForm({ ...form, usage_contract: event.target.value })}
+              >
+                <option value="unknown">{t("reconciliation.contractUnknown")}</option>
+                <option value={form.platform === "newapi" ? "newapi_04dfcbb7" : "sub2api_f53641e5"}>
+                  {t("reconciliation.contractVerified", {
+                    revision: form.platform === "newapi" ? "04dfcbb7" : "f53641e5",
+                  })}
+                </option>
+              </select>
+              <span className="text-sm text-muted-foreground">{t("reconciliation.contractHelp")}</span>
             </label>
             <fieldset className="md:col-span-2">
               <legend>{t("reconciliation.suppliers")}</legend>
@@ -404,6 +435,12 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
         <section aria-label={t("reconciliation.collection")} className="space-y-4 rounded-lg border p-4">
           <h2 className="text-lg font-semibold">{t("reconciliation.collection")}</h2>
           <p>{t("reconciliation.periodHelp", { timezone: activeSource.timezone })}</p>
+          <p>
+            {t(
+              `reconciliation.authorization.${activeSource.authorization_status || (activeSource.has_credential ? "configured" : "credential_required")}`,
+            )}
+          </p>
+          {activeSource.has_refresh_token && <p>{t("reconciliation.refreshConfigured")}</p>}
           <div className="flex flex-wrap gap-4">
             <label>
               {t("reconciliation.from")}
@@ -420,9 +457,14 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
               </label>
             )}
           </div>
-          <Button disabled={syncDisabled} onClick={() => void perform(() => collect(false))}>
-            {t(busy ? "reconciliation.working" : "reconciliation.sync")}
-          </Button>
+          <ReconciliationJobs
+            key={activeSource.id + ":" + activeSource.updated_at}
+            source={activeSource}
+            from={from}
+            to={to}
+            accessToken={accessToken}
+            onRun={collected}
+          />
           {!activeSource.has_credential && (
             <p className="text-sm text-muted-foreground">{t("reconciliation.importOnly")}</p>
           )}

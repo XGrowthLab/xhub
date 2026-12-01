@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"time"
+
+	"github.com/sunqirui1987/xhub/internal/store"
 )
 
-// Source 描述一个账单账号与 XHub 供应商的有效映射；秘密仅通过 Credential 写入，返回时清空。
+// Source 描述一个账单账号与 XHub 供应商的有效映射；两种授权秘密仅写入，返回时清空。
 type Source struct {
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
@@ -19,10 +21,16 @@ type Source struct {
 	// SupplierNames 冻结稳定连接 ID 在本次配置生效时对应的账单身份，不接受客户端补造。
 	SupplierNames []string `json:"supplier_names"`
 	Timezone      string   `json:"timezone"`
-	Credential    string   `json:"credential,omitempty"`
-	HasCredential bool     `json:"has_credential"`
-	CreatedAt     string   `json:"created_at"`
-	UpdatedAt     string   `json:"updated_at"`
+	// UsageContract 是管理员声明的版本化用量契约；缺失按 unknown，不能据模型名猜历史语义。
+	UsageContract string `json:"usage_contract"`
+	Credential    string `json:"credential,omitempty"`
+	HasCredential bool   `json:"has_credential"`
+	// RefreshToken 仅支持 Sub2API，独立加密保存；客户端不能读取已保存的令牌。
+	RefreshToken        string `json:"refresh_token,omitempty"`
+	HasRefreshToken     bool   `json:"has_refresh_token"`
+	AuthorizationStatus string `json:"authorization_status"`
+	CreatedAt           string `json:"created_at"`
+	UpdatedAt           string `json:"updated_at"`
 }
 
 // Capability 是经过验证的采集能力；仅日志能力不等于官方规则或逐尝试财务完整性。
@@ -108,14 +116,7 @@ type LocalRecord struct {
 }
 
 // Store 提供可原子新增的持久化边界；记录类别独立，账单模块不能修改模型及资金表。
-type Store interface {
-	ListKV(string) ([]map[string]any, error)
-	GetKV(string, string) (map[string]any, error)
-	PutKV(string, string, string) error
-	DeleteKV(string, string) error
-	CreateKVIfAbsent(context.Context, string, string, string) (bool, error)
-	WithKVLock(context.Context, string, func() error) error
-}
+type Store = store.KVStore
 
 // LocalReader 从真实记账库按来源连接和账期查询有限记录，超限必须失败而非截断成功。
 type LocalReader func(context.Context, Source, time.Time, time.Time) ([]LocalRecord, error)

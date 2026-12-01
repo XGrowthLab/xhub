@@ -168,6 +168,9 @@ func New(cfg *config.Config, st *store.Store, db *iam.DB) *Server {
 	if err := s.Use(reconciliationModule(s)); err != nil {
 		panic(err)
 	}
+	if err := s.Use(reconciliationJobsModule(s)); err != nil {
+		panic(err)
+	}
 	s.mountModules()
 	// mountCatalog registers each catalog route on Gin by itself. Unregistered paths are not swallowed by a "/" handler that would hide 404s.
 	s.mountCatalog()
@@ -225,6 +228,9 @@ func (s *Server) serveListenerContext(shutdown context.Context, ln net.Listener)
 		go func() { defer flush.Done(); s.logCaptureCleanupLoop(ctx) }()
 		flush.Add(1)
 		go func() { defer flush.Done(); s.notificationMaintenanceLoop(ctx) }()
+		// 对账采集与推理处理隔离；随监听停止取消并等待状态落盘，不留下任务进程。
+		flush.Add(1)
+		go func() { defer flush.Done(); s.reconciliationCollector().Run(ctx) }()
 	}
 	flush.Add(1)
 	go func() { defer flush.Done(); s.protocolProbeLoop(ctx) }()

@@ -76,7 +76,14 @@ func id() (string, error) {
 }
 
 // publicSource 清除输入凭据；存储中密文不进入公开类型。
-func publicSource(s Source) Source { s.Credential = ""; return s }
+func publicSource(s Source) Source {
+	s.Credential = ""
+	s.RefreshToken = ""
+	if s.UsageContract == "" {
+		s.UsageContract = "unknown"
+	}
+	return s
+}
 
 // Sources 返回可公开来源列表，按创建时间排序；存储失败不会被伪装成无来源。
 func (s *Service) Sources() ([]Source, error) {
@@ -114,8 +121,31 @@ func (s *Service) Source(key string) (Source, map[string]any, error) {
 // secret 与来源原子写入同一私有记录；身份变更必须重新提供凭据，避免向新地址发送旧授权。
 // 参数 key 为空表示创建；验证账号/Key/供应商映射及地址后持久化，返回脱敏来源。
 func (s *Service) Save(ctx context.Context, key string, input Source) (Source, error) {
+	input.SupplierIDs = unique(input.SupplierIDs)
+	input.SupplierNames = append([]string{}, input.SupplierIDs...)
+	// 供应商解析可能访问原Store连接池，必须在取得事务前完成；客户端不能补造快照名称。
+	if s.ResolveSuppliers != nil {
+		var err error
+		input.SupplierNames, err = s.ResolveSuppliers(ctx, input.SupplierIDs)
+		if err != nil {
+			return Source{}, err
+		}
+	}
 	var result Source
-	err := s.Store.WithKVLock(ctx, "reconciliation-sources", func() error { var e error; result, e = s.saveLocked(ctx, key, input); return e })
+	err := s.Store.WithKVLock(ctx, "reconciliation-sources", func(tx Store) error {
+		bound := *s
+		bound.Store = tx
+		write := func(inner Store) error {
+			bound.Store = inner
+			var e error
+			result, e = bound.saveLocked(ctx, key, input)
+			return e
+		}
+		if key == "" {
+			return write(tx)
+		}
+		return tx.WithKVLock(ctx, authLock(key), write)
+	})
 	if err != nil {
 		if _, ok := err.(*Error); !ok {
 			return Source{}, failure("storage", 500)
@@ -128,7 +158,13 @@ func (s *Service) Save(ctx context.Context, key string, input Source) (Source, e
 func (s *Service) saveLocked(ctx context.Context, key string, input Source) (Source, error) {
 	input.Name = strings.TrimSpace(input.Name)
 	input.AccountID = strings.TrimSpace(input.AccountID)
-	if input.Name == "" || len(input.Name) > 128 || len(input.AccountID) > 64 || len(input.BaseURL) > 4096 || len(input.Credential) > 16384 || len(input.SupplierIDs) > 100 || len(input.UpstreamKeyIDs) > 100 || (input.Platform != "newapi" && input.Platform != "sub2api") || input.AccountID == "" || len(input.SupplierIDs) == 0 {
+	if input.UsageContract == "" {
+		input.UsageContract = "unknown"
+	}
+	if input.UsageContract != "unknown" && !(input.Platform == "newapi" && input.UsageContract == "newapi_04dfcbb7") && !(input.Platform == "sub2api" && input.UsageContract == "sub2api_f53641e5") {
+		return Source{}, failure("invalid", 400)
+	}
+	if input.Name == "" || len(input.Name) > 128 || len(input.AccountID) > 64 || len(input.BaseURL) > 4096 || len(input.Credential) > 16384 || len(input.RefreshToken) > 16384 || len(input.SupplierIDs) > 100 || len(input.UpstreamKeyIDs) > 100 || (input.Platform != "newapi" && input.Platform != "sub2api") || input.AccountID == "" || len(input.SupplierIDs) == 0 {
 		return Source{}, failure("invalid", 400)
 	}
 	if input.Timezone == "" {
@@ -147,14 +183,6 @@ func (s *Service) saveLocked(ctx context.Context, key string, input Source) (Sou
 	input.SupplierIDs = unique(input.SupplierIDs)
 	if len(input.SupplierIDs) == 0 {
 		return Source{}, failure("invalid", 400)
-	}
-	input.SupplierNames = append([]string{}, input.SupplierIDs...)
-	if s.ResolveSuppliers != nil {
-		var err error
-		input.SupplierNames, err = s.ResolveSuppliers(ctx, input.SupplierIDs)
-		if err != nil {
-			return Source{}, err
-		}
 	}
 
 	input.UpstreamKeyIDs = unique(input.UpstreamKeyIDs)
@@ -194,27 +222,16 @@ func (s *Service) saveLocked(ctx context.Context, key string, input Source) (Sou
 	}
 	input.ID = key
 	input.UpdatedAt = now
-	secret, _ := old["sealed_credential"].(string)
-	// 原授权仅属于原账号和地址；改变身份时不能将旧凭据自动送往新目的地。
-	if old["base_url"] != input.BaseURL || old["account_id"] != input.AccountID || old["platform"] != input.Platform {
-		secret = ""
+	authorization, e := s.authorizationUpdate(key, &input, old)
+	if e != nil {
+		return Source{}, e
 	}
-
-	if input.Credential != "" {
-		if input.BaseURL == "" {
-			return Source{}, failure("invalid", 400)
-		}
-		secret, e = s.seal(key, input.Credential)
-		if e != nil {
-			return Source{}, e
-		}
-	}
-	input.HasCredential = secret != ""
-	input.Credential = ""
 	raw, _ := json.Marshal(input)
 	var row map[string]any
 	_ = json.Unmarshal(raw, &row)
-	row["sealed_credential"] = secret
+	for name, value := range authorization {
+		row[name] = value
+	}
 	body, e := encode(row)
 	if e != nil {
 		return Source{}, e
@@ -244,12 +261,17 @@ func unique(values []string) []string {
 
 // Delete 删除来源连接凭据，保留已完成的不可变批次证据；不存在返回 404。
 func (s *Service) Delete(key string) error {
-	return s.Store.WithKVLock(context.Background(), "reconciliation-sources", func() error { return s.deleteLocked(key) })
+	return s.Store.WithKVLock(context.Background(), "reconciliation-sources", func(tx Store) error {
+		return tx.WithKVLock(context.Background(), authLock(key), func(inner Store) error { bound := *s; bound.Store = inner; return bound.deleteLocked(key) })
+	})
 }
 
 // deleteLocked 在映射配置锁内删除来源；已保存批次仍保留来源快照，不删除账单证据。
 func (s *Service) deleteLocked(key string) error {
 	if _, _, e := s.Source(key); e != nil {
+		return e
+	}
+	if e := (&Collector{Service: s}).StopSource(context.Background(), key); e != nil {
 		return e
 	}
 	if e := s.Store.DeleteKV(sourceKind, key); e != nil {
@@ -286,6 +308,9 @@ func (s *Service) seal(key, secret string) (string, error) {
 
 // credential 解密内部密文，仅供对明确配置的来源发送授权头；失败只返回稳定错误。
 func (s *Service) credential(key string, row map[string]any) (string, error) {
+	if textValue(row["authorization_status"]) == "reauthorization_required" {
+		return "", failure("reauthorization_required", 401)
+	}
 	raw, _ := row["sealed_credential"].(string)
 	if raw == "" {
 		return "", failure("credential_required", 400)
