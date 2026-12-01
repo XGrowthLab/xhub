@@ -68,11 +68,11 @@ func AttachSnapshot(a *Analysis, model string, raw json.RawMessage, amount strin
 	audit := &SnapshotAudit{Status: "unknown", Reasons: []string{}, RateDifferences: []RateDifference{}, UsageDifferences: []UsageDifference{}, DifferenceComponents: []Difference{}, Estimate: Estimate{Status: "unknown", Components: []Component{}, Reasons: []string{}}}
 	a.Snapshot = audit
 	fail := func(reason string) { audit.Status = "unknown"; audit.Reasons = []string{reason} }
-	profile, ok := ProfileForModel(model)
-	if !ok {
-		fail("official_model_identity_unknown")
-		return
+	local, localOK := decimal(amount)
+	if localOK {
+		audit.XHubAmountUSD = money(local)
 	}
+	profile, known := ProfileForModel(model)
 	var snapshot map[string]any
 	d := json.NewDecoder(strings.NewReader(string(raw)))
 	d.UseNumber()
@@ -80,8 +80,17 @@ func AttachSnapshot(a *Analysis, model string, raw json.RawMessage, amount strin
 		fail("price_snapshot_missing")
 		return
 	}
+	// 入账状态独立于官价覆盖；零元且未计价必须先显示，不能被未知型号提示盖住。
+	if snapshot["pricing_status"] == "unpriced" {
+		fail("price_snapshot_unpriced")
+		return
+	}
 	if status := scalarText(snapshot["pricing_status"]); status != "" && status != "complete" && status != "priced" {
 		fail("price_snapshot_incomplete")
+		return
+	}
+	if !known {
+		fail("official_model_identity_unknown")
 		return
 	}
 	rows, ok := snapshot["applied"].([]any)
@@ -131,9 +140,7 @@ func AttachSnapshot(a *Analysis, model string, raw json.RawMessage, amount strin
 	audit.Estimate = Evaluate(model, usage, ctx)
 	audit.Status = "billed_reference_only"
 	audit.Reasons = []string{"billed_quantities_not_independent_usage"}
-	local, localOK := decimal(amount)
 	if localOK {
-		audit.XHubAmountUSD = money(local)
 		audit.ArithmeticDifferenceUSD = money(new(big.Rat).Sub(sum, local))
 	}
 	refRates := map[string]string{}

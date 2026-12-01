@@ -124,22 +124,14 @@ func numericEvidence(v any) map[string]any {
 // evidence 仅持久化账单字段与原文哈希；未知字段可能包含正文/秘密，不能任意回显。
 func evidence(row map[string]any) map[string]any {
 	out := map[string]any{}
-	for _, k := range strings.Fields("id request_id upstream_request_id user_id token_id api_key_id created_at model model_name type quota total_cost actual_cost input_tokens output_tokens prompt_tokens completion_tokens cache_read_tokens cache_creation_tokens cache_creation_5m_tokens cache_creation_1h_tokens cache_creation_30m_tokens cache_creation_12h_tokens input_cost output_cost cache_creation_cost cache_read_cost image_input_cost image_output_cost image_count image_input_tokens image_output_tokens image_size media_type long_context_billing_applied cache_ttl_overridden rate_multiplier service_tier billing_type billing_mode response_model currency") {
+	for _, k := range strings.Fields("id request_id upstream_request_id user_id token_id api_key_id created_at model model_name type quota total_cost actual_cost input_tokens output_tokens prompt_tokens completion_tokens cache_read_tokens cache_creation_tokens cache_creation_5m_tokens cache_creation_1h_tokens cache_creation_30m_tokens cache_creation_12h_tokens input_cost output_cost cache_creation_cost cache_read_cost image_input_cost image_output_cost image_count image_input_tokens image_output_tokens image_tokens audio_tokens audio_input_tokens audio_output_tokens image_size media_type long_context_billing_applied cache_ttl_overridden rate_multiplier service_tier billing_type billing_mode response_model currency") {
 		if v, ok := row[k]; ok {
 			out[k] = scalarEvidence(v)
 		}
 	}
-	other := map[string]any{}
-	switch v := row["other"].(type) {
-	case string:
-		decoder := json.NewDecoder(strings.NewReader(v))
-		decoder.UseNumber()
-		_ = decoder.Decode(&other)
-	case map[string]any:
-		other = v
-	}
+	other, otherValid := pricing.DecodeUsageObject(row["other"])
 	clean := map[string]any{}
-	for _, k := range strings.Fields("model_ratio group_ratio completion_ratio cache_tokens cache_ratio cache_creation_tokens cache_creation_tokens_5m cache_creation_tokens_1h cache_creation_tokens_30m cache_creation_tokens_12h cache_creation_ratio_5m cache_creation_ratio_1h cache_creation_ratio_30m cache_creation_ratio_12h cache_creation_ratio usage_semantic model_price user_group_ratio billing_mode billing_source matched_tier billing_unit fixed_price expr_b64") {
+	for _, k := range strings.Fields("model_ratio group_ratio completion_ratio cache_tokens cache_ratio cache_creation_tokens cache_creation_tokens_5m cache_creation_tokens_1h cache_creation_tokens_30m cache_creation_tokens_12h cache_creation_ratio_5m cache_creation_ratio_1h cache_creation_ratio_30m cache_creation_ratio_12h cache_creation_ratio usage_semantic model_price user_group_ratio billing_mode billing_source matched_tier billing_unit fixed_price expr_b64 image_count image_input_tokens image_output_tokens image_tokens audio_tokens audio_input_tokens audio_output_tokens") {
 		if v, ok := other[k]; ok {
 			switch v.(type) {
 			case string, json.Number, float64, int, bool:
@@ -157,8 +149,11 @@ func evidence(row map[string]any) map[string]any {
 			out[key] = fields
 		}
 	}
-	if len(clean) > 0 {
+	// 保留合法空对象与损坏/缺失的区别；失败原文可能带秘密，只保留null，不把解析失败伪装成零缓存。
+	if otherValid {
 		out["other"] = clean
+	} else if _, present := row["other"]; present {
+		out["other"] = nil
 	}
 	raw, _ := json.Marshal(row)
 	hash := sha256.Sum256(raw)
@@ -456,7 +451,7 @@ func compare(src Source, records []map[string]any, local []LocalRecord, unit str
 			r := local[i]
 			f.XHubRequestID = r.RequestID
 			f.XHubRecord = &r
-			pricing.AttachSnapshot(f.PricingAnalysis, r.Model, r.PriceSnapshot, r.Amount, pricingInput(src, raw, f.SupplierAmount).Context)
+			pricing.AttachSnapshot(f.PricingAnalysis, r.Model, r.PriceSnapshot, r.Amount, localPricingContext(r))
 			run.MatchedCount++
 			x, xe := decimal(r.Amount)
 			if xe != nil {
