@@ -6,7 +6,7 @@ import ReconciliationResults from "./ReconciliationResults";
 import type { Run } from "./types";
 
 afterEach(cleanup);
-/** 用最小不完整批次验证已知零、未知金额、精度原文及筛选/导出事件；纯组件，不产生账务，结束清理DOM。 */
+/** 用最小不完整批次验证已知零、未知金额、长编号、精度原文及筛选/导出事件；纯组件，不产生账务，结束清理DOM。 */
 it("preserves precision and distinguishes unknown amounts from zero", async () => {
   const user = userEvent.setup();
   const onExport = vi.fn();
@@ -31,7 +31,7 @@ it("preserves precision and distinguishes unknown amounts from zero", async () =
       {
         id: "finding",
         status: "unsupported",
-        request_id: "request-original",
+        request_id: "supplier-request-20261201-18164533191410008268d9d6BjK9swhB",
         model: "用户模型",
         xhub_amount: "0",
         reasons: ["missing_amount"],
@@ -49,7 +49,7 @@ it("preserves precision and distinguishes unknown amounts from zero", async () =
   expect(screen.getAllByText("0.000000000000000001 USD")).toHaveLength(2);
   expect(screen.getByText("Collection is incomplete. Full agreement cannot be verified.")).toBeVisible();
   await user.type(screen.getByLabelText("Filter by model, request, attempt or supplier"), "no-match");
-  expect(screen.queryByText("request-original")).not.toBeInTheDocument();
+  expect(screen.queryByText("supplier-request-20261201-18164533191410008268d9d6BjK9swhB")).not.toBeInTheDocument();
   await user.clear(screen.getByLabelText("Filter by model, request, attempt or supplier"));
   expect(screen.getByText("用户模型")).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Export evidence" }));

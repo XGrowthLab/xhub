@@ -29,7 +29,10 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
   const suffix = String(Date.now());
   const upstream = createServer((request, response) => {
     request.resume();
-    response.writeHead(200, { "Content-Type": "application/json", "X-Oneapi-Request-Id": "shared-upstream-reference" });
+    response.writeHead(200, {
+      "Content-Type": "application/json",
+      "X-Oneapi-Request-Id": "supplier-request-20261201-18164533191410008268d9d6BjK9swhB",
+    });
     const message = {
       id: "message-fixture",
       type: "message",
@@ -105,7 +108,7 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     await page.getByLabel("每美元 quota 数量（历史文件换算依据）", { exact: true }).fill("500000");
     const records = [
       {
-        request_id: "shared-upstream-reference",
+        request_id: "supplier-request-20261201-18164533191410008268d9d6BjK9swhB",
         user_id: 7,
         token_id: 3,
         type: 2,
@@ -134,6 +137,27 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     expect(run.findings).toHaveLength(1);
     expect(run.findings[0].supplier_amount).toBe("0.00014");
     await expect(page.getByText("供应商记录 1 条，已关联 1 条。")).toBeVisible();
+    // 真实长请求编号在窄屏仍有可读列宽；只在明细容器横滚，金额原文与导出不作舍入。
+    const originalViewport = page.viewportSize();
+    await page.setViewportSize({ width: 860, height: 900 });
+    const requestCell = page.getByRole("cell", {
+      name: "supplier-request-20261201-18164533191410008268d9d6BjK9swhB",
+      exact: true,
+    });
+    await expect(requestCell).toBeVisible();
+    const requestBox = await requestCell.boundingBox();
+    expect(requestBox?.width, "长请求编号应保持至少160px可读宽度").toBeGreaterThanOrEqual(160);
+    const ledgerTable = page.getByRole("table");
+    const overflow = await ledgerTable.evaluate((table) => ({
+      content: table.scrollWidth,
+      container: table.parentElement!.clientWidth,
+      viewport: window.innerWidth,
+      document: document.documentElement.scrollWidth,
+    }));
+    expect(overflow.content, "明细应在容器内横向滚动").toBeGreaterThan(overflow.container);
+    expect(overflow.document, "不能把整个页面撑出视口").toBeLessThanOrEqual(overflow.viewport + 1);
+    if (originalViewport) await page.setViewportSize(originalViewport);
+
     await expect(page.getByText("采集范围尚不完整，不能判断全部一致。")).toBeVisible();
     await expect(page.getByText("文件按账单内容指纹去重；相同内容不能证明只有一个原始计费事件。")).toBeVisible();
     const repeated = page.waitForResponse(
