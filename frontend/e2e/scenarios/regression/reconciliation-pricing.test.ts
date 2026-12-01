@@ -1,0 +1,89 @@
+import { expect, test } from "@playwright/test";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { GATEWAY, loginAdmin, sessionBearer, stableGoto } from "../../helpers";
+
+/** 对真实Messages缓存账单执行页面导入和双语证据导出，验证参考逐桶价格和实际价差；不mock XHub接口。
+ * 仅本地上游/隔离PG，finally删除来源、部署、凭据并关闭服务；规则页面由独立UI批次提供，本例核对API和导出完整性。
+ */
+test("reconciliation exports exact cache pricing reference and snapshot differences", async ({ page }) => {
+  const model = "claude-haiku-4-5-20251001";
+  const upstream = createServer((request, response) => {
+    request.resume(); response.writeHead(200, { "Content-Type": "application/json", "X-Oneapi-Request-Id": "pricing-e2e-reference" });
+    response.end(JSON.stringify({ id: "msg_fixture", type: "message", role: "assistant", model, stop_reason: "end_turn",
+      content: [{ type: "text", text: "Hello." }], usage: { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 20,
+        cache_creation_input_tokens: 70, cache_creation: { ephemeral_5m_input_tokens: 30, ephemeral_1h_input_tokens: 40 } } }));
+  });
+  upstream.listen(0, "127.0.0.1"); await once(upstream, "listening");
+  const port = (upstream.address() as { port: number }).port;
+  const credential = `pricing-e2e-${Date.now()}`; const deploymentName = `${credential}-model`;
+  let source = "", deployment = ""; let headers: Record<string, string> = {};
+  try {
+    await loginAdmin(page); headers = { Authorization: "Bearer " + await sessionBearer(page) };
+    const created = await page.request.post(GATEWAY + "/credentials", { headers, data: { credential_name: credential,
+      credential_values: { api_base: `http://127.0.0.1:${port}/v1`, api_key: "fixture", custom_llm_provider: "anthropic" } } });
+    expect(created.status(), await created.text()).toBe(200);
+    const rates = [
+      { side: "input", variant: "uncached", source_key: "input", usd: 0.000002 },
+      { side: "output", source_key: "output", usd: 0.00001 },
+      { side: "cache_read", source_key: "cache", usd: 0.0000002 },
+      { side: "cache_write", source_key: "c_cache", usd: 0.0000025 },
+      { side: "cache_write", variant: "1h", source_key: "c_1h_cache", usd: 0.000004 },
+    ].map((rate) => ({ ...rate, measure: "token", window: "all", unit_size: 1 }));
+    const saved = await page.request.post(GATEWAY + "/model/new", { headers, data: { model_name: deploymentName,
+      litellm_params: { model, litellm_credential_name: credential, custom_llm_provider: "anthropic", rates },
+      model_info: { transport: "bypass_anthropic_messages", pricing_source: "manual", endpoint_types: ["messages"] } } });
+    expect(saved.status(), await saved.text()).toBe(200); deployment = (await saved.json()).model_info.id;
+    const call = await page.request.post(GATEWAY + "/v1/messages", { headers, data: { model: deploymentName, max_tokens: 10, messages: [{ role: "user", content: "Verify cache reference." }] } });
+    expect(call.status(), await call.text()).toBe(200); expect(Number(call.headers()["x-litellm-response-cost"])).toBeCloseTo(0.000539, 12);
+    const callID = call.headers()["x-litellm-call-id"];
+    await expect.poll(async () => (await page.request.get(GATEWAY + "/spend/logs/ui/" + callID, { headers })).status()).toBe(200);
+    const sourceResponse = await page.request.post(GATEWAY + "/reconciliation/sources", { headers, data: { name: credential, platform: "newapi", usage_contract: "newapi_04dfcbb7", account_id: "7", supplier_ids: [credential], timezone: "UTC" } });
+    expect(sourceResponse.status(), await sourceResponse.text()).toBe(200); source = (await sourceResponse.json()).id;
+    const profiles = await page.request.get(GATEWAY + "/reconciliation/pricing/profiles", { headers }); expect(profiles.status()).toBe(200);
+    expect((await profiles.json()).data.find((profile: { id: string }) => profile.id === "haiku45").rates.cache_write_1h).toBe("2");
+    const outsideCapacity = await page.request.post(GATEWAY + "/reconciliation/pricing/analyze", { headers, data: {
+      platform: "newapi", usage_contract: "newapi_04dfcbb7", model,
+      record: { prompt_tokens: 200000, completion_tokens: 1, other: { usage_semantic: "anthropic" } },
+    } });
+    expect(outsideCapacity.status()).toBe(200);
+    expect((await outsideCapacity.json()).estimate.reasons).toContain("model_capacity_exceeded");
+    for (const [tokens, expected] of [[272000, "0.165"], [272001, "0.329504"]] as const) {
+      const reference = await page.request.post(GATEWAY + "/reconciliation/pricing/analyze", { headers, data: {
+        platform: "newapi", usage_contract: "newapi_04dfcbb7", model: "gpt-6.2-sol",
+        record: { prompt_tokens: tokens, completion_tokens: 100, other: { cache_tokens: 200000 } },
+      } });
+      expect(reference.status()).toBe(200);
+      expect((await reference.json()).estimate.reference_usd).toBe(expected);
+    }
+    await stableGoto(page, "/reconciliation"); await page.getByLabel("数据源", { exact: true }).selectOption(source);
+    const now = new Date(); const day = now.toISOString().slice(0, 10);
+    await page.getByLabel("开始日期", { exact: true }).fill(day); await page.getByLabel("结束日期", { exact: true }).fill(day);
+    await page.getByLabel("每美元 quota 数量（历史文件换算依据）", { exact: true }).fill("1000000");
+    const records = [{ user_id: 7, token_id: 3, type: 2, request_id: "pricing-e2e-reference", created_at: Math.floor(now.getTime() / 1000),
+      model_name: model, quota: 400, prompt_tokens: 100, completion_tokens: 10,
+      other: { usage_semantic: "anthropic", cache_tokens: 20, cache_creation_tokens: 70, cache_creation_tokens_5m: 30, cache_creation_tokens_1h: 40 }, credential: "must-not-export" }];
+    await page.getByLabel("选择账单文件", { exact: true }).setInputFiles({ name: "pricing.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(records)) });
+    const response = page.waitForResponse((r) => r.url().endsWith(`/sources/${source}/runs`) && r.request().method() === "POST");
+    await page.getByRole("button", { name: "确认导入并核对", exact: true }).click();
+    const runResponse = await response; expect(runResponse.status(), await runResponse.text()).toBe(200);
+    const run = await runResponse.json(); expect(run.matched_count).toBe(1);
+    const analysis = run.findings[0].pricing_analysis;
+    expect(analysis.normalization.usage.total_input).toBe(190);
+    expect(analysis.estimate.reference_usd).toBe("0.0002695"); expect(analysis.estimate.status).toBe("reference_only");
+    expect(analysis.xhub_snapshot.recomputed_usd).toBe("0.000539"); expect(analysis.xhub_snapshot.rate_differences).toHaveLength(5);
+    await expect(page.getByText("供应商记录 1 条，已关联 1 条。")).toBeVisible();
+    await page.getByRole("button", { name: "English", exact: true }).click();
+    await expect(page.getByText("1 supplier records; 1 linked.")).toBeVisible();
+    const download = page.waitForEvent("download"); await page.getByRole("button", { name: "Export evidence", exact: true }).click();
+    const stream = await (await download).createReadStream(); const chunks: Buffer[] = [];
+    for await (const chunk of stream!) chunks.push(Buffer.from(chunk));
+    const exported = Buffer.concat(chunks).toString(); expect(exported).not.toContain("must-not-export");
+    expect(JSON.parse(exported).findings[0].pricing_analysis.xhub_snapshot.difference_components).toHaveLength(3);
+  } finally {
+    if (source) expect((await page.request.delete(GATEWAY + "/reconciliation/sources/" + source, { headers })).status()).toBe(200);
+    if (deployment) expect((await page.request.post(GATEWAY + "/model/delete", { headers, data: { id: deployment } })).status()).toBe(200);
+    expect((await page.request.delete(GATEWAY + "/credentials/" + encodeURIComponent(credential), { headers })).status()).toBe(200);
+    upstream.closeAllConnections(); await new Promise<void>((resolve, reject) => upstream.close((error) => error ? reject(error) : resolve()));
+  }
+});

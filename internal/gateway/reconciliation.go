@@ -16,6 +16,7 @@ import (
 // 参数 s 为网关，返回路由模块；不注册推理路径或修改价格同步行为。
 func reconciliationModule(s *Server) util.Module {
 	return util.Bind("reconciliation", func(reg util.Registrar) {
+		mountReconciliationPricing(s, reg)
 		for _, path := range []string{"GET /reconciliation/sources", "POST /reconciliation/sources", "PUT /reconciliation/sources/{id}", "DELETE /reconciliation/sources/{id}", "POST /reconciliation/sources/{id}/verify", "POST /reconciliation/sources/{id}/runs", "GET /reconciliation/runs", "GET /reconciliation/runs/{id}", "GET /reconciliation/runs/{id}/export"} {
 			reg.Handle(path, s.reconciliationHTTP)
 		}

@@ -16,6 +16,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/sunqirui1987/xhub/internal/gateway/reconciliation/pricing"
 )
 
 const sourceKind = "reconciliation_source"
@@ -129,6 +131,9 @@ func (s *Service) saveLocked(ctx context.Context, key string, input Source) (Sou
 	input.Name = strings.TrimSpace(input.Name)
 	input.AccountID = strings.TrimSpace(input.AccountID)
 	if input.Name == "" || len(input.Name) > 128 || len(input.AccountID) > 64 || len(input.BaseURL) > 4096 || len(input.Credential) > 16384 || len(input.SupplierIDs) > 100 || len(input.UpstreamKeyIDs) > 100 || (input.Platform != "newapi" && input.Platform != "sub2api") || input.AccountID == "" || len(input.SupplierIDs) == 0 {
+		return Source{}, failure("invalid", 400)
+	}
+	if !pricing.ValidContract(input.Platform, input.UsageContract) {
 		return Source{}, failure("invalid", 400)
 	}
 	if input.Timezone == "" {

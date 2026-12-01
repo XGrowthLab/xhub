@@ -5,10 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"time"
+
+	"github.com/sunqirui1987/xhub/internal/gateway/reconciliation/pricing"
 )
 
 // Source 描述一个账单账号与 XHub 供应商的有效映射；秘密仅通过 Credential 写入，返回时清空。
 type Source struct {
+	// UsageContract 绑定受检网关日志版本；空或unknown不推断旧账单的用量语义。
+	UsageContract  string   `json:"usage_contract"`
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
 	Platform       string   `json:"platform"`
@@ -46,17 +50,18 @@ type RunInput struct {
 
 // Finding 保留双方仅与账单有关的证据、差额和多项原因；金额字段为十进制字符串，缺失不冒充零。
 type Finding struct {
-	ID             string         `json:"id"`
-	Status         string         `json:"status"`
-	RequestID      string         `json:"request_id"`
-	XHubRequestID  string         `json:"xhub_request_id,omitempty"`
-	Model          string         `json:"model"`
-	SupplierAmount string         `json:"supplier_amount,omitempty"`
-	XHubAmount     string         `json:"xhub_amount,omitempty"`
-	Difference     string         `json:"difference,omitempty"`
-	Reasons        []string       `json:"reasons"`
-	SupplierRecord map[string]any `json:"supplier_record,omitempty"`
-	XHubRecord     *LocalRecord   `json:"xhub_record,omitempty"`
+	PricingAnalysis *pricing.Analysis `json:"pricing_analysis,omitempty"`
+	ID              string            `json:"id"`
+	Status          string            `json:"status"`
+	RequestID       string            `json:"request_id"`
+	XHubRequestID   string            `json:"xhub_request_id,omitempty"`
+	Model           string            `json:"model"`
+	SupplierAmount  string            `json:"supplier_amount,omitempty"`
+	XHubAmount      string            `json:"xhub_amount,omitempty"`
+	Difference      string            `json:"difference,omitempty"`
+	Reasons         []string          `json:"reasons"`
+	SupplierRecord  map[string]any    `json:"supplier_record,omitempty"`
+	XHubRecord      *LocalRecord      `json:"xhub_record,omitempty"`
 }
 
 // Totals 区分所有已知来源金额和匹配差额；UnknownAmounts 防止缺金额被解释为零。

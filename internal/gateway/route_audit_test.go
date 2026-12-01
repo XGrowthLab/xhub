@@ -36,10 +36,13 @@ type routeAuditRegistrar struct {
 }
 
 // newRouteAuditServer 返回仅用于注册审计的内存进程；无需参数，不启动后台任务或数据库。
-// installModules 与生产共用模块列表，处理器只被挂载；业务行为必须由独立真实回归证明。
+// installModules 与生产共用内置模块列表，并登记生产New额外挂载的对账扩展；只注册处理器，真实行为另由后台回归证明。
 func newRouteAuditServer() *Server {
 	s := &Server{Cfg: &config.Config{}, Store: &store.Store{}, engine: newEngine(), registered: map[string]struct{}{}, catalog: catalog.Load()}
 	s.installModules()
+	if err := s.Use(reconciliationModule(s)); err != nil {
+		panic(err)
+	}
 	return s
 }
 
