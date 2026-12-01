@@ -1,5 +1,7 @@
+import { pricing } from "./reconciliationPricing.en";
 import { resolution } from "./reconciliationResolution.en";
 export const reconciliation = {
+  pricing,
   resolution,
   runCreatedAt: "Run created: {time}",
   sourceSnapshot: "Source snapshot for this run",

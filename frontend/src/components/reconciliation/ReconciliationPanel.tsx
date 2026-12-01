@@ -11,6 +11,7 @@ import type { Capability, Run, Source } from "./types";
 import ReconciliationResults from "./ReconciliationResults";
 import ReconciliationJobs from "./ReconciliationJobs";
 import { reconciliationError as errorKey } from "./reconciliationError";
+import PricingCoveragePanel from "./PricingCoveragePanel";
 
 const api = createApiClient({ getBaseUrl: getProxyBaseUrl, getAuthHeaderName: getGlobalLitellmHeaderName });
 const fieldClass = "w-full rounded-md border bg-background p-2";
@@ -227,6 +228,7 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
         </p>
       )}
       {notice && <p role="status">{t(`reconciliation.${notice}`)}</p>}
+      <PricingCoveragePanel accessToken={accessToken} />
       <section aria-label={t("reconciliation.sources")} className="space-y-4 rounded-lg border p-4">
         <div className="flex flex-wrap items-end gap-3">
           <label className="min-w-64 flex-1">

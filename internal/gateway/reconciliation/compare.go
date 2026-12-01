@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sunqirui1987/xhub/internal/gateway/reconciliation/pricing"
 )
 
 var decimalPattern = regexp.MustCompile(`^-?[0-9]{1,24}(\.[0-9]{1,24})?([eE][+-]?[0-9]{1,2})?$`)
@@ -137,7 +139,7 @@ func evidence(row map[string]any) map[string]any {
 		other = v
 	}
 	clean := map[string]any{}
-	for _, k := range strings.Fields("model_ratio group_ratio completion_ratio cache_tokens cache_ratio cache_creation_tokens cache_creation_tokens_5m cache_creation_tokens_1h cache_creation_tokens_30m cache_creation_tokens_12h cache_creation_ratio_5m cache_creation_ratio_1h cache_creation_ratio_30m cache_creation_ratio_12h cache_creation_ratio model_price user_group_ratio billing_mode billing_source matched_tier billing_unit fixed_price expr_b64") {
+	for _, k := range strings.Fields("model_ratio group_ratio completion_ratio cache_tokens cache_ratio cache_creation_tokens cache_creation_tokens_5m cache_creation_tokens_1h cache_creation_tokens_30m cache_creation_tokens_12h cache_creation_ratio_5m cache_creation_ratio_1h cache_creation_ratio_30m cache_creation_ratio_12h cache_creation_ratio usage_semantic model_price user_group_ratio billing_mode billing_source matched_tier billing_unit fixed_price expr_b64") {
 		if v, ok := other[k]; ok {
 			switch v.(type) {
 			case string, json.Number, float64, int, bool:
@@ -323,10 +325,11 @@ func (s *Service) PrepareRun(ctx context.Context, key string, input RunInput, ex
 	// 哈希包括价格快照、本地证据及来源映射版本；同流水在映射修改后会生成独立批次，不覆盖旧判断。
 	hashInput := struct {
 		Source         Source
+		PricingVersion string
 		From, To, Unit string
 		Events         []string
 		Local          []LocalRecord
-	}{src, run.From, run.To, unit, eventFingerprints(src, records), local}
+	}{src, pricing.Version, run.From, run.To, unit, eventFingerprints(src, records), local}
 	b, e := json.Marshal(hashInput)
 	if e != nil {
 		return Run{}, failure("invalid", 400)
@@ -416,6 +419,8 @@ func compare(src Source, records []map[string]any, local []LocalRecord, unit str
 			f.SupplierAmount = amountText(amount)
 			ss.Add(ss, amount)
 		}
+		analysis := pricing.Analyze(pricingInput(src, raw, f.SupplierAmount))
+		f.PricingAnalysis = &analysis
 		candidates := index[request]
 		switch {
 		case request == "":
@@ -431,6 +436,7 @@ func compare(src Source, records []map[string]any, local []LocalRecord, unit str
 			r := local[i]
 			f.XHubRequestID = r.RequestID
 			f.XHubRecord = &r
+			pricing.AttachSnapshot(f.PricingAnalysis, r.Model, r.PriceSnapshot, r.Amount, pricingInput(src, raw, f.SupplierAmount).Context)
 			run.MatchedCount++
 			x, xe := decimal(r.Amount)
 			if xe != nil {

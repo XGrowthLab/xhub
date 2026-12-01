@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { Run } from "./types";
 import ReconciliationResolution from "./ReconciliationResolution";
+import PricingAnalysis from "./PricingAnalysis";
 
 /** 显示持久化批次的金额、完整性、差异与原始证据；参数为批次、忙碌状态和导出回调。
  * 本地筛选不计算或改写费用；带管理员会话时允许打开追加人工处理面板，未知金额与零值分别呈现。 */
@@ -147,6 +148,7 @@ export default function ReconciliationResults({
                         {JSON.stringify({ supplier: finding.supplier_record, xhub: finding.xhub_record }, null, 2)}
                       </pre>
                     </details>
+                    <PricingAnalysis analysis={finding.pricing_analysis} />
                   </td>
                 </tr>
               ))}

@@ -1,0 +1,1456 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-01",
+  "currency": "USD",
+  "prices_unit": "USD_per_million_tokens",
+  "lane_order": [
+    "ordinary_input",
+    "cache_read",
+    "cache_write_5m",
+    "cache_write_1h",
+    "cache_write_30m",
+    "cache_write_12h",
+    "output_total"
+  ],
+  "official_sources": {
+    "claude_current": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "claude_cache": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+    "claude35_historical": "https://www.anthropic.com/news/3-5-models-and-computer-use",
+    "claude_haiku55": "https://platform.claude.com/docs/en/models/haiku-5-5/overview",
+    "openai_prices": "https://developers.openai.com/api/docs/pricing",
+    "openai_cache": "https://developers.openai.com/api/docs/guides/prompt-caching",
+    "openai_reasoning": "https://developers.openai.com/api/docs/guides/reasoning",
+    "deepseek_prices": "https://api-docs.deepseek.com/quick_start/pricing/"
+  },
+  "profiles": {
+    "haiku35_historical": {
+      "model": "claude-3-5-haiku-20241022",
+      "rates": [
+        "0.8",
+        "0.08",
+        "1",
+        "1.6",
+        "0",
+        "0",
+        "4"
+      ],
+      "sources": [
+        "claude35_historical",
+        "claude_cache"
+      ],
+      "availability": "historical_retired_not_current_deployment_recommendation"
+    },
+    "haiku45": {
+      "model": "claude-haiku-4-5-20251001",
+      "rates": [
+        "1",
+        "0.1",
+        "1.25",
+        "2",
+        "0",
+        "0",
+        "5"
+      ],
+      "sources": [
+        "claude_current",
+        "claude_cache"
+      ]
+    },
+    "haiku55": {
+      "model": "claude-haiku-5-5",
+      "rates": [
+        "0.1",
+        "0.01",
+        "0.125",
+        "0.2",
+        "0",
+        "0",
+        "0.5"
+      ],
+      "threshold_exclusive": 100000,
+      "long_input_multiplier": "5",
+      "long_output_multiplier": "5",
+      "sources": [
+        "claude_current",
+        "claude_haiku55"
+      ]
+    },
+    "sonnet46": {
+      "model": "claude-sonnet-4-6",
+      "rates": [
+        "3",
+        "0.3",
+        "3.75",
+        "6",
+        "0",
+        "0",
+        "15"
+      ],
+      "sources": [
+        "claude_current"
+      ]
+    },
+    "gpt62sol": {
+      "model": "gpt-6.2-sol",
+      "rates": [
+        "2",
+        "0.1",
+        "0",
+        "0",
+        "2.5",
+        "5",
+        "10"
+      ],
+      "sources": [
+        "openai_prices",
+        "openai_cache",
+        "openai_reasoning"
+      ],
+      "limits": "standard/global/short-context/text-only"
+    },
+    "deepseek_flash": {
+      "model": "deepseek-flash",
+      "rates": [
+        "0.15",
+        "0.003",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0.6"
+      ],
+      "time_policy": "deepseek_peak",
+      "sources": [
+        "deepseek_prices"
+      ]
+    }
+  },
+  "fixtures": [
+    {
+      "id": "newapi_haiku35_stale_fallback",
+      "platform": "newapi",
+      "provenance": {
+        "kind": "source_derived_synthetic_log",
+        "revision": "04dfcbb7128982d78b63a2ecb15f6d20c7305f44",
+        "not_live_inference": true
+      },
+      "contract": "newapi_anthropic_exclusive",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-claude-3-5-haiku-20241022",
+        "user_id": 1,
+        "token_id": 1,
+        "type": 2,
+        "model_name": "claude-3-5-haiku-20241022",
+        "prompt_tokens": 1000,
+        "completion_tokens": 100,
+        "quota": 750,
+        "other": {
+          "usage_semantic": "anthropic",
+          "model_ratio": "0.5",
+          "completion_ratio": "5",
+          "group_ratio": "1"
+        }
+      },
+      "profile": "haiku35_historical",
+      "expected": {
+        "status": "priced",
+        "normalized": {
+          "ordinary_input": 1000,
+          "cache_read": 0,
+          "cache_write_5m": 0,
+          "cache_write_1h": 0,
+          "cache_write_30m": 0,
+          "cache_write_12h": 0,
+          "output_total": 100,
+          "total_input": 1000,
+          "reasoning_tokens": null
+        },
+        "official_usd": "0.0012",
+        "gateway_usd": "0.0015",
+        "reason": "default_gateway_price_outdated; actual operator override may differ"
+      },
+      "gateway_price_source": "builtin_fallback_only"
+    },
+    {
+      "id": "sub2api_haiku35_stale_fallback",
+      "platform": "sub2api",
+      "provenance": {
+        "kind": "source_derived_synthetic_log",
+        "revision": "f53641e53c8da5efd959595c1eac696bdc0a3a57",
+        "not_live_inference": true
+      },
+      "contract": "sub2api_disjoint",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-claude-3-5-haiku-20241022",
+        "user_id": 1,
+        "api_key_id": 1,
+        "model": "claude-3-5-haiku-20241022",
+        "input_tokens": 1000,
+        "output_tokens": 100,
+        "cache_read_tokens": 0,
+        "cache_creation_tokens": 0,
+        "cache_creation_5m_tokens": 0,
+        "cache_creation_1h_tokens": 0,
+        "cache_creation_30m_tokens": 0,
+        "cache_creation_12h_tokens": 0,
+        "total_cost": "0.0015",
+        "actual_cost": "0.0015",
+        "rate_multiplier": "1",
+        "service_tier": "standard"
+      },
+      "profile": "haiku35_historical",
+      "expected": {
+        "status": "priced",
+        "normalized": {
+          "ordinary_input": 1000,
+          "cache_read": 0,
+          "cache_write_5m": 0,
+          "cache_write_1h": 0,
+          "cache_write_30m": 0,
+          "cache_write_12h": 0,
+          "output_total": 100,
+          "total_input": 1000,
+          "reasoning_tokens": null
+        },
+        "official_usd": "0.0012",
+        "gateway_usd": "0.0015",
+        "reason": "default_gateway_price_outdated; actual operator override may differ"
+      },
+      "gateway_price_source": "builtin_fallback_only"
+    },
+    {
+      "id": "newapi_haiku45_mixed_ttl",
+      "platform": "newapi",
+      "provenance": {
+        "kind": "source_derived_synthetic_log",
+        "revision": "04dfcbb7128982d78b63a2ecb15f6d20c7305f44",
+        "not_live_inference": true
+      },
+      "contract": "newapi_anthropic_exclusive",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-claude-haiku-4-5-20251001",
+        "user_id": 1,
+        "token_id": 1,
+        "type": 2,
+        "model_name": "claude-haiku-4-5-20251001",
+        "prompt_tokens": 1000,
+        "completion_tokens": 100,
+        "quota": 5050,
+        "other": {
+          "usage_semantic": "anthropic",
+          "cache_tokens": 1000,
+          "cache_creation_tokens": 5000,
+          "cache_creation_tokens_5m": 2000,
+          "cache_creation_tokens_1h": 3000
+        }
+      },
+      "profile": "haiku45",
+      "expected": {
+        "status": "priced",
+        "normalized": {
+          "ordinary_input": 1000,
+          "cache_read": 1000,
+          "cache_write_5m": 2000,
+          "cache_write_1h": 3000,
+          "cache_write_30m": 0,
+          "cache_write_12h": 0,
+          "output_total": 100,
+          "total_input": 7000,
+          "reasoning_tokens": null
+        },
+        "official_usd": "0.0101",
+        "gateway_usd": "0.0101",
+        "reason": "same_raw_rates_and_all_ttl_buckets"
+      }
+    },
+    {
+      "id": "sub2api_haiku45_mixed_ttl",
+      "platform": "sub2api",
+      "provenance": {
+        "kind": "source_derived_synthetic_log",
+        "revision": "f53641e53c8da5efd959595c1eac696bdc0a3a57",
+        "not_live_inference": true
+      },
+      "contract": "sub2api_disjoint",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-claude-haiku-4-5-20251001",
+        "user_id": 1,
+        "api_key_id": 1,
+        "model": "claude-haiku-4-5-20251001",
+        "input_tokens": 1000,
+        "output_tokens": 100,
+        "cache_read_tokens": 1000,
+        "cache_creation_tokens": 5000,
+        "cache_creation_5m_tokens": 2000,
+        "cache_creation_1h_tokens": 3000,
+        "cache_creation_30m_tokens": 0,
+        "cache_creation_12h_tokens": 0,
+        "total_cost": "0.0101",
+        "actual_cost": "0.0101",
+        "rate_multiplier": "1",
+        "service_tier": "standard"
+      },
+      "profile": "haiku45",
+      "expected": {
+        "status": "priced",
+        "normalized": {
+          "ordinary_input": 1000,
+          "cache_read": 1000,
+          "cache_write_5m": 2000,
+          "cache_write_1h": 3000,
+          "cache_write_30m": 0,
+          "cache_write_12h": 0,
+          "output_total": 100,
+          "total_input": 7000,
+          "reasoning_tokens": null
+        },
+        "official_usd": "0.0101",
+        "gateway_usd": "0.0101",
+        "reason": "requires_resolved_price_card_with_1h_support"
+      }
+    },
+    {
+      "id": "sub2api_haiku35_fallback_loses_1h_rate",
+      "platform": "sub2api",
+      "provenance": {
+        "kind": "source_derived_synthetic_log",
+        "revision": "f53641e53c8da5efd959595c1eac696bdc0a3a57",
+        "not_live_inference": true
+      },
+      "contract": "sub2api_disjoint",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-claude-3-5-haiku-20241022",
+        "user_id": 1,
+        "api_key_id": 1,
+        "model": "claude-3-5-haiku-20241022",
+        "input_tokens": 1000,
+        "output_tokens": 100,
+        "cache_read_tokens": 1000,
+        "cache_creation_tokens": 5000,
+        "cache_creation_5m_tokens": 2000,
+        "cache_creation_1h_tokens": 3000,
+        "cache_creation_30m_tokens": 0,
+        "cache_creation_12h_tokens": 0,
+        "total_cost": "0.00785",
+        "actual_cost": "0.00785",
+        "rate_multiplier": "1",
+        "service_tier": "standard"
+      },
+      "profile": "haiku35_historical",
+      "expected": {
+        "status": "priced",
+        "normalized": {
+          "ordinary_input": 1000,
+          "cache_read": 1000,
+          "cache_write_5m": 2000,
+          "cache_write_1h": 3000,
+          "cache_write_30m": 0,
+          "cache_write_12h": 0,
+          "output_total": 100,
+          "total_input": 7000,
+          "reasoning_tokens": null
+        },
+        "official_usd": "0.00808",
+        "gateway_usd": "0.00785",
+        "reason": "fallback_supports_cache_breakdown_false; dynamic exact card may correct it"
+      },
+      "gateway_price_source": "builtin_fallback_only"
+    },
+    {
+      "id": "sub2api_haiku45_family_fallback_risk",
+      "platform": "sub2api",
+      "provenance": {
+        "kind": "source_derived_synthetic_log",
+        "revision": "f53641e53c8da5efd959595c1eac696bdc0a3a57",
+        "not_live_inference": true
+      },
+      "contract": "sub2api_disjoint",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-claude-haiku-4-5-20251001",
+        "user_id": 1,
+        "api_key_id": 1,
+        "model": "claude-haiku-4-5-20251001",
+        "input_tokens": 1000,
+        "output_tokens": 100,
+        "cache_read_tokens": 1000,
+        "cache_creation_tokens": 5000,
+        "cache_creation_5m_tokens": 2000,
+        "cache_creation_1h_tokens": 3000,
+        "cache_creation_30m_tokens": 0,
+        "cache_creation_12h_tokens": 0,
+        "total_cost": "0.001905",
+        "actual_cost": "0.001905",
+        "rate_multiplier": "1",
+        "service_tier": "standard"
+      },
+      "profile": "haiku45",
+      "expected": {
+        "status": "priced",
+        "normalized": {
+          "ordinary_input": 1000,
+          "cache_read": 1000,
+          "cache_write_5m": 2000,
+          "cache_write_1h": 3000,
+          "cache_write_30m": 0,
+          "cache_write_12h": 0,
+          "output_total": 100,
+          "total_input": 7000,
+          "reasoning_tokens": null
+        },
+        "official_usd": "0.0101",
+        "gateway_usd": "0.001905",
+        "reason": "when_exact_catalog_lookup_fails_generic_haiku_falls_to_haiku3"
+      },
+      "gateway_price_source": "missing_exact_catalog_fallback_only"
+    },
+    {
+      "id": "sub2api_haiku55_threshold_100000",
+      "platform": "sub2api",
+      "provenance": {
+        "kind": "source_derived_synthetic_log",
+        "revision": "f53641e53c8da5efd959595c1eac696bdc0a3a57",
+        "not_live_inference": true
+      },
+      "contract": "sub2api_disjoint",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-claude-haiku-5-5",
+        "user_id": 1,
+        "api_key_id": 1,
+        "model": "claude-haiku-5-5",
+        "input_tokens": 10000,
+        "output_tokens": 1000,
+        "cache_read_tokens": 90000,
+        "cache_creation_tokens": 0,
+        "cache_creation_5m_tokens": 0,
+        "cache_creation_1h_tokens": 0,
+        "cache_creation_30m_tokens": 0,
+        "cache_creation_12h_tokens": 0,
+        "total_cost": "0.0024",
+        "actual_cost": "0.0024",
+        "rate_multiplier": "1",
+        "service_tier": "standard"
+      },
+      "profile": "haiku55",
+      "expected": {
+        "status": "priced",
+        "normalized": {
+          "ordinary_input": 10000,
+          "cache_read": 90000,
+          "cache_write_5m": 0,
+          "cache_write_1h": 0,
+          "cache_write_30m": 0,
+          "cache_write_12h": 0,
+          "output_total": 1000,
+          "total_input": 100000,
+          "reasoning_tokens": null
+        },
+        "official_usd": "0.0024",
+        "gateway_usd": "0.0024",
+        "reason": "all_input_buckets_determine_threshold_and_whole_request_tier"
+      }
+    },
+    {
+      "id": "sub2api_haiku55_threshold_100001",
+      "platform": "sub2api",
+      "provenance": {
+        "kind": "source_derived_synthetic_log",
+        "revision": "f53641e53c8da5efd959595c1eac696bdc0a3a57",
+        "not_live_inference": true
+      },
+      "contract": "sub2api_disjoint",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-claude-haiku-5-5",
+        "user_id": 1,
+        "api_key_id": 1,
+        "model": "claude-haiku-5-5",
+        "input_tokens": 10001,
+        "output_tokens": 1000,
+        "cache_read_tokens": 90000,
+        "cache_creation_tokens": 0,
+        "cache_creation_5m_tokens": 0,
+        "cache_creation_1h_tokens": 0,
+        "cache_creation_30m_tokens": 0,
+        "cache_creation_12h_tokens": 0,
+        "total_cost": "0.0120005",
+        "actual_cost": "0.0120005",
+        "rate_multiplier": "1",
+        "service_tier": "standard"
+      },
+      "profile": "haiku55",
+      "expected": {
+        "status": "priced",
+        "normalized": {
+          "ordinary_input": 10001,
+          "cache_read": 90000,
+          "cache_write_5m": 0,
+          "cache_write_1h": 0,
+          "cache_write_30m": 0,
+          "cache_write_12h": 0,
+          "output_total": 1000,
+          "total_input": 100001,
+          "reasoning_tokens": null
+        },
+        "official_usd": "0.0120005",
+        "gateway_usd": "0.0120005",
+        "reason": "all_input_buckets_determine_threshold_and_whole_request_tier"
+      }
+    },
+    {
+      "id": "sub2api_haiku55_writes_cross_threshold",
+      "platform": "sub2api",
+      "provenance": {
+        "kind": "source_derived_synthetic_log",
+        "revision": "f53641e53c8da5efd959595c1eac696bdc0a3a57",
+        "not_live_inference": true
+      },
+      "contract": "sub2api_disjoint",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-claude-haiku-5-5",
+        "user_id": 1,
+        "api_key_id": 1,
+        "model": "claude-haiku-5-5",
+        "input_tokens": 1000,
+        "output_tokens": 1000,
+        "cache_read_tokens": 90000,
+        "cache_creation_tokens": 9001,
+        "cache_creation_5m_tokens": 5000,
+        "cache_creation_1h_tokens": 4001,
+        "cache_creation_30m_tokens": 0,
+        "cache_creation_12h_tokens": 0,
+        "total_cost": "0.014626",
+        "actual_cost": "0.014626",
+        "rate_multiplier": "1",
+        "service_tier": "standard"
+      },
+      "profile": "haiku55",
+      "expected": {
+        "status": "priced",
+        "normalized": {
+          "ordinary_input": 1000,
+          "cache_read": 90000,
+          "cache_write_5m": 5000,
+          "cache_write_1h": 4001,
+          "cache_write_30m": 0,
+          "cache_write_12h": 0,
+          "output_total": 1000,
+          "total_input": 100001,
+          "reasoning_tokens": null
+        },
+        "official_usd": "0.014626",
+        "gateway_usd": "0.014626",
+        "reason": "cache_write_tokens_are_part_of_total_context"
+      }
+    },
+    {
+      "id": "sub2api_sonnet46_no_long_context_premium",
+      "platform": "sub2api",
+      "provenance": {
+        "kind": "source_derived_synthetic_log",
+        "revision": "f53641e53c8da5efd959595c1eac696bdc0a3a57",
+        "not_live_inference": true
+      },
+      "contract": "sub2api_disjoint",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-claude-sonnet-4-6",
+        "user_id": 1,
+        "api_key_id": 1,
+        "model": "claude-sonnet-4-6",
+        "input_tokens": 1000,
+        "output_tokens": 1000,
+        "cache_read_tokens": 299000,
+        "cache_creation_tokens": 0,
+        "cache_creation_5m_tokens": 0,
+        "cache_creation_1h_tokens": 0,
+        "cache_creation_30m_tokens": 0,
+        "cache_creation_12h_tokens": 0,
+        "total_cost": "0.1077",
+        "actual_cost": "0.1077",
+        "rate_multiplier": "1",
+        "service_tier": "standard"
+      },
+      "profile": "sonnet46",
+      "expected": {
+        "status": "priced",
+        "normalized": {
+          "ordinary_input": 1000,
+          "cache_read": 299000,
+          "cache_write_5m": 0,
+          "cache_write_1h": 0,
+          "cache_write_30m": 0,
+          "cache_write_12h": 0,
+          "output_total": 1000,
+          "total_input": 300000,
+          "reasoning_tokens": null
+        },
+        "official_usd": "0.1077",
+        "gateway_usd": "0.1077",
+        "reason": "current_claude46_plus_standard_long_context_except_haiku55"
+      }
+    },
+    {
+      "id": "sub2api_openai_cached_reasoning_included",
+      "platform": "sub2api",
+      "provenance": {
+        "kind": "source_derived_synthetic_log",
+        "revision": "f53641e53c8da5efd959595c1eac696bdc0a3a57",
+        "not_live_inference": true
+      },
+      "contract": "sub2api_disjoint",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-gpt-6.2-sol",
+        "user_id": 1,
+        "api_key_id": 1,
+        "model": "gpt-6.2-sol",
+        "input_tokens": 2000,
+        "output_tokens": 1000,
+        "cache_read_tokens": 8000,
+        "cache_creation_tokens": 0,
+        "cache_creation_5m_tokens": 0,
+        "cache_creation_1h_tokens": 0,
+        "cache_creation_30m_tokens": 0,
+        "cache_creation_12h_tokens": 0,
+        "total_cost": "0.0148",
+        "actual_cost": "0.0148",
+        "rate_multiplier": "1",
+        "service_tier": "standard"
+      },
+      "profile": "gpt62sol",
+      "expected": {
+        "status": "priced",
+        "normalized": {
+          "ordinary_input": 2000,
+          "cache_read": 8000,
+          "cache_write_5m": 0,
+          "cache_write_1h": 0,
+          "cache_write_30m": 0,
+          "cache_write_12h": 0,
+          "output_total": 1000,
+          "total_input": 10000,
+          "reasoning_tokens": null
+        },
+        "official_usd": "0.0148",
+        "gateway_usd": "0.0148",
+        "reason": "output_already_includes_reasoning; self_logs_do_not_report_breakdown"
+      }
+    },
+    {
+      "id": "newapi_openai_both_write_ttls",
+      "platform": "newapi",
+      "provenance": {
+        "kind": "source_derived_synthetic_log",
+        "revision": "04dfcbb7128982d78b63a2ecb15f6d20c7305f44",
+        "not_live_inference": true
+      },
+      "contract": "newapi_openai_inclusive",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-gpt-6.2-sol",
+        "user_id": 1,
+        "token_id": 1,
+        "type": 2,
+        "model_name": "gpt-6.2-sol",
+        "prompt_tokens": 12000,
+        "completion_tokens": 1000,
+        "quota": 19950,
+        "other": {
+          "cache_tokens": 4000,
+          "cache_creation_tokens": 7000,
+          "cache_creation_tokens_12h": 4000,
+          "request_conversion": [
+            "OpenAI Responses"
+          ]
+        }
+      },
+      "profile": "gpt62sol",
+      "expected": {
+        "status": "priced",
+        "normalized": {
+          "ordinary_input": 1000,
+          "cache_read": 4000,
+          "cache_write_5m": 0,
+          "cache_write_1h": 0,
+          "cache_write_30m": 3000,
+          "cache_write_12h": 4000,
+          "output_total": 1000,
+          "total_input": 12000,
+          "reasoning_tokens": null
+        },
+        "official_usd": "0.0399",
+        "gateway_usd": "0.0399",
+        "reason": "configured_exact_card; 30m_is_total_writes_minus_12h"
+      }
+    },
+    {
+      "id": "sub2api_openai_both_write_ttls_rate2",
+      "platform": "sub2api",
+      "provenance": {
+        "kind": "source_derived_synthetic_log",
+        "revision": "f53641e53c8da5efd959595c1eac696bdc0a3a57",
+        "not_live_inference": true
+      },
+      "contract": "sub2api_disjoint",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-gpt-6.2-sol",
+        "user_id": 1,
+        "api_key_id": 1,
+        "model": "gpt-6.2-sol",
+        "input_tokens": 1000,
+        "output_tokens": 1000,
+        "cache_read_tokens": 4000,
+        "cache_creation_tokens": 7000,
+        "cache_creation_5m_tokens": 0,
+        "cache_creation_1h_tokens": 0,
+        "cache_creation_30m_tokens": 3000,
+        "cache_creation_12h_tokens": 4000,
+        "total_cost": "0.0399",
+        "actual_cost": "0.0798",
+        "rate_multiplier": "2",
+        "service_tier": "standard"
+      },
+      "profile": "gpt62sol",
+      "expected": {
+        "status": "priced",
+        "normalized": {
+          "ordinary_input": 1000,
+          "cache_read": 4000,
+          "cache_write_5m": 0,
+          "cache_write_1h": 0,
+          "cache_write_30m": 3000,
+          "cache_write_12h": 4000,
+          "output_total": 1000,
+          "total_input": 12000,
+          "reasoning_tokens": null
+        },
+        "official_usd": "0.0399",
+        "gateway_usd": "0.0798",
+        "reason": "operator_rate_multiplier; total_cost_is_not_actual_cost"
+      }
+    },
+    {
+      "id": "newapi_deepseek_before_peak",
+      "platform": "newapi",
+      "provenance": {
+        "kind": "source_derived_synthetic_log",
+        "revision": "04dfcbb7128982d78b63a2ecb15f6d20c7305f44",
+        "not_live_inference": true
+      },
+      "contract": "newapi_openai_inclusive",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-deepseek-flash",
+        "user_id": 1,
+        "token_id": 1,
+        "type": 2,
+        "model_name": "deepseek-flash",
+        "prompt_tokens": 9000,
+        "completion_tokens": 100,
+        "quota": 117,
+        "other": {
+          "cache_tokens": 8000,
+          "billing_mode": "tiered_expr"
+        }
+      },
+      "profile": "deepseek_flash",
+      "expected": {
+        "status": "priced",
+        "normalized": {
+          "ordinary_input": 1000,
+          "cache_read": 8000,
+          "cache_write_5m": 0,
+          "cache_write_1h": 0,
+          "cache_write_30m": 0,
+          "cache_write_12h": 0,
+          "output_total": 100,
+          "total_input": 9000,
+          "reasoning_tokens": null
+        },
+        "official_usd": "0.000234",
+        "gateway_usd": "0.000234",
+        "reason": "peak_window_boundary"
+      },
+      "billing_at": "2026-12-01T00:59:59Z",
+      "is_chinese_public_holiday": false,
+      "calendar_evidence": "explicit_test_policy_input; production_requires_authoritative_calendar"
+    },
+    {
+      "id": "newapi_deepseek_peak_start",
+      "platform": "newapi",
+      "provenance": {
+        "kind": "source_derived_synthetic_log",
+        "revision": "04dfcbb7128982d78b63a2ecb15f6d20c7305f44",
+        "not_live_inference": true
+      },
+      "contract": "newapi_openai_inclusive",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-deepseek-flash",
+        "user_id": 1,
+        "token_id": 1,
+        "type": 2,
+        "model_name": "deepseek-flash",
+        "prompt_tokens": 9000,
+        "completion_tokens": 100,
+        "quota": 234,
+        "other": {
+          "cache_tokens": 8000,
+          "billing_mode": "tiered_expr"
+        }
+      },
+      "profile": "deepseek_flash",
+      "expected": {
+        "status": "priced",
+        "normalized": {
+          "ordinary_input": 1000,
+          "cache_read": 8000,
+          "cache_write_5m": 0,
+          "cache_write_1h": 0,
+          "cache_write_30m": 0,
+          "cache_write_12h": 0,
+          "output_total": 100,
+          "total_input": 9000,
+          "reasoning_tokens": null
+        },
+        "official_usd": "0.000468",
+        "gateway_usd": "0.000468",
+        "reason": "peak_window_boundary"
+      },
+      "billing_at": "2026-12-01T01:00:00Z",
+      "is_chinese_public_holiday": false,
+      "calendar_evidence": "explicit_test_policy_input; production_requires_authoritative_calendar"
+    },
+    {
+      "id": "newapi_deepseek_peak_end",
+      "platform": "newapi",
+      "provenance": {
+        "kind": "source_derived_synthetic_log",
+        "revision": "04dfcbb7128982d78b63a2ecb15f6d20c7305f44",
+        "not_live_inference": true
+      },
+      "contract": "newapi_openai_inclusive",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-deepseek-flash",
+        "user_id": 1,
+        "token_id": 1,
+        "type": 2,
+        "model_name": "deepseek-flash",
+        "prompt_tokens": 9000,
+        "completion_tokens": 100,
+        "quota": 117,
+        "other": {
+          "cache_tokens": 8000,
+          "billing_mode": "tiered_expr"
+        }
+      },
+      "profile": "deepseek_flash",
+      "expected": {
+        "status": "priced",
+        "normalized": {
+          "ordinary_input": 1000,
+          "cache_read": 8000,
+          "cache_write_5m": 0,
+          "cache_write_1h": 0,
+          "cache_write_30m": 0,
+          "cache_write_12h": 0,
+          "output_total": 100,
+          "total_input": 9000,
+          "reasoning_tokens": null
+        },
+        "official_usd": "0.000234",
+        "gateway_usd": "0.000234",
+        "reason": "peak_window_boundary"
+      },
+      "billing_at": "2026-12-01T04:00:00Z",
+      "is_chinese_public_holiday": false,
+      "calendar_evidence": "explicit_test_policy_input; production_requires_authoritative_calendar"
+    },
+    {
+      "id": "newapi_deepseek_weekend",
+      "platform": "newapi",
+      "provenance": {
+        "kind": "source_derived_synthetic_log",
+        "revision": "04dfcbb7128982d78b63a2ecb15f6d20c7305f44",
+        "not_live_inference": true
+      },
+      "contract": "newapi_openai_inclusive",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-deepseek-flash",
+        "user_id": 1,
+        "token_id": 1,
+        "type": 2,
+        "model_name": "deepseek-flash",
+        "prompt_tokens": 9000,
+        "completion_tokens": 100,
+        "quota": 117,
+        "other": {
+          "cache_tokens": 8000,
+          "billing_mode": "tiered_expr"
+        }
+      },
+      "profile": "deepseek_flash",
+      "expected": {
+        "status": "priced",
+        "normalized": {
+          "ordinary_input": 1000,
+          "cache_read": 8000,
+          "cache_write_5m": 0,
+          "cache_write_1h": 0,
+          "cache_write_30m": 0,
+          "cache_write_12h": 0,
+          "output_total": 100,
+          "total_input": 9000,
+          "reasoning_tokens": null
+        },
+        "official_usd": "0.000234",
+        "gateway_usd": "0.000234",
+        "reason": "peak_window_boundary"
+      },
+      "billing_at": "2026-12-05T02:00:00Z",
+      "is_chinese_public_holiday": false,
+      "calendar_evidence": "explicit_test_policy_input; production_requires_authoritative_calendar"
+    },
+    {
+      "id": "newapi_deepseek_holiday_gap",
+      "platform": "newapi",
+      "provenance": {
+        "kind": "source_derived_synthetic_log",
+        "revision": "04dfcbb7128982d78b63a2ecb15f6d20c7305f44",
+        "not_live_inference": true
+      },
+      "contract": "newapi_openai_inclusive",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-deepseek-flash",
+        "user_id": 1,
+        "token_id": 1,
+        "type": 2,
+        "model_name": "deepseek-flash",
+        "prompt_tokens": 9000,
+        "completion_tokens": 100,
+        "quota": 234,
+        "other": {
+          "cache_tokens": 8000,
+          "billing_mode": "tiered_expr"
+        }
+      },
+      "profile": "deepseek_flash",
+      "expected": {
+        "status": "priced",
+        "normalized": {
+          "ordinary_input": 1000,
+          "cache_read": 8000,
+          "cache_write_5m": 0,
+          "cache_write_1h": 0,
+          "cache_write_30m": 0,
+          "cache_write_12h": 0,
+          "output_total": 100,
+          "total_input": 9000,
+          "reasoning_tokens": null
+        },
+        "official_usd": "0.000234",
+        "gateway_usd": "0.000468",
+        "reason": "holiday_calendar_missing_in_gateway"
+      },
+      "billing_at": "2026-10-01T02:00:00Z",
+      "is_chinese_public_holiday": true,
+      "calendar_evidence": "explicit_test_policy_input; production_requires_authoritative_calendar"
+    },
+    {
+      "id": "sub2api_deepseek_holiday_gap",
+      "platform": "sub2api",
+      "provenance": {
+        "kind": "source_derived_synthetic_log",
+        "revision": "f53641e53c8da5efd959595c1eac696bdc0a3a57",
+        "not_live_inference": true
+      },
+      "contract": "sub2api_disjoint",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-deepseek-flash",
+        "user_id": 1,
+        "api_key_id": 1,
+        "model": "deepseek-flash",
+        "input_tokens": 1000,
+        "output_tokens": 100,
+        "cache_read_tokens": 8000,
+        "cache_creation_tokens": 0,
+        "cache_creation_5m_tokens": 0,
+        "cache_creation_1h_tokens": 0,
+        "cache_creation_30m_tokens": 0,
+        "cache_creation_12h_tokens": 0,
+        "total_cost": "0.000468",
+        "actual_cost": "0.000468",
+        "rate_multiplier": "1",
+        "service_tier": "standard"
+      },
+      "profile": "deepseek_flash",
+      "expected": {
+        "status": "priced",
+        "normalized": {
+          "ordinary_input": 1000,
+          "cache_read": 8000,
+          "cache_write_5m": 0,
+          "cache_write_1h": 0,
+          "cache_write_30m": 0,
+          "cache_write_12h": 0,
+          "output_total": 100,
+          "total_input": 9000,
+          "reasoning_tokens": null
+        },
+        "official_usd": "0.000234",
+        "gateway_usd": "0.000468",
+        "reason": "holiday_calendar_missing_in_gateway"
+      },
+      "billing_at": "2026-10-01T02:00:00Z",
+      "is_chinese_public_holiday": true
+    },
+    {
+      "id": "live_newapi_202612011410464418140008268d9d6CDKBDvBi",
+      "platform": "newapi",
+      "provenance": {
+        "kind": "live_observed_log",
+        "revision": "04dfcbb7128982d78b63a2ecb15f6d20c7305f44",
+        "not_live_inference": false,
+        "file": "../newapi-real-usage-after-cache.json"
+      },
+      "contract": "newapi_openai_inclusive",
+      "raw": {
+        "id": 1,
+        "user_id": 1,
+        "created_at": 1796134247,
+        "type": 2,
+        "content": "",
+        "username": "reconlab",
+        "token_name": "reconciliation-inference",
+        "model_name": "deepseek-flash",
+        "quota": 17,
+        "prompt_tokens": 9121,
+        "completion_tokens": 2,
+        "use_time": 1,
+        "is_stream": false,
+        "channel": 1,
+        "channel_name": "",
+        "token_id": 1,
+        "group": "default",
+        "ip": "",
+        "request_id": "202612011410464418140008268d9d6CDKBDvBi",
+        "other": {
+          "billing_mode": "tiered_expr",
+          "billing_source": "wallet",
+          "billing_unit": "token",
+          "cache_ratio": 0,
+          "cache_tokens": 9088,
+          "completion_ratio": 0,
+          "expr_b64": "d2Vla2RheSgiQXNpYS9TaGFuZ2hhaSIpID49IDEgJiYgd2Vla2RheSgiQXNpYS9TaGFuZ2hhaSIpIDw9IDUgJiYgKChob3VyKCJBc2lhL1NoYW5naGFpIikgPj0gOSAmJiBob3VyKCJBc2lhL1NoYW5naGFpIikgPCAxMikgfHwgKGhvdXIoIkFzaWEvU2hhbmdoYWkiKSA+PSAxNCAmJiBob3VyKCJBc2lhL1NoYW5naGFpIikgPCAxOCkpID8gdGllcigicGVhayIsIHAgKiAwLjMgKyBjciAqIDAuMDA2ICsgYyAqIDEuMikgOiB0aWVyKCJvZmZfcGVhayIsIHAgKiAwLjE1ICsgY3IgKiAwLjAwMyArIGMgKiAwLjYp",
+          "frt": -1000,
+          "group_ratio": 1,
+          "is_model_mapped": true,
+          "matched_tier": "off_peak",
+          "model_price": 0,
+          "model_ratio": 0,
+          "request_conversion": [
+            "OpenAI Compatible"
+          ],
+          "request_path": "/v1/chat/completions",
+          "response_model": {
+            "requested_model": "deepseek-flash",
+            "upstream_model": "deepseek/deepseek-v4.1-flash-1017",
+            "returned_model": "deepseek/deepseek-v4.1-flash-1017"
+          },
+          "upstream_model_name": "deepseek/deepseek-v4.1-flash-1017",
+          "user_group_ratio": -1
+        }
+      },
+      "profile": "deepseek_flash",
+      "expected": {
+        "status": "priced",
+        "normalized": {
+          "ordinary_input": 33,
+          "cache_read": 9088,
+          "cache_write_5m": 0,
+          "cache_write_1h": 0,
+          "cache_write_30m": 0,
+          "cache_write_12h": 0,
+          "output_total": 2,
+          "total_input": 9121,
+          "reasoning_tokens": null
+        },
+        "official_usd": "0.000033414",
+        "gateway_usd": "0.000034",
+        "reason": "live_decimal_and_quota_rounding"
+      },
+      "billing_at": "2026-12-01T14:10:47+00:00",
+      "is_chinese_public_holiday": false
+    },
+    {
+      "id": "live_newapi_202612011410453077450008268d9d6gRcwjC1i",
+      "platform": "newapi",
+      "provenance": {
+        "kind": "live_observed_log",
+        "revision": "04dfcbb7128982d78b63a2ecb15f6d20c7305f44",
+        "not_live_inference": false,
+        "file": "../newapi-real-usage-after-cache.json"
+      },
+      "contract": "newapi_openai_inclusive",
+      "raw": {
+        "id": 2,
+        "user_id": 1,
+        "created_at": 1796134246,
+        "type": 2,
+        "content": "",
+        "username": "reconlab",
+        "token_name": "reconciliation-inference",
+        "model_name": "deepseek-flash",
+        "quota": 685,
+        "prompt_tokens": 9121,
+        "completion_tokens": 2,
+        "use_time": 1,
+        "is_stream": false,
+        "channel": 1,
+        "channel_name": "",
+        "token_id": 1,
+        "group": "default",
+        "ip": "",
+        "request_id": "202612011410453077450008268d9d6gRcwjC1i",
+        "other": {
+          "billing_mode": "tiered_expr",
+          "billing_source": "wallet",
+          "billing_unit": "token",
+          "cache_ratio": 0,
+          "cache_tokens": 0,
+          "completion_ratio": 0,
+          "expr_b64": "d2Vla2RheSgiQXNpYS9TaGFuZ2hhaSIpID49IDEgJiYgd2Vla2RheSgiQXNpYS9TaGFuZ2hhaSIpIDw9IDUgJiYgKChob3VyKCJBc2lhL1NoYW5naGFpIikgPj0gOSAmJiBob3VyKCJBc2lhL1NoYW5naGFpIikgPCAxMikgfHwgKGhvdXIoIkFzaWEvU2hhbmdoYWkiKSA+PSAxNCAmJiBob3VyKCJBc2lhL1NoYW5naGFpIikgPCAxOCkpID8gdGllcigicGVhayIsIHAgKiAwLjMgKyBjciAqIDAuMDA2ICsgYyAqIDEuMikgOiB0aWVyKCJvZmZfcGVhayIsIHAgKiAwLjE1ICsgY3IgKiAwLjAwMyArIGMgKiAwLjYp",
+          "frt": -1000,
+          "group_ratio": 1,
+          "is_model_mapped": true,
+          "matched_tier": "off_peak",
+          "model_price": 0,
+          "model_ratio": 0,
+          "request_conversion": [
+            "OpenAI Compatible"
+          ],
+          "request_path": "/v1/chat/completions",
+          "response_model": {
+            "requested_model": "deepseek-flash",
+            "upstream_model": "deepseek/deepseek-v4.1-flash-1017",
+            "returned_model": "deepseek/deepseek-v4.1-flash-1017"
+          },
+          "upstream_model_name": "deepseek/deepseek-v4.1-flash-1017",
+          "user_group_ratio": -1
+        }
+      },
+      "profile": "deepseek_flash",
+      "expected": {
+        "status": "priced",
+        "normalized": {
+          "ordinary_input": 9121,
+          "cache_read": 0,
+          "cache_write_5m": 0,
+          "cache_write_1h": 0,
+          "cache_write_30m": 0,
+          "cache_write_12h": 0,
+          "output_total": 2,
+          "total_input": 9121,
+          "reasoning_tokens": null
+        },
+        "official_usd": "0.00136935",
+        "gateway_usd": "0.00137",
+        "reason": "live_decimal_and_quota_rounding"
+      },
+      "billing_at": "2026-12-01T14:10:46+00:00",
+      "is_chinese_public_holiday": false
+    },
+    {
+      "id": "live_newapi_202612011409431237380008268d9d6LEDTVp5L",
+      "platform": "newapi",
+      "provenance": {
+        "kind": "live_observed_log",
+        "revision": "04dfcbb7128982d78b63a2ecb15f6d20c7305f44",
+        "not_live_inference": false,
+        "file": "../newapi-real-usage-after-cache.json"
+      },
+      "contract": "newapi_openai_inclusive",
+      "raw": {
+        "id": 3,
+        "user_id": 1,
+        "created_at": 1796134184,
+        "type": 2,
+        "content": "",
+        "username": "reconlab",
+        "token_name": "reconciliation-inference",
+        "model_name": "deepseek-flash",
+        "quota": 2,
+        "prompt_tokens": 12,
+        "completion_tokens": 2,
+        "use_time": 1,
+        "is_stream": false,
+        "channel": 1,
+        "channel_name": "",
+        "token_id": 1,
+        "group": "default",
+        "ip": "",
+        "request_id": "202612011409431237380008268d9d6LEDTVp5L",
+        "other": {
+          "billing_mode": "tiered_expr",
+          "billing_source": "wallet",
+          "billing_unit": "token",
+          "cache_ratio": 0,
+          "cache_tokens": 0,
+          "completion_ratio": 0,
+          "expr_b64": "d2Vla2RheSgiQXNpYS9TaGFuZ2hhaSIpID49IDEgJiYgd2Vla2RheSgiQXNpYS9TaGFuZ2hhaSIpIDw9IDUgJiYgKChob3VyKCJBc2lhL1NoYW5naGFpIikgPj0gOSAmJiBob3VyKCJBc2lhL1NoYW5naGFpIikgPCAxMikgfHwgKGhvdXIoIkFzaWEvU2hhbmdoYWkiKSA+PSAxNCAmJiBob3VyKCJBc2lhL1NoYW5naGFpIikgPCAxOCkpID8gdGllcigicGVhayIsIHAgKiAwLjMgKyBjciAqIDAuMDA2ICsgYyAqIDEuMikgOiB0aWVyKCJvZmZfcGVhayIsIHAgKiAwLjE1ICsgY3IgKiAwLjAwMyArIGMgKiAwLjYp",
+          "frt": -1000,
+          "group_ratio": 1,
+          "is_model_mapped": true,
+          "matched_tier": "off_peak",
+          "model_price": 0,
+          "model_ratio": 0,
+          "request_conversion": [
+            "OpenAI Compatible"
+          ],
+          "request_path": "/v1/chat/completions",
+          "response_model": {
+            "requested_model": "deepseek-flash",
+            "upstream_model": "deepseek/deepseek-v4.1-flash-1017",
+            "returned_model": "deepseek/deepseek-v4.1-flash-1017"
+          },
+          "upstream_model_name": "deepseek/deepseek-v4.1-flash-1017",
+          "user_group_ratio": -1
+        }
+      },
+      "profile": "deepseek_flash",
+      "expected": {
+        "status": "priced",
+        "normalized": {
+          "ordinary_input": 12,
+          "cache_read": 0,
+          "cache_write_5m": 0,
+          "cache_write_1h": 0,
+          "cache_write_30m": 0,
+          "cache_write_12h": 0,
+          "output_total": 2,
+          "total_input": 12,
+          "reasoning_tokens": null
+        },
+        "official_usd": "0.000003",
+        "gateway_usd": "0.000004",
+        "reason": "live_decimal_and_quota_rounding"
+      },
+      "billing_at": "2026-12-01T14:09:44+00:00",
+      "is_chinese_public_holiday": false
+    },
+    {
+      "id": "newapi_legacy_claude_semantics_unknown",
+      "platform": "newapi",
+      "provenance": {
+        "kind": "source_derived_synthetic_negative",
+        "revision": "04dfcbb7128982d78b63a2ecb15f6d20c7305f44",
+        "not_live_inference": true
+      },
+      "contract": "unknown_legacy",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-claude-haiku-4-5-20251001",
+        "user_id": 1,
+        "token_id": 1,
+        "type": 2,
+        "model_name": "claude-haiku-4-5-20251001",
+        "prompt_tokens": 1000,
+        "completion_tokens": 100,
+        "quota": 500,
+        "other": {
+          "cache_tokens": 200
+        }
+      },
+      "profile": "haiku45",
+      "expected": {
+        "status": "usage_semantics_unknown"
+      }
+    },
+    {
+      "id": "newapi_claude_write_ttl_unknown",
+      "platform": "newapi",
+      "provenance": {
+        "kind": "source_derived_synthetic_negative",
+        "revision": "04dfcbb7128982d78b63a2ecb15f6d20c7305f44",
+        "not_live_inference": true
+      },
+      "contract": "newapi_anthropic_exclusive",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-claude-haiku-4-5-20251001",
+        "user_id": 1,
+        "token_id": 1,
+        "type": 2,
+        "model_name": "claude-haiku-4-5-20251001",
+        "prompt_tokens": 1000,
+        "completion_tokens": 100,
+        "quota": 500,
+        "other": {
+          "usage_semantic": "anthropic",
+          "cache_creation_tokens": 500
+        }
+      },
+      "profile": "haiku45",
+      "expected": {
+        "status": "cache_write_ttl_unknown"
+      }
+    },
+    {
+      "id": "newapi_claude_ttl_sum_invalid",
+      "platform": "newapi",
+      "provenance": {
+        "kind": "source_derived_synthetic_negative",
+        "revision": "04dfcbb7128982d78b63a2ecb15f6d20c7305f44",
+        "not_live_inference": true
+      },
+      "contract": "newapi_anthropic_exclusive",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-claude-haiku-4-5-20251001",
+        "user_id": 1,
+        "token_id": 1,
+        "type": 2,
+        "model_name": "claude-haiku-4-5-20251001",
+        "prompt_tokens": 1000,
+        "completion_tokens": 100,
+        "quota": 500,
+        "other": {
+          "usage_semantic": "anthropic",
+          "cache_creation_tokens": 500,
+          "cache_creation_tokens_5m": 400,
+          "cache_creation_tokens_1h": 300
+        }
+      },
+      "profile": "haiku45",
+      "expected": {
+        "status": "cache_write_breakdown_invalid"
+      }
+    },
+    {
+      "id": "newapi_openai_overlapping_counts_invalid",
+      "platform": "newapi",
+      "provenance": {
+        "kind": "source_derived_synthetic_negative",
+        "revision": "04dfcbb7128982d78b63a2ecb15f6d20c7305f44",
+        "not_live_inference": true
+      },
+      "contract": "newapi_openai_inclusive",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-gpt-6.2-sol",
+        "user_id": 1,
+        "token_id": 1,
+        "type": 2,
+        "model_name": "gpt-6.2-sol",
+        "prompt_tokens": 1000,
+        "completion_tokens": 100,
+        "quota": 500,
+        "other": {
+          "cache_tokens": 800,
+          "cache_creation_tokens": 500,
+          "cache_creation_tokens_12h": 100
+        }
+      },
+      "profile": "gpt62sol",
+      "expected": {
+        "status": "overlapping_input_counts"
+      }
+    },
+    {
+      "id": "newapi_negative_tokens",
+      "platform": "newapi",
+      "provenance": {
+        "kind": "source_derived_synthetic_negative",
+        "revision": "04dfcbb7128982d78b63a2ecb15f6d20c7305f44",
+        "not_live_inference": true
+      },
+      "contract": "newapi_openai_inclusive",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-deepseek-flash",
+        "user_id": 1,
+        "token_id": 1,
+        "type": 2,
+        "model_name": "deepseek-flash",
+        "prompt_tokens": -1,
+        "completion_tokens": 2,
+        "quota": 1,
+        "other": {}
+      },
+      "profile": "deepseek_flash",
+      "expected": {
+        "status": "negative_or_noninteger_tokens"
+      }
+    },
+    {
+      "id": "ambiguous_haiku_alias",
+      "platform": "newapi",
+      "provenance": {
+        "kind": "source_derived_synthetic_negative",
+        "revision": "04dfcbb7128982d78b63a2ecb15f6d20c7305f44",
+        "not_live_inference": true
+      },
+      "contract": "newapi_anthropic_exclusive",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-claude-haiku",
+        "user_id": 1,
+        "token_id": 1,
+        "type": 2,
+        "model_name": "claude-haiku",
+        "prompt_tokens": 1000,
+        "completion_tokens": 100,
+        "quota": 500,
+        "other": {
+          "usage_semantic": "anthropic"
+        }
+      },
+      "profile": null,
+      "expected": {
+        "status": "official_model_identity_unknown"
+      }
+    },
+    {
+      "id": "haiku3_retired_current_reference_missing",
+      "platform": "newapi",
+      "provenance": {
+        "kind": "source_derived_synthetic_negative",
+        "revision": "04dfcbb7128982d78b63a2ecb15f6d20c7305f44",
+        "not_live_inference": true
+      },
+      "contract": "newapi_anthropic_exclusive",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-claude-3-haiku-20240307",
+        "user_id": 1,
+        "token_id": 1,
+        "type": 2,
+        "model_name": "claude-3-haiku-20240307",
+        "prompt_tokens": 1000,
+        "completion_tokens": 100,
+        "quota": 188,
+        "other": {
+          "usage_semantic": "anthropic"
+        }
+      },
+      "profile": null,
+      "expected": {
+        "status": "official_model_identity_unknown"
+      }
+    }
+  ],
+  "scope": "Reference fixtures, not product implementation or live validation of synthetic rows. Do not evaluate upstream expr_b64 as trusted code."
+}
