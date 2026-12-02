@@ -59,13 +59,26 @@ function readSSE(body: string) {
 /** 使用真实浏览器会话、网关及隔离 PostgreSQL 复演七牛流形状；核对标准端点、透传及日志。
  * 本地上游模拟已观测到的协议帧，供应商真实调用矩阵单独验证。结束时删除部署并关闭上游。 */
 test("Qiniu dialogue compatibility preserves reasoning, completion and upstream errors", async ({ page }) => {
+  const switchRequests: Array<Record<string, unknown>> = [];
   const upstream = createServer(async (request, response) => {
     const url = request.url ?? "";
     const parts: Buffer[] = [];
     for await (const part of request) parts.push(Buffer.from(part));
     const body = JSON.parse(Buffer.concat(parts).toString());
     if (url.endsWith("/messages") && body.model === "fixture-messages") {
-      sendSSE(response, messages);
+      if (body.stream) {
+        sendSSE(response, messages);
+      } else {
+        const tool = body.messages.at(-1)?.content === "Look up the checkpoint.";
+        const content = [
+          { type: "thinking", thinking: plan, signature: "fixture-signature" },
+          tool ? { type: "tool_use", id: "toolu_checkpoint", name: "lookup", input: {} } : { type: "text", text: reply },
+        ];
+        response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+          ...messages[0].message, content, stop_reason: tool ? "tool_use" : "end_turn",
+          usage: { input_tokens: 12, output_tokens: 3 },
+        }));
+      }
       return;
     }
     if (url.endsWith("/responses") && body.model === "fixture-responses") {
@@ -79,6 +92,15 @@ test("Qiniu dialogue compatibility preserves reasoning, completion and upstream 
       } else {
         response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(responseObject));
       }
+      return;
+    }
+    if (url.endsWith("/chat/completions") && body.model === "fixture-switch") {
+      switchRequests.push(body);
+      response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+        id: "chatcmpl_switch", object: "chat.completion", model: body.model,
+        choices: [{ index: 0, message: { role: "assistant", content: "Checkpoint retained." }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 },
+      }));
       return;
     }
     if (url.endsWith("/chat/completions") && body.model === "fixture-chat") {
@@ -108,6 +130,7 @@ test("Qiniu dialogue compatibility preserves reasoning, completion and upstream 
     { name: "messages", transport: "bypass_anthropic_messages", protocols: ["chat", "messages", "bypass:anthropic-messages"] },
     { name: "responses", transport: "bypass_openai_responses", protocols: ["responses", "chat"] },
     { name: "chat", transport: "bypass_openai_chat", protocols: ["gemini", "vertex"] },
+    { name: "switch", transport: "bypass_openai_chat", protocols: ["messages"] },
     { name: "gemini", transport: "gemini_generate_content", protocols: ["gemini"] },
     { name: "vertex", transport: "vertex_generate_content", protocols: ["vertex"] },
   ];
@@ -137,7 +160,7 @@ test("Qiniu dialogue compatibility preserves reasoning, completion and upstream 
         // eslint-disable-next-line no-restricted-syntax
         const response = await fetch("/gw" + path, {
           method: "POST",
-          headers: { Authorization: "Bearer " + bearer, "Content-Type": "application/json", "anthropic-version": "2023-06-01" },
+          headers: { Authorization: "Bearer " + bearer, "Content-Type": "application/json", "anthropic-version": "2023-06-01", "x-session-id": "qiniu-dialogue-e2e" },
           body: JSON.stringify(body),
         });
         return { status: response.status, text: await response.text(), id: response.headers.get("x-litellm-call-id") };
@@ -159,6 +182,49 @@ test("Qiniu dialogue compatibility preserves reasoning, completion and upstream 
     expect(opaque.text).toContain("unsupported_response_bridge");
     expect(opaque.text).not.toContain("fixture-signature");
 
+
+    const first = await invoke("/v1/messages", { ...messageBody, stream: false });
+    expect(first.status, first.text).toBe(200);
+    const firstContent = JSON.parse(first.text).content;
+    expect(firstContent[0]).toMatchObject({ type: "thinking", signature: "fixture-signature" });
+    const nextUser = { role: "user", content: "Use the previous reply." };
+    const switched = await invoke("/v1/messages", {
+      model: model("switch"), max_tokens: 96,
+      messages: [...messageBody.messages, { role: "assistant", content: firstContent }, nextUser],
+    });
+    expect(switched.status, switched.text).toBe(200);
+    expect(JSON.parse(switched.text).content).toEqual([{ type: "text", text: "Checkpoint retained." }]);
+    expect(switchRequests).toHaveLength(1);
+    expect(switchRequests[0].messages).toEqual([
+      ...messageBody.messages, { role: "assistant", content: reply }, nextUser,
+    ]);
+
+    const toolUser = { role: "user", content: "Look up the checkpoint." };
+    const tool = await invoke("/v1/messages", { ...messageBody, stream: false, messages: [toolUser] });
+    expect(tool.status, tool.text).toBe(200);
+    const toolContent = JSON.parse(tool.text).content;
+    expect(toolContent).toContainEqual({ type: "tool_use", id: "toolu_checkpoint", name: "lookup", input: {} });
+    const toolHistory = [toolUser, { role: "assistant", content: toolContent }, {
+      role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_checkpoint", content: reply }],
+    }];
+    const blockedSwitch = await invoke("/v1/messages", { model: model("switch"), max_tokens: 96, messages: toolHistory });
+    expect(blockedSwitch.status, blockedSwitch.text).toBe(400);
+    expect(blockedSwitch.text).toContain("messages[1].content[0].signature");
+    expect(blockedSwitch.text).not.toContain("fixture-signature");
+    expect(switchRequests).toHaveLength(1);
+
+    // 结果已配对后追加独立用户消息允许切换，真实出站仍须保留工具身份、结果与系统指令。
+    const system = { role: "system", content: "Be concise." };
+    const completedSwitch = await invoke("/v1/messages", {
+      model: model("switch"), max_tokens: 96, messages: [system, ...toolHistory, nextUser],
+    });
+    expect(completedSwitch.status, completedSwitch.text).toBe(200);
+    expect(JSON.parse(completedSwitch.text).content).toEqual([{ type: "text", text: "Checkpoint retained." }]);
+    expect(switchRequests).toHaveLength(2);
+    expect(switchRequests[1].messages).toEqual([
+      system, toolUser, { role: "assistant", content: "", tool_calls: [{ id: "toolu_checkpoint", type: "function", function: { name: "lookup", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "toolu_checkpoint", content: reply }, nextUser,
+    ]);
 
     const responsesBody = { model: model("responses"), input: prompt, max_output_tokens: 96 };
     const responses = await invoke("/v1/responses", responsesBody);
@@ -207,6 +273,18 @@ test("Qiniu dialogue compatibility preserves reasoning, completion and upstream 
       await stableGoto(page, "/logs?log_id=" + failed.id);
       await expect(page.getByRole("dialog")).toContainText("finishReason");
     }
+
+    expect(blockedSwitch.id).toBeTruthy();
+    await stableGoto(page, "/logs?log_id=" + blockedSwitch.id);
+    const rejection = page.getByRole("dialog");
+    await expect(rejection).toContainText("尚未发送给供应商");
+    await expect(rejection).toContainText("messages[1].content[0].signature");
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "English", exact: true }).click();
+    await stableGoto(page, "/logs?log_id=" + blockedSwitch.id);
+    await expect(rejection).toContainText("before contacting the provider");
+    await expect(rejection).toContainText("messages[1].content[0].signature");
+    await expect(rejection).not.toContainText("fixture-signature");
   } finally {
     try {
       for (const id of ids) {
