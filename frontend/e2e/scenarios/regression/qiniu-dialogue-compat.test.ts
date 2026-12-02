@@ -213,6 +213,19 @@ test("Qiniu dialogue compatibility preserves reasoning, completion and upstream 
     expect(blockedSwitch.text).not.toContain("fixture-signature");
     expect(switchRequests).toHaveLength(1);
 
+    // 结果已配对后追加独立用户消息允许切换，真实出站仍须保留工具身份、结果与系统指令。
+    const system = { role: "system", content: "Be concise." };
+    const completedSwitch = await invoke("/v1/messages", {
+      model: model("switch"), max_tokens: 96, messages: [system, ...toolHistory, nextUser],
+    });
+    expect(completedSwitch.status, completedSwitch.text).toBe(200);
+    expect(JSON.parse(completedSwitch.text).content).toEqual([{ type: "text", text: "Checkpoint retained." }]);
+    expect(switchRequests).toHaveLength(2);
+    expect(switchRequests[1].messages).toEqual([
+      system, toolUser, { role: "assistant", content: "", tool_calls: [{ id: "toolu_checkpoint", type: "function", function: { name: "lookup", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "toolu_checkpoint", content: reply }, nextUser,
+    ]);
+
     const responsesBody = { model: model("responses"), input: prompt, max_output_tokens: 96 };
     const responses = await invoke("/v1/responses", responsesBody);
     expect(responses.status, responses.text).toBe(200);

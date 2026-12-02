@@ -108,4 +108,12 @@ func TestPortableMessagesHistorySwitch(t *testing.T) {
 	if !strings.Contains(continued.text(), marker) {
 		t.Fatalf("原生 Messages 无法继续当前工具轮：%s", continued.describe())
 	}
+	// 工具结果之后独立追加用户消息已开始新轮，不能再将它与旧工具结果合并判断。
+	toolBody["model"] = target.ModelName
+	toolBody["messages"] = append(append([]any(nil), toolHistory...), map[string]any{"role": "user", "content": marker + " Summarize the tool result."})
+	before, beforeCalls = h.moneyOf(t, owner), chatCalls.Load()
+	completed := h.ok("POST", "/v1/messages", owner.key, toolBody)
+	if !strings.Contains(completed.text(), answer) || chatCalls.Load() != beforeCalls+1 || !h.moneyOf(t, owner).grewBy(before, 8*testInputRate+2*testOutputRate) {
+		t.Fatalf("已配对工具历史的新用户轮未正确续答或计费：%s", completed.describe())
+	}
 }
