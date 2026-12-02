@@ -108,6 +108,7 @@ export const en = {
     captureStorageFailed: "Body recording or settings lookup failed. Other recorded details remain available.",
     upstreamSummary: "Status and usage reported by the provider. A successful status does not prove the client received a complete reply.",
     upstreamRequestId: "Upstream request ID",
+    copyUpstreamHeader: "Copy {header}",
     upstreamRaw: "View raw response headers and usage",
     upstreamUsageHelp: "Usage reported by the provider. Missing usage is not treated as zero.",
     billingUsageHelp: "Normalized usage XHub uses for billing; field names may differ from the provider's.",

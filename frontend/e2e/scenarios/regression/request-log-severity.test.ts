@@ -4,6 +4,7 @@ import { translate } from "../../../src/i18n/translate";
 
 type Locale = "zh-CN" | "en";
 type Severity = "warning" | "error";
+type CorrelationIDs = { id: string; clientId?: string; edgeId: string };
 
 /** 以请求 ID 查询已授权的真实列表；参数为当前页面、ID 和分级，返回网关响应。调用方先开始等待再改变搜索项或分级，忽略其他面板与轮询。 */
 function waitForLogSearch(page: Page, callId: string, severity: Severity) {
@@ -219,5 +220,96 @@ test("request logs distinguish actionable errors and warnings", async ({ page })
       }
     }
     expect(failures, "应清理本例创建的资源").toEqual([]);
+  }
+});
+
+/** 打开指定语言的错误详情并校验响应头值；安全上下文中逐个点击并读取剪贴板，完成后关闭抽屉。 */
+async function verifyCorrelationIDs(page: Page, locale: Locale, { id, clientId, edgeId }: CorrelationIDs, canCopy: boolean) {
+  const dialog = await showFailure(page, locale, id);
+  const region = dialog.getByRole("region", { name: translate(locale, "Upstream Response") });
+  for (const [header, value] of [["X-Client-Request-Id", clientId], ["X-Amz-Cf-Id", edgeId]] as const) {
+    const copy = region.getByRole("button", { name: translate(locale, "logsUX.copyUpstreamHeader", { header }), exact: true });
+    if (value === undefined) {
+      await expect(copy).toHaveCount(0);
+      continue;
+    }
+    await expect(region.getByText(value, { exact: true })).toBeVisible();
+    // 实际上游返回超长无空格 ID，校验文本仍在抽屉宽度内，不能只检查 CSS 类名。
+    const textBox = await region.getByText(value, { exact: true }).boundingBox();
+    const dialogBox = await dialog.boundingBox();
+    expect(textBox && dialogBox && textBox.x + textBox.width <= dialogBox.x + dialogBox.width).toBe(true);
+    await expect(copy).toBeVisible();
+    if (canCopy) {
+      await copy.click();
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(value);
+    }
+  }
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+}
+
+/** 通过真实网关、隔离数据库和本地上游分别触发 502 与 504，核对响应、日志详情和中英文复制流程。
+ * 使用独立部署；finally 删除部署，浏览器结束时释放剪贴板权限，运行器回收测试 schema。 */
+test("upstream 502 and 504 correlation IDs can be copied from log details", async ({ page }) => {
+  await loginAdmin(page);
+  const admin = { Authorization: "Bearer " + await sessionBearer(page) };
+  const deployments: string[] = [];
+  const failures: CorrelationIDs[] = [];
+  try {
+    for (const [status, kind] of [[502, "json"], [504, "html"]] as const) {
+      const alias = "upstream-error-id-" + status + "-" + Date.now();
+      const created = await page.request.post(GATEWAY + "/model/new", {
+        headers: admin,
+        data: {
+          model_name: alias,
+          litellm_params: { model: "e2e-error-log-" + kind + "-" + alias, api_base: UPSTREAM, api_key: "sk-fake",
+            custom_llm_provider: "openai", input_cost_per_token: 0.000001, output_cost_per_token: 0.000002 },
+          model_info: { transport: "bypass_openai_chat", pricing_source: "manual", endpoint_types: ["chat"] },
+        },
+      });
+      expect(created.status(), await created.text()).toBe(200);
+      deployments.push((await created.json()).model_info.id);
+      const response = await page.request.post(GATEWAY + "/v1/chat/completions", {
+        headers: admin,
+        data: { model: alias, messages: [{ role: "user", content: "Check the upstream correlation IDs." }] },
+      });
+      expect(response.status(), await response.text()).toBe(status);
+      if (status === 502) {
+        expect(await response.json()).toMatchObject({ error: { code: "E2E_UPSTREAM_502" } });
+      } else {
+        expect(response.headers()["content-type"]).toBe("text/html; charset=UTF-8");
+        expect(await response.text()).toBe("<!DOCTYPE html><h1>504 Gateway Timeout ERROR</h1>\n");
+      }
+
+      const row = await storedFailure(page, admin, response, { severity: "error", code: "upstream_http_error" });
+      const id = row.request_id;
+      const clientId = status === 502 ? "e2e-client-" + id : undefined;
+      const edgeId = "e2e-edge-" + id + (status === 502 ? "x".repeat(180) : "") + "==";
+      expect(response.headers()["x-client-request-id"]).toBe(clientId);
+      expect(response.headers()["x-amz-cf-id"]).toBe(edgeId);
+      failures.push({ id, clientId, edgeId });
+    }
+
+    await stableGoto(page, "/logs");
+    // 发布验收用自定义 HTTP 域名模拟非安全上下文，浏览器在该模式下不提供剪贴板 API。
+    // 常规 loopback 场景对剪贴板进行真实读写，发布模式仍校验每个按钮和日志值。
+    const canCopy = process.env.E2E_PORTABLE_CONSOLE !== "1";
+    if (canCopy) {
+      await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(page.url()).origin });
+    }
+    for (const locale of ["zh-CN", "en"] as const) {
+      if (locale === "en") await page.getByRole("button", { name: "English", exact: true }).click();
+      await page.getByRole("tab", { name: translate(locale, "Error Logs"), exact: true }).click();
+      await selectFailureSeverity(page, "error");
+      for (const ids of failures) {
+        await verifyCorrelationIDs(page, locale, ids, canCopy);
+      }
+    }
+  } finally {
+    const statuses = await Promise.all(deployments.map(async (id) => {
+      const removed = await page.request.post(GATEWAY + "/model/delete", { headers: admin, data: { id } });
+      return removed.status();
+    }));
+    expect(statuses, "应清理本例创建的每个部署").toEqual(deployments.map(() => 200));
   }
 });
