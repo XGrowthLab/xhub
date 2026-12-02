@@ -3,6 +3,15 @@ import { resolution } from "./reconciliationResolution.zh-CN";
 export const reconciliation = {
   workspace: {
     originalAmounts: "查看原始记账金额",
+    unmatchedXhubBill: "未匹配 XHub 账单",
+    unmatchedSupplierBill: "未匹配上游账单",
+    notComparable: "无法比较",
+    unmatchedXhubHelp:
+      "已找到上游记录，但本批次未匹配到 XHub 账单，无法计算差额。请核对是否直接调用了上游，以及账号、Key、账期和请求标识。",
+    unmatchedSupplierHelp:
+      "已找到 XHub 请求记录，但本批次未匹配到上游消费账单，无法计算差额。缺少配对账单不代表费用为零，请核对请求结果、日志延迟和查询范围。",
+    unmatchedFailedHelp:
+      "本次请求返回 HTTP {status}，本批次未匹配到上游消费账单，无法计算差额。XHub 已知金额按原值显示；缺少配对账单不代表上游费用为零。",
     originalAmount: "原始金额：{value} USD",
     runIdentifier: "批次编号：{id}",
     tinyDifference: "不足 0.000001",

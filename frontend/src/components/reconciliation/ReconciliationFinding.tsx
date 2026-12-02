@@ -7,10 +7,10 @@ import type { Finding } from "./types";
 import PricingAnalysis from "./PricingAnalysis";
 import ReconciliationResolution from "./ReconciliationResolution";
 import ReconciliationAmount from "./ReconciliationAmount";
-import { findingDisplayStatus, findingGroup, isWithinPrecision } from "./presentation";
+import { findingDisplayStatus, findingGroup, isWithinPrecision, missingAmountReason } from "./presentation";
 
 /** 显示一条核对明细的侧栏；参数为不可变证据和关闭回调，调用方按finding ID重建。
- * 概览不重复提醒精度内金额尾差；其他原因、价格、原文和人工处理保留，关闭或切换不改账单。 */
+ * 概览说明缺少配对的一侧和已知失败状态，不把缺账推断为零费用；其他证据保留，关闭或切换不改账单。 */
 export default function ReconciliationFinding({
   finding,
   runId,
@@ -28,6 +28,13 @@ export default function ReconciliationFinding({
   const excluded = findingGroup(finding) === "outside";
   const withinPrecision = isWithinPrecision(finding);
   const reasons = finding.reasons.filter((reason) => !withinPrecision || reason !== "amount_difference");
+  // 单边只代表本批次未匹配，不能直接推断绕过网关或上游未收费；失败提示仅引用已记录的 HTTP 状态。
+  let unmatchedHelp: string | undefined;
+  if (!excluded && finding.status === "unmatched_supplier") unmatchedHelp = "unmatchedXhubHelp";
+  if (!excluded && finding.status === "unmatched_xhub") {
+    const failed = local?.status_code && local.status_code >= 400 && local.status_code < 600;
+    unmatchedHelp = failed ? "unmatchedFailedHelp" : "unmatchedSupplierHelp";
+  }
   return (
     <Sheet
       open
@@ -57,21 +64,22 @@ export default function ReconciliationFinding({
               <dl className="grid gap-3 rounded-lg border bg-muted/20 p-4">
                 {(
                   [
-                    ["xhub_usd", finding.xhub_amount],
-                    ["supplier_usd", finding.supplier_amount],
-                    ["difference_usd", finding.difference],
+                    ["xhub_usd", "xhub_amount"],
+                    ["supplier_usd", "supplier_amount"],
+                    ["difference_usd", "difference"],
                   ] as const
-                ).map(([key, value]) => (
+                ).map(([key, field]) => (
                   <div key={key} className="flex flex-wrap justify-between gap-2">
                     <dt className="text-muted-foreground">{t(`reconciliation.${key}`)}</dt>
                     <dd className="break-all font-mono tabular-nums">
                       <ReconciliationAmount
-                        value={value}
+                        value={finding[field]}
+                        missingReason={missingAmountReason(finding, field)}
                         difference={key === "difference_usd"}
                         excluded={excluded}
                         withinPrecision={withinPrecision}
                       />{" "}
-                      {value != null && !excluded && !(withinPrecision && key === "difference_usd") ? "USD" : ""}
+                      {finding[field] && !excluded && !(withinPrecision && key === "difference_usd") ? "USD" : ""}
                     </dd>
                   </div>
                 ))}
@@ -86,29 +94,40 @@ export default function ReconciliationFinding({
                   <dl className="mt-3 space-y-2">
                     {(
                       [
-                        ["xhub_usd", finding.xhub_amount],
-                        ["supplier_usd", finding.supplier_amount],
-                        ["difference_usd", finding.difference],
+                        ["xhub_usd", "xhub_amount"],
+                        ["supplier_usd", "supplier_amount"],
+                        ["difference_usd", "difference"],
                       ] as const
-                    ).map(([key, value]) => (
+                    ).map(([key, field]) => (
                       <div key={key}>
                         <dt className="text-muted-foreground">{t(`reconciliation.${key}`)}</dt>
                         <dd className="break-all font-mono text-xs">
-                          {value == null ? t("reconciliation.unknown") : value + " USD"}
+                          {finding[field] ? (
+                            finding[field] + " USD"
+                          ) : (
+                            <ReconciliationAmount missingReason={missingAmountReason(finding, field)} />
+                          )}
                         </dd>
                       </div>
                     ))}
                   </dl>
                 </details>
               )}
-              <section className="space-y-2">
-                <h3 className="font-medium">{t("reconciliation.workspace.findingReasons")}</h3>
-                <ul className="space-y-2 text-muted-foreground">
-                  {reasons.map((reason) => (
-                    <li key={reason}>{t(`reconciliation.reasons.${reason}`)}</li>
-                  ))}
-                </ul>
-              </section>
+              {(unmatchedHelp || reasons.length > 0) && (
+                <section className="space-y-2">
+                  <h3 className="font-medium">{t("reconciliation.workspace.findingReasons")}</h3>
+                  {unmatchedHelp && (
+                    <p className="text-muted-foreground">
+                      {t(`reconciliation.workspace.${unmatchedHelp}`, { status: local?.status_code ?? "" })}
+                    </p>
+                  )}
+                  <ul className="space-y-2 text-muted-foreground">
+                    {reasons.map((reason) => (
+                      <li key={reason}>{t(`reconciliation.reasons.${reason}`)}</li>
+                    ))}
+                  </ul>
+                </section>
+              )}
               <dl className="space-y-3">
                 <div>
                   <dt className="text-muted-foreground">{t("reconciliation.request")}</dt>

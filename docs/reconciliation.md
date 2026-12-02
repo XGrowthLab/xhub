@@ -21,6 +21,8 @@ Results initially show **To review**, with 20 findings per page. Filter matching
 
 **View evidence** opens a side panel with overview, pricing/usage analysis, raw evidence and manual review tabs. Closing it returns to the same list position. Source changes load only that source's history, and polling does not replace a manually selected run with an old collection result.
 
+One-sided records show **No matching XHub bill** or **No matching supplier bill**, with **Cannot compare** for the difference. An existing bill with a missing amount still shows **Unknown**; a known zero remains zero. Details explain the matching scope of this run and show a known HTTP failure status. A missing match alone does not prove a direct upstream call, a lost bill or zero cost.
+
 ## Configure a billing source
 
 First configure the XHub provider and model deployment using the [customer guide](user-guide.md#2-connect-models-correctly). Select **Add source** in Reconciliation.

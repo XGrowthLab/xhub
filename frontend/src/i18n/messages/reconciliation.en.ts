@@ -3,6 +3,15 @@ import { resolution } from "./reconciliationResolution.en";
 export const reconciliation = {
   workspace: {
     originalAmounts: "Original recorded amounts",
+    unmatchedXhubBill: "No matching XHub bill",
+    unmatchedSupplierBill: "No matching supplier bill",
+    notComparable: "Cannot compare",
+    unmatchedXhubHelp:
+      "An upstream record was found, but no XHub bill matched in this run, so the difference cannot be calculated. Check for direct upstream calls and verify the account, key, billing period and request identifiers.",
+    unmatchedSupplierHelp:
+      "An XHub request was found, but no supplier consumption bill matched in this run, so the difference cannot be calculated. A missing match does not mean zero cost. Check the request result, log delays and query scope.",
+    unmatchedFailedHelp:
+      "This request returned HTTP {status}, and no supplier consumption bill matched in this run, so the difference cannot be calculated. The known XHub amount is shown as recorded; a missing match does not mean zero upstream cost.",
     originalAmount: "Original amount: {value} USD",
     runIdentifier: "Batch identifier: {id}",
     tinyDifference: "Below 0.000001",

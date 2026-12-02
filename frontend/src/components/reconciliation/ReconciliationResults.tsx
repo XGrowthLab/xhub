@@ -19,6 +19,7 @@ import {
   findingDisplayStatus,
   findingGroup,
   isWithinPrecision,
+  missingAmountReason,
   precisionDifferenceSummary,
 } from "./presentation";
 import ReconciliationFinding from "./ReconciliationFinding";
@@ -26,7 +27,7 @@ import ReconciliationAmount from "./ReconciliationAmount";
 
 const pageSize = 20;
 /** 批次工作台：概览金额、分组筛选、分页明细和单笔侧栏；输入不可变批次及导出回调。
- * 精度内尾差归入金额一致并统一汇总，不重算费用；原金额在详情、汇总展开和导出中保留。
+ * 精度内尾差统一汇总，缺少配对账单标明方向；不重算费用，原金额在详情、汇总和导出中保留。
  * 切批次由父级key重置，筛选翻页不会改变所选账单或让范围外记录参与汇总。 */
 export default function ReconciliationResults({
   detail,
@@ -287,15 +288,16 @@ export default function ReconciliationResults({
                       {t(`reconciliation.workspace.statuses.${findingDisplayStatus(finding)}`)}
                     </span>
                   </td>
-                  {[finding.xhub_amount, finding.supplier_amount, finding.difference].map((amount, i) => (
+                  {(["xhub_amount", "supplier_amount", "difference"] as const).map((field) => (
                     <td
-                      key={i}
-                      title={amount}
+                      key={field}
+                      title={finding[field]}
                       className="whitespace-nowrap px-4 py-3 text-right font-mono text-xs tabular-nums"
                     >
                       <ReconciliationAmount
-                        value={amount}
-                        difference={i === 2}
+                        value={finding[field]}
+                        difference={field === "difference"}
+                        missingReason={missingAmountReason(finding, field)}
                         excluded={findingGroup(finding) === "outside"}
                         withinPrecision={isWithinPrecision(finding)}
                       />

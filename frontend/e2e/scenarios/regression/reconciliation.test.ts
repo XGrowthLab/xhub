@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { GATEWAY, loginAdmin, sessionBearer, stableGoto } from "../../helpers";
 
-/** 验证平台独立入口、多供应商范围、真实推理账单、重复导入、双语错误/结果、人工处理审计和证据导出。
+/** 验证平台独立入口、多供应商范围、真实推理账单、未匹配与缺金额区分、双语结果、人工处理和导出。
  * 上游只固定模型响应，不 mock XHub API；所有来源/部署/凭据在 finally 删除，批次随隔离 schema 清理。 */
 test("platform reconciliation links real bills and keeps suppliers isolated", async ({ page }) => {
   const now = new Date();
@@ -295,6 +295,48 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     await page.getByRole("button", { name: "中文", exact: true }).click();
     await expect(page.getByRole("table").getByLabel("精度内一致", { exact: true })).toHaveText("—");
     await expect(page.getByText(/已合并 1 条精度内差额/)).toBeVisible();
+    await page.getByRole("button", { name: "English", exact: true }).click();
+    // 上游单边缺配对与上游账单自身缺金额必须分开；列表、详情及原值按同一含义显示，原批次不变。
+    for (const locale of ["en", "zh-CN"] as const) {
+      if (locale === "zh-CN") await page.getByRole("button", { name: "中文", exact: true }).click();
+      const en = locale === "en";
+      for (const index of [42, 44]) {
+        const unmatchedDrawer = await openFinding(page, `workspace-bill-${index}`, locale);
+        await expect(
+          unmatchedDrawer
+            .getByText(en ? "No matching XHub bill" : "未匹配 XHub 账单", { exact: true })
+            .filter({ visible: true }),
+        ).toHaveCount(1);
+        await expect(
+          unmatchedDrawer.getByText(en ? "Cannot compare" : "无法比较", { exact: true }).filter({ visible: true }),
+        ).toHaveCount(1);
+        await expect(
+          unmatchedDrawer.getByText(en ? /Check for direct upstream calls/ : /请核对是否直接调用了上游/),
+        ).toBeVisible();
+        await unmatchedDrawer.getByText(en ? "Original recorded amounts" : "查看原始记账金额", { exact: true }).click();
+        await expect(
+          unmatchedDrawer
+            .getByText(en ? "No matching XHub bill" : "未匹配 XHub 账单", { exact: true })
+            .filter({ visible: true }),
+        ).toHaveCount(2);
+        await expect(
+          unmatchedDrawer.getByText(en ? "Unknown" : "未知", { exact: true }).filter({ visible: true }),
+        ).toHaveCount(index === 44 ? 2 : 0);
+        await page.keyboard.press("Escape");
+        const unmatchedRow = page
+          .getByRole("table")
+          .getByRole("row")
+          .filter({ has: page.getByText(`workspace-bill-${index}`, { exact: true }) });
+        await expect(unmatchedRow).toContainText(en ? "No matching XHub bill" : "未匹配 XHub 账单");
+        await expect(unmatchedRow).toContainText(en ? "Cannot compare" : "无法比较");
+        await expect(unmatchedRow.getByText(en ? "Unknown" : "未知", { exact: true })).toHaveCount(
+          index === 44 ? 1 : 0,
+        );
+      }
+    }
+    expect(
+      await (await page.request.get(GATEWAY + `/reconciliation/runs/${workspaceData.id}`, { headers })).json(),
+    ).toEqual(workspaceData);
     await page.getByRole("button", { name: "English", exact: true }).click();
     await page.getByLabel("Filter by model, request, attempt or supplier", { exact: true }).fill("");
     await page.getByRole("button", { name: /^Out of scope\s*1$/ }).click();

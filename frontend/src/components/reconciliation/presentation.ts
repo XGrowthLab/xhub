@@ -1,5 +1,21 @@
 import type { Finding } from "./types";
 
+/** 缺值的展示原因；区分缺少配对账单与账单本身缺金额，不参与记账。 */
+export type MissingAmountReason = "unmatchedXhubBill" | "unmatchedSupplierBill" | "notComparable";
+
+/** 为列表和详情解释缺失的金额字段；输入冻结明细和金额字段，返回本地化键后缀或未确定。
+ * 已知值（包括零）优先保留；仅单边状态可确认缺少配对，其他缺值继续显示未知，不改原证据。 */
+export function missingAmountReason(
+  finding: Finding,
+  field: "xhub_amount" | "supplier_amount" | "difference",
+): MissingAmountReason | undefined {
+  if (finding[field] != null && finding[field] !== "") return;
+  if (field === "xhub_amount" && finding.status === "unmatched_supplier") return "unmatchedXhubBill";
+  if (field === "supplier_amount" && finding.status === "unmatched_xhub") return "unmatchedSupplierBill";
+  if (field === "difference" && ["unmatched_supplier", "unmatched_xhub"].includes(finding.status))
+    return "notComparable";
+}
+
 /** 将十进制金额按指定小数位四舍五入，仅供汇总(4位)和明细(6位)展示，不参与记账。
  * 参数为后端原始字符串；纯字符串/BigInt运算避免浮点尾差，非零小额显示界限而非零，异常输入原样保留。 */
 export function previewAmount(value?: string, digits: 4 | 6 = 6): string {

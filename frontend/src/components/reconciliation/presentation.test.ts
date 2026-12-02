@@ -5,10 +5,33 @@ import {
   findingGroup,
   isTinyDifference,
   isWithinPrecision,
+  missingAmountReason,
   precisionDifferenceSummary,
   previewAmount,
 } from "./presentation";
 import type { Finding } from "./types";
+
+/** 验证缺少配对与记录缺金额的边界；覆盖单边、零值、空值及未知状态，不修改冻结证据，无外部资源。 */
+it.each([
+  ["unmatched_supplier", "xhub_amount", undefined, "unmatchedXhubBill"],
+  ["unmatched_supplier", "xhub_amount", "", "unmatchedXhubBill"],
+  ["unmatched_supplier", "supplier_amount", undefined, undefined],
+  ["unmatched_supplier", "difference", undefined, "notComparable"],
+  ["unmatched_xhub", "supplier_amount", undefined, "unmatchedSupplierBill"],
+  ["unmatched_xhub", "xhub_amount", undefined, undefined],
+  ["unmatched_xhub", "difference", "", "notComparable"],
+  ["unmatched_xhub", "supplier_amount", "0", undefined],
+  ["unmatched_supplier", "xhub_amount", "1.2", undefined],
+  ["unmatched_supplier", "difference", "0", undefined],
+  ["unsupported", "supplier_amount", "", undefined],
+  ["ambiguous", "difference", undefined, undefined],
+  ["future-status", "xhub_amount", undefined, undefined],
+] as const)("explains missing %s %s (%s)", (status, field, value, expected) => {
+  const finding: Finding = { id: "f", request_id: "r", model: "m", status, reasons: [], [field]: value };
+  const before = JSON.stringify(finding);
+  expect(missingAmountReason(finding, field)).toBe(expected);
+  expect(JSON.stringify(finding)).toBe(before);
+});
 /** 金额预览纯字符串处理；覆盖零、巨大整数、尾数、微小负差和失败输入，不写账务，无资源清理。 */
 it.each([
   [undefined, ""],

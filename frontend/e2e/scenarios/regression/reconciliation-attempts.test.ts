@@ -1,10 +1,10 @@
 import { expect, test } from "@playwright/test";
-import { createSource, openFinding } from "../../reconciliation-source";
+import { createSource, openCollection, openFinding } from "../../reconciliation-source";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { GATEWAY, loginAdmin, sessionBearer, stableGoto } from "../../helpers";
 
-/** 真实浏览器把 A 失败后回退 B 的两次尝试分别导入各自来源，再验证本地缓存不产生新上游账单。
+/** 真实浏览器验证 A 失败回退 B、缓存零出站及缺少失败消费账单时的双语说明，保留实际零金额和冻结证据。
  * 使用本机供应商、真实路由/记账库和页面；清理来源、模型、凭据，剩余批次随隔离 schema 回收。 */
 test("reconciliation shows each fallback attempt and excludes local cache dispatches", async ({ page }) => {
   test.setTimeout(120_000);
@@ -175,6 +175,71 @@ test("reconciliation shows each fallback attempt and excludes local cache dispat
     await expect(page.getByText("Attempt 1", { exact: true })).toBeVisible();
     await expect(page.getByText("Upstream HTTP 400", { exact: true })).toBeVisible();
     expect(observed).toHaveLength(2);
+    await page.keyboard.press("Escape");
+    // 消费文件不含失败尝试时仍保留 XHub 证据，不用未知或零代替缺少的上游账单。
+    await openCollection(page, "en", "file");
+    await page.getByLabel("Start date", { exact: true }).fill(day);
+    await page.getByLabel("End date", { exact: true }).fill(day);
+    await page.getByLabel("Quota per USD (historical file conversion)", { exact: true }).fill("500000");
+    await page.getByLabel("Choose billing file", { exact: true }).setInputFiles({
+      name: "unrelated-consumption.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(
+        JSON.stringify([
+          {
+            id: 3,
+            request_id: "direct-upstream-only",
+            user_id: 7,
+            token_id: 3,
+            type: 2,
+            created_at: Math.floor(Date.now() / 1000),
+            model_name: "provider-a",
+            quota: 1,
+          },
+        ]),
+      ),
+    });
+    const unmatchedResponse = page.waitForResponse(
+      (r) => r.url().endsWith(`/sources/${sources[0]}/runs`) && r.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "Confirm import and reconcile", exact: true }).click();
+    const unmatchedResult = await unmatchedResponse;
+    expect(unmatchedResult.status(), await unmatchedResult.text()).toBe(200);
+    const unmatchedRun = await unmatchedResult.json();
+    const failed = unmatchedRun.findings.find((finding: { status: string }) => finding.status === "unmatched_xhub");
+    expect(failed.xhub_amount).toBe("0");
+    expect(failed.supplier_amount).toBeUndefined();
+    expect(failed.difference).toBeUndefined();
+    expect(failed.xhub_record.status_code).toBe(400);
+    for (const locale of ["en", "zh-CN"] as const) {
+      if (locale === "zh-CN") await page.getByRole("button", { name: "中文", exact: true }).click();
+      const en = locale === "en";
+      const failedDrawer = await openFinding(page, observed[0], locale);
+      await expect(
+        failedDrawer.getByText(en ? /This request returned HTTP 400/ : /本次请求返回 HTTP 400/),
+      ).toBeVisible();
+      await failedDrawer.getByText(en ? "Original recorded amounts" : "查看原始记账金额", { exact: true }).click();
+      await expect(failedDrawer.getByText("0 USD", { exact: true })).toBeVisible();
+      await expect(
+        failedDrawer
+          .getByText(en ? "No matching supplier bill" : "未匹配上游账单", { exact: true })
+          .filter({ visible: true }),
+      ).toHaveCount(2);
+      await expect(
+        failedDrawer.getByText(en ? "Cannot compare" : "无法比较", { exact: true }).filter({ visible: true }),
+      ).toHaveCount(2);
+      await expect(failedDrawer.getByText(en ? "Unknown" : "未知", { exact: true })).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      const failedRow = page
+        .getByRole("table")
+        .getByRole("row")
+        .filter({ has: page.getByRole("button", { name: en ? "View evidence" : "查看证据", exact: true }) });
+      await expect(failedRow).toContainText(en ? "No matching supplier bill" : "未匹配上游账单");
+      await expect(failedRow).toContainText("0.000000");
+    }
+    expect(
+      await (await page.request.get(GATEWAY + `/reconciliation/runs/${unmatchedRun.id}`, { headers })).json(),
+    ).toEqual(unmatchedRun);
   } finally {
     // 先解除本测试回退引用，管理 API 才允许删除被引用的模型。
     if (models.length === 2)

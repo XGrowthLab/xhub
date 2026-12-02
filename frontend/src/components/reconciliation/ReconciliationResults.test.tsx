@@ -9,6 +9,74 @@ beforeEach(() => {
   localStorage.clear();
   document.cookie = "xhub_locale=; max-age=0; path=/";
 });
+
+/** 单边账单在列表、概览和原值中按方向说明；双语覆盖正常/失败尝试及真缺金额，保留原模型和证据，清理DOM。 */
+it.each(["zh-CN", "en"] as const)("explains unmatched and genuinely unknown amounts in %s", async (locale) => {
+  const user = userEvent.setup();
+  const en = locale === "en";
+  const noXhub = en ? "No matching XHub bill" : "未匹配 XHub 账单";
+  const noSupplier = en ? "No matching supplier bill" : "未匹配上游账单";
+  const cannotCompare = en ? "Cannot compare" : "无法比较";
+  const unknown = en ? "Unknown" : "未知";
+  const single = { id: "only", request_id: "original-request", model: "用户模型", reasons: [] };
+  const run: Run = {
+    ...base,
+    findings: [
+      { ...single, id: "supplier", model: "supplier-only", status: "unmatched_supplier", supplier_amount: "0.002" },
+      { ...single, id: "missing", model: "missing-amount", status: "unmatched_supplier", supplier_amount: "" },
+      ...[200, 502].map((status) => ({
+        ...single,
+        id: `xhub-${status}`,
+        model: `用户模型-${status}`,
+        status: "unmatched_xhub",
+        xhub_amount: "0",
+        xhub_record: {
+          request_id: "original-request",
+          supplier: "supplier",
+          model: "用户模型",
+          amount: "0",
+          timestamp: "",
+          upstream_id: "upstream",
+          status_code: status,
+        },
+      })),
+    ],
+  };
+  const before = JSON.stringify(run);
+  render(
+    <I18nProvider initialLocale={locale}>
+      <ReconciliationResults detail={run} busy={false} onExport={vi.fn()} />
+    </I18nProvider>,
+  );
+  const table = screen.getByRole("table");
+  const missing = within(table).getByRole("row", { name: /missing-amount/ });
+  expect(within(missing).getByText(noXhub)).toBeVisible();
+  expect(within(missing).getByText(unknown)).toBeVisible();
+  expect(within(table).getAllByText(cannotCompare)).toHaveLength(4);
+  for (const model of ["supplier-only", "missing-amount", "用户模型-200", "用户模型-502"]) {
+    const row = within(table).getByRole("row", { name: new RegExp(model) });
+    await user.click(within(row).getByRole("button", { name: en ? "View evidence" : "查看证据" }));
+    const dialog = screen.getByRole("dialog");
+    const label = model.startsWith("用户模型") ? noSupplier : noXhub;
+    await user.click(within(dialog).getByText(en ? "Original recorded amounts" : "查看原始记账金额"));
+    expect(within(dialog).getAllByText(label)).toHaveLength(2);
+    expect(within(dialog).getAllByText(cannotCompare)).toHaveLength(2);
+    if (model === "missing-amount") expect(within(dialog).getAllByText(unknown)).toHaveLength(2);
+    else expect(within(dialog).queryByText(unknown)).not.toBeInTheDocument();
+    if (model.startsWith("用户模型")) {
+      expect(within(dialog).getByText("0 USD")).toBeVisible();
+      expect(within(dialog).getByText(en ? /missing match does not mean zero/i : /缺少配对账单不代表/)).toBeVisible();
+    }
+    if (model === "用户模型-502")
+      expect(within(dialog).getByText(en ? /This request returned HTTP 502/ : /本次请求返回 HTTP 502/)).toBeVisible();
+    if (model === "supplier-only")
+      expect(
+        within(dialog).getByText(en ? /Check for direct upstream calls/ : /请核对是否直接调用了上游/),
+      ).toBeVisible();
+    await user.keyboard("{Escape}");
+  }
+  expect(JSON.stringify(run)).toBe(before);
+});
 const base: Run = {
   id: "run",
   source_id: "source",
@@ -182,9 +250,7 @@ it.each(["zh-CN", "en"] as const)("groups precision matches without repetitive a
   expect(screen.getByRole("button", { name: en ? /^To review\s*3$/ : /^待核查\s*3$/ })).toBeVisible();
   expect(within(screen.getByRole("table")).queryByText("tiny-a")).not.toBeInTheDocument();
   const summary = screen.getByLabelText(en ? "Differences within precision" : "精度内差额汇总");
-  await user.click(
-    within(summary).getByText(en ? /Records within precision: 2/ : /已合并 2 条精度内差额/),
-  );
+  await user.click(within(summary).getByText(en ? /Records within precision: 2/ : /已合并 2 条精度内差额/));
   expect(within(summary).getByText("0.0000016 USD")).toBeVisible();
   expect(within(summary).getByText("0 USD")).toBeVisible();
   await user.click(screen.getByRole("button", { name: en ? /^Matching amounts\s*2$/ : /^金额一致\s*2$/ }));
