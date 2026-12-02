@@ -34,6 +34,7 @@ import {
   modelAvailableCall,
 } from "../networking";
 import CreatedKeyDisplay from "../shared/CreatedKeyDisplay";
+import { CcSwitchImportButton } from "../shared/CcSwitchImportButton";
 import NumericalInput from "../shared/numerical_input";
 import { buildKeyCreatePayload, type KeyCreateInput } from "./createKeyPayload";
 import PersonalBudgetSummary from "./PersonalBudgetSummary";
@@ -143,8 +144,8 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
   const registry = useMountRegistry();
   const mountedForm = useMemo(() => ({ control: form.control, registry }), [form.control, registry]);
   const [isModalVisible, setIsModalVisible] = useState(false);
-  // 创建回复明文为字符串，关闭前尚未创建时为null；仅收紧类型，不改显示或保存行为。
-  const [apiKey, setApiKey] = useState<string | null>(null);
+  // 单次返回的明文与导入需要的行标识一起放在弹窗内存，关闭即清除。
+  const [createdKey, setCreatedKey] = useState<{ secret: string; id: string; alias: string } | null>(null);
   const [modelsToPick, setModelsToPick] = useState<string[]>([]);
   const keyOwner = "you";
   const [hasPrefilled, setHasPrefilled] = useState(false);
@@ -157,7 +158,7 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
   const selectedModels: string[] = (useWatch({ control: form.control, name: "models" }) as string[] | undefined) ?? [];
   const handleCancel = () => {
     setIsModalVisible(false);
-    setApiKey(null);
+    setCreatedKey(null);
     form.reset(formDefaults);
     setKeyType("llm_api");
     setAutoRotationEnabled(false);
@@ -233,7 +234,7 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
       // This will trigger a refetch of all key list queries regardless of pagination
       queryClient.invalidateQueries({ queryKey: keyKeys.lists() });
 
-      setApiKey(response["key"]);
+      setCreatedKey({ secret: response.key, id: response.token_id, alias: response.key_alias });
       toast.success(t("Virtual Key Created"));
       form.reset(formDefaults);
       localStorage.removeItem("userData" + userID);
@@ -508,15 +509,16 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
         </DialogContent>
       </Dialog>
 
-      {apiKey && (
+      {createdKey && (
         <Dialog open={isModalVisible} onOpenChange={(open) => !open && handleCancel()}>
           <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
             <div className="grid grid-cols-1 gap-2 w-full">
               <DialogTitle className="text-lg font-medium text-foreground">{t("pages.apiKeys.saveKey")}</DialogTitle>
-              {apiKey != null ? (
-                <CreatedKeyDisplay apiKey={apiKey} />
-              ) : (
-                <p className="text-sm">{t("Key being created, this might take 30s")}</p>
+              <CreatedKeyDisplay apiKey={createdKey.secret} />
+              {createdKey.id && (
+                <div className="mt-2">
+                  <CcSwitchImportButton keyId={createdKey.id} alias={createdKey.alias} initialSecret={createdKey.secret} />
+                </div>
               )}
             </div>
           </DialogContent>

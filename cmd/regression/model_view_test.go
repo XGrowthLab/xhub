@@ -4,12 +4,54 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+// TestCcSwitchImportModelScope 验证真实虚拟密钥查询其授权模型，其他密钥、会话和撤销后的密钥均不能通过。
+// 使用隔离 PostgreSQL 和本地上游；验证授权模型及实际端点，确认发现请求不调用供应商。harness 清理 schema。
+func TestCcSwitchImportModelScope(t *testing.T) {
+	h := newHarness(t, chatDeployment("import-allowed"), chatDeployment("import-denied"))
+	admin := h.adminSession()
+	keys := []map[string]any{}
+	for _, model := range []string{"import-allowed", "import-denied"} {
+		key := h.ok(http.MethodPost, "/key/generate", admin, map[string]any{
+			"key_alias": model, "models": []string{model},
+		}).json()
+		keys = append(keys, key)
+	}
+	id, _ := keys[0]["token_id"].(string)
+	secret, _ := keys[0]["key"].(string)
+	other, _ := keys[1]["key"].(string)
+	if id == "" || secret == "" || other == "" {
+		t.Fatal("未取得独立测试虚拟密钥")
+	}
+	path := "/model/available?key_id=" + url.QueryEscape(id)
+	catalog := h.ok(http.MethodGet, path, secret, nil)
+	doc := catalog.json()
+	items := listField(doc, "data")
+	if len(items) != 1 || items[0]["id"] != "import-allowed" ||
+		!strings.Contains(fmt.Sprint(items[0]["endpoints"]), "/v1/chat/completions") ||
+		doc["key_id"] != id || catalog.header("Cache-Control") != "no-store" || strings.Contains(catalog.text(), secret) {
+		t.Fatalf("导入模型发现没有保留授权范围、端点或脱敏")
+	}
+	for _, token := range []string{other, admin} {
+		if got := h.do(http.MethodGet, path, token, nil); got.status != http.StatusUnauthorized {
+			t.Fatalf("其他密钥或会话越过导入验证: %d", got.status)
+		}
+	}
+	h.ok(http.MethodPost, "/key/delete", admin, map[string]any{"keys": []string{id}})
+	if got := h.do(http.MethodGet, path, secret, nil); got.status != http.StatusUnauthorized {
+		t.Fatalf("撤销后的密钥仍可用于导入: %d", got.status)
+	}
+	if len(h.upstreamCalls()) != 0 {
+		t.Fatal("非推理导入查询不应产生上游调用")
+	}
+}
 
 // TestModelViewHTTPContract 验证标准/原生真实请求期间停用模型不会污染旧目录，后续请求立即拒绝，恢复及凭据轮换可见。
 // 前置隔离 PostgreSQL、真实路由和本地 HTTP 供应商；通道确定请求已到上游后再更新，不用 sleep 制造竞态。

@@ -1,13 +1,71 @@
 package models
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
+	"github.com/sunqirui1987/xhub/internal/auth"
+	"github.com/sunqirui1987/xhub/internal/authz"
 	"github.com/sunqirui1987/xhub/internal/catalog"
 	"github.com/sunqirui1987/xhub/internal/config"
 	providerdeployment "github.com/sunqirui1987/xhub/internal/provider/deployment"
 )
+
+type availableImportHost struct {
+	modelTestHost
+	principal *auth.Principal
+}
+
+// Resolve 返回测试指定身份，不解析真实令牌，供导入模型列表守卫的内存测试使用。
+func (h *availableImportHost) Resolve(*http.Request) (*auth.Principal, error) {
+	return h.principal, nil
+}
+
+// TestAvailableImportKeyBinding 验证导入只接受同 ID 的虚拟密钥，普通列表仍允许会话。
+// 使用无模型内存宿主，无持久数据。拒绝匹配失败、空或重复参数，所有导入响应均不缓存。
+func TestAvailableImportKeyBinding(t *testing.T) {
+	key := &auth.Principal{Kind: authz.KindKey, KeyID: "selected"}
+	session := &auth.Principal{Kind: authz.KindSession}
+	for _, tc := range []struct {
+		name, query string
+		principal   *auth.Principal
+		status      int
+	}{
+		{"matching", "?key_id=selected", key, http.StatusOK},
+		{"other", "?key_id=other", key, http.StatusUnauthorized},
+		{"no-value", "?key_id=", key, http.StatusUnauthorized},
+		{"ambiguous", "?key_id=selected&key_id=other", key, http.StatusUnauthorized},
+		{"session", "?key_id=selected", session, http.StatusUnauthorized},
+		{"unchanged-list", "", session, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := &availableImportHost{principal: tc.principal}
+			response := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodGet, "/model/available"+tc.query, nil)
+			Available(host, response, request)
+			if response.Code != tc.status {
+				t.Fatalf("导入密钥匹配状态=%d，预期=%d", response.Code, tc.status)
+			}
+			if noStore := response.Header().Get("Cache-Control") == "no-store"; noStore != (tc.query != "") {
+				t.Fatalf("导入缓存策略不符: %v", response.Header())
+			}
+			var body map[string]any
+			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			var wantKeyID any
+			if tc.name == "matching" {
+				wantKeyID = "selected"
+			}
+			if body["key_id"] != wantKeyID {
+				t.Fatalf("仅匹配成功可回显导入密钥: %v", body)
+			}
+		})
+	}
+}
 
 // TestAvailableCardEndpoints 验证有效声明公开精确路径，缺失或旧声明返回原因且没有猜测绑定。
 // 参数 t 为测试上下文；前置内存部署与登记目录，返回无；不写数据，无需清理。

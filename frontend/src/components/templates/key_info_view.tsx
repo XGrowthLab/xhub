@@ -1,4 +1,5 @@
 import CopyButton from "@/components/shared/CopyButton";
+import { CcSwitchImportButton } from "@/components/shared/CcSwitchImportButton";
 import { QuotaGuide } from "@/components/shared/QuotaGuide";
 import {
   DropdownMenu,
@@ -9,6 +10,7 @@ import {
 import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
 import useTeams from "@/app/(dashboard)/hooks/useTeams";
 import { formatNumberWithCommas } from "@/utils/dataUtils";
+import { isKeyExpired } from "@/utils/keyExpiryUtils";
 import { ArrowLeft, MoreVertical } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -39,7 +41,7 @@ interface KeyInfoViewProps {
 }
 
 /** 密钥管理页；参数含密钥快照、身份范围及导航回调，返回直接编辑表单。
- * 隐藏高级配置保留原值；保存、删除和轮换成功后更新查询缓存及导航，失败保留当前输入。 */
+ * 隐藏高级配置保留原值；保存、删除和轮换成功后更新查询缓存及导航，失败保留当前输入。导入入口仅使用当前密钥 ID。 */
 export default function KeyInfoView({
   onClose,
   keyData,
@@ -249,6 +251,8 @@ export default function KeyInfoView({
     );
   };
 
+  const keyInactive = isBlocked || isKeyExpired(currentKeyData.expires);
+  const importDisabled = keyInactive || !currentKeyData.token_id || currentKeyData.key_type === "management";
   const editorHeader = (
     <>
       <div className="mb-6 space-y-4">
@@ -266,30 +270,38 @@ export default function KeyInfoView({
             </div>
             {isBlocked && <Badge variant="destructive">{t("Blocked")}</Badge>}
           </div>
-          {canModifyKey && (
-            <DropdownMenu>
-              <DropdownMenuTrigger render={<Button variant="outline" aria-label={t("More key actions")} />}>
-                <MoreVertical className="size-4" />
-                {t("keyEditor.actions")}
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={() => setIsRegenerateModalOpen(true)} disabled={!premiumUser}>
-                  {t("Regenerate Key")}
-                </DropdownMenuItem>
-                {canBlockKey && (
-                  <DropdownMenuItem onClick={() => setIsBlockModalOpen(true)}>
-                    {t(isBlocked ? "Unblock Key" : "Block Key")}
+          <div className="flex flex-wrap items-center gap-2">
+            <CcSwitchImportButton
+              key={currentKeyData.token_id}
+              keyId={currentKeyData.token_id}
+              alias={currentKeyData.key_alias}
+              disabled={importDisabled}
+            />
+            {canModifyKey && (
+              <DropdownMenu>
+                <DropdownMenuTrigger render={<Button variant="outline" aria-label={t("More key actions")} />}>
+                  <MoreVertical className="size-4" />
+                  {t("keyEditor.actions")}
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onClick={() => setIsRegenerateModalOpen(true)} disabled={!premiumUser}>
+                    {t("Regenerate Key")}
                   </DropdownMenuItem>
-                )}
-                {canResetSpend && (
-                  <DropdownMenuItem onClick={() => setIsResetSpendModalOpen(true)}>{t("Reset Spend")}</DropdownMenuItem>
-                )}
-                <DropdownMenuItem variant="destructive" onClick={() => setIsDeleteModalOpen(true)}>
-                  {t("Delete Key")}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
+                  {canBlockKey && (
+                    <DropdownMenuItem onClick={() => setIsBlockModalOpen(true)}>
+                      {t(isBlocked ? "Unblock Key" : "Block Key")}
+                    </DropdownMenuItem>
+                  )}
+                  {canResetSpend && (
+                    <DropdownMenuItem onClick={() => setIsResetSpendModalOpen(true)}>{t("Reset Spend")}</DropdownMenuItem>
+                  )}
+                  <DropdownMenuItem variant="destructive" onClick={() => setIsDeleteModalOpen(true)}>
+                    {t("Delete Key")}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+          </div>
         </div>
       </div>
       <QuotaGuide scope="key" />
