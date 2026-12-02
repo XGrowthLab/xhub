@@ -16,6 +16,7 @@ it.each(["zh-CN", "en"] as const)("distinguishes tiny, missing and excluded amou
       <ReconciliationAmount value="0.132946023219999999974" digits={4} />
       <ReconciliationAmount />
       <ReconciliationAmount excluded />
+      <ReconciliationAmount value="0.00000000001" difference withinPrecision />
     </I18nProvider>,
   );
   expect(screen.getByText(locale === "en" ? "Below 0.000001" : "不足 0.000001")).toHaveAttribute(
@@ -26,5 +27,10 @@ it.each(["zh-CN", "en"] as const)("distinguishes tiny, missing and excluded amou
   expect(screen.getByText(locale === "en" ? "Unknown" : "未知")).toBeVisible();
   expect(screen.getByLabelText(locale === "en" ? "Excluded from this comparison" : "未参与本期核对")).toHaveTextContent(
     "—",
+  );
+  expect(screen.getByLabelText(locale === "en" ? "Within precision" : "精度内一致")).toHaveTextContent("—");
+  expect(screen.getByLabelText(locale === "en" ? "Within precision" : "精度内一致")).toHaveAttribute(
+    "title",
+    expect.stringContaining("0.00000000001"),
   );
 });

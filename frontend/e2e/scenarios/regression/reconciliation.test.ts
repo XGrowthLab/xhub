@@ -272,16 +272,33 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     );
     expect(Math.abs(Number(linkedFinding.difference))).toBeGreaterThan(0);
     expect(Math.abs(Number(linkedFinding.difference))).toBeLessThan(0.000001);
+    // 精度内尾差退出待核查，按完整批次统一汇总；原始后端状态和导出继续保留精确证据。
+    await expect(page.getByRole("button", { name: /^To review\s*43$/ })).toBeVisible();
+    await expect(page.getByText(/Records within precision: 1/)).toBeVisible();
+    await page.getByRole("button", { name: /^Matching amounts\s*1$/ }).click();
     await page.getByLabel("Filter by model, request, attempt or supplier", { exact: true }).fill(records[0].request_id);
-    await expect(page.getByRole("table").getByText("Below 0.000001", { exact: true })).toBeVisible();
+    await expect(page.getByRole("table").getByText("Amount difference", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("table").getByLabel("Within precision", { exact: true })).toHaveText("—");
     await page.getByRole("button", { name: "View evidence", exact: true }).click();
     const preciseDrawer = page.getByRole("dialog", { name: "Bill details", exact: true });
+    await expect(preciseDrawer).not.toContainText("Amount difference");
     await preciseDrawer.getByText("Original recorded amounts", { exact: true }).click();
     await expect(preciseDrawer.getByText(linkedFinding.difference + " USD", { exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
+    const precisionExport = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Export evidence", exact: true }).click();
+    const precisionStream = await (await precisionExport).createReadStream();
+    const precisionChunks: Buffer[] = [];
+    for await (const chunk of precisionStream!) precisionChunks.push(Buffer.from(chunk));
+    expect(JSON.parse(Buffer.concat(precisionChunks).toString())).toEqual(workspaceData);
+    expect(linkedFinding.status).toBe("difference");
+    await page.getByRole("button", { name: "中文", exact: true }).click();
+    await expect(page.getByRole("table").getByLabel("精度内一致", { exact: true })).toHaveText("—");
+    await expect(page.getByText(/已合并 1 条精度内差额/)).toBeVisible();
+    await page.getByRole("button", { name: "English", exact: true }).click();
     await page.getByLabel("Filter by model, request, attempt or supplier", { exact: true }).fill("");
     await page.getByRole("button", { name: /^Out of scope\s*1$/ }).click();
-    await expect(page.getByText(/differences have an absolute value below/)).toHaveCount(0);
+    await expect(page.getByText(/Records within precision: 1/)).toBeVisible();
     await expect(page.getByRole("table").getByLabel("Excluded from this comparison", { exact: true })).toHaveCount(3);
     await expect(page.getByRole("table").getByText("Unknown", { exact: true })).toHaveCount(0);
     await page.getByRole("button", { name: "中文", exact: true }).click();
@@ -313,13 +330,11 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     const sourceBounds = await page.getByRole("combobox", { name: "Source", exact: true }).boundingBox();
     expect(sourceBounds!.width).toBeGreaterThan(140);
     expect(sourceBounds!.x + sourceBounds!.width).toBeLessThanOrEqual(390);
-    const tabLayout = await page
-      .getByRole("tablist")
-      .evaluate((element) => ({
-        overflow: getComputedStyle(element).overflowY,
-        width: element.getBoundingClientRect().width,
-        screen: window.innerWidth,
-      }));
+    const tabLayout = await page.getByRole("tablist").evaluate((element) => ({
+      overflow: getComputedStyle(element).overflowY,
+      width: element.getBoundingClientRect().width,
+      screen: window.innerWidth,
+    }));
     expect(tabLayout.overflow).toBe("visible");
     expect(tabLayout.width).toBeLessThanOrEqual(tabLayout.screen);
     await expect(page.getByRole("tab", { name: "Pricing reference", exact: true })).toBeVisible();

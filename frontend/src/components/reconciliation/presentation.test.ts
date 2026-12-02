@@ -1,5 +1,14 @@
 import { expect, it } from "vitest";
-import { displayTime, findingGroup, isTinyDifference, previewAmount } from "./presentation";
+import {
+  displayTime,
+  findingDisplayStatus,
+  findingGroup,
+  isTinyDifference,
+  isWithinPrecision,
+  precisionDifferenceSummary,
+  previewAmount,
+} from "./presentation";
+import type { Finding } from "./types";
 /** 金额预览纯字符串处理；覆盖零、巨大整数、尾数、微小负差和失败输入，不写账务，无资源清理。 */
 it.each([
   [undefined, ""],
@@ -15,6 +24,94 @@ it.each([
   ["not-an-amount", "not-an-amount"],
 ])("previews %s without losing the distinction from zero", (input, output) => {
   expect(previewAmount(input)).toBe(output);
+});
+
+/** 构造仅有金额尾差的冻结证据；差额参数保留原精度，覆盖用例可替换异常字段，无外部资源。 */
+function precisionFinding(difference: string, patch: Partial<Finding> = {}): Finding {
+  return {
+    id: "p",
+    request_id: "r",
+    model: "m",
+    status: "difference",
+    reasons: [
+      "amount_difference",
+      "usage_semantics_unverified",
+      "pricing_rule_not_verified",
+      "attempt_history_incomplete",
+    ],
+    xhub_amount: "1",
+    supplier_amount: "1.0000001",
+    difference,
+    ...patch,
+  };
+}
+
+/** 验证六位阈值两侧与零值；精度内只改变展示分组，等于阈值及更大值仍需核查，输入证据保持不变。 */
+it.each([
+  ["0.000000999999", true],
+  ["-0.000000999999", true],
+  ["0.000001", false],
+  ["-0.000001", false],
+  ["0.000001000001", false],
+  ["0", false],
+  ["bad", false],
+])("groups %s by the strict six-decimal boundary", (value, expected) => {
+  const finding = precisionFinding(value);
+  const before = JSON.stringify(finding);
+  expect(isWithinPrecision(finding)).toBe(expected);
+  expect(findingGroup(finding)).toBe(expected ? "equal" : "attention");
+  expect(findingDisplayStatus(finding)).toBe(expected ? "within_precision" : "difference");
+  expect(JSON.stringify(finding)).toBe(before);
+});
+
+/** 缺失、非法、未关联、范围外及非金额原因不能被容差隐藏；每个失败输入仍保留可核查状态，无清理副作用。 */
+it.each<Partial<Finding>>([
+  { xhub_amount: undefined },
+  { supplier_amount: "" },
+  { supplier_amount: "invalid" },
+  { status: "unmatched_supplier" },
+  { status: "unsupported" },
+  { reasons: [] },
+  { reasons: ["amount_difference", "model_difference"] },
+  { reasons: ["amount_difference", "attempt_result_unconfirmed"] },
+  { reasons: ["amount_difference", "out_of_scope"] },
+  { reasons: ["amount_difference", "future_reason"] },
+])("keeps non-monetary problems visible: %o", (patch) => {
+  const finding = precisionFinding("0.0000001", patch);
+  expect(isWithinPrecision(finding)).toBe(false);
+  expect(findingGroup(finding)).toBe(patch.reasons?.includes("out_of_scope") ? "outside" : "attention");
+});
+
+/** 精确累加不同小数长度和正负尾差；验证抵消、累计超过阈值、空/异常排除，避免浮点合计或筛选丢账。 */
+it("summarizes eligible residuals exactly without losing offsetting amounts", () => {
+  expect(precisionDifferenceSummary([])).toEqual({ count: 0, net: "0", absolute: "0" });
+  const findings = [
+    precisionFinding("0.0000009"),
+    precisionFinding("-0.00000010000000000001"),
+    precisionFinding("0.0000002"),
+    precisionFinding("0.000001"),
+    precisionFinding("0.0000007", { reasons: ["out_of_scope"] }),
+  ];
+  expect(precisionDifferenceSummary(findings)).toEqual({
+    count: 3,
+    net: "0.00000099999999999999",
+    absolute: "0.00000120000000000001",
+  });
+  expect(precisionDifferenceSummary([precisionFinding("0.0000008"), precisionFinding("-0.00000080000")])).toEqual({
+    count: 2,
+    net: "0",
+    absolute: "0.0000016",
+  });
+  expect(precisionDifferenceSummary(Array.from({ length: 20 }, () => precisionFinding("0.0000005")))).toEqual({
+    count: 20,
+    net: "0.00001",
+    absolute: "0.00001",
+  });
+  expect(precisionDifferenceSummary([precisionFinding("-0.0000008"), precisionFinding("0.0000001")])).toEqual({
+    count: 2,
+    net: "-0.0000007",
+    absolute: "0.0000009",
+  });
 });
 /** 日期使用来源时区；无效日期/时区安全回退，不把UTC日期误标为本地窗口。 */
 it("formats source dates with explicit timezone and safe fallback", () => {

@@ -14,13 +14,19 @@ import { useI18n, useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { Run } from "./types";
-import { displayTime, findingGroup, isTinyDifference } from "./presentation";
+import {
+  displayTime,
+  findingDisplayStatus,
+  findingGroup,
+  isWithinPrecision,
+  precisionDifferenceSummary,
+} from "./presentation";
 import ReconciliationFinding from "./ReconciliationFinding";
 import ReconciliationAmount from "./ReconciliationAmount";
 
 const pageSize = 20;
 /** 批次工作台：概览金额、分组筛选、分页明细和单笔侧栏；输入不可变批次及导出回调。
- * 只缩短展示，不重算费用；微小非零差额有明确标识，原金额在详情、汇总展开和导出中保留。
+ * 精度内尾差归入金额一致并统一汇总，不重算费用；原金额在详情、汇总展开和导出中保留。
  * 切批次由父级key重置，筛选翻页不会改变所选账单或让范围外记录参与汇总。 */
 export default function ReconciliationResults({
   detail,
@@ -52,8 +58,7 @@ export default function ReconciliationResults({
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const current = Math.min(page, pages - 1);
   const attention = findings.filter((f) => findingGroup(f) === "attention").length;
-  const tiny = findings.filter((f) => findingGroup(f) === "attention" && isTinyDifference(f.difference)).length;
-  const showTinySummary = tiny > 0 && (group === "attention" || group === "all");
+  const precision = precisionDifferenceSummary(findings);
   const amountKeys = ["xhub_usd", "supplier_usd", "difference_usd"] as const;
   /** 清除筛选并回到第一页；不改变当前批次或导出范围。 */
   function clearFilters() {
@@ -84,6 +89,34 @@ export default function ReconciliationResults({
         <p>{t("reconciliation.counts", { records: detail.record_count, matched: detail.matched_count })}</p>
         <p>{t("reconciliation.workspace.attentionCount", { count: attention })}</p>
       </div>
+      {precision.count > 0 && (
+        <details
+          aria-label={t("reconciliation.workspace.precisionSummaryTitle")}
+          className="rounded-lg border bg-card p-3 text-xs text-muted-foreground"
+        >
+          <summary className="cursor-pointer">
+            {t("reconciliation.workspace.tinySummary", { count: precision.count })}
+            <span className="ml-2 inline-flex gap-2">
+              <span>{t("reconciliation.workspace.precisionNet")}</span>
+              <span className="font-mono">
+                <ReconciliationAmount value={precision.net} difference /> USD
+              </span>
+            </span>
+          </summary>
+          <p className="mt-3">{t("reconciliation.workspace.precisionHelp")}</p>
+          <dl className="mt-2 flex flex-wrap gap-x-8 gap-y-3">
+            {(["net", "absolute"] as const).map((key) => (
+              <div key={key}>
+                <dt>{t(`reconciliation.workspace.precision${key === "net" ? "Net" : "Absolute"}`)}</dt>
+                <dd className="mt-1 font-mono">
+                  <ReconciliationAmount value={precision[key]} difference /> USD
+                </dd>
+                <dd className="mt-1 break-all font-mono">{precision[key]} USD</dd>
+              </div>
+            ))}
+          </dl>
+        </details>
+      )}
       <details className="group rounded-lg border bg-card text-sm">
         <summary className="flex cursor-pointer flex-wrap items-center gap-2 px-4 py-3 text-muted-foreground">
           <Info aria-hidden className="size-4" />
@@ -214,11 +247,6 @@ export default function ReconciliationResults({
               }}
             />
           </div>
-          {showTinySummary && (
-            <p className="text-xs text-muted-foreground">
-              {t("reconciliation.workspace.tinySummary", { count: tiny })}
-            </p>
-          )}
           {(group === "outside" || group === "all") && findings.some((f) => findingGroup(f) === "outside") && (
             <p className="text-xs text-muted-foreground">{t("reconciliation.workspace.outsideHelp")}</p>
           )}
@@ -256,9 +284,7 @@ export default function ReconciliationResults({
                     <span
                       className={`inline-flex whitespace-nowrap rounded-md px-2 py-1 text-xs ${findingGroup(finding) === "attention" ? "bg-amber-100/60 text-amber-900 dark:bg-amber-900/30 dark:text-amber-200" : "bg-muted text-muted-foreground"}`}
                     >
-                      {t(
-                        `reconciliation.workspace.statuses.${finding.reasons.includes("out_of_scope") ? "outside" : finding.status}`,
-                      )}
+                      {t(`reconciliation.workspace.statuses.${findingDisplayStatus(finding)}`)}
                     </span>
                   </td>
                   {[finding.xhub_amount, finding.supplier_amount, finding.difference].map((amount, i) => (
@@ -271,6 +297,7 @@ export default function ReconciliationResults({
                         value={amount}
                         difference={i === 2}
                         excluded={findingGroup(finding) === "outside"}
+                        withinPrecision={isWithinPrecision(finding)}
                       />
                     </td>
                   ))}

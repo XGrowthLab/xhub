@@ -7,10 +7,10 @@ import type { Finding } from "./types";
 import PricingAnalysis from "./PricingAnalysis";
 import ReconciliationResolution from "./ReconciliationResolution";
 import ReconciliationAmount from "./ReconciliationAmount";
-import { findingGroup } from "./presentation";
+import { findingDisplayStatus, findingGroup, isWithinPrecision } from "./presentation";
 
 /** 显示一条核对明细的侧栏；参数为不可变证据和关闭回调，调用方按finding ID重建。
- * 概览、价格、原文和人工处理分开呈现；原始十进制/ID不截断，关闭或切换不改账单。 */
+ * 概览不重复提醒精度内金额尾差；其他原因、价格、原文和人工处理保留，关闭或切换不改账单。 */
 export default function ReconciliationFinding({
   finding,
   runId,
@@ -26,6 +26,8 @@ export default function ReconciliationFinding({
   const [tab, setTab] = useState("overview");
   const local = finding.xhub_record;
   const excluded = findingGroup(finding) === "outside";
+  const withinPrecision = isWithinPrecision(finding);
+  const reasons = finding.reasons.filter((reason) => !withinPrecision || reason !== "amount_difference");
   return (
     <Sheet
       open
@@ -37,8 +39,7 @@ export default function ReconciliationFinding({
         <SheetHeader className="border-b p-6 pr-12">
           <SheetTitle>{t("reconciliation.workspace.detail")}</SheetTitle>
           <SheetDescription className="break-all">
-            {finding.model} ·{" "}
-            {t(excluded ? "reconciliation.workspace.statuses.outside" : `reconciliation.statuses.${finding.status}`)}
+            {finding.model} · {t(`reconciliation.workspace.statuses.${findingDisplayStatus(finding)}`)}
           </SheetDescription>
         </SheetHeader>
         <Tabs value={tab} onValueChange={(value) => setTab(String(value))} className="min-h-0 flex-1 gap-0">
@@ -64,8 +65,13 @@ export default function ReconciliationFinding({
                   <div key={key} className="flex flex-wrap justify-between gap-2">
                     <dt className="text-muted-foreground">{t(`reconciliation.${key}`)}</dt>
                     <dd className="break-all font-mono tabular-nums">
-                      <ReconciliationAmount value={value} difference={key === "difference_usd"} excluded={excluded} />{" "}
-                      {value != null && !excluded ? "USD" : ""}
+                      <ReconciliationAmount
+                        value={value}
+                        difference={key === "difference_usd"}
+                        excluded={excluded}
+                        withinPrecision={withinPrecision}
+                      />{" "}
+                      {value != null && !excluded && !(withinPrecision && key === "difference_usd") ? "USD" : ""}
                     </dd>
                   </div>
                 ))}
@@ -98,7 +104,7 @@ export default function ReconciliationFinding({
               <section className="space-y-2">
                 <h3 className="font-medium">{t("reconciliation.workspace.findingReasons")}</h3>
                 <ul className="space-y-2 text-muted-foreground">
-                  {finding.reasons.map((reason) => (
+                  {reasons.map((reason) => (
                     <li key={reason}>{t(`reconciliation.reasons.${reason}`)}</li>
                   ))}
                 </ul>

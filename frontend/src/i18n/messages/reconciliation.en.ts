@@ -6,8 +6,12 @@ export const reconciliation = {
     originalAmount: "Original amount: {value} USD",
     runIdentifier: "Batch identifier: {id}",
     tinyDifference: "Below 0.000001",
-    tinySummary:
-      "{count} differences have an absolute value below $0.000001. They remain differences; expand the original amounts for full precision.",
+    tinySummary: "Records within precision: {count}; grouped here and excluded from review.",
+    precisionSummaryTitle: "Differences within precision",
+    precisionHelp:
+      "Individual absolute differences below $0.000001 are shown as matching within precision. These totals retain every residual without changing the original bills.",
+    precisionNet: "Net difference (supplier − XHub)",
+    precisionAbsolute: "Absolute differences (without offsetting)",
     outsideHelp:
       "These records are outside this batch’s account, key or time window. They are retained as evidence and excluded from totals. A dash means not compared, not a missing amount.",
     excludedAmount: "Excluded from this comparison",
@@ -36,7 +40,7 @@ export const reconciliation = {
     statusFilter: "Filter reconciliation status",
     attention: "To review",
     all: "All",
-    equal: "Equal amounts",
+    equal: "Matching amounts",
     outside: "Out of scope",
     actions: "Actions",
     noMatches: "No matching records",
@@ -47,6 +51,7 @@ export const reconciliation = {
     next: "Next page",
     statuses: {
       amounts_equal: "Equal amounts",
+      within_precision: "Within precision",
       difference: "Amount difference",
       unmatched_supplier: "Supplier only",
       unmatched_xhub: "XHub only",

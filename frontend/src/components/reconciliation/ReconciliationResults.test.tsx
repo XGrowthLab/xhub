@@ -133,7 +133,7 @@ it("paginates findings and preserves exact export scope through filters", async 
   expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(21);
   await user.click(screen.getByRole("button", { name: "Next page" }));
   expect(screen.getByText("model-20")).toBeVisible();
-  await user.click(screen.getByRole("button", { name: /^Equal amounts/ }));
+  await user.click(screen.getByRole("button", { name: /^Matching amounts/ }));
   expect(screen.getByText("model-41")).toBeVisible();
   expect(screen.getByRole("button", { name: "Previous page" })).toBeDisabled();
   await user.click(screen.getByRole("button", { name: /^Out of scope/ }));
@@ -147,4 +147,55 @@ it("paginates findings and preserves exact export scope through filters", async 
   expect(
     within(screen.getByRole("dialog")).getByText(/They are retained as evidence and excluded from totals/),
   ).toBeVisible();
+});
+
+/** 精度内记录统一汇总并退出待核查；中英文验证分组、零净额/非零绝对额、侧栏无差异警告及原值保留，结束清理DOM。 */
+it.each(["zh-CN", "en"] as const)("groups precision matches without repetitive alerts in %s", async (locale) => {
+  const user = userEvent.setup();
+  const tiny = {
+    ...base.findings![0],
+    status: "difference",
+    reasons: ["amount_difference"],
+    supplier_amount: "0.0000008",
+    xhub_amount: "0",
+    difference: "0.0000008",
+  };
+  const run: Run = {
+    ...base,
+    collection_complete: true,
+    totals: { ...base.totals, unknown_amounts: 0 },
+    findings: [
+      { ...tiny, id: "tiny-a", model: "tiny-a" },
+      { ...tiny, id: "tiny-b", model: "tiny-b", difference: "-0.0000008" },
+      { ...tiny, id: "threshold", model: "threshold", difference: "0.000001" },
+      { ...tiny, id: "conflict", model: "conflict", reasons: ["amount_difference", "model_difference"] },
+      { ...base.findings![0], id: "unknown", model: "unknown" },
+    ],
+  };
+  const before = JSON.stringify(run);
+  render(
+    <I18nProvider initialLocale={locale}>
+      <ReconciliationResults detail={run} busy={false} onExport={vi.fn()} />
+    </I18nProvider>,
+  );
+  const en = locale === "en";
+  expect(screen.getByRole("button", { name: en ? /^To review\s*3$/ : /^待核查\s*3$/ })).toBeVisible();
+  expect(within(screen.getByRole("table")).queryByText("tiny-a")).not.toBeInTheDocument();
+  const summary = screen.getByLabelText(en ? "Differences within precision" : "精度内差额汇总");
+  await user.click(
+    within(summary).getByText(en ? /Records within precision: 2/ : /已合并 2 条精度内差额/),
+  );
+  expect(within(summary).getByText("0.0000016 USD")).toBeVisible();
+  expect(within(summary).getByText("0 USD")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: en ? /^Matching amounts\s*2$/ : /^金额一致\s*2$/ }));
+  const table = screen.getByRole("table");
+  expect(within(table).queryByText(en ? "Amount difference" : "金额差异")).not.toBeInTheDocument();
+  expect(within(table).getAllByLabelText(en ? "Within precision" : "精度内一致")).toHaveLength(2);
+  await user.click(within(table).getAllByRole("button", { name: en ? "View evidence" : "查看证据" })[0]);
+  const dialog = screen.getByRole("dialog");
+  expect(dialog).not.toHaveTextContent(en ? "Amount difference" : "金额差异");
+  expect(dialog).not.toHaveTextContent(en ? "Amounts differ" : "双方金额不同");
+  await user.click(within(dialog).getByText(en ? "Original recorded amounts" : "查看原始记账金额"));
+  expect(within(dialog).getAllByText("0.0000008 USD")).toHaveLength(2);
+  expect(JSON.stringify(run)).toBe(before);
 });

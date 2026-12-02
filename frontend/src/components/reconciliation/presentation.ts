@@ -45,8 +45,58 @@ export function displayTime(value: string, locale: string, timezone = "UTC"): st
   }
 }
 
-/** 按机器核对结果分组；范围外优先独立呈现，未知状态默认待核查，金额相同不代表规则已认证。 */
-export function findingGroup(finding: Finding): "attention" | "equal" | "outside" {
+/** 判断已配对记录是否仅有六位精度以下的金额尾差；输入冻结证据，返回展示容差结论，不修改机器状态。
+ * 通用规则/历史覆盖提示仍保留；模型冲突、未确认尝试、缺金额或未来未知原因不能被金额容差掩盖。 */
+export function isWithinPrecision(finding: Finding): boolean {
+  const amountsKnown = [finding.xhub_amount, finding.supplier_amount].every(
+    (value) => value != null && /^-?\d+(?:\.\d+)?$/.test(value),
+  );
+  const allowedReasons = [
+    "amount_difference",
+    "usage_semantics_unverified",
+    "pricing_rule_not_verified",
+    "attempt_history_incomplete",
+  ];
+  const onlyAmountDifference =
+    finding.reasons.includes("amount_difference") && finding.reasons.every((reason) => allowedReasons.includes(reason));
+  return (
+    finding.status === "difference" && amountsKnown && onlyAmountDifference && isTinyDifference(finding.difference)
+  );
+}
+
+/** 为列表和侧栏生成统一展示状态；范围外优先，精度内金额尾差单独标识，其他后端状态原样保留。 */
+export function findingDisplayStatus(finding: Finding): string {
   if (finding.reasons.includes("out_of_scope")) return "outside";
-  return finding.status === "amounts_equal" ? "equal" : "attention";
+  return isWithinPrecision(finding) ? "within_precision" : finding.status;
+}
+
+/** 按展示结果分组；精度内尾差不再占待核查数，未知状态仍待核查；金额一致不代表计费规则已认证。 */
+export function findingGroup(finding: Finding): "attention" | "equal" | "outside" {
+  const status = findingDisplayStatus(finding);
+  if (status === "outside") return "outside";
+  return status === "amounts_equal" || status === "within_precision" ? "equal" : "attention";
+}
+
+/** 将带符号定点整数还原为十进制字符串；由精度内汇总调用，去除无意义尾零并避免负零，不做舍入。 */
+function decimalText(value: bigint, scale: number): string {
+  const negative = value < BigInt(0);
+  const text = (negative ? -value : value).toString().padStart(scale + 1, "0");
+  const decimal = scale ? `${text.slice(0, -scale)}.${text.slice(-scale)}`.replace(/\.?0+$/, "") : text;
+  return (negative ? "-" : "") + decimal;
+}
+
+/** 汇总本批次精度内记录的条数、净差额及绝对差额；以相同十进制尺度精确相加，供统一提示使用。
+ * 输入完整冻结明细而非当前筛选页；排除未知/冲突/范围外记录，空集合返回零，不写账单或导出内容。 */
+export function precisionDifferenceSummary(findings: Finding[]): { count: number; net: string; absolute: string } {
+  const values = findings.filter(isWithinPrecision).map((finding) => finding.difference!);
+  const scale = values.reduce((max, value) => Math.max(max, value.split(".")[1]?.length ?? 0), 0);
+  let net = BigInt(0);
+  let absolute = BigInt(0);
+  for (const value of values) {
+    const [whole, fraction = ""] = value.split(".");
+    const amount = BigInt(whole + fraction.padEnd(scale, "0"));
+    net += amount;
+    absolute += amount < BigInt(0) ? -amount : amount;
+  }
+  return { count: values.length, net: decimalText(net, scale), absolute: decimalText(absolute, scale) };
 }
