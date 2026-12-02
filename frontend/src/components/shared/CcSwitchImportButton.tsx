@@ -100,7 +100,9 @@ function ImportForm({ keyId, alias, initialSecret }: ImportKey) {
   const selected = choices?.find(({ client }) => client.app === app) ?? choices?.[0];
   const selectedModel = selected?.models.includes(model) ? model : selected?.models[0];
 
-  /** 以当前已验证的客户端和模型生成短命链接，交给浏览器的本地协议处理程序，不把明文链接写入 DOM。 */
+  /** 以当前已验证的客户端和模型生成短命链接，交给浏览器的本地协议处理程序，不把明文链接写入 DOM。
+   * 浏览器不能可靠检测是否安装协议处理程序；catch 仅处理链接构造或交接的同步异常，安装指引始终可见。
+   */
   const openApp = () => {
     if (!selected || !selectedModel) return;
     try {
@@ -123,7 +125,7 @@ function ImportForm({ keyId, alias, initialSecret }: ImportKey) {
           <div className="space-y-2">
             <label htmlFor={secretId} className="font-medium">{t("ccSwitch.savedKey")}</label>
             <Input id={secretId} type="password" autoComplete="off" spellCheck={false} autoCapitalize="none"
-              value={secret} onChange={(event) => setSecret(event.target.value)} disabled={busy} required />
+              value={secret} onChange={(event) => { setSecret(event.target.value); setError(null); }} disabled={busy} required />
             <p className="text-muted-foreground">{t("ccSwitch.savedKeyHint")}</p>
           </div>
         )}

@@ -102,6 +102,7 @@ for (const locale of ["zh-CN", "en"] as const satisfies Locale[]) {
       await expect(dialog.getByRole("alert")).toHaveText(tr("ccSwitch.invalidKey"));
       await expect(dialog.getByRole("button", { name: tr("ccSwitch.open") })).toHaveCount(0);
       await input.fill(created.key);
+      await expect(dialog.getByRole("alert")).toHaveCount(0);
       await dialog.getByRole("button", { name: tr("ccSwitch.check") }).click();
       for (const app of ["claude", "gemini", "opencode"] as const) {
         await dialog.getByLabel(tr("ccSwitch.client")).selectOption(app);

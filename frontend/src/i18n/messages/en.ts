@@ -355,7 +355,7 @@ export const en = {
     download: "Download CC Switch",
     invalidKey: "This key is invalid, has expired, or does not match the selected entry.",
     loadFailed: "Could not load the models. Try again.",
-    launchFailed: "Could not open CC Switch. Check that it is installed and try again.",
+    launchFailed: "Could not prepare or hand off the import link. Please try again.",
     invalidGateway: "No valid gateway address is available for import.",
     noModels: "This key has no models with endpoints supported by the listed clients.",
   },

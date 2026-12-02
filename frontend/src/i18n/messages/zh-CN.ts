@@ -356,7 +356,7 @@ export const zhCN = {
     download: "下载 CC Switch",
     invalidKey: "密钥无效、已过期，或与当前选择的密钥不匹配。",
     loadFailed: "读取可用模型失败，请重试。",
-    launchFailed: "无法打开 CC Switch，请确认已安装后重试。",
+    launchFailed: "无法生成或交接导入链接，请重试。",
     invalidGateway: "当前没有可用于导入的有效网关地址。",
     noModels: "这把密钥没有可供这些客户端调用的模型端点。",
   },

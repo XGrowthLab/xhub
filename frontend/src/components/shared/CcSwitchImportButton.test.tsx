@@ -38,6 +38,7 @@ it.each(["zh-CN", "en"] as const)("validates a key and launches the selected mod
     expect(await dialog.findByRole("alert")).toHaveTextContent(tr("ccSwitch.invalidKey"));
     expect(dialog.queryByRole("button", { name: tr("ccSwitch.open") })).not.toBeInTheDocument();
     await user.clear(input);
+    expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
     await user.type(input, "sk-fixture");
     await user.click(dialog.getByRole("button", { name: tr("ccSwitch.check") }));
   }
@@ -59,4 +60,18 @@ it("keeps import unavailable when no compatible model exists", async () => {
   await user.click(screen.getByRole("button", { name: "Import Empty to CC Switch" }));
   expect(await screen.findByRole("status")).toHaveTextContent(translate("en", "ccSwitch.noModels"));
   expect(screen.queryByRole("button", { name: "Open CC Switch" })).not.toBeInTheDocument();
+});
+
+/** 两语验证同步交接失败提示与安装指引独立；前置有效新密钥，异常不泄漏密钥，afterEach 恢复 click 替身。 */
+it.each(["zh-CN", "en"] as const)("explains synchronous handoff failure in %s", async (locale) => {
+  const tr = (key: string) => translate(locale, key);
+  const user = userEvent.setup();
+  vi.mocked(ccSwitchModels).mockResolvedValueOnce([{ id: "allowed", endpoints: [{ endpoint_id: "responses" }] }]);
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => { throw new Error("private-fixture"); });
+  render(<I18nProvider initialLocale={locale}><CcSwitchImportButton alias="Failure" keyId="key-failure" initialSecret="sk-fixture" /></I18nProvider>);
+  await user.click(screen.getByRole("button", { name: translate(locale, "ccSwitch.importKey", { name: "Failure" }) }));
+  await user.click(await screen.findByRole("button", { name: tr("ccSwitch.open") }));
+  expect(screen.getByRole("alert")).toHaveTextContent(tr("ccSwitch.launchFailed"));
+  expect(screen.getByRole("alert")).not.toHaveTextContent("private-fixture");
+  expect(screen.getByRole("link", { name: tr("ccSwitch.download") })).toBeVisible();
 });
