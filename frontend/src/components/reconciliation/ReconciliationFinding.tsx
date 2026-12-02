@@ -6,6 +6,8 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import type { Finding } from "./types";
 import PricingAnalysis from "./PricingAnalysis";
 import ReconciliationResolution from "./ReconciliationResolution";
+import ReconciliationAmount from "./ReconciliationAmount";
+import { findingGroup } from "./presentation";
 
 /** 显示一条核对明细的侧栏；参数为不可变证据和关闭回调，调用方按finding ID重建。
  * 概览、价格、原文和人工处理分开呈现；原始十进制/ID不截断，关闭或切换不改账单。 */
@@ -23,6 +25,7 @@ export default function ReconciliationFinding({
   const t = useT();
   const [tab, setTab] = useState("overview");
   const local = finding.xhub_record;
+  const excluded = findingGroup(finding) === "outside";
   return (
     <Sheet
       open
@@ -34,11 +37,15 @@ export default function ReconciliationFinding({
         <SheetHeader className="border-b p-6 pr-12">
           <SheetTitle>{t("reconciliation.workspace.detail")}</SheetTitle>
           <SheetDescription className="break-all">
-            {finding.model} · {t(`reconciliation.statuses.${finding.status}`)}
+            {finding.model} ·{" "}
+            {t(excluded ? "reconciliation.workspace.statuses.outside" : `reconciliation.statuses.${finding.status}`)}
           </SheetDescription>
         </SheetHeader>
         <Tabs value={tab} onValueChange={(value) => setTab(String(value))} className="min-h-0 flex-1 gap-0">
-          <TabsList variant="line" className="mx-6 my-3 max-w-[calc(100%-3rem)] justify-start overflow-x-auto">
+          <TabsList
+            variant="line"
+            className="mx-6 my-3 max-w-[calc(100%-3rem)] flex-wrap justify-start gap-y-2 group-data-horizontal/tabs:h-auto [&_[data-slot=tabs-trigger]]:h-9 [&_[data-slot=tabs-trigger]]:flex-none"
+          >
             <TabsTrigger value="overview">{t("reconciliation.workspace.overview")}</TabsTrigger>
             <TabsTrigger value="pricing">{t("reconciliation.pricing.analysis")}</TabsTrigger>
             <TabsTrigger value="raw">{t("reconciliation.workspace.raw")}</TabsTrigger>
@@ -57,11 +64,37 @@ export default function ReconciliationFinding({
                   <div key={key} className="flex flex-wrap justify-between gap-2">
                     <dt className="text-muted-foreground">{t(`reconciliation.${key}`)}</dt>
                     <dd className="break-all font-mono tabular-nums">
-                      {value ?? t("reconciliation.unknown")} {value != null ? "USD" : ""}
+                      <ReconciliationAmount value={value} difference={key === "difference_usd"} excluded={excluded} />{" "}
+                      {value != null && !excluded ? "USD" : ""}
                     </dd>
                   </div>
                 ))}
               </dl>
+              {excluded ? (
+                <p className="text-muted-foreground">{t("reconciliation.workspace.outsideHelp")}</p>
+              ) : (
+                <details>
+                  <summary className="cursor-pointer font-medium">
+                    {t("reconciliation.workspace.originalAmounts")}
+                  </summary>
+                  <dl className="mt-3 space-y-2">
+                    {(
+                      [
+                        ["xhub_usd", finding.xhub_amount],
+                        ["supplier_usd", finding.supplier_amount],
+                        ["difference_usd", finding.difference],
+                      ] as const
+                    ).map(([key, value]) => (
+                      <div key={key}>
+                        <dt className="text-muted-foreground">{t(`reconciliation.${key}`)}</dt>
+                        <dd className="break-all font-mono text-xs">
+                          {value == null ? t("reconciliation.unknown") : value + " USD"}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                </details>
+              )}
               <section className="space-y-2">
                 <h3 className="font-medium">{t("reconciliation.workspace.findingReasons")}</h3>
                 <ul className="space-y-2 text-muted-foreground">

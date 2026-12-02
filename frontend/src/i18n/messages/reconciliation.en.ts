@@ -2,6 +2,18 @@ import { pricing } from "./reconciliationPricing.en";
 import { resolution } from "./reconciliationResolution.en";
 export const reconciliation = {
   workspace: {
+    originalAmounts: "Original recorded amounts",
+    originalAmount: "Original amount: {value} USD",
+    runIdentifier: "Batch identifier: {id}",
+    tinyDifference: "Below 0.000001",
+    tinySummary:
+      "{count} differences have an absolute value below $0.000001. They remain differences; expand the original amounts for full precision.",
+    outsideHelp:
+      "These records are outside this batch’s account, key or time window. They are retained as evidence and excluded from totals. A dash means not compared, not a missing amount.",
+    excludedAmount: "Excluded from this comparison",
+    runOption: "Created {created} · {count} records",
+    billingWindow: "Billing window: {from} – {to}",
+
     subtitle: "Compare supplier bills, investigate differences and keep the evidence.",
     collectTab: "Collection & schedule",
     pricingTab: "Pricing reference",
@@ -18,7 +30,7 @@ export const reconciliation = {
     xhubHelp: "Known charges in this batch",
     supplierHelp: "Upstream USD bills within this scope",
     attentionCount: "{count} records to review",
-    scopeDetails: "Exact amounts & comparison scope",
+    scopeDetails: "Comparison scope & amount details",
     collected: "Collected · rules still require verification",
     incomplete: "Collection incomplete",
     statusFilter: "Filter reconciliation status",

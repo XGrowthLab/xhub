@@ -142,7 +142,7 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     if (originalViewport) await page.setViewportSize(originalViewport);
 
     await expect(page.getByText("采集范围尚不完整，不能判断全部一致。").filter({ visible: true })).toBeVisible();
-    await page.getByText("精确金额与核对范围", { exact: true }).click();
+    await page.getByText("核对范围与金额详情", { exact: true }).click();
     await expect(page.getByText("文件按账单内容指纹去重；相同内容不能证明只有一个原始计费事件。")).toBeVisible();
     await openCollection(page, "zh-CN", "file");
     const repeated = page.waitForResponse(
@@ -195,7 +195,7 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     await expect(review.getByText("处理状态：等待供应商 · 版本 2")).toBeVisible();
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "English", exact: true }).click();
-    await page.getByText("Exact amounts & comparison scope", { exact: true }).click();
+    await page.getByText("Comparison scope & amount details", { exact: true }).click();
     await expect(
       page.getByText(
         "Files are deduplicated by bill content fingerprints. Identical content does not prove that there was only one original billing event.",
@@ -231,7 +231,7 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     await page.getByLabel("Source", { exact: true }).selectOption(sources[0]);
     await page.getByRole("combobox", { name: "Reconciliation runs", exact: true }).selectOption(run.id);
     await expect(page.getByText("1 supplier records; 1 linked.")).toBeVisible();
-    await page.getByText("Exact amounts & comparison scope", { exact: true }).click();
+    await page.getByText("Comparison scope & amount details", { exact: true }).click();
     await expect(page.getByText("Imported file coverage has not been verified")).toBeVisible();
     await openCollection(page, "en", "file");
     await page
@@ -248,10 +248,12 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     expect(auditBody.audit_logs.every((row: { actor_id: string }) => !!row.actor_id)).toBe(true);
     // 真正导入45条独立流水，验证紧凑列表分页、空筛选恢复、窄屏侧栏和焦点回到原行。
     await openCollection(page, "en", "file");
-    await page.getByLabel("Quota per USD (historical file conversion)", { exact: true }).fill("500000");
+    await page.getByLabel("Quota per USD (historical file conversion)", { exact: true }).fill("100000000000");
     const many = Array.from({ length: 45 }, (_, index) => ({
       ...records[0],
       request_id: index === 0 ? records[0].request_id : `workspace-bill-${index}`,
+      quota: index === 44 ? undefined : 14000001,
+      created_at: index === 43 ? records[0].created_at - 86400 : records[0].created_at,
     }));
     await page.getByLabel("Choose billing file", { exact: true }).setInputFiles({
       name: "workspace.json",
@@ -264,6 +266,28 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     await page.getByRole("button", { name: "Confirm import and reconcile", exact: true }).click();
     const workspaceRun = await workspaceResponse;
     expect(workspaceRun.status(), await workspaceRun.text()).toBe(200);
+    const workspaceData = await workspaceRun.json();
+    const linkedFinding = workspaceData.findings.find(
+      (finding: { request_id: string }) => finding.request_id === records[0].request_id,
+    );
+    expect(Math.abs(Number(linkedFinding.difference))).toBeGreaterThan(0);
+    expect(Math.abs(Number(linkedFinding.difference))).toBeLessThan(0.000001);
+    await page.getByLabel("Filter by model, request, attempt or supplier", { exact: true }).fill(records[0].request_id);
+    await expect(page.getByRole("table").getByText("Below 0.000001", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "View evidence", exact: true }).click();
+    const preciseDrawer = page.getByRole("dialog", { name: "Bill details", exact: true });
+    await preciseDrawer.getByText("Original recorded amounts", { exact: true }).click();
+    await expect(preciseDrawer.getByText(linkedFinding.difference + " USD", { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.getByLabel("Filter by model, request, attempt or supplier", { exact: true }).fill("");
+    await page.getByRole("button", { name: /^Out of scope\s*1$/ }).click();
+    await expect(page.getByText(/differences have an absolute value below/)).toHaveCount(0);
+    await expect(page.getByRole("table").getByLabel("Excluded from this comparison", { exact: true })).toHaveCount(3);
+    await expect(page.getByRole("table").getByText("Unknown", { exact: true })).toHaveCount(0);
+    await page.getByRole("button", { name: "中文", exact: true }).click();
+    await expect(page.getByRole("table").getByLabel("未参与本期核对", { exact: true })).toHaveCount(3);
+    await expect(page.getByText(/这些记录不在本批次的账号、Key 或时间范围内/)).toBeVisible();
+    await page.getByRole("button", { name: "English", exact: true }).click();
     await page.getByRole("button", { name: /^All\s*45$/ }).click();
     const table = page.getByRole("table", { name: "Results", exact: true });
     await expect(table.getByRole("row")).toHaveCount(21);
@@ -289,6 +313,22 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     const sourceBounds = await page.getByRole("combobox", { name: "Source", exact: true }).boundingBox();
     expect(sourceBounds!.width).toBeGreaterThan(140);
     expect(sourceBounds!.x + sourceBounds!.width).toBeLessThanOrEqual(390);
+    const tabLayout = await page
+      .getByRole("tablist")
+      .evaluate((element) => ({
+        overflow: getComputedStyle(element).overflowY,
+        width: element.getBoundingClientRect().width,
+        screen: window.innerWidth,
+      }));
+    expect(tabLayout.overflow).toBe("visible");
+    expect(tabLayout.width).toBeLessThanOrEqual(tabLayout.screen);
+    await expect(page.getByRole("tab", { name: "Pricing reference", exact: true })).toBeVisible();
+    expect(
+      await page
+        .getByRole("combobox", { name: "Reconciliation runs", exact: true })
+        .locator("option:checked")
+        .textContent(),
+    ).not.toContain(workspaceData.id.slice(0, 6));
     await page.screenshot({ path: test.info().outputPath("workspace-mobile.png"), fullPage: true });
     if (originalViewport) await page.setViewportSize(originalViewport);
     await stableGoto(page, "/audit-logs");

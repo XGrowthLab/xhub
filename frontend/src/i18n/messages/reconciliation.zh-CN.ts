@@ -2,6 +2,17 @@ import { pricing } from "./reconciliationPricing.zh-CN";
 import { resolution } from "./reconciliationResolution.zh-CN";
 export const reconciliation = {
   workspace: {
+    originalAmounts: "查看原始记账金额",
+    originalAmount: "原始金额：{value} USD",
+    runIdentifier: "批次编号：{id}",
+    tinyDifference: "不足 0.000001",
+    tinySummary: "其中 {count} 条差额的绝对值小于 $0.000001，仍保留为差异；展开原始金额可查看完整精度。",
+    outsideHelp:
+      "这些记录不在本批次的账号、Key 或时间范围内，仅保留为证据，不计入汇总。“—”表示未参与核对，并非金额缺失。",
+    excludedAmount: "未参与本期核对",
+    runOption: "{created} 生成 · {count} 条",
+    billingWindow: "账期范围：{from} – {to}",
+
     subtitle: "核对供应商账单，定位金额差异，保留处理依据。",
     collectTab: "采集与计划",
     pricingTab: "价格依据",
@@ -18,7 +29,7 @@ export const reconciliation = {
     xhubHelp: "本批次已知入账金额",
     supplierHelp: "本范围内的上游美元账单",
     attentionCount: "{count} 条待核查",
-    scopeDetails: "精确金额与核对范围",
+    scopeDetails: "核对范围与金额详情",
     collected: "采集完成 · 规则仍需核验",
     incomplete: "采集尚不完整",
     statusFilter: "核对状态筛选",

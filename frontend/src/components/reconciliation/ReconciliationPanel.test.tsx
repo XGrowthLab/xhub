@@ -116,7 +116,7 @@ describe("对账管理工作流", () => {
     );
     await user.selectOptions(
       screen.getByLabelText("Source"),
-      await screen.findByRole("option", { name: "Supplier A · NewAPI" }),
+      await screen.findByRole("option", { name: "Supplier A" }),
     );
     await user.click(screen.getByRole("tab", { name: "Collection & schedule" }));
     expect(screen.getByRole("button", { name: "Sync and reconcile" })).toBeDisabled();

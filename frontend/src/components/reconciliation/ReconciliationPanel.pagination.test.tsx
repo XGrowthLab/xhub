@@ -38,12 +38,13 @@ const first = {
   totals: { xhub_usd: "0", supplier_usd: "0", difference_usd: "0", unknown_amounts: 0 },
   findings: [],
   id: "first",
+  created_at: "first",
   source_id: "a",
   from: "first",
   to: "end",
   record_count: 1,
 };
-const older = { id: "older", source_id: "a", from: "older", to: "end", record_count: 1 };
+const older = { id: "older", created_at: "older", source_id: "a", from: "older", to: "end", record_count: 1 };
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
@@ -71,11 +72,11 @@ it.each(["zh-CN", "en"] as const)("loads older runs with a recoverable page fail
   const label = locale === "en" ? "Load more runs" : "加载更多批次";
   await user.click(await screen.findByRole("button", { name: label }));
   expect(await screen.findByRole("alert")).toBeVisible();
-  expect(screen.getByRole("option", { name: /first – end/ })).toBeVisible();
+  expect(screen.getByRole("option", { name: /first/ })).toBeVisible();
   fails = false;
   await user.click(screen.getByRole("button", { name: label }));
-  expect(await screen.findByRole("option", { name: /older – end/ })).toBeVisible();
-  expect(screen.getAllByRole("option", { name: /first – end/ })).toHaveLength(1);
+  expect(await screen.findByRole("option", { name: /older/ })).toBeVisible();
+  expect(screen.getAllByRole("option", { name: /first/ })).toHaveLength(1);
   expect(screen.queryByRole("button", { name: label })).not.toBeInTheDocument();
   expect(api.get).toHaveBeenCalledWith(
     "/reconciliation/runs",
@@ -116,7 +117,7 @@ it("ignores an older page after switching supplier", async () => {
 /** 手动选定历史批次后新采集只更新下拉列表；显式再采集才跟随结果，测试结束清理DOM，无账务写入。 */
 it("keeps a manually selected run until an explicit collection starts", async () => {
   const historic = { ...first, ...older };
-  const collected = { ...first, id: "collected", from: "collected" };
+  const collected = { ...first, id: "collected", created_at: "collected", from: "collected" };
   api.get.mockImplementation(async (path: string) => {
     if (path === "/reconciliation/sources") return { data: [sources[0]] };
     if (path === "/credentials") return { data: [] };
@@ -136,7 +137,7 @@ it("keeps a manually selected run until an explicit collection starts", async ()
   await waitFor(() => expect(selector).toHaveValue("older"));
   act(() => jobCallbacks.onRun(collected as Run));
   expect(selector).toHaveValue("older");
-  expect(screen.getByRole("option", { name: /collected – end/ })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: /Created collected/ })).toBeInTheDocument();
   act(() => {
     jobCallbacks.onStart();
     jobCallbacks.onRun(collected as Run);

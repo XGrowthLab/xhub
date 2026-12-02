@@ -48,9 +48,11 @@ it("keeps exact amounts accessible, unknowns visible and filters recoverable", a
   );
   expect(screen.getByText(/1 records lack a verified amount/)).toBeVisible();
   expect(screen.getByText(/XHub totals retain their known USD bills/)).toBeVisible();
-  expect(screen.getAllByText("1e-18")).toHaveLength(2);
+  expect(screen.getAllByText("Below 0.000001").length).toBeGreaterThan(0);
+  expect(screen.queryByText("1e-18")).not.toBeInTheDocument();
   expect(screen.getAllByText("Unknown")).toHaveLength(2);
-  await user.click(screen.getByText("Exact amounts & comparison scope"));
+  await user.click(screen.getByText("Comparison scope & amount details"));
+  await user.click(screen.getByText("Original recorded amounts", { selector: "summary" }));
   expect(screen.getAllByText("0.000000000000000001 USD")).toHaveLength(2);
   await user.type(screen.getByLabelText("Filter by model, request, attempt or supplier"), "no-match");
   expect(screen.getByText("No matching records")).toBeVisible();
@@ -137,4 +139,12 @@ it("paginates findings and preserves exact export scope through filters", async 
   await user.click(screen.getByRole("button", { name: /^Out of scope/ }));
   expect(screen.getByText("model-42")).toBeVisible();
   expect(screen.queryByText("model-20")).not.toBeInTheDocument();
+  const table = screen.getByRole("table");
+  expect(within(table).queryByText("Unknown")).not.toBeInTheDocument();
+  expect(within(table).getAllByLabelText("Excluded from this comparison")).toHaveLength(3);
+  await user.click(within(table).getByRole("button", { name: "View evidence" }));
+  expect(within(screen.getByRole("dialog")).queryByText("Unknown")).not.toBeInTheDocument();
+  expect(
+    within(screen.getByRole("dialog")).getByText(/They are retained as evidence and excluded from totals/),
+  ).toBeVisible();
 });

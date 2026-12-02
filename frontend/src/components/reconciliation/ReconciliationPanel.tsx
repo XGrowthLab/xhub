@@ -322,7 +322,7 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
         </p>
       )}
       <div className="flex flex-wrap items-end gap-3 rounded-xl border bg-card p-4">
-        <label className="block w-full min-w-0 space-y-1.5 text-xs font-medium text-muted-foreground sm:min-w-64 sm:flex-1">
+        <label className="block w-full min-w-0 space-y-1.5 text-xs font-medium text-muted-foreground sm:min-w-64 sm:max-w-md sm:flex-1">
           {t("reconciliation.source")}
           <ReconciliationSelect
             aria-label={t("reconciliation.source")}
@@ -333,19 +333,23 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
             <option value="">{t("reconciliation.chooseSource")}</option>
             {sources.map((source) => (
               <option key={source.id} value={source.id}>
-                {source.name} · {source.platform === "newapi" ? "NewAPI" : "Sub2API"}
+                {source.name}
               </option>
             ))}
           </ReconciliationSelect>
         </label>
         {activeSource && (
           <p className="pb-2 text-xs text-muted-foreground">
-            {t("reconciliation.timezone")} · {activeSource.timezone}
+            {activeSource.platform === "newapi" ? "NewAPI" : "Sub2API"} · {t("reconciliation.timezone")} ·{" "}
+            {activeSource.timezone}
           </p>
         )}
       </div>
       <Tabs value={view} onValueChange={(value) => setView(String(value))} className="gap-5">
-        <TabsList variant="line" className="max-w-full justify-start overflow-x-auto">
+        <TabsList
+          variant="line"
+          className="max-w-full flex-wrap justify-start gap-y-2 group-data-horizontal/tabs:h-auto [&_[data-slot=tabs-trigger]]:h-9 [&_[data-slot=tabs-trigger]]:flex-none"
+        >
           <TabsTrigger value="results">
             <ListChecks aria-hidden />
             {t("reconciliation.results")}
@@ -367,7 +371,7 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
           {selected ? (
             <>
               <section aria-label={t("reconciliation.runs")} className="flex flex-wrap items-end gap-3">
-                <label className="block w-full min-w-0 space-y-1.5 text-xs font-medium text-muted-foreground sm:flex-1">
+                <label className="block w-full min-w-0 space-y-1.5 text-xs font-medium text-muted-foreground sm:max-w-2xl sm:flex-1">
                   {t("reconciliation.runs")}
                   <ReconciliationSelect
                     aria-label={t("reconciliation.runs")}
@@ -378,9 +382,10 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
                     <option value="">{t(historyBusy ? "reconciliation.loadingRuns" : "reconciliation.noRuns")}</option>
                     {runs.map((run) => (
                       <option key={run.id} value={run.id}>
-                        {displayTime(run.from, locale, activeSource?.timezone)} –{" "}
-                        {displayTime(run.to, locale, activeSource?.timezone)} ·{" "}
-                        {t("reconciliation.workspace.records", { count: run.record_count })} · {run.id.slice(0, 6)}
+                        {t("reconciliation.workspace.runOption", {
+                          created: displayTime(run.created_at, locale, activeSource?.timezone),
+                          count: run.record_count,
+                        })}
                       </option>
                     ))}
                   </ReconciliationSelect>
@@ -390,6 +395,14 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
                     <Download aria-hidden />
                     {t("reconciliation.loadMoreRuns")}
                   </Button>
+                )}
+                {detail && (
+                  <p className="w-full text-xs text-muted-foreground">
+                    {t("reconciliation.workspace.billingWindow", {
+                      from: displayTime(detail.from, locale, detail.source?.timezone ?? activeSource?.timezone),
+                      to: displayTime(detail.to, locale, detail.source?.timezone ?? activeSource?.timezone),
+                    })}
+                  </p>
                 )}
               </section>
               {historyBusy && (

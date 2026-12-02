@@ -65,7 +65,7 @@ async function selectSource() {
   );
   await user.selectOptions(
     screen.getByLabelText("Source"),
-    await screen.findByRole("option", { name: "Example source · NewAPI" }),
+    await screen.findByRole("option", { name: "Example source" }),
   );
   await user.click(screen.getByRole("tab", { name: "Source", exact: true }));
   return user;

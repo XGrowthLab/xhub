@@ -153,7 +153,7 @@ test("reconciliation shows each fallback attempt and excludes local cache dispat
       expect(finding.xhub_record.attempt_ordinal).toBe(index + 1);
       expect(finding.xhub_record.supplier).toBe(credentials[index]);
       expect(finding.xhub_amount).toBe(index === 0 ? "0" : "0.000012");
-      await page.getByText("精确金额与核对范围", { exact: true }).click();
+      await page.getByText("核对范围与金额详情", { exact: true }).click();
       await expect(
         page.getByText("本地响应缓存命中不会请求上游，也不会生成上游尝试。历史证据缺失不能视为零出站。"),
       ).toBeVisible();

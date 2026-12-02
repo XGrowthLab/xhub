@@ -14,8 +14,9 @@ import { useI18n, useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { Run } from "./types";
-import { displayTime, findingGroup, previewAmount } from "./presentation";
+import { displayTime, findingGroup, isTinyDifference } from "./presentation";
 import ReconciliationFinding from "./ReconciliationFinding";
+import ReconciliationAmount from "./ReconciliationAmount";
 
 const pageSize = 20;
 /** 批次工作台：概览金额、分组筛选、分页明细和单笔侧栏；输入不可变批次及导出回调。
@@ -51,6 +52,8 @@ export default function ReconciliationResults({
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const current = Math.min(page, pages - 1);
   const attention = findings.filter((f) => findingGroup(f) === "attention").length;
+  const tiny = findings.filter((f) => findingGroup(f) === "attention" && isTinyDifference(f.difference)).length;
+  const showTinySummary = tiny > 0 && (group === "attention" || group === "all");
   const amountKeys = ["xhub_usd", "supplier_usd", "difference_usd"] as const;
   /** 清除筛选并回到第一页；不改变当前批次或导出范围。 */
   function clearFilters() {
@@ -71,7 +74,7 @@ export default function ReconciliationResults({
               title={detail.totals[key]}
               className="mt-2 break-all font-mono text-xl font-semibold lg:text-2xl tracking-tight tabular-nums"
             >
-              {previewAmount(detail.totals[key])}
+              <ReconciliationAmount value={detail.totals[key]} digits={4} difference={key === "difference_usd"} />
             </p>
             <p className="mt-1 text-xs text-muted-foreground">{t(`reconciliation.workspace.${amountHelp[key]}`)}</p>
           </div>
@@ -99,10 +102,26 @@ export default function ReconciliationResults({
             {amountKeys.map((key) => (
               <div key={key}>
                 <dt className="text-muted-foreground">{t(`reconciliation.${key}`)}</dt>
-                <dd className="break-all font-mono text-xs">{detail.totals[key]} USD</dd>
+                <dd className="break-all font-mono text-xs">
+                  <ReconciliationAmount value={detail.totals[key]} difference={key === "difference_usd"} /> USD
+                </dd>
               </div>
             ))}
           </dl>
+          <details>
+            <summary className="cursor-pointer font-medium">{t("reconciliation.workspace.originalAmounts")}</summary>
+            <dl className="mt-3 space-y-2">
+              {amountKeys.map((key) => (
+                <div key={key}>
+                  <dt>{t(`reconciliation.${key}`)}</dt>
+                  <dd className="break-all font-mono text-xs">{detail.totals[key]} USD</dd>
+                </div>
+              ))}
+            </dl>
+            <p className="mt-3 break-all text-xs text-muted-foreground">
+              {t("reconciliation.workspace.runIdentifier", { id: detail.id })}
+            </p>
+          </details>
           {!!detail.created_at && (
             <p title={detail.created_at}>
               {t("reconciliation.runCreatedAt", {
@@ -195,6 +214,14 @@ export default function ReconciliationResults({
               }}
             />
           </div>
+          {showTinySummary && (
+            <p className="text-xs text-muted-foreground">
+              {t("reconciliation.workspace.tinySummary", { count: tiny })}
+            </p>
+          )}
+          {(group === "outside" || group === "all") && findings.some((f) => findingGroup(f) === "outside") && (
+            <p className="text-xs text-muted-foreground">{t("reconciliation.workspace.outsideHelp")}</p>
+          )}
         </div>
         <div className="max-h-[32rem] overflow-auto">
           <table className="w-full min-w-[760px] text-left text-sm">
@@ -240,7 +267,11 @@ export default function ReconciliationResults({
                       title={amount}
                       className="whitespace-nowrap px-4 py-3 text-right font-mono text-xs tabular-nums"
                     >
-                      {amount == null ? t("reconciliation.unknown") : previewAmount(amount)}
+                      <ReconciliationAmount
+                        value={amount}
+                        difference={i === 2}
+                        excluded={findingGroup(finding) === "outside"}
+                      />
                     </td>
                   ))}
                   <td className="px-4 py-3 text-right">

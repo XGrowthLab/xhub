@@ -17,7 +17,7 @@ The page selects the first source and its latest run by default. Four tabs separ
 | Source | Inspect account scope, edit the connection, verify access or delete the source; create/edit forms open in a dialog |
 | Pricing reference | Inspect reference profiles, deployment coverage and adapter capabilities without changing actual billing |
 
-Results initially show **To review**, with 20 findings per page. Filter equal amounts or out-of-scope records separately; an empty search offers a reset to all records. The list uses amount previews: `≈` marks truncated values, and tiny nonzero values remain visible. Expand **Exact amounts & comparison scope** or **View evidence** for full precision. Filtering and pagination never narrow the export.
+Results initially show **To review**, with 20 findings per page. Filter equal amounts or out-of-scope records separately; an empty search offers a reset to all records. Totals use 4 decimal places and rows use 6; `≈` marks display rounding. Differences below $0.000001 are explicitly identified and remain differences. In **Comparison scope & amount details** or **View evidence**, expand **Original recorded amounts** for full precision. Out-of-scope amounts show a dash for not compared; truly missing amounts remain unknown. Filtering and pagination never narrow the export.
 
 **View evidence** opens a side panel with overview, pricing/usage analysis, raw evidence and manual review tabs. Closing it returns to the same list position. Source changes load only that source's history, and polling does not replace a manually selected run with an old collection result.
 

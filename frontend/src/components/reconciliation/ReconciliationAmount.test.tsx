@@ -1,0 +1,30 @@
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { I18nProvider } from "@/i18n";
+import ReconciliationAmount from "./ReconciliationAmount";
+beforeEach(() => {
+  localStorage.clear();
+  document.cookie = "xhub_locale=; max-age=0; path=/";
+});
+afterEach(cleanup);
+
+/** 验证中英文金额展示区分非零尾差、未知和排除；原金额仅作悬浮证据，结束清理DOM，无外部请求。 */
+it.each(["zh-CN", "en"] as const)("distinguishes tiny, missing and excluded amounts in %s", (locale) => {
+  render(
+    <I18nProvider initialLocale={locale}>
+      <ReconciliationAmount value="-0.00000000002" difference />
+      <ReconciliationAmount value="0.132946023219999999974" digits={4} />
+      <ReconciliationAmount />
+      <ReconciliationAmount excluded />
+    </I18nProvider>,
+  );
+  expect(screen.getByText(locale === "en" ? "Below 0.000001" : "不足 0.000001")).toHaveAttribute(
+    "title",
+    expect.stringContaining("-0.00000000002"),
+  );
+  expect(screen.getByText("≈ 0.1329")).toBeVisible();
+  expect(screen.getByText(locale === "en" ? "Unknown" : "未知")).toBeVisible();
+  expect(screen.getByLabelText(locale === "en" ? "Excluded from this comparison" : "未参与本期核对")).toHaveTextContent(
+    "—",
+  );
+});
