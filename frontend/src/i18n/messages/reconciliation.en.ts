@@ -1,6 +1,48 @@
 import { pricing } from "./reconciliationPricing.en";
 import { resolution } from "./reconciliationResolution.en";
 export const reconciliation = {
+  workspace: {
+    subtitle: "Compare supplier bills, investigate differences and keep the evidence.",
+    collectTab: "Collection & schedule",
+    pricingTab: "Pricing reference",
+    editSource: "Edit source",
+    emptySource: "Add or select a billing source to start comparing supplier costs.",
+    fileImport: "Import a billing file",
+    records: "{count} records",
+    detail: "Bill details",
+    overview: "Overview",
+    raw: "Raw evidence",
+    rawHelp: "Original fields and exact amounts from both sides for traceability.",
+    findingReasons: "Review notes",
+    differenceHelp: "Supplier − XHub; expand for exact amounts",
+    xhubHelp: "Known charges in this batch",
+    supplierHelp: "Upstream USD bills within this scope",
+    attentionCount: "{count} records to review",
+    scopeDetails: "Exact amounts & comparison scope",
+    collected: "Collected · rules still require verification",
+    incomplete: "Collection incomplete",
+    statusFilter: "Filter reconciliation status",
+    attention: "To review",
+    all: "All",
+    equal: "Equal amounts",
+    outside: "Out of scope",
+    actions: "Actions",
+    noMatches: "No matching records",
+    noMatchesHelp: "Adjust the filters or view all records in this batch.",
+    showAll: "View all records",
+    pagination: "Page {page} / {pages} · {count} records",
+    previous: "Previous page",
+    next: "Next page",
+    statuses: {
+      amounts_equal: "Equal amounts",
+      difference: "Amount difference",
+      unmatched_supplier: "Supplier only",
+      unmatched_xhub: "XHub only",
+      ambiguous: "Ambiguous match",
+      unsupported: "Insufficient evidence",
+      outside: "Out of scope",
+    },
+  },
   noncomparableCurrencies:
     "{count} records cannot be compared in USD. XHub totals retain their known USD bills; supplier USD totals and USD differences exclude the foreign-currency pairs. The difference therefore may not equal the two totals subtracted.",
   pricing,
@@ -167,7 +209,8 @@ export const reconciliation = {
   errors: {
     reconciliation_collection_incomplete:
       "Upstream data contains indistinguishable records or duplicate/missing stable record IDs. Collection completeness could not be verified; no batch was published.",
-    reconciliation_schedule_corrupt: "Stored schedule data is damaged. Review the audit record and save a corrected schedule.",
+    reconciliation_schedule_corrupt:
+      "Stored schedule data is damaged. Review the audit record and save a corrected schedule.",
     reconciliation_schedule_changed: "The schedule was changed elsewhere. Reload the page before saving again.",
     reconciliation_collection_busy: "A collection job is already active for this source.",
     reconciliation_job_finished: "This job has already finished. Refresh its status.",

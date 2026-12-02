@@ -1,3 +1,4 @@
+import { openCollection, openFinding } from "../../reconciliation-source";
 import { expect, test } from "@playwright/test";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -164,14 +165,18 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
       expect((await reference.json()).estimate.reference_usd).toBe(expected);
     }
     await stableGoto(page, "/reconciliation");
+    await page.getByRole("tab", { name: "价格依据", exact: true }).click();
     await page.getByRole("button", { name: "查看价卡与覆盖", exact: true }).click();
     const coverageTable = page.getByRole("table", { name: "已部署模型覆盖", exact: true });
+    await expect(coverageTable).toContainText("适用条件:");
+    await expect(coverageTable).not.toContainText("reconciliation.pricing.");
     await expect(coverageTable.getByRole("row").filter({ hasText: unknownDeployment })).toContainText(
       "没有匹配精确型号的官方参考",
     );
     await expect(
       coverageTable.getByRole("row").filter({ hasText: deployment }).filter({ hasText: "claude-haiku-4-5-20251001" }),
     ).toContainText("有精确型号参考");
+    await page.getByText("精确型号参考价卡", { exact: true }).click();
     await page.getByText("claude-opus-5-5", { exact: true }).click();
     await expect(
       page
@@ -179,6 +184,7 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
         .and(page.locator('a[href="https://platform.claude.com/docs/en/models/opus-5-5/overview"]')),
     ).toBeVisible();
     await page.getByLabel("数据源", { exact: true }).selectOption(source);
+    await openCollection(page, "zh-CN", "file");
     const now = new Date();
     const day = now.toISOString().slice(0, 10);
     await page.getByLabel("开始日期", { exact: true }).fill(day);
@@ -292,64 +298,63 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
         .pricing_analysis.estimate.reference_usd,
     ).toBe("0.00027");
     await expect(page.getByText("供应商记录 5 条，已关联 2 条。")).toBeVisible();
-    const matchedRow = page.getByRole("row").filter({ hasText: "pricing-e2e-reference" });
-    await matchedRow.getByText("价格与用量分析", { exact: true }).click();
+    const matchedRow = await openFinding(page, "pricing-e2e-reference", "zh-CN", true);
     await expect(matchedRow.getByText("三项守恒差额", { exact: true })).toBeVisible();
     await expect(matchedRow.getByRole("table", { name: "参考费用分项", exact: true })).toContainText(
       "缓存写入（1 小时）",
     );
     await expect(matchedRow.getByText("-0.0002695 USD", { exact: true })).toBeVisible();
-    const unknownRow = page.getByRole("row").filter({ hasText: "unpriced-e2e-reference" });
-    await unknownRow.getByText("价格与用量分析", { exact: true }).click();
+    const unknownRow = await openFinding(page, "unpriced-e2e-reference", "zh-CN", true);
     await expect(unknownRow.getByText("没有匹配精确型号的官方参考", { exact: true })).toBeVisible();
     await expect(
       unknownRow.getByText("XHub 未完成此请求计价；入账金额为零不代表免费使用", { exact: true }),
     ).toBeVisible();
-    const brokenRow = page.getByRole("row").filter({ hasText: "broken-cache-evidence" });
-    await brokenRow.getByText("价格与用量分析", { exact: true }).click();
-    // 归一化与参考试算各自展示同一证据缺口；检查可见原因而不依赖重复项数量。
+    const brokenRow = await openFinding(page, "broken-cache-evidence", "zh-CN", true);
     await expect(
       brokenRow.getByText("NewAPI 缓存证据（other）缺失或损坏，请获取完整日志", { exact: true }).first(),
     ).toBeVisible();
-    const shortTTLRow = page.getByRole("row").filter({ hasText: "explicit-30m-evidence" });
-    await shortTTLRow.getByText("价格与用量分析", { exact: true }).click();
+    const shortTTLRow = await openFinding(page, "explicit-30m-evidence", "zh-CN", true);
     await expect(shortTTLRow.getByRole("table", { name: "参考费用分项", exact: true })).toContainText(
       "缓存写入（30 分钟）",
     );
-    const audioRow = page.getByRole("row").filter({ hasText: "audio-evidence" });
-    await audioRow.getByText("价格与用量分析", { exact: true }).click();
+    const audioRow = await openFinding(page, "audio-evidence", "zh-CN", true);
     await expect(audioRow.getByText("存在未支持的独立多模态计费量", { exact: true }).first()).toBeVisible();
+    await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "English", exact: true }).click();
     await expect(page.getByText("5 supplier records; 2 linked.")).toBeVisible();
-    await expect(
-      unknownRow.getByText("XHub did not price this request; a zero recorded amount does not mean free usage", {
-        exact: true,
-      }),
-    ).toBeVisible();
-    await expect(
-      audioRow.getByText("Unsupported independent multimodal usage is present", { exact: true }).first(),
-    ).toBeVisible();
-    await expect(
-      brokenRow
-        .getByText("NewAPI cache evidence (other) is missing or invalid; obtain the complete log", { exact: true })
-        .first(),
-    ).toBeVisible();
-    await expect(shortTTLRow.getByRole("table", { name: "Reference cost components", exact: true })).toContainText(
+    for (const [id, message] of [
+      ["unpriced-e2e-reference", "XHub did not price this request; a zero recorded amount does not mean free usage"],
+      ["audio-evidence", "Unsupported independent multimodal usage is present"],
+      ["broken-cache-evidence", "NewAPI cache evidence (other) is missing or invalid; obtain the complete log"],
+    ]) {
+      const drawer = await openFinding(page, id, "en", true);
+      await expect(drawer.getByText(message, { exact: true }).first()).toBeVisible();
+    }
+    const englishTTL = await openFinding(page, "explicit-30m-evidence", "en", true);
+    await expect(englishTTL.getByRole("table", { name: "Reference cost components", exact: true })).toContainText(
       "Cache write (30 minutes)",
     );
-    await expect(matchedRow.getByText("Three-part conserving difference", { exact: true })).toBeVisible();
-    await expect(matchedRow.getByRole("table", { name: "Reference cost components", exact: true })).toContainText(
+    const englishMatch = await openFinding(page, "pricing-e2e-reference", "en", true);
+    await expect(englishMatch.getByText("Three-part conserving difference", { exact: true })).toBeVisible();
+    await expect(englishMatch.getByRole("table", { name: "Reference cost components", exact: true })).toContainText(
       "Cache write (1 hour)",
     );
-    await expect(
-      unknownRow.getByText("No official reference for the exact model identity", { exact: true }),
-    ).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.getByRole("tab", { name: "Pricing reference", exact: true }).click();
+    await page.getByRole("button", { name: "View prices and coverage", exact: true }).click();
+    await expect(page.getByRole("table", { name: "Deployed model coverage", exact: true })).toContainText(
+      "Required conditions:",
+    );
+    await expect(page.getByRole("table", { name: "Deployed model coverage", exact: true })).not.toContainText(
+      "reconciliation.pricing.",
+    );
     await expect(
       page
         .getByRole("table", { name: "Deployed model coverage", exact: true })
         .getByRole("row")
         .filter({ hasText: unknownDeployment }),
     ).toContainText("No official reference for the exact model identity");
+    await page.getByRole("tab", { name: "Results", exact: true }).click();
     const download = page.waitForEvent("download");
     await page.getByRole("button", { name: "Export evidence", exact: true }).click();
     const stream = await (await download).createReadStream();

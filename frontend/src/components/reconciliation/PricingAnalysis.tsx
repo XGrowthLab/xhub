@@ -36,8 +36,14 @@ export function PricingReferenceEvidence({ reference }: { reference?: PricingRef
 }
 
 /** 展开一笔已保存分析，呈现互斥用量、参考分项、XHub实记快照和三项守恒差额；输入不存在则说明旧批次需重跑。
- * 只显示服务器返回的精确字符串，不做客户端费用运算、不改变账单；可供Results组件独立挂载。 */
-export default function PricingAnalysis({ analysis }: { analysis?: PricingAnalysisData }) {
+ * expanded供侧栏在独立价格页签中默认展开；只显示服务器返回的精确字符串，不做客户端费用运算、不改变账单；可供Results组件独立挂载。 */
+export default function PricingAnalysis({
+  analysis,
+  expanded = false,
+}: {
+  analysis?: PricingAnalysisData;
+  expanded?: boolean;
+}) {
   const t = useT();
   /** 按当前语言读取局部键；仅调用既有i18n。 */
   const text = (key: string) => t(`reconciliation.pricing.${key}`);
@@ -46,8 +52,8 @@ export default function PricingAnalysis({ analysis }: { analysis?: PricingAnalys
     value === undefined || value === "" ? t("reconciliation.unknown") : `${value} USD`;
   const cell = "border-b p-2 align-top";
   return (
-    <details className="mt-2 min-w-72 max-w-4xl">
-      <summary className="cursor-pointer font-medium">{text("analysis")}</summary>
+    <details open={expanded || undefined} className="mt-2 min-w-0 max-w-4xl overflow-x-auto [&_td]:break-words">
+      <summary className={expanded ? "sr-only" : "cursor-pointer font-medium"}>{text("analysis")}</summary>
       {!analysis ? (
         <p>{text("noAnalysis")}</p>
       ) : (

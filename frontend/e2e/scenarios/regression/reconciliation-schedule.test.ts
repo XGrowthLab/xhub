@@ -1,3 +1,4 @@
+import { openCollection } from "../../reconciliation-source";
 import { expect, test } from "@playwright/test";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -53,6 +54,7 @@ test("reconciliation schedules preserve in-flight bills and isolate invalid plan
     expect(sourceID).toMatch(/^[a-f0-9]+$/);
     await stableGoto(page, "/reconciliation");
     await page.getByLabel("数据源", { exact: true }).selectOption(sourceID);
+    await openCollection(page, "zh-CN", "schedule");
     const enabled = page.getByRole("checkbox", { name: "启用每日采集", exact: true });
     await enabled.check();
     await page.getByRole("button", { name: "保存采集计划", exact: true }).click();
@@ -129,11 +131,13 @@ test("reconciliation schedules preserve in-flight bills and isolate invalid plan
     );
     await stableGoto(page, "/reconciliation");
     await page.getByLabel("数据源", { exact: true }).selectOption(sourceID);
+    await openCollection(page);
     page.once("dialog", (dialog) => dialog.accept());
     const deleted = page.waitForResponse(
       (response) =>
         response.request().method() === "DELETE" && response.url().endsWith("/reconciliation/sources/" + sourceID),
     );
+    await page.getByRole("tab", { name: "数据源", exact: true }).click();
     await page.getByRole("button", { name: "删除数据源", exact: true }).click();
     expect((await deleted).status()).toBe(200);
     sourceID = "";

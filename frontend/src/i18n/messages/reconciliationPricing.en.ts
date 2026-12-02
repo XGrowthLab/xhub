@@ -57,6 +57,7 @@ export const pricing = {
   pricingSource: "Deployment pricing source",
   supported: "Supported dimensions",
   missing: "Unsupported dimensions",
+  conditionsTitle: "Required conditions",
   conditions: {
     first_party: "First-party channel",
     standard: "Standard service tier",

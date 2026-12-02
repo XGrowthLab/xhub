@@ -59,6 +59,7 @@ describe("异步采集管理", () => {
         <ReconciliationJobs source={source} from="2026-12-01" to="2026-12-01" accessToken="fixture" onRun={vi.fn()} />
       </I18nProvider>,
     );
+    await user.click(await screen.findByText("Daily collection", { selector: "summary" }));
     const hour = await screen.findByRole("spinbutton", { name: "Collection hour (0–23)" });
     await user.clear(hour);
     await user.type(hour, "5");
@@ -130,8 +131,8 @@ describe("异步采集管理", () => {
     );
     const text =
       locale === "en"
-        ? "Schedule retry after: 2026-12-02T02:01:00Z. The original billing window is retained."
-        : "计划将在 2026-12-02T02:01:00Z 后重试，保留原账单窗口。";
+        ? "Schedule retry after: 12/02/2026, 10:01:00. The original billing window is retained."
+        : "计划将在 2026/12/02 10:01:00 后重试，保留原账单窗口。";
     expect(await screen.findByText(text)).toBeVisible();
   });
 
@@ -191,6 +192,7 @@ describe("异步采集管理", () => {
         <ReconciliationJobs source={source} from="2026-12-01" to="2026-12-01" accessToken="fixture" onRun={vi.fn()} />
       </I18nProvider>,
     );
+    await user.click(await screen.findByText("每日采集", { selector: "summary" }));
     const enabled = await screen.findByRole("checkbox", { name: "启用每日采集" });
     expect(enabled).not.toBeChecked();
     await user.click(enabled);
@@ -216,6 +218,36 @@ describe("异步采集管理", () => {
     await user.click(screen.getByRole("button", { name: "Sync and reconcile" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Save a new credential before retrying.");
     expect(screen.queryByText("private token")).not.toBeInTheDocument();
+  });
+
+  /** 首次轮询旧完成任务不覆盖历史选择；新完成批次只回调一次，卸载清理轮询，不触发账单写入。 */
+  it("does not reopen an old completed run on first poll", async () => {
+    const interval = vi.spyOn(globalThis, "setInterval");
+    const onRun = vi.fn();
+    let id = "old-run";
+    api.get.mockImplementation(async (path: string) => {
+      if (path.endsWith("/schedule")) return { enabled: false, hour: 2, lookback_days: 3 };
+      if (path === "/reconciliation/jobs")
+        return { data: [{ id: "job", state: "succeeded", run_id: id, from: "start", to: "end", attempts: 1 }] };
+      return { id };
+    });
+    render(
+      <I18nProvider initialLocale="en">
+        <ReconciliationJobs source={source} from="2026-12-01" to="2026-12-01" accessToken="fixture" onRun={onRun} />
+      </I18nProvider>,
+    );
+    await screen.findByText(/Collection completed · 1 attempts/);
+    expect(onRun).not.toHaveBeenCalled();
+    id = "new-run";
+    const tick = interval.mock.calls[0][0] as () => void;
+    await act(async () => {
+      tick();
+    });
+    expect(onRun).toHaveBeenCalledWith({ id: "new-run" });
+    await act(async () => {
+      tick();
+    });
+    expect(onRun).toHaveBeenCalledTimes(1);
   });
 
   /** 验证未知异常、禁止访问和文件边界统一安全映射；纯函数无需资源清理。 */

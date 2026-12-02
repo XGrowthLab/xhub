@@ -67,6 +67,7 @@ async function selectSource() {
     screen.getByLabelText("Source"),
     await screen.findByRole("option", { name: "Example source · NewAPI" }),
   );
+  await user.click(screen.getByRole("tab", { name: "Source", exact: true }));
   return user;
 }
 
@@ -116,7 +117,7 @@ it("deletes only after confirmation and clears the active scope", async () => {
   await waitFor(() =>
     expect(api.delete).toHaveBeenCalledWith("/reconciliation/sources/source", { accessToken: "fixture-session" }),
   );
-  expect(screen.getByLabelText("Source")).toHaveValue("");
+  expect(screen.getByRole("combobox", { name: "Source", exact: true })).toHaveValue("");
   expect(screen.queryByRole("button", { name: "Delete source" })).not.toBeInTheDocument();
 });
 
@@ -137,6 +138,8 @@ it("recovers verification from a translated error and keeps capability limits", 
 /** 验证文件先预览再显式提交，坏JSON可恢复，quota按原文传递；此层只检查请求契约，真实导入已由E2E覆盖。 */
 it("previews files and imports only after explicit confirmation", async () => {
   const user = await selectSource();
+  await user.click(screen.getByRole("tab", { name: "Collection & schedule" }));
+  await user.click(screen.getByText("Import a billing file", { selector: "summary" }));
   const bad = new File(["{"], "broken.json", { type: "application/json" });
   Object.defineProperty(bad, "text", { value: async () => "{" });
   await user.upload(screen.getByLabelText("Choose billing file"), bad);

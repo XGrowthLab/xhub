@@ -56,6 +56,7 @@ export const pricing = {
   pricingSource: "部署价格来源",
   supported: "已支持维度",
   missing: "未支持维度",
+  conditionsTitle: "适用条件",
   conditions: {
     first_party: "官方直连渠道",
     standard: "标准服务等级",

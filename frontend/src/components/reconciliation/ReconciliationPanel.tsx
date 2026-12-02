@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useT } from "@/i18n";
+import { useI18n, useT } from "@/i18n";
 import { getProxyBaseUrl, getGlobalLitellmHeaderName } from "@/components/networking";
 import { createApiClient } from "@/lib/http/client";
 import { Button } from "@/components/ui/button";
@@ -12,9 +12,28 @@ import ReconciliationResults from "./ReconciliationResults";
 import ReconciliationJobs from "./ReconciliationJobs";
 import { reconciliationError as errorKey } from "./reconciliationError";
 import PricingCoveragePanel from "./PricingCoveragePanel";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import {
+  ChevronDown,
+  Plus,
+  RefreshCw,
+  Settings2,
+  Download,
+  Cable,
+  Pencil,
+  Trash2,
+  ListChecks,
+  CalendarClock,
+  BookOpen,
+  Upload,
+  Database,
+} from "lucide-react";
+import { ReconciliationSelect } from "./ReconciliationControls";
+import { displayTime } from "./presentation";
 
 const api = createApiClient({ getBaseUrl: getProxyBaseUrl, getAuthHeaderName: getGlobalLitellmHeaderName });
-const fieldClass = "w-full rounded-md border bg-background p-2";
+
 const emptyForm = {
   name: "",
   platform: "newapi" as Source["platform"],
@@ -32,6 +51,8 @@ const emptyForm = {
  * 操作只写对账资源，未完整验证的金额不展示为全面一致；错误按当前语言显示，凭据不回填。 */
 export default function ReconciliationPanel({ accessToken }: { accessToken: string }) {
   const t = useT();
+  const { locale } = useI18n();
+  const [view, setView] = useState("results");
   const [sources, setSources] = useState<Source[]>([]);
   const [suppliers, setSuppliers] = useState<{ id: string; credential_name: string }[]>([]);
   const [selected, setSelected] = useState("");
@@ -53,10 +74,12 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
   const [quotaUnit, setQuotaUnit] = useState("");
   const activeSource = sources.find((source) => source.id === selected);
   const generation = useRef(0);
+  const detailPinned = useRef(false);
 
   /** 后台采集完成后显示不可变批次并更新列表；稳定回调避免重复启动轮询。 */
   const collected = useCallback((run: Run) => {
-    setDetail(run);
+    if (!detailPinned.current) setDetail(run);
+    setNotice("collected");
     setRuns((previous) => [run, ...previous.filter((item) => item.id !== run.id)]);
   }, []);
 
@@ -83,6 +106,8 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
       .then(([a, b]) => {
         if (active) {
           setSources(a.data);
+          setSelected((previous) => previous || a.data[0]?.id || "");
+          setHistoryBusy(a.data.length > 0);
           setSuppliers(b.data);
         }
       })
@@ -102,10 +127,16 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
           accessToken,
           query: { source_id: selected },
         })
-        .then((result) => {
-          if (generation.current === version) {
-            setRuns(result.data);
-            setNextCursor(result.next_cursor || "");
+        .then(async (result) => {
+          if (generation.current !== version) return;
+          setRuns(result.data);
+          setNextCursor(result.next_cursor || "");
+          // 首次或切换来源默认读取最新批次；旧来源的迟到明细不能覆盖新选择。
+          if (result.data[0]) {
+            const latest = await api.get<Run>(`/reconciliation/runs/${encodeURIComponent(result.data[0].id)}`, {
+              accessToken,
+            });
+            if (generation.current === version) setDetail(latest);
           }
         })
         .catch((cause) => {
@@ -143,7 +174,9 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
 
   /** 用户切换来源时清理上一来源结果和文件，避免把旧数据呈现为新账号账单。 */
   function selectSource(id: string) {
+    if (id === selected) return;
     ++generation.current;
+    detailPinned.current = false;
     setSelected(id);
     setRuns([]);
     setNextCursor("");
@@ -238,6 +271,7 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
     setDetail(run);
     setRuns((previous) => [run, ...previous.filter((item) => item.id !== run.id)]);
     setNotice("collected");
+    setView("results");
   }
 
   /** 从持久化接口导出证据；创建临时下载链接后释放 URL，无自动改账副作用。 */
@@ -254,81 +288,335 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  /** 显式选择历史批次并固定阅读位置；切源按钮在请求期间禁用，失败保留旧证据且可重试。 */
+  function selectRun(id: string) {
+    detailPinned.current = true;
+    void perform(async () =>
+      setDetail(await api.get<Run>(`/reconciliation/runs/${encodeURIComponent(id)}`, { accessToken })),
+    );
+  }
+
   return (
-    <main className="space-y-6 p-6">
-      <header>
-        <h1 className="text-2xl font-semibold">{t("reconciliation.title")}</h1>
-        <p className="mt-2 text-muted-foreground">{t("reconciliation.description")}</p>
+    <div className="mx-auto w-full min-w-0 max-w-screen-2xl space-y-4">
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">{t("reconciliation.title")}</h1>
+          <p className="mt-1 text-sm text-muted-foreground">{t("reconciliation.workspace.subtitle")}</p>
+        </div>
+        <Button onClick={startCreate} disabled={busy}>
+          <Plus aria-hidden />
+          {t("reconciliation.addSource")}
+        </Button>
       </header>
-      {error && (
-        <p role="alert" className="text-destructive">
+      {error && !showForm && (
+        <p
+          role="alert"
+          className="rounded-lg border border-destructive/20 bg-destructive/5 p-3 text-sm text-destructive"
+        >
           {t(`reconciliation.errors.${error}`)}
         </p>
       )}
-      {notice && <p role="status">{t(`reconciliation.${notice}`)}</p>}
-      <PricingCoveragePanel accessToken={accessToken} />
-      <section aria-label={t("reconciliation.sources")} className="space-y-4 rounded-lg border p-4">
-        <div className="flex flex-wrap items-end gap-3">
-          <label className="min-w-64 flex-1">
+      {notice && (
+        <p role="status" className="text-sm text-muted-foreground">
+          {t(`reconciliation.${notice}`)}
+        </p>
+      )}
+      <div className="flex flex-wrap items-end gap-3 rounded-xl border bg-card p-4">
+        <label className="block w-full min-w-0 space-y-1.5 text-xs font-medium text-muted-foreground sm:min-w-64 sm:flex-1">
+          {t("reconciliation.source")}
+          <ReconciliationSelect
+            aria-label={t("reconciliation.source")}
+            value={selected}
+            disabled={busy}
+            onChange={(e) => selectSource(e.target.value)}
+          >
+            <option value="">{t("reconciliation.chooseSource")}</option>
+            {sources.map((source) => (
+              <option key={source.id} value={source.id}>
+                {source.name} · {source.platform === "newapi" ? "NewAPI" : "Sub2API"}
+              </option>
+            ))}
+          </ReconciliationSelect>
+        </label>
+        {activeSource && (
+          <p className="pb-2 text-xs text-muted-foreground">
+            {t("reconciliation.timezone")} · {activeSource.timezone}
+          </p>
+        )}
+      </div>
+      <Tabs value={view} onValueChange={(value) => setView(String(value))} className="gap-5">
+        <TabsList variant="line" className="max-w-full justify-start overflow-x-auto">
+          <TabsTrigger value="results">
+            <ListChecks aria-hidden />
+            {t("reconciliation.results")}
+          </TabsTrigger>
+          <TabsTrigger value="collection">
+            <CalendarClock aria-hidden />
+            {t("reconciliation.workspace.collectTab")}
+          </TabsTrigger>
+          <TabsTrigger value="sources">
+            <Settings2 aria-hidden />
             {t("reconciliation.source")}
-            <select
-              aria-label={t("reconciliation.source")}
-              className={fieldClass}
-              value={selected}
-              disabled={busy}
-              onChange={(e) => selectSource(e.target.value)}
-            >
-              <option value="">{t("reconciliation.chooseSource")}</option>
-              {sources.map((source) => (
-                <option key={source.id} value={source.id}>
-                  {source.name} · {source.platform === "newapi" ? "NewAPI" : "Sub2API"}
-                </option>
-              ))}
-            </select>
-          </label>
-          <Button disabled={busy} onClick={startCreate}>
-            {t("reconciliation.addSource")}
-          </Button>
-          {activeSource && (
+          </TabsTrigger>
+          <TabsTrigger value="pricing">
+            <BookOpen aria-hidden />
+            {t("reconciliation.workspace.pricingTab")}
+          </TabsTrigger>
+        </TabsList>
+        <TabsContent value="results" className="space-y-4">
+          {selected ? (
             <>
-              <Button variant="outline" disabled={busy} onClick={startEdit}>
-                {t("reconciliation.edit")}
-              </Button>
-              <Button
-                variant="outline"
-                disabled={busy}
-                onClick={() =>
-                  void perform(async () => {
-                    setCapability(
-                      await api.post<Capability>(`/reconciliation/sources/${encodeURIComponent(selected)}/verify`, {
-                        accessToken,
-                      }),
-                    );
-                  })
-                }
-              >
-                {t("reconciliation.verify")}
-              </Button>
-              <Button
-                variant="outline"
-                disabled={busy}
-                onClick={() => {
-                  if (window.confirm(t("reconciliation.deleteConfirm")))
-                    void perform(async () => {
-                      await api.delete(`/reconciliation/sources/${encodeURIComponent(selected)}`, { accessToken });
-                      selectSource("");
-                      await refresh();
-                    });
-                }}
-              >
-                {t("reconciliation.delete")}
-              </Button>
+              <section aria-label={t("reconciliation.runs")} className="flex flex-wrap items-end gap-3">
+                <label className="block w-full min-w-0 space-y-1.5 text-xs font-medium text-muted-foreground sm:flex-1">
+                  {t("reconciliation.runs")}
+                  <ReconciliationSelect
+                    aria-label={t("reconciliation.runs")}
+                    value={detail?.id ?? ""}
+                    disabled={busy || historyBusy || !runs.length}
+                    onChange={(event) => selectRun(event.target.value)}
+                  >
+                    <option value="">{t(historyBusy ? "reconciliation.loadingRuns" : "reconciliation.noRuns")}</option>
+                    {runs.map((run) => (
+                      <option key={run.id} value={run.id}>
+                        {displayTime(run.from, locale, activeSource?.timezone)} –{" "}
+                        {displayTime(run.to, locale, activeSource?.timezone)} ·{" "}
+                        {t("reconciliation.workspace.records", { count: run.record_count })} · {run.id.slice(0, 6)}
+                      </option>
+                    ))}
+                  </ReconciliationSelect>
+                </label>
+                {nextCursor && (
+                  <Button variant="outline" disabled={historyBusy} onClick={() => void loadMoreRuns()}>
+                    <Download aria-hidden />
+                    {t("reconciliation.loadMoreRuns")}
+                  </Button>
+                )}
+              </section>
+              {historyBusy && (
+                <p role="status" className="text-sm text-muted-foreground">
+                  {t("reconciliation.loadingRuns")}
+                </p>
+              )}
+              {detail && (
+                <ReconciliationResults
+                  key={detail.id}
+                  detail={detail}
+                  accessToken={accessToken}
+                  busy={busy}
+                  onExport={() => void perform(exportEvidence)}
+                />
+              )}
+              {!detail && !historyBusy && (
+                <div className="rounded-xl border border-dashed p-10 text-center">
+                  <Database aria-hidden className="mx-auto mb-3 size-8 text-muted-foreground" />
+                  <p className="mb-4 text-sm text-muted-foreground">{t("reconciliation.noRuns")}</p>
+                  <Button onClick={() => setView("collection")}>
+                    <RefreshCw aria-hidden />
+                    {t("reconciliation.collection")}
+                  </Button>
+                </div>
+              )}
             </>
+          ) : (
+            <div className="rounded-xl border border-dashed p-12 text-center text-muted-foreground">
+              <Database aria-hidden className="mx-auto mb-3 size-8" />
+              <p>{t("reconciliation.workspace.emptySource")}</p>
+            </div>
           )}
-        </div>
-        {showForm && (
+        </TabsContent>
+        <TabsContent value="collection" keepMounted>
+          {activeSource && (
+            <section
+              aria-label={t("reconciliation.collection")}
+              className="space-y-5 rounded-xl border bg-card p-5 text-sm [&_label]:space-y-1.5"
+            >
+              <h2 className="text-lg font-semibold">{t("reconciliation.collection")}</h2>
+              <p>{t("reconciliation.periodHelp", { timezone: activeSource.timezone })}</p>
+
+              <div className="flex flex-wrap gap-4">
+                <label className="w-full min-w-0 sm:w-auto">
+                  {t("reconciliation.from")}
+                  <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+                </label>
+                <label className="w-full min-w-0 sm:w-auto">
+                  {t("reconciliation.to")}
+                  <Input type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} />
+                </label>
+              </div>
+              <ReconciliationJobs
+                key={activeSource.id + ":" + activeSource.updated_at}
+                source={activeSource}
+                from={from}
+                to={to}
+                accessToken={accessToken}
+                onRun={collected}
+                onStart={() => {
+                  detailPinned.current = false;
+                }}
+              />
+              {!activeSource.has_credential && (
+                <p className="text-sm text-muted-foreground">{t("reconciliation.importOnly")}</p>
+              )}
+              <details className="group rounded-lg border p-4">
+                <summary className="flex cursor-pointer items-center gap-2 font-medium">
+                  <Upload aria-hidden className="size-4" />
+                  {t("reconciliation.workspace.fileImport")}
+                  <ChevronDown
+                    aria-hidden
+                    className="ml-auto size-4 shrink-0 transition-transform group-open:rotate-180"
+                  />
+                </summary>
+                <div className="mt-4 space-y-3">
+                  {activeSource.platform === "newapi" && (
+                    <label>
+                      {t("reconciliation.quotaUnit")}
+                      <Input inputMode="decimal" value={quotaUnit} onChange={(e) => setQuotaUnit(e.target.value)} />
+                    </label>
+                  )}
+                  <label className="block">
+                    {t("reconciliation.file")}
+                    <Input
+                      type="file"
+                      accept=".json,.ndjson,.jsonl,.csv"
+                      disabled={busy}
+                      onChange={(event) => chooseFile(event.target.files?.[0])}
+                    />
+                  </label>
+                  <p className="text-sm text-muted-foreground">{t("reconciliation.fileHelp")}</p>
+                  {records && (
+                    <>
+                      <p>{t("reconciliation.preview", { filename, count: records.length })}</p>
+                      <details>
+                        <summary>{t("reconciliation.previewFields")}</summary>
+                        <pre className="max-h-56 overflow-auto rounded bg-muted p-3">
+                          {JSON.stringify(records.slice(0, 3), null, 2)}
+                        </pre>
+                      </details>
+                      <Button disabled={busy || periodInvalid} onClick={() => void perform(() => collect(true))}>
+                        {t("reconciliation.import")}
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </details>
+            </section>
+          )}
+
+          {!activeSource && <p className="p-6 text-muted-foreground">{t("reconciliation.chooseSource")}</p>}
+        </TabsContent>
+        <TabsContent value="sources" className="space-y-4">
+          {activeSource ? (
+            <section
+              aria-label={t("reconciliation.sources")}
+              className="space-y-5 rounded-xl border bg-card p-5 text-sm"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="font-semibold">{activeSource.name}</h2>
+                <div className="flex flex-wrap gap-2">
+                  {activeSource && (
+                    <>
+                      <Button variant="outline" disabled={busy} onClick={startEdit}>
+                        <Pencil aria-hidden />
+                        {t("reconciliation.edit")}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() =>
+                          void perform(async () => {
+                            setCapability(
+                              await api.post<Capability>(
+                                `/reconciliation/sources/${encodeURIComponent(selected)}/verify`,
+                                {
+                                  accessToken,
+                                },
+                              ),
+                            );
+                          })
+                        }
+                      >
+                        <Cable aria-hidden />
+                        {t("reconciliation.verify")}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => {
+                          if (window.confirm(t("reconciliation.deleteConfirm")))
+                            void perform(async () => {
+                              await api.delete(`/reconciliation/sources/${encodeURIComponent(selected)}`, {
+                                accessToken,
+                              });
+                              selectSource("");
+                              await refresh();
+                            });
+                        }}
+                      >
+                        <Trash2 aria-hidden />
+                        {t("reconciliation.delete")}
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </div>
+              <dl className="grid gap-4 sm:grid-cols-2">
+                {(
+                  [
+                    ["baseUrl", activeSource.base_url],
+                    ["account", activeSource.account_id],
+                    ["suppliers", (activeSource.supplier_names ?? activeSource.supplier_ids).join(", ")],
+                    ["timezone", activeSource.timezone],
+                  ] as const
+                ).map(([key, value]) => (
+                  <div key={key}>
+                    <dt className="mb-1 text-muted-foreground">{t(`reconciliation.${key}`)}</dt>
+                    <dd className="break-all">{value || t("reconciliation.unknown")}</dd>
+                  </div>
+                ))}
+              </dl>
+              <div className="rounded-lg bg-muted/40 p-3">
+                <ReconciliationAuthorization source={activeSource} />
+              </div>
+              {capability && (
+                <div role="status">
+                  <p>{t("reconciliation.verified", { count: capability.sample_count })}</p>
+                  <ul className="list-disc pl-5">
+                    {capability.limitations.map((reason) => (
+                      <li key={reason}>{t(`reconciliation.reasons.${reason}`)}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </section>
+          ) : (
+            <p className="p-6 text-muted-foreground">{t("reconciliation.workspace.emptySource")}</p>
+          )}
+        </TabsContent>
+        <TabsContent value="pricing">
+          <PricingCoveragePanel accessToken={accessToken} />
+        </TabsContent>
+      </Tabs>
+      <Dialog
+        open={showForm}
+        onOpenChange={(open) => {
+          if (!busy) {
+            setShowForm(open);
+            if (!open) setForm(emptyForm);
+          }
+        }}
+      >
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{t(editing ? "reconciliation.workspace.editSource" : "reconciliation.addSource")}</DialogTitle>
+            <DialogDescription>{t("reconciliation.scopeHelp")}</DialogDescription>
+          </DialogHeader>
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {t(`reconciliation.errors.${error}`)}
+            </p>
+          )}
           <form
-            className="grid gap-4 rounded-md bg-muted/30 p-4 md:grid-cols-2"
+            className="grid gap-4 text-sm [&_label]:space-y-1.5 md:grid-cols-2"
             onSubmit={(event) => {
               event.preventDefault();
               void perform(save);
@@ -340,9 +628,8 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
             </label>
             <label>
               {t("reconciliation.platform")}
-              <select
+              <ReconciliationSelect
                 aria-label={t("reconciliation.platform")}
-                className={fieldClass}
                 value={form.platform}
                 onChange={(e) =>
                   setForm((previous) => ({
@@ -355,7 +642,7 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
               >
                 <option value="newapi">NewAPI</option>
                 <option value="sub2api">Sub2API</option>
-              </select>
+              </ReconciliationSelect>
             </label>
             <label>
               {t("reconciliation.baseUrl")}
@@ -407,8 +694,7 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
             )}
             <label className="md:col-span-2">
               {t("reconciliation.contract")}
-              <select
-                className={fieldClass}
+              <ReconciliationSelect
                 aria-label={t("reconciliation.contract")}
                 value={form.usage_contract}
                 onChange={(event) => setForm({ ...form, usage_contract: event.target.value })}
@@ -419,16 +705,17 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
                     revision: form.platform === "newapi" ? "04dfcbb7" : "f53641e5",
                   })}
                 </option>
-              </select>
+              </ReconciliationSelect>
               <span className="text-sm text-muted-foreground">{t("reconciliation.contractHelp")}</span>
             </label>
             <fieldset className="md:col-span-2">
               <legend>{t("reconciliation.suppliers")}</legend>
               <p className="text-sm text-muted-foreground">{t("reconciliation.scopeHelp")}</p>
               {suppliers.map((supplier) => (
-                <label key={supplier.id} className="mr-4 inline-flex items-center gap-2">
+                <label key={supplier.id} className="mr-4 inline-flex items-center gap-2 py-1">
                   <input
                     type="checkbox"
+                    className="size-4 rounded border-input accent-primary"
                     checked={form.supplier_ids.includes(supplier.id)}
                     onChange={(e) =>
                       setForm({
@@ -450,6 +737,7 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
               <Button
                 type="button"
                 variant="outline"
+                disabled={busy}
                 onClick={() => {
                   setShowForm(false);
                   setForm(emptyForm);
@@ -459,116 +747,9 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
               </Button>
             </div>
           </form>
-        )}
-        {capability && (
-          <div role="status">
-            <p>{t("reconciliation.verified", { count: capability.sample_count })}</p>
-            <ul className="list-disc pl-5">
-              {capability.limitations.map((reason) => (
-                <li key={reason}>{t(`reconciliation.reasons.${reason}`)}</li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </section>
-      {activeSource && (
-        <section aria-label={t("reconciliation.collection")} className="space-y-4 rounded-lg border p-4">
-          <h2 className="text-lg font-semibold">{t("reconciliation.collection")}</h2>
-          <p>{t("reconciliation.periodHelp", { timezone: activeSource.timezone })}</p>
-          <ReconciliationAuthorization source={activeSource} />
-          <div className="flex flex-wrap gap-4">
-            <label>
-              {t("reconciliation.from")}
-              <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
-            </label>
-            <label>
-              {t("reconciliation.to")}
-              <Input type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} />
-            </label>
-            {activeSource.platform === "newapi" && (
-              <label>
-                {t("reconciliation.quotaUnit")}
-                <Input inputMode="decimal" value={quotaUnit} onChange={(e) => setQuotaUnit(e.target.value)} />
-              </label>
-            )}
-          </div>
-          <ReconciliationJobs
-            key={activeSource.id + ":" + activeSource.updated_at}
-            source={activeSource}
-            from={from}
-            to={to}
-            accessToken={accessToken}
-            onRun={collected}
-          />
-          {!activeSource.has_credential && (
-            <p className="text-sm text-muted-foreground">{t("reconciliation.importOnly")}</p>
-          )}
-          <label className="block">
-            {t("reconciliation.file")}
-            <Input
-              type="file"
-              accept=".json,.ndjson,.jsonl,.csv"
-              disabled={busy}
-              onChange={(event) => chooseFile(event.target.files?.[0])}
-            />
-          </label>
-          <p className="text-sm text-muted-foreground">{t("reconciliation.fileHelp")}</p>
-          {records && (
-            <>
-              <p>{t("reconciliation.preview", { filename, count: records.length })}</p>
-              <details>
-                <summary>{t("reconciliation.previewFields")}</summary>
-                <pre className="max-h-56 overflow-auto rounded bg-muted p-3">
-                  {JSON.stringify(records.slice(0, 3), null, 2)}
-                </pre>
-              </details>
-              <Button disabled={busy || periodInvalid} onClick={() => void perform(() => collect(true))}>
-                {t("reconciliation.import")}
-              </Button>
-            </>
-          )}
-        </section>
-      )}
-      {selected && (
-        <section className="space-y-3" aria-label={t("reconciliation.runs")}>
-          <h2 className="text-lg font-semibold">{t("reconciliation.runs")}</h2>
-          {!runs.length && !historyBusy && <p>{t("reconciliation.noRuns")}</p>}
-          {historyBusy && <p role="status">{t("reconciliation.loadingRuns")}</p>}
-          <div className="flex flex-wrap gap-2">
-            {runs.map((run) => (
-              <Button
-                key={run.id}
-                variant={detail?.id === run.id ? "default" : "outline"}
-                disabled={busy}
-                onClick={() =>
-                  void perform(async () =>
-                    setDetail(
-                      await api.get<Run>(`/reconciliation/runs/${encodeURIComponent(run.id)}`, { accessToken }),
-                    ),
-                  )
-                }
-              >
-                {run.from} – {run.to} · {run.record_count}
-              </Button>
-            ))}
-          </div>
-          {nextCursor && (
-            <Button variant="outline" disabled={historyBusy} onClick={() => void loadMoreRuns()}>
-              {t("reconciliation.loadMoreRuns")}
-            </Button>
-          )}
-        </section>
-      )}
-      {detail && (
-        <ReconciliationResults
-          key={detail.id}
-          detail={detail}
-          accessToken={accessToken}
-          busy={busy}
-          onExport={() => void perform(exportEvidence)}
-        />
-      )}
-    </main>
+        </DialogContent>
+      </Dialog>
+    </div>
   );
 }
 

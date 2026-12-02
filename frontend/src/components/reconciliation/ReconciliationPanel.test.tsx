@@ -74,6 +74,7 @@ describe("对账管理工作流", () => {
       ),
     );
     await waitFor(() => expect(screen.queryByLabelText(/账单访问凭据/)).not.toBeInTheDocument());
+    await user.click(screen.getByRole("tab", { name: "数据源", exact: true }));
     await user.click(screen.getByRole("button", { name: "编辑" }));
     expect(screen.getByLabelText(/账单访问凭据/)).toHaveValue("");
   });
@@ -96,7 +97,7 @@ describe("对账管理工作流", () => {
     await user.click(screen.getByRole("button", { name: "保存数据源" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("无法完整读取上游账单");
     expect(screen.queryByText("private upstream body")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "EN" }));
+    await user.click(screen.getByRole("button", { name: "EN", hidden: true }));
     expect(screen.getByLabelText("Source", { exact: true })).toHaveRole("combobox");
     expect(screen.getByRole("alert")).toHaveTextContent("Cannot read upstream bills");
     expect(screen.getByLabelText("Name")).toHaveValue("用户原文");
@@ -117,6 +118,7 @@ describe("对账管理工作流", () => {
       screen.getByLabelText("Source"),
       await screen.findByRole("option", { name: "Supplier A · NewAPI" }),
     );
+    await user.click(screen.getByRole("tab", { name: "Collection & schedule" }));
     expect(screen.getByRole("button", { name: "Sync and reconcile" })).toBeDisabled();
     expect(screen.getByText(/No billing credential configured/)).toBeVisible();
   });

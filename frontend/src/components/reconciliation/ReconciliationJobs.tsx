@@ -1,12 +1,14 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useT } from "@/i18n";
+import { useI18n, useT } from "@/i18n";
 import { createApiClient } from "@/lib/http/client";
 import { getProxyBaseUrl, getGlobalLitellmHeaderName } from "@/components/networking";
+import { RefreshCw, CalendarClock, History, ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { reconciliationError } from "./reconciliationError";
 import type { Source, Run } from "./types";
+import { displayTime } from "./presentation";
 
 const api = createApiClient({ getBaseUrl: getProxyBaseUrl, getAuthHeaderName: getGlobalLitellmHeaderName });
 /** 任务状态保留来源和窗口；金额与逐笔证据从持久化 Run 单独读取。 */
@@ -42,14 +44,17 @@ export default function ReconciliationJobs({
   to,
   accessToken,
   onRun,
+  onStart,
 }: {
   source: Source;
   from: string;
   to: string;
   accessToken: string;
   onRun: (run: Run) => void;
+  onStart?: () => void;
 }) {
   const t = useT();
+  const { locale } = useI18n();
   const [jobs, setJobs] = useState<Job[]>([]);
   const [plan, setPlan] = useState<Schedule | null>(null);
   const [busy, setBusy] = useState(false);
@@ -57,6 +62,7 @@ export default function ReconciliationJobs({
   const [pollError, setPollError] = useState("");
   const [saved, setSaved] = useState(false);
   const shown = useRef("");
+  const initialized = useRef(false);
   const edited = useRef(false);
   const lastServerEnabled = useRef<boolean | null>(null);
 
@@ -101,7 +107,11 @@ export default function ReconciliationJobs({
             : schedule,
         );
         const runID = result.data.find((job) => job.state === "succeeded")?.run_id;
-        if (runID && shown.current !== runID) {
+        // 首次轮询只记基线，不用旧完成任务覆盖用户正在查看的历史批次。
+        const changed = initialized.current && runID && shown.current !== runID;
+        initialized.current = true;
+        if (!changed) shown.current = runID || "";
+        if (changed) {
           const run = await api.get<Run>(`/reconciliation/runs/${encodeURIComponent(runID)}`, { accessToken });
           if (active) {
             shown.current = runID;
@@ -147,6 +157,7 @@ export default function ReconciliationJobs({
 
   /** 将选中窗口交给持久化队列；后端处理重启、退避和幂等，浏览器关闭不取消任务。 */
   async function enqueue(start = from, end = to) {
+    onStart?.();
     await api.post<Job>(`/reconciliation/sources/${encodeURIComponent(source.id)}/jobs`, {
       accessToken,
       body: { from: start, to: end },
@@ -158,8 +169,7 @@ export default function ReconciliationJobs({
   const invalidSource = !source.has_credential || invalidPeriod;
   const disabled = busy || invalidSource || activeJob;
   return (
-    <section className="space-y-3 rounded-md border p-4" aria-label={t("reconciliation.jobs.title")}>
-      <h3 className="font-semibold">{t("reconciliation.jobs.title")}</h3>
+    <section className="space-y-4 text-sm" aria-label={t("reconciliation.jobs.title")}>
       <p className="text-sm text-muted-foreground">{t("reconciliation.jobs.help")}</p>
       {(error || pollError) && (
         <p role="alert" className="text-destructive">
@@ -168,114 +178,141 @@ export default function ReconciliationJobs({
       )}
       {saved && <p role="status">{t("reconciliation.jobs.saved")}</p>}
       <Button disabled={disabled} onClick={() => void perform(() => enqueue())}>
+        <RefreshCw aria-hidden />
         {t("reconciliation.sync")}
       </Button>
       {plan && (
-        <fieldset className="space-y-2 rounded border p-3">
-          <legend>{t("reconciliation.jobs.schedule")}</legend>
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={plan.enabled}
-              disabled={busy}
-              onChange={(event) => editPlan({ enabled: event.target.checked })}
-            />
-            {t("reconciliation.jobs.enabled")}
-          </label>
-          <div className="flex flex-wrap gap-3">
-            <label>
-              {t("reconciliation.jobs.hour")}
-              <Input
-                type="number"
-                min={0}
-                max={23}
-                value={plan.hour}
-                onChange={(event) => editPlan({ hour: Number(event.target.value) })}
-              />
-            </label>
-            <label>
-              {t("reconciliation.jobs.lookback")}
-              <Input
-                type="number"
-                min={1}
-                max={31}
-                value={plan.lookback_days}
-                onChange={(event) => editPlan({ lookback_days: Number(event.target.value) })}
-              />
-            </label>
-          </div>
-          <p>{t("reconciliation.jobs.timezone", { timezone: source.timezone })}</p>
-          {plan.next_run && <p>{t("reconciliation.jobs.next", { time: plan.next_run })}</p>}
-          {plan.not_before && <p role="status">{t("reconciliation.jobs.scheduleRetry", { time: plan.not_before })}</p>}
-          {plan.last_error && !plan.enabled && <p role="status">{t("reconciliation.jobs.schedulePaused")}</p>}
-          {plan.last_error && <p role="status">{t(`reconciliation.errors.${plan.last_error}`)}</p>}
-          <Button
-            variant="outline"
-            disabled={busy}
-            onClick={() =>
-              void perform(async () => {
-                const next = await api.request<Schedule>(
-                  "PUT",
-                  `/reconciliation/sources/${encodeURIComponent(source.id)}/schedule`,
-                  {
-                    accessToken,
-                    body: {
-                      enabled: plan.enabled,
-                      hour: plan.hour,
-                      lookback_days: plan.lookback_days,
-                      version: plan.version,
-                    },
-                  },
-                );
-                setPlan(next);
-                edited.current = false;
-                setSaved(true);
-              })
-            }
-          >
-            {t("reconciliation.jobs.save")}
-          </Button>
-        </fieldset>
-      )}
-      <ul className="space-y-2">
-        {jobs.slice(0, 10).map((job) => (
-          <li key={job.id} className="space-y-1 rounded border p-3">
-            <p>
-              {job.from} – {job.to}
-            </p>
-            <p>
-              {t(`reconciliation.jobs.states.${job.state}`)} ·{" "}
-              {t("reconciliation.jobs.attempts", { count: job.attempts })}
-            </p>
-            {job.last_error && <p>{t(`reconciliation.errors.${job.last_error}`)}</p>}
-            {job.not_before && job.state === "retry_wait" && (
-              <p>{t("reconciliation.jobs.retryAt", { time: job.not_before })}</p>
-            )}
-            {["queued", "running", "retry_wait"].includes(job.state) && (
-              <Button
-                variant="outline"
+        <details className="group rounded-lg border p-4" open={plan.last_error ? true : undefined}>
+          <summary className="flex cursor-pointer items-center gap-2 font-medium">
+            <CalendarClock aria-hidden className="size-4" />
+            {t("reconciliation.jobs.schedule")}
+            <ChevronDown aria-hidden className="ml-auto size-4 shrink-0 transition-transform group-open:rotate-180" />
+          </summary>
+          <fieldset className="mt-4 space-y-3">
+            <legend className="sr-only">{t("reconciliation.jobs.schedule")}</legend>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                className="size-4 accent-primary"
+                checked={plan.enabled}
                 disabled={busy}
-                onClick={() =>
-                  void perform(async () => {
-                    await api.post(`/reconciliation/jobs/${encodeURIComponent(job.id)}/cancel`, { accessToken });
-                  })
-                }
-              >
-                {t("reconciliation.jobs.cancel")}
-              </Button>
+                onChange={(event) => editPlan({ enabled: event.target.checked })}
+              />
+              {t("reconciliation.jobs.enabled")}
+            </label>
+            <div className="flex flex-wrap gap-3">
+              <label>
+                {t("reconciliation.jobs.hour")}
+                <Input
+                  type="number"
+                  min={0}
+                  max={23}
+                  value={plan.hour}
+                  onChange={(event) => editPlan({ hour: Number(event.target.value) })}
+                />
+              </label>
+              <label>
+                {t("reconciliation.jobs.lookback")}
+                <Input
+                  type="number"
+                  min={1}
+                  max={31}
+                  value={plan.lookback_days}
+                  onChange={(event) => editPlan({ lookback_days: Number(event.target.value) })}
+                />
+              </label>
+            </div>
+            <p>{t("reconciliation.jobs.timezone", { timezone: source.timezone })}</p>
+            {plan.next_run && (
+              <p>{t("reconciliation.jobs.next", { time: displayTime(plan.next_run, locale, source.timezone) })}</p>
             )}
-            {["failed", "needs_auth", "canceled"].includes(job.state) && (
-              <Button
-                variant="outline"
-                disabled={disabled}
-                onClick={() => void perform(() => enqueue(job.from, job.to))}
-              >
-                {t("reconciliation.jobs.retry")}
-              </Button>
+            {plan.not_before && (
+              <p role="status">
+                {t("reconciliation.jobs.scheduleRetry", {
+                  time: displayTime(plan.not_before, locale, source.timezone),
+                })}
+              </p>
             )}
-          </li>
-        ))}
-      </ul>
+            {plan.last_error && !plan.enabled && <p role="status">{t("reconciliation.jobs.schedulePaused")}</p>}
+            {plan.last_error && <p role="status">{t(`reconciliation.errors.${plan.last_error}`)}</p>}
+            <Button
+              variant="outline"
+              disabled={busy}
+              onClick={() =>
+                void perform(async () => {
+                  const next = await api.request<Schedule>(
+                    "PUT",
+                    `/reconciliation/sources/${encodeURIComponent(source.id)}/schedule`,
+                    {
+                      accessToken,
+                      body: {
+                        enabled: plan.enabled,
+                        hour: plan.hour,
+                        lookback_days: plan.lookback_days,
+                        version: plan.version,
+                      },
+                    },
+                  );
+                  setPlan(next);
+                  edited.current = false;
+                  setSaved(true);
+                })
+              }
+            >
+              {t("reconciliation.jobs.save")}
+            </Button>
+          </fieldset>
+        </details>
+      )}
+      <details className="group rounded-lg border p-4" open={jobs.length > 0 || undefined}>
+        <summary className="flex cursor-pointer items-center gap-2 font-medium">
+          <History aria-hidden className="size-4" />
+          {t("reconciliation.jobs.title")}
+          <span className="text-xs text-muted-foreground">{jobs.length}</span>
+          <ChevronDown aria-hidden className="ml-auto size-4 shrink-0 transition-transform group-open:rotate-180" />
+        </summary>
+        <ul className="mt-4 max-h-80 space-y-2 overflow-y-auto">
+          {jobs.slice(0, 10).map((job) => (
+            <li key={job.id} className="space-y-1 break-words rounded border p-3">
+              <p>
+                {displayTime(job.from, locale, source.timezone)} – {displayTime(job.to, locale, source.timezone)}
+              </p>
+              <p>
+                {t(`reconciliation.jobs.states.${job.state}`)} ·{" "}
+                {t("reconciliation.jobs.attempts", { count: job.attempts })}
+              </p>
+              {job.last_error && <p>{t(`reconciliation.errors.${job.last_error}`)}</p>}
+              {job.not_before && job.state === "retry_wait" && (
+                <p>
+                  {t("reconciliation.jobs.retryAt", { time: displayTime(job.not_before, locale, source.timezone) })}
+                </p>
+              )}
+              {["queued", "running", "retry_wait"].includes(job.state) && (
+                <Button
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() =>
+                    void perform(async () => {
+                      await api.post(`/reconciliation/jobs/${encodeURIComponent(job.id)}/cancel`, { accessToken });
+                    })
+                  }
+                >
+                  {t("reconciliation.jobs.cancel")}
+                </Button>
+              )}
+              {["failed", "needs_auth", "canceled"].includes(job.state) && (
+                <Button
+                  variant="outline"
+                  disabled={disabled}
+                  onClick={() => void perform(() => enqueue(job.from, job.to))}
+                >
+                  {t("reconciliation.jobs.retry")}
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
+      </details>
     </section>
   );
 }

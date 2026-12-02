@@ -6,6 +6,21 @@ Platform administrators open **Platform management → Reconciliation** (`/recon
 
 The result separates request matching, recorded-amount comparison, and usage/price-rule verification. **Amounts equal** does not certify all pricing dimensions or make a usage log a financial receipt.
 
+## Use the reconciliation workspace
+
+The page selects the first source and its latest run by default. Four tabs separate the work:
+
+| Tab | Actions |
+| --- | --- |
+| Results | Select a historical run, inspect XHub/supplier/difference totals, filter findings and export complete evidence |
+| Collection & schedule | Choose a billing window; expand daily collection, job history or file import as needed |
+| Source | Inspect account scope, edit the connection, verify access or delete the source; create/edit forms open in a dialog |
+| Pricing reference | Inspect reference profiles, deployment coverage and adapter capabilities without changing actual billing |
+
+Results initially show **To review**, with 20 findings per page. Filter equal amounts or out-of-scope records separately; an empty search offers a reset to all records. The list uses amount previews: `≈` marks truncated values, and tiny nonzero values remain visible. Expand **Exact amounts & comparison scope** or **View evidence** for full precision. Filtering and pagination never narrow the export.
+
+**View evidence** opens a side panel with overview, pricing/usage analysis, raw evidence and manual review tabs. Closing it returns to the same list position. Source changes load only that source's history, and polling does not replace a manually selected run with an old collection result.
+
 ## Configure a billing source
 
 First configure the XHub provider and model deployment using the [customer guide](user-guide.md#2-connect-models-correctly). Select **Add source** in Reconciliation.

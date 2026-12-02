@@ -4,6 +4,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useT } from "@/i18n";
 import { ApiError, createApiClient } from "@/lib/http/client";
 import { getProxyBaseUrl, getGlobalLitellmHeaderName } from "@/components/networking";
+import { ReconciliationSelect } from "./ReconciliationControls";
+import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 
 const api = createApiClient({ getBaseUrl: getProxyBaseUrl, getAuthHeaderName: getGlobalLitellmHeaderName });
@@ -135,7 +137,7 @@ export default function ReconciliationResolution({
     }
   }
   return (
-    <section aria-label={t("reconciliation.resolution.title")} className="space-y-3 rounded-lg border p-4">
+    <section aria-label={t("reconciliation.resolution.title")} className="space-y-4 text-sm [&_label]:space-y-1.5">
       <h3 className="font-semibold">{t("reconciliation.resolution.title")}</h3>
       <p>{t("reconciliation.resolution.boundary")}</p>
       <p className="break-all font-mono text-xs">{t("reconciliation.resolution.target", { id: findingId })}</p>
@@ -152,12 +154,11 @@ export default function ReconciliationResolution({
           </p>
           <label className="block">
             {t("reconciliation.resolution.action")}
-            <select
+            <ReconciliationSelect
               aria-label={t("reconciliation.resolution.action")}
               value={action}
               disabled={busy}
               onChange={(e) => setAction(e.target.value as ResolutionEvent["action"])}
-              className="block w-full rounded border bg-background p-2"
             >
               {(["accept_difference", "waiting_supplier", "reopen"] as const).map((value) => (
                 <option
@@ -168,17 +169,11 @@ export default function ReconciliationResolution({
                   {t(`reconciliation.resolution.actions.${value}`)}
                 </option>
               ))}
-            </select>
+            </ReconciliationSelect>
           </label>
           <label className="block">
             {t("reconciliation.resolution.reason")}
-            <textarea
-              value={reason}
-              disabled={busy}
-              onChange={(e) => setReason(e.target.value)}
-              rows={3}
-              className="block w-full rounded border bg-background p-2"
-            />
+            <Textarea value={reason} disabled={busy} onChange={(e) => setReason(e.target.value)} rows={3} />
           </label>
           <Button disabled={busy || !reason.trim()} onClick={() => void submit()}>
             {t("reconciliation.resolution.save")}

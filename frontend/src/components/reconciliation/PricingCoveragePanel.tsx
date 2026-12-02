@@ -70,7 +70,7 @@ export default function PricingCoveragePanel({ accessToken }: { accessToken: str
     codes.map((code) => pricingLabel(t, group, code)).join(" · ") || text("none");
   const cell = "border-b p-2 align-top";
   return (
-    <section aria-label={text("coverageTitle")} className="space-y-3 rounded-lg border p-4">
+    <section aria-label={text("coverageTitle")} className="space-y-4 rounded-xl border bg-card p-5 text-sm">
       <h2 className="text-lg font-semibold">{text("coverageTitle")}</h2>
       <p className="text-sm text-muted-foreground">{text("referenceBoundary")}</p>
       <Button variant="outline" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -102,10 +102,10 @@ export default function PricingCoveragePanel({ accessToken }: { accessToken: str
               <h3 className="font-semibold">{text("deployments")}</h3>
               <p>{text("coverageBoundary")}</p>
               {data.coverage.length === 0 && <p>{text("noDeployments")}</p>}
-              <div className="overflow-x-auto">
-                <table className="w-full text-left">
+              <div className="max-h-96 overflow-auto rounded-lg border">
+                <table className="w-full min-w-[640px] text-left text-sm">
                   <caption className="sr-only">{text("deployments")}</caption>
-                  <thead>
+                  <thead className="sticky top-0 bg-muted">
                     <tr>
                       {["deployment", "identity", "coverage", "dimensionsTitle"].map((key) => (
                         <th key={key} className={cell}>
@@ -150,7 +150,7 @@ export default function PricingCoveragePanel({ accessToken }: { accessToken: str
                               {text("missing")}: {labels("dimensions", row.missing_dimensions)}
                             </p>
                             <p>
-                              {text("conditions")}: {labels("conditions", row.required_context)}
+                              {text("conditionsTitle")}: {labels("conditions", row.required_context)}
                             </p>
                           </td>
                         </tr>
@@ -158,43 +158,47 @@ export default function PricingCoveragePanel({ accessToken }: { accessToken: str
                   </tbody>
                 </table>
               </div>
-              <h3 className="font-semibold">{text("profiles")}</h3>
-              <p>{text("profileSource")}</p>
-              {data.profiles
-                .filter((profile) => matches(profile.model_version))
-                .map((profile) => (
-                  <details key={profile.id} className="rounded border p-3">
-                    <summary className="cursor-pointer font-mono">{profile.model_version}</summary>
-                    <div className="mt-3 space-y-2">
-                      <p>{text("rate")}</p>
-                      <dl className="grid gap-1 sm:grid-cols-2">
-                        {Object.entries(profile.rates).map(([key, value]) => (
-                          <div key={key}>
-                            <dt>{pricingLabel(t, "dimensions", key)}</dt>
-                            <dd className="font-mono">{value}</dd>
-                          </div>
-                        ))}
-                      </dl>
-                      {!!profile.threshold_exclusive && (
-                        <p>
-                          {t("reconciliation.pricing.threshold", {
-                            tokens: profile.threshold_exclusive,
-                            input: profile.long_multiplier ?? "",
-                            output: profile.long_output_multiplier || profile.long_multiplier || "",
-                          })}
-                        </p>
-                      )}
-                      {!!profile.time_policy && <p>{text("timePolicy")}</p>}
-                      <p>
-                        {text("conditions")}: {labels("conditions", profile.required_context)}
-                      </p>
-                      <p>
-                        {text("unsupported")}: {labels("conditions", profile.unsupported_dimensions)}
-                      </p>
-                      <PricingReferenceEvidence reference={profile.reference} />
-                    </div>
-                  </details>
-                ))}
+              <details className="rounded-lg border p-4">
+                <summary className="cursor-pointer font-medium">{text("profiles")}</summary>
+                <div className="mt-4 max-h-96 space-y-4 overflow-auto">
+                  <p>{text("profileSource")}</p>
+                  {data.profiles
+                    .filter((profile) => matches(profile.model_version))
+                    .map((profile) => (
+                      <details key={profile.id} className="rounded border p-3">
+                        <summary className="cursor-pointer font-mono">{profile.model_version}</summary>
+                        <div className="mt-3 space-y-2">
+                          <p>{text("rate")}</p>
+                          <dl className="grid gap-1 sm:grid-cols-2">
+                            {Object.entries(profile.rates).map(([key, value]) => (
+                              <div key={key}>
+                                <dt>{pricingLabel(t, "dimensions", key)}</dt>
+                                <dd className="font-mono">{value}</dd>
+                              </div>
+                            ))}
+                          </dl>
+                          {!!profile.threshold_exclusive && (
+                            <p>
+                              {t("reconciliation.pricing.threshold", {
+                                tokens: profile.threshold_exclusive,
+                                input: profile.long_multiplier ?? "",
+                                output: profile.long_output_multiplier || profile.long_multiplier || "",
+                              })}
+                            </p>
+                          )}
+                          {!!profile.time_policy && <p>{text("timePolicy")}</p>}
+                          <p>
+                            {text("conditionsTitle")}: {labels("conditions", profile.required_context)}
+                          </p>
+                          <p>
+                            {text("unsupported")}: {labels("conditions", profile.unsupported_dimensions)}
+                          </p>
+                          <PricingReferenceEvidence reference={profile.reference} />
+                        </div>
+                      </details>
+                    ))}
+                </div>
+              </details>
               <details>
                 <summary className="cursor-pointer font-semibold">{text("capabilities")}</summary>
                 <p>{text("contractBoundary")}</p>

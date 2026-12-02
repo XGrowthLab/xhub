@@ -90,6 +90,9 @@ it("lists supported and unknown deployments and exposes profiles in both languag
   await user.click(screen.getByRole("button", { name: "查看价卡与覆盖" }));
   expect(await screen.findByText("共 2 个部署：1 个有精确型号参考，1 个未知。")).toBeVisible();
   expect(screen.getByText("unknown-deployment")).toBeVisible();
+  expect(screen.getAllByText("适用条件: 标准服务等级").length).toBeGreaterThan(0);
+  expect(screen.queryByText(/reconciliation\.pricing\./)).not.toBeInTheDocument();
+  await user.click(screen.getByText("精确型号参考价卡", { selector: "summary" }));
   await user.click(screen.getByText("claude-haiku-5-5", { exact: true }));
   expect(screen.getByText(/超过 100000 Token/)).toBeVisible();
   await user.type(screen.getByLabelText("筛选部署、型号或供应商"), "用户部署");
@@ -97,6 +100,8 @@ it("lists supported and unknown deployments and exposes profiles in both languag
   await user.click(screen.getByRole("button", { name: "EN" }));
   expect(screen.getByLabelText("Filter deployments, models or suppliers")).toHaveValue("用户部署");
   expect(screen.getByText("2 deployments: 1 with an exact model reference; 1 unknown.")).toBeVisible();
+  expect(screen.getByText("Required conditions: Standard service tier")).toBeVisible();
+  expect(screen.queryByText(/reconciliation\.pricing\./)).not.toBeInTheDocument();
   await user.clear(screen.getByLabelText("Filter deployments, models or suppliers"));
   await user.click(screen.getByText("Reviewed gateway contracts and limitations"));
   expect(screen.getByText("billing_tokens are billing-expression operands, not raw usage")).toBeVisible();

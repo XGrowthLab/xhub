@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { createSource } from "../../reconciliation-source";
+import { createSource, openFinding } from "../../reconciliation-source";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { GATEWAY, loginAdmin, sessionBearer, stableGoto } from "../../helpers";
@@ -153,22 +153,25 @@ test("reconciliation shows each fallback attempt and excludes local cache dispat
       expect(finding.xhub_record.attempt_ordinal).toBe(index + 1);
       expect(finding.xhub_record.supplier).toBe(credentials[index]);
       expect(finding.xhub_amount).toBe(index === 0 ? "0" : "0.000012");
-      await expect(page.getByText(`尝试 ${index + 1}`, { exact: true })).toBeVisible();
-      await expect(page.getByText(`上游 HTTP ${index === 0 ? 400 : 200}`, { exact: true })).toBeVisible();
-      await expect(page.getByText(`XHub 请求：${callID}`, { exact: true })).toBeVisible();
-      await expect(page.getByRole("row").filter({ hasText: `attempt-upstream-${index + 1}` })).toContainText(
-        credentials[index],
-      );
+      await page.getByText("精确金额与核对范围", { exact: true }).click();
       await expect(
         page.getByText("本地响应缓存命中不会请求上游，也不会生成上游尝试。历史证据缺失不能视为零出站。"),
       ).toBeVisible();
+      await openFinding(page, `attempt-upstream-${index + 1}`);
+      await expect(page.getByText(`尝试 ${index + 1}`, { exact: true })).toBeVisible();
+      await expect(page.getByText(`上游 HTTP ${index === 0 ? 400 : 200}`, { exact: true })).toBeVisible();
+      await expect(page.getByText(`XHub 请求：${callID}`, { exact: true })).toBeVisible();
+      await expect(page.getByRole("dialog")).toContainText(credentials[index]);
+      await page.keyboard.press("Escape");
     }
     await page.getByRole("button", { name: "English", exact: true }).click();
+    await openFinding(page, "attempt-upstream-2", "en");
     await expect(page.getByText("Attempt 2", { exact: true })).toBeVisible();
     await expect(page.getByText("Upstream HTTP 200", { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
     await page.getByLabel("Source", { exact: true }).selectOption(sources[0]);
     await expect(page.getByText("Attempt 2", { exact: true })).toHaveCount(0);
-    await page.getByRole("button", { name: /· 1$/ }).click();
+    await openFinding(page, "attempt-upstream-1", "en");
     await expect(page.getByText("Attempt 1", { exact: true })).toBeVisible();
     await expect(page.getByText("Upstream HTTP 400", { exact: true })).toBeVisible();
     expect(observed).toHaveLength(2);
