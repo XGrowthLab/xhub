@@ -234,6 +234,10 @@ async function verifyCorrelationIDs(page: Page, locale: Locale, { id, clientId, 
       continue;
     }
     await expect(region.getByText(value, { exact: true })).toBeVisible();
+    // 实际上游返回超长无空格 ID，校验文本仍在抽屉宽度内，不能只检查 CSS 类名。
+    const textBox = await region.getByText(value, { exact: true }).boundingBox();
+    const dialogBox = await dialog.boundingBox();
+    expect(textBox && dialogBox && textBox.x + textBox.width <= dialogBox.x + dialogBox.width).toBe(true);
     await expect(copy).toBeVisible();
     if (canCopy) {
       await copy.click();
@@ -280,7 +284,7 @@ test("upstream 502 and 504 correlation IDs can be copied from log details", asyn
       const row = await storedFailure(page, admin, response, { severity: "error", code: "upstream_http_error" });
       const id = row.request_id;
       const clientId = status === 502 ? "e2e-client-" + id : undefined;
-      const edgeId = "e2e-edge-" + id + "==";
+      const edgeId = "e2e-edge-" + id + (status === 502 ? "x".repeat(180) : "") + "==";
       expect(response.headers()["x-client-request-id"]).toBe(clientId);
       expect(response.headers()["x-amz-cf-id"]).toBe(edgeId);
       failures.push({ id, clientId, edgeId });

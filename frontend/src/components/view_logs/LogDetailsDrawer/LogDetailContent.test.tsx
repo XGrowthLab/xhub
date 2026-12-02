@@ -180,12 +180,12 @@ it.each(["zh-CN", "en"] as const)("%s 以可读字段显示上游用量", async 
   expect(screen.getByRole("region", { name: translate(locale, "Upstream Response") })).toHaveTextContent(translate(locale, "logDiagnostics.noResponse"));
 });
 
-/** 前置包含不同大小写和空值的 502 诊断；双语核对两种 ID 独立复制，切到 504 后只展示实际存在的头。组件自动卸载。 */
+/** 前置包含不同大小写、首尾空白和空值的 502 诊断；双语核对两种 ID 去空白后独立复制，切到 504 后只展示实际存在的头。组件自动卸载。 */
 it.each(["zh-CN", "en"] as const)("%s copies the two upstream correlation IDs independently", async (locale) => {
   const user = userEvent.setup();
   const log = logEntry({ metadata: { upstream_response: { status_code: 502, headers: {
     "X-Request-Id": ["gateway-id"],
-    "x-client-request-id": ["", "vendor-id"],
+    "x-client-request-id": ["", "  vendor-id\t"],
     "X-Amz-CF-ID": ["edge-id=="],
   } } } });
   const { rerender } = render(<I18nProvider initialLocale={locale}><LogDetailContent logEntry={log} /></I18nProvider>);

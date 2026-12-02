@@ -339,7 +339,7 @@ export function LogDetailContent({ logEntry, isLoadingDetails = false, isDetails
 // Helper Components
 // ============================================================================
 
-/** 日志详情按 names 顺序从脱敏响应头取查单 ID，忽略名称大小写和空值，返回原值或 undefined；不修改头。 */
+/** 日志详情按 names 顺序从脱敏响应头取查单 ID，忽略名称大小写和空值，返回去除首尾空白的值或 undefined；原始诊断头保持不变。 */
 function upstreamRequestId(headers: unknown, names: readonly string[]): string | undefined {
   if (!headers || typeof headers !== "object" || Array.isArray(headers)) return undefined;
   const entries = new Map(Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value]));
@@ -347,7 +347,7 @@ function upstreamRequestId(headers: unknown, names: readonly string[]): string |
     const value = entries.get(key);
     const values = Array.isArray(value) ? value : [value];
     const id = values.find((candidate): candidate is string => typeof candidate === "string" && candidate.trim().length > 0);
-    if (id !== undefined) return id;
+    if (id !== undefined) return id.trim();
   }
   return undefined;
 }
@@ -365,7 +365,7 @@ function UpstreamCorrelationIDs({ headers }: { headers: unknown }) {
       {ids.map(({ header, value }) => (
         <DescriptionItem key={header} label={header}>
           <div className="flex items-center gap-2">
-            <code className="min-w-0 text-xs">{value}</code>
+            <code className="min-w-0 break-all text-xs">{value}</code>
             <CopyButton getText={() => value} label={t("logsUX.copyUpstreamHeader", { header })} />
           </div>
         </DescriptionItem>

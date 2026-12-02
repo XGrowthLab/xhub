@@ -45,6 +45,9 @@ func TestWriteThroughErrorCorrelationIDs(t *testing.T) {
 		{"502", http.StatusBadGateway, upstream, []string{"vendor-first", "vendor-second"}, []string{"edge-id=="}},
 		{"504", http.StatusGatewayTimeout, http.Header{"X-Amz-Cf-Id": {"edge-id=="}}, nil, []string{"edge-id=="}},
 		{"success", http.StatusOK, upstream, nil, nil},
+		{"below error boundary", 399, upstream, nil, nil},
+		{"first error status", http.StatusBadRequest, upstream, []string{"vendor-first", "vendor-second"}, []string{"edge-id=="}},
+		{"unset status", 0, upstream, nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
