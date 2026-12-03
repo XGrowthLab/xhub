@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertCircle,
   ArrowDownToLine,
@@ -13,22 +13,22 @@ import {
 import { useI18n, useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import type { Run } from "./types";
-import {
-  displayTime,
-  findingDisplayStatus,
-  findingGroup,
-  isWithinPrecision,
-  missingAmountReason,
-  precisionDifferenceSummary,
-} from "./presentation";
+import { createApiClient } from "@/lib/http/client";
+import { getProxyBaseUrl, getGlobalLitellmHeaderName } from "@/components/networking";
+import type { ResolutionEvent, ReviewSummary, Run } from "./types";
+import { displayTime, isWithinPrecision, missingAmountReason, precisionDifferenceSummary } from "./presentation";
 import ReconciliationFinding from "./ReconciliationFinding";
 import ReconciliationAmount from "./ReconciliationAmount";
+import ReconciliationFindingContext from "./ReconciliationFindingContext";
+import { ReconciliationSelect } from "./ReconciliationControls";
+import { differenceCause, reviewGroup, reviewStatus } from "./triage";
 
 const pageSize = 20;
+const api = createApiClient({ getBaseUrl: getProxyBaseUrl, getAuthHeaderName: getGlobalLitellmHeaderName });
 /** 批次工作台：概览金额、分组筛选、分页明细和单笔侧栏；输入不可变批次及导出回调。
  * 精度内尾差统一汇总，缺少配对账单标明方向；不重算费用，原金额在详情、汇总和导出中保留。
- * 切批次由父级key重置，筛选翻页不会改变所选账单或让范围外记录参与汇总。 */
+ * 切批次由父级key重置；单独读取处理摘要驱动分组，摘要失败保留待核查且显示可重试错误。
+ * 筛选翻页不会改变所选账单或让范围外记录参与汇总，人工保存只刷新独立处理状态。 */
 export default function ReconciliationResults({
   detail,
   busy,
@@ -46,11 +46,41 @@ export default function ReconciliationResults({
   const [group, setGroup] = useState("attention");
   const [page, setPage] = useState(0);
   const [findingId, setFindingId] = useState("");
+  const [cause, setCause] = useState("all");
+  const [summary, setSummary] = useState<ReviewSummary>();
+  const [summaryRevision, setSummaryRevision] = useState(0);
+  const [summaryLoading, setSummaryLoading] = useState(!!accessToken);
+  const [summaryError, setSummaryError] = useState(false);
+  useEffect(() => {
+    if (!accessToken) return;
+    let active = true;
+    void api
+      .get<ReviewSummary>(`/reconciliation/runs/${encodeURIComponent(detail.id)}/review-summary`, { accessToken })
+      .then((value) => {
+        if (value.run_id !== detail.id || !value.resolutions || !value.scope_reasons)
+          throw new Error("invalid review summary");
+        if (active) setSummary(value);
+      })
+      .catch(() => {
+        if (active) {
+          setSummary(undefined);
+          setSummaryError(true);
+        }
+      })
+      .finally(() => {
+        if (active) setSummaryLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [accessToken, detail.id, summaryRevision]);
+  const context = { run: detail, summary };
   const findings = detail.findings ?? [];
   const selected = findings.find((f) => f.id === findingId);
   const filtered = findings.filter(
     (f) =>
-      (group === "all" || findingGroup(f) === group) &&
+      (group === "all" || reviewGroup(f, context) === group) &&
+      (group !== "differences" || cause === "all" || differenceCause(f) === cause) &&
       (!filter ||
         [f.model, f.request_id, f.xhub_request_id, f.xhub_record?.attempt_id, f.xhub_record?.supplier].some((v) =>
           v?.toLowerCase().includes(filter.toLowerCase()),
@@ -58,18 +88,49 @@ export default function ReconciliationResults({
   );
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const current = Math.min(page, pages - 1);
-  const attention = findings.filter((f) => findingGroup(f) === "attention").length;
+  const attention = findings.filter((f) => reviewGroup(f, context) === "attention").length;
+  const differences = findings.filter((f) => reviewGroup(f, context) === "differences").length;
   const precision = precisionDifferenceSummary(findings);
   const amountKeys = ["xhub_usd", "supplier_usd", "difference_usd"] as const;
   /** 清除筛选并回到第一页；不改变当前批次或导出范围。 */
   function clearFilters() {
     setGroup("all");
     setFilter("");
+    setCause("all");
     setPage(0);
+  }
+  /** 使用已持久化事件立即更新分组并重读摘要；重读失败撤销抑制显示，不能把网络异常当作核查完成。 */
+  function refreshReview(event: ResolutionEvent) {
+    setSummary((previous) =>
+      previous ? { ...previous, resolutions: { ...previous.resolutions, [event.finding_id]: event } } : previous,
+    );
+    retrySummary();
+  }
+  /** 从用户重试或已保存事件触发摘要刷新；同步设置加载状态，实际请求由effect执行，避免级联渲染。 */
+  function retrySummary() {
+    setSummaryLoading(true);
+    setSummaryError(false);
+    setSummaryRevision((value) => value + 1);
   }
   const amountHelp = { xhub_usd: "xhubHelp", supplier_usd: "supplierHelp", difference_usd: "differenceHelp" };
   return (
     <section aria-label={t("reconciliation.results")} className="min-w-0 space-y-4">
+      {summaryLoading && (
+        <p role="status" className="text-xs text-muted-foreground">
+          {t("reconciliation.workspace.summaryLoading")}
+        </p>
+      )}
+      {summaryError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300/50 p-3 text-sm"
+        >
+          <p>{t("reconciliation.workspace.summaryFailed")}</p>
+          <Button size="sm" variant="outline" onClick={retrySummary}>
+            {t("reconciliation.workspace.retrySummary")}
+          </Button>
+        </div>
+      )}
       <div className="grid gap-3 sm:grid-cols-3">
         {amountKeys.map((key) => (
           <div key={key} className="min-w-0 rounded-xl border bg-card p-4">
@@ -88,7 +149,7 @@ export default function ReconciliationResults({
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
         <p>{t("reconciliation.counts", { records: detail.record_count, matched: detail.matched_count })}</p>
-        <p>{t("reconciliation.workspace.attentionCount", { count: attention })}</p>
+        <p>{t("reconciliation.workspace.reviewCounts", { attention, differences })}</p>
       </div>
       {precision.count > 0 && (
         <details
@@ -213,7 +274,7 @@ export default function ReconciliationResults({
       <div className="overflow-hidden rounded-xl border bg-card">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b p-4">
           <div role="group" aria-label={t("reconciliation.workspace.statusFilter")} className="flex flex-wrap gap-1">
-            {(["attention", "all", "equal", "outside"] as const).map((value) => (
+            {(["attention", "differences", "failed", "explained", "equal", "outside", "all"] as const).map((value) => (
               <Button
                 key={value}
                 size="sm"
@@ -226,7 +287,7 @@ export default function ReconciliationResults({
               >
                 {t(`reconciliation.workspace.${value}`)}
                 <span className="rounded bg-muted px-1.5 py-0.5 text-xs tabular-nums">
-                  {value === "all" ? findings.length : findings.filter((f) => findingGroup(f) === value).length}
+                  {value === "all" ? findings.length : findings.filter((f) => reviewGroup(f, context) === value).length}
                 </span>
               </Button>
             ))}
@@ -248,8 +309,46 @@ export default function ReconciliationResults({
               }}
             />
           </div>
-          {(group === "outside" || group === "all") && findings.some((f) => findingGroup(f) === "outside") && (
+          {group === "differences" && (
+            <>
+              <ReconciliationSelect
+                aria-label={t("reconciliation.workspace.differenceCause")}
+                value={cause}
+                className="w-full sm:w-72"
+                onChange={(event) => {
+                  setCause(event.target.value);
+                  setPage(0);
+                }}
+              >
+                {["all", "price_configuration", "price_rule", "usage", "rounding", "unexplained"].map((value) => (
+                  <option key={value} value={value}>
+                    {t(
+                      value === "all"
+                        ? "reconciliation.workspace.allCauses"
+                        : `reconciliation.workspace.differenceCauses.${value}`,
+                    )}
+                  </option>
+                ))}
+              </ReconciliationSelect>
+              <p className="w-full text-xs text-muted-foreground">
+                {t("reconciliation.workspace.differenceHelpDetailed")}
+              </p>
+            </>
+          )}
+          {(group === "failed" || group === "explained") && (
+            <p className="text-xs text-muted-foreground">{t(`reconciliation.workspace.${group}Help`)}</p>
+          )}
+          {(group === "outside" || group === "all") && findings.some((f) => reviewGroup(f, context) === "outside") && (
             <p className="text-xs text-muted-foreground">{t("reconciliation.workspace.outsideHelp")}</p>
+          )}
+          {group === "outside" && (
+            <p className="text-xs text-muted-foreground">
+              {t("reconciliation.workspace.billingWindow", {
+                from: displayTime(detail.from, locale, detail.source?.timezone),
+                to: displayTime(detail.to, locale, detail.source?.timezone),
+              })}{" "}
+              · {t("reconciliation.workspace.timezone", { timezone: detail.source?.timezone ?? "UTC" })}
+            </p>
           )}
         </div>
         <div className="max-h-[32rem] overflow-auto">
@@ -283,10 +382,11 @@ export default function ReconciliationResults({
                   </td>
                   <td className="px-4 py-3">
                     <span
-                      className={`inline-flex whitespace-nowrap rounded-md px-2 py-1 text-xs ${findingGroup(finding) === "attention" ? "bg-amber-100/60 text-amber-900 dark:bg-amber-900/30 dark:text-amber-200" : "bg-muted text-muted-foreground"}`}
+                      className={`inline-flex whitespace-nowrap rounded-md px-2 py-1 text-xs ${["attention", "differences"].includes(reviewGroup(finding, context)) ? "bg-amber-100/60 text-amber-900 dark:bg-amber-900/30 dark:text-amber-200" : "bg-muted text-muted-foreground"}`}
                     >
-                      {t(`reconciliation.workspace.statuses.${findingDisplayStatus(finding)}`)}
+                      {t(`reconciliation.workspace.statuses.${reviewStatus(finding, context)}`)}
                     </span>
+                    <ReconciliationFindingContext finding={finding} context={context} compact />
                   </td>
                   {(["xhub_amount", "supplier_amount", "difference"] as const).map((field) => (
                     <td
@@ -298,7 +398,7 @@ export default function ReconciliationResults({
                         value={finding[field]}
                         difference={field === "difference"}
                         missingReason={missingAmountReason(finding, field)}
-                        excluded={findingGroup(finding) === "outside"}
+                        excluded={finding.reasons.includes("out_of_scope")}
                         withinPrecision={isWithinPrecision(finding)}
                       />
                     </td>
@@ -353,6 +453,8 @@ export default function ReconciliationResults({
           key={selected.id}
           finding={selected}
           runId={detail.id}
+          context={context}
+          onSaved={refreshReview}
           accessToken={accessToken}
           onClose={() => setFindingId("")}
         />

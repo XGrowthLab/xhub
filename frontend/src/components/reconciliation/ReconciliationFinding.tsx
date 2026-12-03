@@ -3,35 +3,44 @@ import { useState } from "react";
 import { useT } from "@/i18n";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import type { Finding } from "./types";
+import type { Finding, ResolutionEvent } from "./types";
 import PricingAnalysis from "./PricingAnalysis";
 import ReconciliationResolution from "./ReconciliationResolution";
 import ReconciliationAmount from "./ReconciliationAmount";
-import { findingDisplayStatus, findingGroup, isWithinPrecision, missingAmountReason } from "./presentation";
+import { isWithinPrecision, missingAmountReason } from "./presentation";
+import { isConfirmedFailure, reviewGroup, reviewStatus, type ReviewContext } from "./triage";
+import ReconciliationFindingContext from "./ReconciliationFindingContext";
 
 /** 显示一条核对明细的侧栏；参数为不可变证据和关闭回调，调用方按finding ID重建。
- * 概览说明缺少配对的一侧和已知失败状态，不把缺账推断为零费用；其他证据保留，关闭或切换不改账单。 */
+ * context 含冻结账期及最新人工处理，onSaved 更新列表；概览明确原因、确认依据和范围时间。
+ * 不把缺账推断为零费用；其他证据保留，关闭或切换不改账单。 */
 export default function ReconciliationFinding({
   finding,
   runId,
   accessToken,
+  context,
+  onSaved,
   onClose,
 }: {
   finding: Finding;
   runId: string;
   accessToken?: string;
+  context: ReviewContext;
+  onSaved: (event: ResolutionEvent) => void;
   onClose: () => void;
 }) {
   const t = useT();
   const [tab, setTab] = useState("overview");
   const local = finding.xhub_record;
-  const excluded = findingGroup(finding) === "outside";
+  const excluded = finding.reasons.includes("out_of_scope");
+  const group = reviewGroup(finding, context);
   const withinPrecision = isWithinPrecision(finding);
   const reasons = finding.reasons.filter((reason) => !withinPrecision || reason !== "amount_difference");
   // 单边只代表本批次未匹配，不能直接推断绕过网关或上游未收费；失败提示仅引用已记录的 HTTP 状态。
   let unmatchedHelp: string | undefined;
-  if (!excluded && finding.status === "unmatched_supplier") unmatchedHelp = "unmatchedXhubHelp";
-  if (!excluded && finding.status === "unmatched_xhub") {
+  if (!excluded && group !== "explained" && finding.status === "unmatched_supplier")
+    unmatchedHelp = "unmatchedXhubHelp";
+  if (!excluded && group !== "failed" && finding.status === "unmatched_xhub") {
     const failed = local?.status_code && local.status_code >= 400 && local.status_code < 600;
     unmatchedHelp = failed ? "unmatchedFailedHelp" : "unmatchedSupplierHelp";
   }
@@ -46,7 +55,7 @@ export default function ReconciliationFinding({
         <SheetHeader className="border-b p-6 pr-12">
           <SheetTitle>{t("reconciliation.workspace.detail")}</SheetTitle>
           <SheetDescription className="break-all">
-            {finding.model} · {t(`reconciliation.workspace.statuses.${findingDisplayStatus(finding)}`)}
+            {finding.model} · {t(`reconciliation.workspace.statuses.${reviewStatus(finding, context)}`)}
           </SheetDescription>
         </SheetHeader>
         <Tabs value={tab} onValueChange={(value) => setTab(String(value))} className="min-h-0 flex-1 gap-0">
@@ -61,6 +70,7 @@ export default function ReconciliationFinding({
           </TabsList>
           <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6">
             <TabsContent value="overview" className="space-y-5">
+              <ReconciliationFindingContext finding={finding} context={context} />
               <dl className="grid gap-3 rounded-lg border bg-muted/20 p-4">
                 {(
                   [
@@ -84,9 +94,7 @@ export default function ReconciliationFinding({
                   </div>
                 ))}
               </dl>
-              {excluded ? (
-                <p className="text-muted-foreground">{t("reconciliation.workspace.outsideHelp")}</p>
-              ) : (
+              {!excluded && (
                 <details>
                   <summary className="cursor-pointer font-medium">
                     {t("reconciliation.workspace.originalAmounts")}
@@ -179,6 +187,9 @@ export default function ReconciliationFinding({
                   accessToken={accessToken}
                   runId={runId}
                   findingId={finding.id}
+                  finding={finding}
+                  allowInitialReopen={isConfirmedFailure(finding, context)}
+                  onSaved={onSaved}
                   onClose={() => setTab("overview")}
                 />
               </TabsContent>

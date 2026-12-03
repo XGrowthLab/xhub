@@ -643,6 +643,8 @@ export const zhCN = {
       reconciliationNeedsAuth: "账单采集需要重新授权",
       reconciliationCanceled: "取消账单采集",
       reconciliationAccepted: "确认合理差异",
+      reconciliationFailureConfirmed: "确认请求失败",
+      reconciliationDirectConfirmed: "确认直接调用上游",
       reconciliationWaiting: "等待供应商说明",
       reconciliationCorrupt: "隔离损坏的对账记录",
       reconciliationReopened: "重新打开差异处理",

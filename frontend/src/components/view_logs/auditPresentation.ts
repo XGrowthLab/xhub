@@ -46,6 +46,8 @@ const SPECIAL_ACTIONS: Record<string, string> = {
   "reconciliation.job.needs_auth": "reconciliationNeedsAuth",
   "reconciliation.job.canceled": "reconciliationCanceled",
   "reconciliation.resolution.accept_difference": "reconciliationAccepted",
+  "reconciliation.resolution.confirm_failure": "reconciliationFailureConfirmed",
+  "reconciliation.resolution.confirm_direct_call": "reconciliationDirectConfirmed",
   "reconciliation.resolution.waiting_supplier": "reconciliationWaiting",
   "reconciliation.resolution.reopen": "reconciliationReopened",
   "directory.user.sync": "syncUser",

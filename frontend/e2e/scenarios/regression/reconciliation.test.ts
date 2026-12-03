@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { GATEWAY, loginAdmin, sessionBearer, stableGoto } from "../../helpers";
 
-/** 验证平台独立入口、多供应商范围、真实推理账单、未匹配与缺金额区分、双语结果、人工处理和导出。
+/** 验证平台独立入口、多供应商范围、真实推理账单、缺账与缺范围证据区分、双语结果、人工处理和导出。
  * 上游只固定模型响应，不 mock XHub API；所有来源/部署/凭据在 finally 删除，批次随隔离 schema 清理。 */
 test("platform reconciliation links real bills and keeps suppliers isolated", async ({ page }) => {
   const now = new Date();
@@ -252,6 +252,7 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     const many = Array.from({ length: 45 }, (_, index) => ({
       ...records[0],
       request_id: index === 0 ? records[0].request_id : `workspace-bill-${index}`,
+      user_id: index === 41 ? undefined : records[0].user_id,
       quota: index === 44 ? undefined : 14000001,
       created_at: index === 43 ? records[0].created_at - 86400 : records[0].created_at,
     }));
@@ -337,15 +338,38 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     expect(
       await (await page.request.get(GATEWAY + `/reconciliation/runs/${workspaceData.id}`, { headers })).json(),
     ).toEqual(workspaceData);
+    // 缺账号不能伪装成正常范围外：真实摘要给出 missing_account，仍保留待核查；早于账期才正常排除。
+    const scopeResponse = await page.request.get(GATEWAY + `/reconciliation/runs/${workspaceData.id}/review-summary`, {
+      headers,
+    });
+    expect(scopeResponse.status(), await scopeResponse.text()).toBe(200);
+    const scopeSummary = await scopeResponse.json();
+    const missingAccount = workspaceData.findings.find(
+      (finding: { request_id: string }) => finding.request_id === "workspace-bill-41",
+    );
+    const earlier = workspaceData.findings.find(
+      (finding: { request_id: string }) => finding.request_id === "workspace-bill-43",
+    );
+    expect(scopeSummary.scope_reasons[missingAccount.id]).toContain("missing_account");
+    expect(scopeSummary.scope_reasons[earlier.id]).toEqual(["before_period"]);
+    await page.getByRole("button", { name: /^待核查\s*43$/ }).click();
+    await page.getByLabel("筛选模型、请求、尝试或供应商", { exact: true }).fill("workspace-bill-41");
+    await expect(page.getByRole("table")).toContainText("workspace-bill-41");
     await page.getByRole("button", { name: "English", exact: true }).click();
     await page.getByLabel("Filter by model, request, attempt or supplier", { exact: true }).fill("");
-    await page.getByRole("button", { name: /^Out of scope\s*1$/ }).click();
+    await page.getByRole("button", { name: /^Excluded this period\s*1$/ }).click();
     await expect(page.getByText(/Records within precision: 1/)).toBeVisible();
     await expect(page.getByRole("table").getByLabel("Excluded from this comparison", { exact: true })).toHaveCount(3);
     await expect(page.getByRole("table").getByText("Unknown", { exact: true })).toHaveCount(0);
     await page.getByRole("button", { name: "中文", exact: true }).click();
     await expect(page.getByRole("table").getByLabel("未参与本期核对", { exact: true })).toHaveCount(3);
-    await expect(page.getByText(/这些记录不在本批次的账号、Key 或时间范围内/)).toBeVisible();
+    await expect(page.getByText(/这些记录属于其他账期、账号、Key 或非消费事件/)).toBeVisible();
+    await expect(page.getByRole("table")).toContainText("早于本次账期");
+    await page.getByRole("button", { name: "查看证据", exact: true }).click();
+    await expect(page.getByRole("dialog")).toContainText("早于本次账期");
+    await expect(page.getByRole("dialog")).toContainText("记录时间：");
+    await expect(page.getByRole("dialog")).toContainText("时区：UTC");
+    await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "English", exact: true }).click();
     await page.getByRole("button", { name: /^All\s*45$/ }).click();
     const table = page.getByRole("table", { name: "Results", exact: true });

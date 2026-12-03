@@ -648,6 +648,8 @@ export const en = {
       reconciliationNeedsAuth: "Billing collection needs authorization",
       reconciliationCanceled: "Cancel billing collection",
       reconciliationAccepted: "Accept explained difference",
+      reconciliationFailureConfirmed: "Confirm request failure",
+      reconciliationDirectConfirmed: "Confirm direct upstream call",
       reconciliationWaiting: "Wait for supplier explanation",
       reconciliationCorrupt: "Isolate corrupt reconciliation record",
       reconciliationReopened: "Reopen difference review",

@@ -41,13 +41,13 @@ func TestReconciliationResolutionHTTP(t *testing.T) {
 	ctx := context.Background()
 	path := "/reconciliation/runs/" + run["id"].(string) + "/resolutions"
 	finding := run["findings"].([]any)[0].(map[string]any)["id"].(string)
-	request := map[string]any{"finding_id": finding, "action": "accept_difference", "reason": "Observed quota rounding", "expected_revision": 0}
+	request := map[string]any{"finding_id": finding, "action": "accept_difference", "reason": "Observed quota rounding", "category": "rounding", "expected_revision": 0}
 	initial := h.ok("GET", path+"?finding_id="+finding, admin, nil).json()
 	if initial["latest"] != nil || len(initial["data"].([]any)) != 0 {
 		t.Fatal("新差异应无人工记录")
 	}
 	first := h.ok("POST", path, admin, request).json()
-	if first["revision"] != float64(1) || first["state"] != "accepted" || first["actor"].(map[string]any)["id"] == "" || first["created_at"] == "" {
+	if first["revision"] != float64(1) || first["state"] != "accepted" || first["category"] != "rounding" || first["actor"].(map[string]any)["id"] == "" || first["created_at"] == "" {
 		t.Fatalf("处理身份与版本缺失: %+v", first)
 	}
 	if denied := h.do("POST", path, "", request); denied.status != 401 {
@@ -57,6 +57,7 @@ func TestReconciliationResolutionHTTP(t *testing.T) {
 		t.Fatalf("过期版本必须冲突: %s", bad.describe())
 	}
 	request["expected_revision"], request["action"] = 1, "waiting_supplier"
+	delete(request, "category")
 	results := make(chan int, 2)
 	var wait sync.WaitGroup
 	for range 2 {

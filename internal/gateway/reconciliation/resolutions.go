@@ -19,11 +19,13 @@ type ResolutionInput struct {
 	FindingID        string `json:"finding_id"`
 	Action           string `json:"action"`
 	Reason           string `json:"reason"`
+	Category         string `json:"category,omitempty"`
+	Cause            string `json:"cause,omitempty"`
 	ExpectedRevision int    `json:"expected_revision"`
 }
 
 // ResolutionEvent 保存一条不可覆盖的人工判断；状态只表示处理流程，不证明双方费用已相等。
-// 从 open 可确认合理差异或等待供应商，重新打开需存在先前处理；时间和身份由服务器生成。
+// 从 open 可确认合理差异或等待供应商；重开适用于已有处理或证据完整的自动失败分类，时间与身份由服务器生成。
 type ResolutionEvent struct {
 	ID            string          `json:"id"`
 	RunID         string          `json:"run_id"`
@@ -33,6 +35,8 @@ type ResolutionEvent struct {
 	PreviousState string          `json:"previous_state"`
 	State         string          `json:"state"`
 	Reason        string          `json:"reason"`
+	Category      string          `json:"category,omitempty"`
+	Cause         string          `json:"cause,omitempty"`
 	Actor         ResolutionActor `json:"actor"`
 	CreatedAt     string          `json:"created_at"`
 }
@@ -46,14 +50,14 @@ func prepareResolution(run Run, previous *ResolutionEvent, input ResolutionInput
 	if actor.ID == "" || actor.Kind != "session" || now.IsZero() || input.ExpectedRevision < 0 || input.FindingID == "" {
 		return ResolutionEvent{}, failure("invalid", 400)
 	}
-	found := false
-	for _, finding := range run.Findings {
-		if finding.ID == input.FindingID {
-			found = true
+	var finding *Finding
+	for i := range run.Findings {
+		if run.Findings[i].ID == input.FindingID {
+			finding = &run.Findings[i]
 			break
 		}
 	}
-	if !found {
+	if finding == nil {
 		return ResolutionEvent{}, failure("not_found", 404)
 	}
 	reason := strings.TrimSpace(input.Reason)
@@ -70,14 +74,23 @@ func prepareResolution(run Run, previous *ResolutionEvent, input ResolutionInput
 	if revision != input.ExpectedRevision {
 		return ResolutionEvent{}, failure("resolution_conflict", 409)
 	}
+	category, cause, err := resolutionClassification(*finding, input)
+	if err != nil {
+		return ResolutionEvent{}, err
+	}
 	next := ""
 	switch input.Action {
-	case "accept_difference":
+	case "accept_difference", "confirm_failure", "confirm_direct_call":
 		next = "accepted"
 	case "waiting_supplier":
 		next = "waiting_supplier"
 	case "reopen":
-		if previous == nil || state == "open" {
+		// 自动归类的失败尚无人工历史，仍允许管理员直接放回待核查；不足以自动归类的原始记录不适用。
+		if previous == nil {
+			if !confirmableFailure(*finding) || (!run.CollectionComplete && finding.SupplierAmount == "") {
+				return ResolutionEvent{}, failure("invalid", 400)
+			}
+		} else if state == "open" {
 			return ResolutionEvent{}, failure("invalid", 400)
 		}
 		next = "open"
@@ -88,5 +101,5 @@ func prepareResolution(run Run, previous *ResolutionEvent, input ResolutionInput
 	if err != nil {
 		return ResolutionEvent{}, err
 	}
-	return ResolutionEvent{ID: eventID, RunID: run.ID, FindingID: input.FindingID, Revision: revision + 1, Action: input.Action, PreviousState: state, State: next, Reason: reason, Actor: actor, CreatedAt: now.UTC().Format(time.RFC3339Nano)}, nil
+	return ResolutionEvent{ID: eventID, RunID: run.ID, FindingID: input.FindingID, Revision: revision + 1, Action: input.Action, PreviousState: state, State: next, Reason: reason, Category: category, Cause: cause, Actor: actor, CreatedAt: now.UTC().Format(time.RFC3339Nano)}, nil
 }

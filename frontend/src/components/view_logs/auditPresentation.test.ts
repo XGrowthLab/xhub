@@ -47,6 +47,13 @@ describe("Readable Chinese audit events", () => {
       "Wait for supplier explanation",
     ],
     ["reconciliation.resolution.reopen", "reconciliation_finding", "重新打开差异处理", "Reopen difference review"],
+    ["reconciliation.resolution.confirm_failure", "reconciliation_finding", "确认请求失败", "Confirm request failure"],
+    [
+      "reconciliation.resolution.confirm_direct_call",
+      "reconciliation_finding",
+      "确认直接调用上游",
+      "Confirm direct upstream call",
+    ],
   ])("translates reconciliation event %s", (action, type, zh, en) => {
     setActiveLocale("zh-CN");
     expect(auditAction(row(action, type))).toBe(zh);

@@ -50,6 +50,21 @@ func (m memoryStore) GetKV(k, id string) (map[string]any, error) {
 	return nil, sql.ErrNoRows
 }
 
+// GetKVs 在隔离内存只读取给定类别和主键，模拟生产批量查询；无匹配项返回空映射，取消则失败。
+// 摘要测试通过包装器验证调用次数与范围；生产 SQL 与事务一致性另由真实数据库回归覆盖。
+func (m memoryStore) GetKVs(ctx context.Context, kind string, ids []string) (map[string]map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	out := map[string]map[string]any{}
+	for _, id := range ids {
+		if row, ok := m[kind+":"+id]; ok {
+			out[id] = row
+		}
+	}
+	return out, nil
+}
+
 // PutKV 将序列化记录解码入内存，模拟重启后读取而非共享结构体指针。
 func (m memoryStore) PutKV(k, id, b string) error {
 	var v map[string]any

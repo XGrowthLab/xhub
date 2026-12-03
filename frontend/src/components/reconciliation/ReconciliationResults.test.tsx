@@ -1,11 +1,26 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { I18nProvider, useI18n } from "@/i18n";
 import ReconciliationResults from "./ReconciliationResults";
 import type { Run } from "./types";
+const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+vi.mock("@/components/networking", () => ({
+  getProxyBaseUrl: () => "",
+  getGlobalLitellmHeaderName: () => "Authorization",
+}));
+vi.mock("@/lib/http/client", async (original) => ({
+  ...(await original<typeof import("@/lib/http/client")>()),
+  createApiClient: () => api,
+}));
 afterEach(cleanup);
 beforeEach(() => {
+  vi.clearAllMocks();
+  api.get.mockImplementation(async (path: string) =>
+    path.endsWith("review-summary")
+      ? { run_id: "run", resolutions: {}, scope_reasons: { "42": ["before_period"] } }
+      : { latest: null, data: [], next_before_revision: 0 },
+  );
   localStorage.clear();
   document.cookie = "xhub_locale=; max-age=0; path=/";
 });
@@ -191,11 +206,12 @@ it("paginates findings and preserves exact export scope through filters", async 
       model: "model-" + i,
       status: i === 41 ? "amounts_equal" : "difference",
       reasons: i === 42 ? ["out_of_scope"] : [],
+      supplier_record: i === 42 ? { created_at: "2026-12-01T01:00:00Z" } : undefined,
     })),
   };
   render(
     <I18nProvider initialLocale="en">
-      <ReconciliationResults detail={run} busy={false} onExport={vi.fn()} />
+      <ReconciliationResults detail={run} busy={false} onExport={vi.fn()} accessToken="session" />
     </I18nProvider>,
   );
   expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(21);
@@ -204,7 +220,8 @@ it("paginates findings and preserves exact export scope through filters", async 
   await user.click(screen.getByRole("button", { name: /^Matching amounts/ }));
   expect(screen.getByText("model-41")).toBeVisible();
   expect(screen.getByRole("button", { name: "Previous page" })).toBeDisabled();
-  await user.click(screen.getByRole("button", { name: /^Out of scope/ }));
+  await waitFor(() => expect(screen.getByRole("button", { name: /^Excluded this period\s*1$/ })).toBeVisible());
+  await user.click(screen.getByRole("button", { name: /^Excluded this period/ }));
   expect(screen.getByText("model-42")).toBeVisible();
   expect(screen.queryByText("model-20")).not.toBeInTheDocument();
   const table = screen.getByRole("table");
@@ -247,7 +264,8 @@ it.each(["zh-CN", "en"] as const)("groups precision matches without repetitive a
     </I18nProvider>,
   );
   const en = locale === "en";
-  expect(screen.getByRole("button", { name: en ? /^To review\s*3$/ : /^待核查\s*3$/ })).toBeVisible();
+  expect(screen.getByRole("button", { name: en ? /^To review\s*2$/ : /^待核查\s*2$/ })).toBeVisible();
+  expect(screen.getByRole("button", { name: en ? /^Amount differences\s*1$/ : /^金额差异\s*1$/ })).toBeVisible();
   expect(within(screen.getByRole("table")).queryByText("tiny-a")).not.toBeInTheDocument();
   const summary = screen.getByLabelText(en ? "Differences within precision" : "精度内差额汇总");
   await user.click(within(summary).getByText(en ? /Records within precision: 2/ : /已合并 2 条精度内差额/));

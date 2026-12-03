@@ -55,6 +55,7 @@ afterEach(cleanup);
 it.each(["zh-CN", "en"] as const)("loads older runs with a recoverable page failure in %s", async (locale) => {
   let fails = true;
   api.get.mockImplementation(async (path: string, options: { query?: { cursor?: string } }) => {
+    if (path.endsWith("/review-summary")) return { run_id: path.split("/")[3], resolutions: {}, scope_reasons: {} };
     if (path === "/reconciliation/sources") return { data: sources };
     if (path === "/credentials") return { data: [] };
     if (path === "/reconciliation/runs/first") return first;
@@ -87,6 +88,7 @@ it.each(["zh-CN", "en"] as const)("loads older runs with a recoverable page fail
 it("ignores an older page after switching supplier", async () => {
   let release: (value: unknown) => void = () => {};
   api.get.mockImplementation(async (path: string, options: { query?: { source_id?: string; cursor?: string } }) => {
+    if (path.endsWith("/review-summary")) return { run_id: path.split("/")[3], resolutions: {}, scope_reasons: {} };
     if (path === "/reconciliation/sources") return { data: sources };
     if (path === "/credentials") return { data: [] };
     if (path === "/reconciliation/runs/first") return first;
@@ -119,6 +121,7 @@ it("keeps a manually selected run until an explicit collection starts", async ()
   const historic = { ...first, ...older };
   const collected = { ...first, id: "collected", created_at: "collected", from: "collected" };
   api.get.mockImplementation(async (path: string) => {
+    if (path.endsWith("/review-summary")) return { run_id: path.split("/")[3], resolutions: {}, scope_reasons: {} };
     if (path === "/reconciliation/sources") return { data: [sources[0]] };
     if (path === "/credentials") return { data: [] };
     if (path === "/reconciliation/runs/first") return first;

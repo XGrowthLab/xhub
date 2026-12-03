@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { GATEWAY, loginAdmin, sessionBearer, stableGoto } from "../../helpers";
 
-/** 真实浏览器验证 A 失败回退 B、缓存零出站及缺少失败消费账单时的双语说明，保留实际零金额和冻结证据。
+/** 真实浏览器验证 A 失败回退 B、缓存零出站、失败确认与重开、上游直连分类及双语原因，保留零金额和冻结证据。
  * 使用本机供应商、真实路由/记账库和页面；清理来源、模型、凭据，剩余批次随隔离 schema 回收。 */
 test("reconciliation shows each fallback attempt and excludes local cache dispatches", async ({ page }) => {
   test.setTimeout(120_000);
@@ -240,6 +240,104 @@ test("reconciliation shows each fallback attempt and excludes local cache dispat
     expect(
       await (await page.request.get(GATEWAY + `/reconciliation/runs/${unmatchedRun.id}`, { headers })).json(),
     ).toEqual(unmatchedRun);
+    // 文件完整性未证明，失败先留待核查；只有真实后台接受人工证据后才移动分组，刷新也不能丢失。
+    await page.getByLabel("筛选模型、请求、尝试或供应商", { exact: true }).fill("");
+    await expect(page.getByRole("button", { name: /^待核查\s*2$/ })).toBeVisible();
+    await openFinding(page, observed[0]);
+    await page.getByRole("tab", { name: "处理差异", exact: true }).click();
+    const failedReview = page.getByRole("region", { name: "人工差异处理", exact: true });
+    await failedReview.getByLabel("处理动作", { exact: true }).selectOption("confirm_failure");
+    await failedReview.getByLabel("失败原因", { exact: true }).selectOption("invalid_request");
+    await failedReview
+      .getByLabel("理由与依据", { exact: true })
+      .fill("已核对本地上游：上下文超限返回 400，无用量和扣费。");
+    const confirmedResponse = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(`/runs/${unmatchedRun.id}/resolutions`) && response.request().method() === "POST",
+    );
+    await failedReview.getByRole("button", { name: "追加处理记录", exact: true }).click();
+    const confirmed = await confirmedResponse;
+    expect(confirmed.status(), await confirmed.text()).toBe(200);
+    expect(await confirmed.json()).toMatchObject({
+      action: "confirm_failure",
+      category: "request_failed",
+      cause: "invalid_request",
+      revision: 1,
+    });
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("button", { name: /^请求失败\s*1$/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^待核查\s*1$/ })).toBeVisible();
+    await page.getByRole("button", { name: "English", exact: true }).click();
+    await stableGoto(page, "/reconciliation");
+    await page.getByLabel("Source", { exact: true }).selectOption(sources[0]);
+    await page.getByRole("combobox", { name: "Reconciliation runs", exact: true }).selectOption(unmatchedRun.id);
+    await expect(page.getByRole("button", { name: /^Failed requests\s*1$/ })).toBeVisible();
+    await openFinding(page, observed[0], "en");
+    await page.getByRole("tab", { name: "Review finding", exact: true }).click();
+    const englishReview = page.getByRole("region", { name: "Manual review", exact: true });
+    await expect(englishReview).toContainText("已核对本地上游：上下文超限返回 400，无用量和扣费。");
+    await englishReview.getByLabel("Review action", { exact: true }).selectOption("reopen");
+    await englishReview
+      .getByLabel("Reason and evidence", { exact: true })
+      .fill("Recheck the supplier's final charge before closing.");
+    await englishReview.getByRole("button", { name: "Append review record", exact: true }).click();
+    await expect(englishReview.getByText("Review state: Open · Revision 2", { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("button", { name: /^To review\s*2$/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Failed requests\s*0$/ })).toBeVisible();
+    await openFinding(page, observed[0], "en");
+    await page.getByRole("tab", { name: "Review finding", exact: true }).click();
+    await englishReview.getByLabel("Review action", { exact: true }).selectOption("confirm_failure");
+    await englishReview.getByLabel("Failure cause", { exact: true }).selectOption("invalid_request");
+    await englishReview
+      .getByLabel("Reason and evidence", { exact: true })
+      .fill("Rechecked the local upstream response and zero usage; no charge.");
+    await englishReview.getByRole("button", { name: "Append review record", exact: true }).click();
+    await expect(englishReview.getByText(/Revision 3/).first()).toBeVisible();
+    await page.keyboard.press("Escape");
+    // 上游单边账单须明确确认绕过 XHub；与请求失败使用不同分类，原本缺配对的金额不能补零。
+    await openFinding(page, "direct-upstream-only", "en");
+    await page.getByRole("tab", { name: "Review finding", exact: true }).click();
+    await englishReview.getByLabel("Review action", { exact: true }).selectOption("confirm_direct_call");
+    await englishReview
+      .getByLabel("Reason and evidence", { exact: true })
+      .fill("The fixture's independent upstream invocation did not pass through XHub.");
+    const directResponse = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(`/runs/${unmatchedRun.id}/resolutions`) && response.request().method() === "POST",
+    );
+    await englishReview.getByRole("button", { name: "Append review record", exact: true }).click();
+    const direct = await directResponse;
+    expect(direct.status(), await direct.text()).toBe(200);
+    expect(await direct.json()).toMatchObject({
+      action: "confirm_direct_call",
+      category: "direct_upstream",
+      revision: 1,
+    });
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("button", { name: /^To review\s*0$/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Failed requests\s*1$/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Explained\s*1$/ })).toBeVisible();
+    const reviewSummary = await page.request.get(GATEWAY + `/reconciliation/runs/${unmatchedRun.id}/review-summary`, {
+      headers,
+    });
+    expect(reviewSummary.status(), await reviewSummary.text()).toBe(200);
+    expect((await reviewSummary.json()).resolutions[failed.id]).toMatchObject({
+      action: "confirm_failure",
+      revision: 3,
+      cause: "invalid_request",
+    });
+    expect(
+      await (await page.request.get(GATEWAY + `/reconciliation/runs/${unmatchedRun.id}/export`, { headers })).json(),
+    ).toEqual(unmatchedRun);
+    // 新动作在审计页有可读的双语名称；原始人工说明不随界面语言改写。
+    await stableGoto(page, "/audit-logs");
+    await page.getByTestId("datatable-filters-trigger").click();
+    await page.getByPlaceholder("Enter object ID…").fill(failed.id);
+    await page.getByRole("button", { name: "Apply Filters", exact: true }).click();
+    await expect(page.getByRole("row").filter({ hasText: "Confirm request failure" })).toHaveCount(2);
+    await page.getByRole("button", { name: "中文", exact: true }).click();
+    await expect(page.getByRole("row").filter({ hasText: "确认请求失败" })).toHaveCount(2);
   } finally {
     // 先解除本测试回退引用，管理 API 才允许删除被引用的模型。
     if (models.length === 2)

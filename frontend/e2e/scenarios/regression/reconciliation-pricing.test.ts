@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { GATEWAY, loginAdmin, sessionBearer, stableGoto } from "../../helpers";
 
 /** 对真实Messages缓存账单执行页面导入和双语证据导出，验证参考逐桶价格和实际价差；不mock XHub接口。
- * 仅本地上游/隔离PG，finally删除来源、部署、凭据并关闭服务；同时覆盖坏other不补零缓存、独立30m桶、双语原因和本地执行上下文，不只检查导出。
+ * 仅本地上游/隔离PG，finally删除来源、部署、凭据并关闭服务；同时覆盖金额差异独立分类、坏other不补零缓存、独立30m桶、双语原因和本地执行上下文。
  */
 test("reconciliation exports exact cache pricing reference and snapshot differences", async ({ page }) => {
   const model = "claude-haiku-4-5-20251001";
@@ -298,6 +298,14 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
         .pricing_analysis.estimate.reference_usd,
     ).toBe("0.00027");
     await expect(page.getByText("供应商记录 5 条，已关联 2 条。")).toBeVisible();
+    await page.getByRole("button", { name: /^金额差异\s*1$/ }).click();
+    await page.getByLabel("差异原因", { exact: true }).selectOption("price_rule");
+    await expect(page.getByRole("table")).toContainText("pricing-e2e-reference");
+    await expect(page.getByRole("table")).toContainText("费率或计价规则");
+    await page.getByRole("button", { name: "English", exact: true }).click();
+    await expect(page.getByLabel("Difference cause", { exact: true })).toHaveValue("price_rule");
+    await expect(page.getByRole("table")).toContainText("Rates or pricing rules");
+    await page.getByRole("button", { name: "中文", exact: true }).click();
     const matchedRow = await openFinding(page, "pricing-e2e-reference", "zh-CN", true);
     await expect(matchedRow.getByText("三项守恒差额", { exact: true })).toBeVisible();
     await expect(matchedRow.getByRole("table", { name: "参考费用分项", exact: true })).toContainText(

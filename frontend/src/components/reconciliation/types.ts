@@ -84,3 +84,26 @@ export interface Run {
   findings?: Finding[];
   limitations?: string[];
 }
+
+/** 人工处理记录冻结理由、操作人和时间；分类只改变复核视图，不修改账单金额或原始比较。 */
+export interface ResolutionEvent {
+  id: string;
+  run_id: string;
+  finding_id: string;
+  revision: number;
+  action: "accept_difference" | "waiting_supplier" | "reopen" | "confirm_failure" | "confirm_direct_call";
+  state: "open" | "accepted" | "waiting_supplier";
+  previous_state: string;
+  reason: string;
+  category?: string;
+  cause?: string;
+  actor: { id: string; kind: string; name: string };
+  created_at: string;
+}
+
+/** 批次处理摘要独立于不可变账单；缺少条目表示未人工处理，读取失败不能解释为没有异常。 */
+export interface ReviewSummary {
+  run_id: string;
+  resolutions: Record<string, ResolutionEvent>;
+  scope_reasons: Record<string, string[]>;
+}
