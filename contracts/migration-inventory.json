@@ -2301,6 +2301,14 @@
       "status": "peripheral-unmigrated"
     },
     {
+      "route": "GET /reconciliation/sources/{id}/period",
+      "sources": [
+        "internal/gateway/reconciliation.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
       "route": "GET /redis/info",
       "sources": [
         "catalog"
