@@ -26,6 +26,9 @@ export interface Capability {
   verified_at: string;
   limitations: string[];
   sample_count: number;
+  /** 上游公开接口自报的版本及固定相对路径；不代表已核验计费规则，旧接口可省略。 */
+  upstream_version?: string;
+  upstream_version_source?: string;
 }
 /** 一次授权范围内的 XHub 账单证据；缺 attempt_id 表示历史日志，不能推断为零出站。 */
 export interface LocalRecord {
@@ -83,4 +86,27 @@ export interface Run {
   };
   findings?: Finding[];
   limitations?: string[];
+}
+
+/** 人工处理记录冻结理由、操作人和时间；分类只改变复核视图，不修改账单金额或原始比较。 */
+export interface ResolutionEvent {
+  id: string;
+  run_id: string;
+  finding_id: string;
+  revision: number;
+  action: "accept_difference" | "waiting_supplier" | "reopen" | "confirm_failure" | "confirm_direct_call";
+  state: "open" | "accepted" | "waiting_supplier";
+  previous_state: string;
+  reason: string;
+  category?: string;
+  cause?: string;
+  actor: { id: string; kind: string; name: string };
+  created_at: string;
+}
+
+/** 批次处理摘要独立于不可变账单；缺少条目表示未人工处理，读取失败不能解释为没有异常。 */
+export interface ReviewSummary {
+  run_id: string;
+  resolutions: Record<string, ResolutionEvent>;
+  scope_reasons: Record<string, string[]>;
 }

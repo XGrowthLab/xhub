@@ -27,7 +27,9 @@ describe("Readable Chinese audit events", () => {
     ],
     ["reconciliation.source.create", "reconciliation_source", "创建账单数据源", "Create Billing source"],
     ["reconciliation.run.export", "reconciliation_run", "导出对账证据", "Export reconciliation evidence"],
+    ["reconciliation.run.storage", "reconciliation_run", "转换对账证据存储", "Convert reconciliation evidence storage"],
     ["reconciliation.job.succeeded", "reconciliation_job", "完成账单采集", "Complete billing collection"],
+    ["reconciliation.period.snapshot", "reconciliation_run", "更新账期采集快照", "Update billing period snapshot"],
     [
       "reconciliation.schedule.update",
       "reconciliation_schedule",
@@ -47,6 +49,13 @@ describe("Readable Chinese audit events", () => {
       "Wait for supplier explanation",
     ],
     ["reconciliation.resolution.reopen", "reconciliation_finding", "重新打开差异处理", "Reopen difference review"],
+    ["reconciliation.resolution.confirm_failure", "reconciliation_finding", "确认请求失败", "Confirm request failure"],
+    [
+      "reconciliation.resolution.confirm_direct_call",
+      "reconciliation_finding",
+      "确认直接调用上游",
+      "Confirm direct upstream call",
+    ],
   ])("translates reconciliation event %s", (action, type, zh, en) => {
     setActiveLocale("zh-CN");
     expect(auditAction(row(action, type))).toBe(zh);

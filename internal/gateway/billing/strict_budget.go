@@ -559,7 +559,8 @@ func budgetOutputCap(body map[string]any, protocol string, dep config.ModelEntry
 }
 
 // budgetRates 选择完整可信费率源并复制所有值；手工价格不回落目录，未知变体继续拒绝。
-// 可选soft参数只供软结算调用：存在时允许已证明同价的缓存别名，为true时允许排除已确认非音频请求的a_input；严格调用不传参。
+// 可选soft参数只供软结算调用：存在时允许已证明同价的缓存别名，为true时允许保留t_input及排除非音频请求的a_input。
+// t_input 的完整纯文本事实由 softInputVariant 在选价前核验；严格调用不传参，不能自动接受模态费率。
 func budgetRates(dep config.ModelEntry, row map[string]any, soft ...bool) ([]catalog.Rate, error) {
 	source := budgetPriceSource(dep, row)
 	if source == nil {
@@ -617,6 +618,7 @@ func budgetRates(dep config.ModelEntry, row map[string]any, soft ...bool) ([]cat
 			case "input":
 				valid = rate.Variant == "" || rate.Variant == "uncached" || rate.Variant == "cached"
 				valid = valid || len(soft) > 0 && soft[0] && rate.Variant == "a" && rate.SourceKey == "a_input" && rate.Window == "all"
+				valid = valid || len(soft) > 0 && soft[0] && rate.Variant == "text" && rate.SourceKey == "t_input" && rate.Window == "all"
 			case "output", "cache_read", "batch_input", "batch_output":
 				valid = rate.Variant == ""
 				valid = valid || len(soft) > 0 && rate.Side == "cache_read" && rate.Variant == "ex" && rate.SourceKey == "ex_cache" && rate.Window == "all"

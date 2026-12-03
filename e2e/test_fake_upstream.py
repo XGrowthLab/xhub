@@ -34,6 +34,61 @@ class BrowserUpstreamQueueTest(unittest.TestCase):
 
 
 class ArkUpstreamTest(unittest.TestCase):
+    def test_market_text_audio_fixture(self):
+        """验证专属分价目录默认不出现，启用后完整保留 text/audio/output/search 的独立单位及边界。
+        前置 setUp 的本机服务；finally 恢复目录开关，tearDown 关闭线程，不读写外部目录或数据库。
+        """
+        previous = self.request("/e2e/market-modality", {"enabled": False})["previous"]
+        try:
+            self.assertNotIn("google/gemini-3.1-flash-lite", [row["id"] for row in self.request("/v1/market/models")["data"]])
+            self.assertEqual(self.request("/e2e/market-modality", {"enabled": True}), {"enabled": True, "previous": False})
+            rows = self.request("/v1/market/models")["data"]
+            with self.assertRaises(HTTPError) as error:
+                self.request("/e2e/market-modality", {"enabled": "true"})
+            self.assertEqual(error.exception.code, 400)
+            error.exception.close()
+        finally:
+            self.request("/e2e/market-modality", {"enabled": previous})
+        model = next(row for row in rows if row["id"] == "google/gemini-3.1-flash-lite")
+        self.assertEqual(model["model_constraints"], {"context_length": 1000000, "max_completion_tokens": 64000})
+        rule, = model["pricing_rules_v2"]
+        self.assertEqual(rule["input_range"], [0, 1000000])
+        self.assertEqual(rule["output_range"], [0, 64000])
+        self.assertEqual({key: value["unit_price_usd"] for key, value in rule["details_v2"].items()}, {"t_input": .25, "a_input": .5, "output": 1.5, "web_search_req": .014})
+        self.assertTrue(all(rule["details_v2"][key]["unit_name"] == "token" and rule["details_v2"][key]["unit_size"] == 1000000 for key in ("t_input", "a_input", "output")))
+        self.assertEqual(rule["details_v2"]["web_search_req"], {"unit_name": "time", "unit_size": 1, "unit_price_usd": .014})
+
+    def test_modality_usage_fixture(self):
+        """验证正常与 SSE 文本用量、七类未计价边界及明确 400，保证浏览器测试使用的事实可独立确认。
+        前置随机端口 HTTP 服务，提示词保持英文；本测试不计算 XHub 费用，tearDown 回收所有资源。
+        """
+        for scenario in ("text", "missing-details", "audio-usage", "image-usage", "partial-text", "unknown-modality", "cached-text", "requested-audio"):
+            with self.subTest(scenario=scenario):
+                body = {"model": "e2e-modality-upstream", "messages": [{"role": "user", "content": f"Verify modality pricing: {scenario}."}]}
+                result = self.request("/v1/chat/completions", body)
+                self.assertEqual(result["choices"][0]["message"]["content"], "modality-pricing-verified")
+                usage = result["usage"]
+                self.assertEqual((usage["prompt_tokens"], usage["completion_tokens"]), (40, 2))
+                if scenario == "missing-details":
+                    self.assertNotIn("prompt_tokens_details", usage)
+                else:
+                    expected = {"text_tokens": 39 if scenario == "partial-text" else 40}
+                    fields = {"audio-usage": "audio_tokens", "image-usage": "image_tokens", "unknown-modality": "other_tokens", "cached-text": "cached_tokens"}
+                    if scenario in fields:
+                        expected[fields[scenario]] = 1
+                    self.assertEqual(usage["prompt_tokens_details"], expected)
+                with urlopen(Request(self.base + "/v1/chat/completions", data=json.dumps({**body, "stream": True}).encode()), timeout=2) as response:
+                    raw = response.read().decode()
+                frames = [json.loads(line[6:]) for line in raw.splitlines() if line.startswith("data: {")]
+                self.assertEqual(frames[-1]["usage"], usage)
+                self.assertIn("data: [DONE]", raw)
+        for scenario in ("failure", "unrecognized"):
+            with self.assertRaises(HTTPError) as error:
+                self.request("/v1/chat/completions", {"model": "e2e-modality-upstream", "messages": [{"role": "user", "content": f"Verify modality pricing: {scenario}."}]})
+            self.assertEqual(error.exception.code, 400)
+            self.assertIn("Modality fixture rejected", error.exception.read().decode())
+            error.exception.close()
+
     def test_market_explicit_cache_three_tier_fixture(self):
         """验证浏览器专用合成报价保留三档和同价显式缓存，默认请求仍走正常市场目录。
         前置为setUp的本机HTTP服务，环境变量由patch恢复，tearDown关闭服务器，不访问公网。

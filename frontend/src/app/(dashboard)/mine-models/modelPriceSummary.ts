@@ -1,4 +1,5 @@
 import type { MyModelCard, ModelPriceRate } from "./grantedModelCards";
+import { formatPriceUSD } from "./modelPriceReference";
 
 export type PriceSide = "input" | "output" | "cache_read" | "cache_write";
 export type PriceRange = { min: number; max: number };
@@ -35,11 +36,10 @@ export function modelPriceRange(model: MyModelCard, side: PriceSide): PriceRange
 }
 
 /** 将明确的价格区间格式化为美元金额；null 由调用方本地化缺价提示，返回空串。
- * 用于模型卡片，不将最低档伪装为所有请求单价，也不截断小额有效位。
+ * 用于模型卡片，不将最低档伪装为所有请求单价；默认精度仅用于显示，完整值可在价格详情查看。
  */
 export function formatModelPrice(range: PriceRange | null): string {
   if (!range) return "";
-  // 美元价格保留有效位；仅格式化展示数值，不进行结算或币种换算。
-  const money = (value: number) => "$" + new Intl.NumberFormat("en-US", { maximumSignificantDigits: 8 }).format(value);
+  const money = formatPriceUSD;
   return range.min === range.max ? money(range.min) : `${money(range.min)}–${money(range.max)}`;
 }

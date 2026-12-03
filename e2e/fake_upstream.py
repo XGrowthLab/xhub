@@ -19,11 +19,13 @@ if __package__:
     from .stream_terminal_fixture import serve_stream_terminal
     from .claude_client_fixture import serve_claude_client
     from .messages_signed_fixture import serve_signed_history
+    from .modality_pricing_fixture import modality_market_model, serve_modality_pricing
 else:
     from messages_reference_fixture import serve_reference_history
     from stream_terminal_fixture import serve_stream_terminal
     from claude_client_fixture import serve_claude_client
     from messages_signed_fixture import serve_signed_history
+    from modality_pricing_fixture import modality_market_model, serve_modality_pricing
 try:
     from e2e.agent_history_fixture import handle_agent_history
 except ModuleNotFoundError:
@@ -177,6 +179,7 @@ class BrowserUpstreamServer(HTTPServer):
 class Handler(BaseHTTPRequestHandler):
     request_count = 0
     market_variant = False
+    market_modality = False
     market_new_model = "e2e-market-new-model"
     ark_tasks: dict[str, dict] = {}
     fal_tasks: dict[str, dict] = {}
@@ -305,6 +308,9 @@ class Handler(BaseHTTPRequestHandler):
                         key: {"unit_name": "token", "unit_size": 1000000, "unit_price_usd": value * price_factor}
                         for key, value in {"ncache": 1, "output": 5, "cache": 0.1, "c_cache": 1.25, "c_1h_cache": 2}.items()
                     }}]})
+            if Handler.market_modality:
+                # 独立目录条目不改变既有报价；仅专属浏览器回归启用，避免影响默认目录数量。
+                rows.append(modality_market_model())
             self._json({"status": True, "data": rows})
             return
         if self._ark() or self._fal():
@@ -338,6 +344,17 @@ class Handler(BaseHTTPRequestHandler):
             req = json.loads(raw.decode() or "{}")
         except (json.JSONDecodeError, UnicodeDecodeError):
             req = {}
+        if serve_modality_pricing(self, req):
+            return
+        if self.path == "/e2e/market-modality":
+            # 专属用例主动启用并恢复，完整 CI 无需隐式环境开关；只影响本进程的合成目录。
+            if not isinstance(req.get("enabled"), bool):
+                self.send_error(400)
+                return
+            previous = Handler.market_modality
+            Handler.market_modality = req["enabled"]
+            self._json({"enabled": Handler.market_modality, "previous": previous})
+            return
         if self.path == "/e2e/market-variant":
             # 仅测试进程内切换来源版本；复原原始目录以避免污染其他场景。
             if not isinstance(req.get("enabled"), bool):

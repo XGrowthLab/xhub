@@ -50,6 +50,41 @@ func (m memoryStore) GetKV(k, id string) (map[string]any, error) {
 	return nil, sql.ErrNoRows
 }
 
+// GetKVs 在隔离内存只读取给定类别和主键，模拟生产批量查询；无匹配项返回空映射，取消则失败。
+// 摘要测试通过包装器验证调用次数与范围；生产 SQL 与事务一致性另由真实数据库回归覆盖。
+func (m memoryStore) GetKVs(ctx context.Context, kind string, ids []string) (map[string]map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	out := map[string]map[string]any{}
+	for _, id := range ids {
+		if row, ok := m[kind+":"+id]; ok {
+			out[id] = row
+		}
+	}
+	return out, nil
+}
+
+// GetKVsBounded 模拟真实数据库先检查正文预算再返回结果；只读指定内存键，超限不返回部分证据。
+func (m memoryStore) GetKVsBounded(ctx context.Context, kind string, ids []string, valueBytes, totalBytes int) (map[string]map[string]any, error) {
+	rows, err := m.GetKVs(ctx, kind, ids)
+	if err != nil {
+		return nil, err
+	}
+	total := 0
+	for _, row := range rows {
+		body, err := encode(row)
+		if err != nil {
+			return nil, err
+		}
+		total += len(body)
+		if len(body) > valueBytes || total > totalBytes {
+			return nil, failure("storage", 500)
+		}
+	}
+	return rows, nil
+}
+
 // PutKV 将序列化记录解码入内存，模拟重启后读取而非共享结构体指针。
 func (m memoryStore) PutKV(k, id, b string) error {
 	var v map[string]any

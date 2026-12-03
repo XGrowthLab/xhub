@@ -3,8 +3,10 @@ package reconciliation
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"regexp"
 	"sort"
@@ -289,11 +291,19 @@ func (s *Service) PrepareRun(ctx context.Context, key string, input RunInput, ex
 	if e != nil {
 		return Run{}, e
 	}
+	// 新快照统一冻结 UTC 文本，账期、采集任务与原 Run 可逐字段对照；不重写任何既有历史快照。
+	from, to = from.UTC(), to.UTC()
 	records := input.Records
 	unit := input.QuotaPerUnit
 	complete := false
+	var collectionStartedAt time.Time
 	limitations := []string{"attempt_history_incomplete", "pricing_rule_not_verified"}
 	if records == nil {
+		// 进行中账期允许查询至自然期末，但整个窗口尚未开始时不得向上游发起空的未来采集。
+		if from.After(time.Now()) {
+			return Run{}, failure("period_not_started", 400)
+		}
+		collectionStartedAt = time.Now().UTC()
 		records, unit, complete, e = s.collect(ctx, src, row, from, to)
 		if e != nil {
 			return Run{}, e
@@ -322,6 +332,7 @@ func (s *Service) PrepareRun(ctx context.Context, key string, input RunInput, ex
 		return Run{}, failure("limit", 422)
 	}
 	run := compare(src, records, local, unit, from, to)
+	run.collectionStartedAt = collectionStartedAt
 	run.CollectionComplete = complete
 	run.Limitations = limitations
 	run.Status = "review"
@@ -347,10 +358,43 @@ func (s *Service) PrepareRun(ctx context.Context, key string, input RunInput, ex
 }
 
 // PersistRun 幂等保存已经计算完成的不可变批次；调用方必须在来源/任务围栏事务中调用，不执行外部I/O。
-// 相同ID返回原始证据，存储失败由外层事务回滚，禁止与任务成功状态分两次提交。
+// 相同ID返回原始证据，完整采集另外更新账期指针；任一存储或审计失败均由外层事务回滚。
 func (s *Service) PersistRun(ctx context.Context, run Run) (Run, error) {
-	body, e := encode(run)
+	saved, err := s.persistRunRecord(ctx, run)
+	if err != nil {
+		return Run{}, err
+	}
+	// 旧哈希未区分导入与完整采集；不改旧导出，用稳定派生ID保存在线全量结果，之后重采仍可幂等复用。
+	if run.CollectionComplete && !saved.CollectionComplete {
+		digest := sha256.Sum256([]byte("reconciliation-complete-run-v1\x00" + run.ID))
+		run.ID = hex.EncodeToString(digest[:])
+		saved, err = s.persistRunRecord(ctx, run)
+		if err != nil {
+			return Run{}, err
+		}
+	}
+	if run.CollectionComplete {
+		if err = s.publishPeriodSnapshot(ctx, run, saved); err != nil {
+			return Run{}, err
+		}
+	}
+	return saved, nil
+}
+
+// persistRunRecord 新增轻量 Run 与共享压缩证据，或读取既有相同 ID；新增时同步记录原有审计。
+// 供 PersistRun 的正常及导入哈希兼容路径使用；调用者负责整个发布事务，失败不留孤块，不修改已有快照。
+func (s *Service) persistRunRecord(ctx context.Context, run Run) (Run, error) {
+	// 先检查幂等 ID，避免旧格式或兼容哈希已存在时无谓写入一份永远不会引用的块。
+	if row, err := s.Store.GetKV(runKind, run.ID); err == nil {
+		return s.decodeStoredRun(ctx, row)
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return Run{}, failure("storage", 500)
+	}
+	body, blocks, e := prepareStoredRun(run)
 	if e != nil {
+		return Run{}, e
+	}
+	if _, _, e = s.saveEvidenceBlocks(ctx, run.SourceID, blocks); e != nil {
 		return Run{}, e
 	}
 	created, e := s.Store.CreateKVIfAbsent(ctx, runKind, run.ID, body)

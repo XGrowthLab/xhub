@@ -1,3 +1,4 @@
+import { openCollection, openHistory } from "../../reconciliation-source";
 import { expect, test } from "@playwright/test";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -169,8 +170,9 @@ test("reconciliation jobs persist, collect real bills and recover visibly", asyn
     await page.getByRole("button", { name: "新增数据源", exact: true }).click();
     await page.getByLabel("名称", { exact: true }).fill("Queue " + suffix);
     await page.getByLabel("账单后台地址", { exact: true }).fill(base);
-    await page.getByLabel("上游账号标识", { exact: true }).fill("7");
-    await page.getByLabel("上游 Key 标识（逗号分隔）", { exact: true }).fill("3");
+    await page.getByLabel("平台用户 ID", { exact: true }).fill("7");
+    await page.getByLabel("账单 Key 编号（可选）", { exact: true }).fill("3");
+    await page.getByText("高级设置", { exact: true }).click();
     await page.getByLabel("账期时区", { exact: true }).fill("UTC");
     await page.getByLabel(/账单访问凭据/).fill("fixture-pat");
     await page.getByRole("checkbox", { name: supplier, exact: true }).check();
@@ -179,6 +181,7 @@ test("reconciliation jobs persist, collect real bills and recover visibly", asyn
     );
     await page.getByRole("button", { name: "保存数据源", exact: true }).click();
     sourceID = (await (await saved).json()).id;
+    await openCollection(page, "zh-CN", "schedule");
     await page.getByLabel("开始日期", { exact: true }).fill(day);
     await page.getByLabel("结束日期", { exact: true }).fill(day);
     const enabled = page.getByRole("checkbox", { name: "启用每日采集", exact: true });
@@ -195,6 +198,7 @@ test("reconciliation jobs persist, collect real bills and recover visibly", asyn
     const accepted = await queued;
     expect(accepted.status()).toBe(202);
     const jobID = (await accepted.json()).id;
+    await page.getByRole("tab", { name: "核对结果", exact: true }).click();
     await expect(page.getByText("供应商记录 1 条，已关联 1 条。", { exact: true })).toBeVisible();
     const job = await (await page.request.get(GATEWAY + "/reconciliation/jobs/" + jobID, { headers })).json();
     expect(job.state).toBe("succeeded");
@@ -204,7 +208,9 @@ test("reconciliation jobs persist, collect real bills and recover visibly", asyn
     expect(run.findings[0].supplier_amount).toBe("0.000014");
     await page.reload();
     await page.getByLabel("数据源", { exact: true }).selectOption(sourceID);
+    await openHistory(page, "zh-CN", run.id);
     await expect(page.getByText("供应商记录 1 条，已关联 1 条。", { exact: true })).toBeVisible();
+    await openCollection(page);
     failing = true;
     await page.getByRole("button", { name: "同步并核对", exact: true }).click();
     await expect(page.getByText(/等待重试 · 已尝试 1 次/)).toBeVisible();
@@ -231,22 +237,36 @@ test("reconciliation jobs persist, collect real bills and recover visibly", asyn
     ).toEqual(exportRunIDs);
     await page.getByRole("button", { name: "Cancel job", exact: true }).click();
     duplicateExport = false;
+    await page.getByRole("tab", { name: "Source", exact: true }).click();
     await page.getByRole("button", { name: "Edit", exact: true }).click();
     await page.getByLabel("Billing platform", { exact: true }).selectOption("sub2api");
     await page.getByLabel(/^Billing credential/).fill("expired-access");
+    await page.getByText("Advanced settings", { exact: true }).click();
     await page.getByLabel(/^Refresh token/).fill("fixture-refresh");
+    // 页面只保留单行授权状态；刷新令牌是否持久化由真实保存响应和公开来源接口验证。
+    const savedAuthorization = page.waitForResponse(
+      (res) => res.url().endsWith(`/reconciliation/sources/${sourceID}`) && res.request().method() === "PUT",
+    );
     await page.getByRole("button", { name: "Save source", exact: true }).click();
-    await expect(page.getByText("A refresh token is configured and stored encrypted.", { exact: true })).toBeVisible();
+    const authorizationResponse = await savedAuthorization;
+    expect(authorizationResponse.status(), await authorizationResponse.text()).toBe(200);
+    expect(await authorizationResponse.json()).toMatchObject({ id: sourceID, has_refresh_token: true });
+    await expect(page.getByText("Billing credential configured", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Verify connection", exact: true }).click();
-    await expect(page.getByText("Connection verified with 1 sample records.", { exact: true })).toBeVisible();
+    await expect(page.getByText("Billing endpoint readable · Samples: 1", { exact: true })).toBeVisible();
     expect(refreshes).toBe(1);
     await page.getByRole("button", { name: "Verify connection", exact: true }).click();
-    await expect(page.getByText("Connection verified with 1 sample records.", { exact: true })).toBeVisible();
+    await expect(page.getByText("Billing endpoint readable · Samples: 1", { exact: true })).toBeVisible();
     expect(refreshes).toBe(1);
     const publicSources = await page.request.get(GATEWAY + "/reconciliation/sources", { headers });
+    expect(publicSources.status(), await publicSources.text()).toBe(200);
+    expect((await publicSources.json()).data.find((source: { id: string }) => source.id === sourceID)).toMatchObject({
+      has_refresh_token: true,
+    });
     expect(await publicSources.text()).not.toContain("fixture-refresh");
     expect(await publicSources.text()).not.toContain("rotated-access");
     // 相同数字的CNY费用必须作为未知美元保留，既不显示一致，也不制造XHub少记的美元差额。
+    await openCollection(page, "en");
     const currencyQueued = page.waitForResponse(
       (res) => res.url().endsWith(`/sources/${sourceID}/jobs`) && res.request().method() === "POST",
     );
@@ -258,14 +278,14 @@ test("reconciliation jobs persist, collect real bills and recover visibly", asyn
           (await (await page.request.get(GATEWAY + "/reconciliation/jobs/" + currencyJobID, { headers })).json()).state,
       )
       .toBe("succeeded");
+    await page.getByRole("tab", { name: "Results", exact: true }).click();
     await expect(
       page.getByText("1 records lack a verified amount. Totals include known amounts only.", { exact: true }),
     ).toBeVisible();
-    await page
-      .locator("summary")
-      .filter({ hasText: /^View evidence$/ })
-      .click();
+    await page.getByRole("button", { name: "View evidence", exact: true }).first().click();
     await expect(page.getByText(/This record declares a currency other than USD/)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await openCollection(page, "en");
     const currencyJob = await (
       await page.request.get(GATEWAY + "/reconciliation/jobs/" + currencyJobID, { headers })
     ).json();
@@ -280,7 +300,9 @@ test("reconciliation jobs persist, collect real bills and recover visibly", asyn
     expect(currencyRun.totals.xhub_usd).toBe(run.totals.xhub_usd);
     expect(Number(currencyRun.totals.xhub_usd)).toBeGreaterThan(0);
     expect(currencyRun.totals.noncomparable_currency_records).toBe(1);
+    await page.getByRole("tab", { name: "Results", exact: true }).click();
     await expect(page.getByText(/XHub totals retain their known USD bills/)).toBeVisible();
+    await openCollection(page, "en");
     duplicatePages = true;
     const priorRuns = await (
       await page.request.get(GATEWAY + "/reconciliation/runs?source_id=" + sourceID, { headers })

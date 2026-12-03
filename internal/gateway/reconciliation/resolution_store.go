@@ -78,7 +78,7 @@ func (s *Service) AddResolution(ctx context.Context, runID string, input Resolut
 		if tx.PutKV(resolutionLatestKind, key, body) != nil {
 			return failure("storage", 500)
 		}
-		return bound.audit(ctx, "resolution."+result.Action, "reconciliation_finding", input.FindingID, map[string]any{"run_id": runID, "source_id": run.SourceID, "event_id": result.ID, "revision": result.Revision, "previous_state": result.PreviousState, "state": result.State})
+		return bound.audit(ctx, "resolution."+result.Action, "reconciliation_finding", input.FindingID, map[string]any{"run_id": runID, "source_id": run.SourceID, "event_id": result.ID, "revision": result.Revision, "previous_state": result.PreviousState, "state": result.State, "category": result.Category, "cause": result.Cause})
 	})
 	if err != nil {
 		if _, ok := err.(*Error); !ok {

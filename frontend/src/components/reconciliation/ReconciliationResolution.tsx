@@ -4,22 +4,14 @@ import { useCallback, useEffect, useState } from "react";
 import { useT } from "@/i18n";
 import { ApiError, createApiClient } from "@/lib/http/client";
 import { getProxyBaseUrl, getGlobalLitellmHeaderName } from "@/components/networking";
+import { ReconciliationSelect } from "./ReconciliationControls";
+import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
+import type { Finding, ResolutionEvent } from "./types";
+import { canConfirmDirectCall, canConfirmFailure } from "./triage";
+export type { ResolutionEvent } from "./types";
 
 const api = createApiClient({ getBaseUrl: getProxyBaseUrl, getAuthHeaderName: getGlobalLitellmHeaderName });
-/** 处理事件冻结操作人和时间，状态只用于人工流程，不改变机器比较的金额或完整性。 */
-export interface ResolutionEvent {
-  id: string;
-  run_id: string;
-  finding_id: string;
-  revision: number;
-  action: "accept_difference" | "waiting_supplier" | "reopen";
-  state: "open" | "accepted" | "waiting_supplier";
-  previous_state: string;
-  reason: string;
-  actor: { id: string; kind: string; name: string };
-  created_at: string;
-}
 /** 有界倒序历史独立返回最新状态；翻到更早页面时不能倒退提交所需的乐观版本。 */
 interface ResolutionPage {
   latest: ResolutionEvent | null;
@@ -41,22 +33,31 @@ function resolutionError(cause: unknown): string {
 
 /** 单个差异的人工处理面板；调用方必须用 run/finding 作为 React key，切换时销毁旧请求状态。
  * accessToken 为已鉴权管理员会话，runId/findingId 为不可变证据标识；所有写入等待服务器与审计原子成功。
+ * finding 用于限制确认动作，onSaved 在成功追加后更新批次摘要；重新打开也立即同步列表。
  * 读取使用有界分页；冲突保留用户理由并刷新当前版本，失败不回填假的成功或改写账单。 */
 export default function ReconciliationResolution({
   accessToken,
   runId,
   findingId,
+  finding,
+  allowInitialReopen = false,
+  onSaved,
   onClose,
 }: {
   accessToken: string;
   runId: string;
   findingId: string;
+  finding?: Finding;
+  allowInitialReopen?: boolean;
+  onSaved?: (event: ResolutionEvent) => void;
   onClose: () => void;
 }) {
   const t = useT();
   const [page, setPage] = useState<ResolutionPage | null>(null);
   const [action, setAction] = useState<ResolutionEvent["action"]>("accept_difference");
   const [reason, setReason] = useState("");
+  const [category, setCategory] = useState("");
+  const [cause, setCause] = useState("unknown");
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
@@ -115,11 +116,15 @@ export default function ReconciliationResolution({
           action,
           reason,
           expected_revision: page.latest?.revision ?? 0,
+          ...(action === "accept_difference" && category ? { category } : {}),
+          ...(action === "confirm_failure" ? { category: "request_failed", cause } : {}),
+          ...(action === "confirm_direct_call" ? { category: "direct_upstream" } : {}),
         },
       });
       setPage({ ...page, latest: event, data: [event, ...page.data] });
       setReason("");
       setSaved(true);
+      onSaved?.(event);
     } catch (cause) {
       const code = resolutionError(cause);
       setError(code);
@@ -135,7 +140,7 @@ export default function ReconciliationResolution({
     }
   }
   return (
-    <section aria-label={t("reconciliation.resolution.title")} className="space-y-3 rounded-lg border p-4">
+    <section aria-label={t("reconciliation.resolution.title")} className="space-y-4 text-sm [&_label]:space-y-1.5">
       <h3 className="font-semibold">{t("reconciliation.resolution.title")}</h3>
       <p>{t("reconciliation.resolution.boundary")}</p>
       <p className="break-all font-mono text-xs">{t("reconciliation.resolution.target", { id: findingId })}</p>
@@ -146,39 +151,87 @@ export default function ReconciliationResolution({
         <>
           <p>
             {t("reconciliation.resolution.current", {
-              state: t(`reconciliation.resolution.states.${page.latest?.state ?? "open"}`),
+              state:
+                page.latest?.state === "accepted" &&
+                ["request_failed", "direct_upstream"].includes(page.latest.category ?? "")
+                  ? t(`reconciliation.resolution.categories.${page.latest.category}`)
+                  : t(`reconciliation.resolution.states.${page.latest?.state ?? "open"}`),
               revision: page.latest?.revision ?? 0,
             })}
           </p>
           <label className="block">
             {t("reconciliation.resolution.action")}
-            <select
+            <ReconciliationSelect
               aria-label={t("reconciliation.resolution.action")}
               value={action}
               disabled={busy}
               onChange={(e) => setAction(e.target.value as ResolutionEvent["action"])}
-              className="block w-full rounded border bg-background p-2"
             >
-              {(["accept_difference", "waiting_supplier", "reopen"] as const).map((value) => (
-                <option
-                  key={value}
-                  value={value}
-                  disabled={value === "reopen" && (!page.latest || page.latest.state === "open")}
-                >
-                  {t(`reconciliation.resolution.actions.${value}`)}
-                </option>
-              ))}
-            </select>
+              {(["accept_difference", "confirm_failure", "confirm_direct_call", "waiting_supplier", "reopen"] as const)
+                .filter((value) => {
+                  if (value === "confirm_failure") return finding && canConfirmFailure(finding);
+                  if (value === "confirm_direct_call") return finding && canConfirmDirectCall(finding);
+                  return true;
+                })
+                .map((value) => (
+                  <option
+                    key={value}
+                    value={value}
+                    disabled={
+                      value === "reopen" && ((!page.latest && !allowInitialReopen) || page.latest?.state === "open")
+                    }
+                  >
+                    {t(`reconciliation.resolution.actions.${value}`)}
+                  </option>
+                ))}
+            </ReconciliationSelect>
           </label>
+          {action === "accept_difference" && (
+            <label className="block">
+              {t("reconciliation.resolution.category")}
+              <ReconciliationSelect
+                aria-label={t("reconciliation.resolution.category")}
+                value={category}
+                disabled={busy}
+                onChange={(e) => setCategory(e.target.value)}
+              >
+                {["", "price_configuration", "price_rule", "usage", "rounding", "other"].map((value) => (
+                  <option key={value} value={value}>
+                    {t(`reconciliation.resolution.categories.${value || "unspecified"}`)}
+                  </option>
+                ))}
+              </ReconciliationSelect>
+            </label>
+          )}
+          {action === "confirm_failure" && (
+            <label className="block">
+              {t("reconciliation.resolution.cause")}
+              <ReconciliationSelect
+                aria-label={t("reconciliation.resolution.cause")}
+                value={cause}
+                disabled={busy}
+                onChange={(e) => setCause(e.target.value)}
+              >
+                {[
+                  "unknown",
+                  "insufficient_balance",
+                  "service_unavailable",
+                  "rate_limited",
+                  "authentication",
+                  "invalid_request",
+                  "content_policy",
+                  "network_error",
+                ].map((value) => (
+                  <option key={value} value={value}>
+                    {t(`reconciliation.resolution.causes.${value}`)}
+                  </option>
+                ))}
+              </ReconciliationSelect>
+            </label>
+          )}
           <label className="block">
             {t("reconciliation.resolution.reason")}
-            <textarea
-              value={reason}
-              disabled={busy}
-              onChange={(e) => setReason(e.target.value)}
-              rows={3}
-              className="block w-full rounded border bg-background p-2"
-            />
+            <Textarea value={reason} disabled={busy} onChange={(e) => setReason(e.target.value)} rows={3} />
           </label>
           <Button disabled={busy || !reason.trim()} onClick={() => void submit()}>
             {t("reconciliation.resolution.save")}
@@ -190,6 +243,13 @@ export default function ReconciliationResolution({
               {page.data.map((event) => (
                 <li key={event.id} className="border-t pt-2">
                   <p>{t(`reconciliation.resolution.actions.${event.action}`)}</p>
+                  {(event.cause || event.category) && (
+                    <p className="text-muted-foreground">
+                      {t(
+                        `reconciliation.resolution.${event.cause ? "causes" : "categories"}.${event.cause || event.category}`,
+                      )}
+                    </p>
+                  )}
                   <p className="text-sm">
                     {t("reconciliation.resolution.actor", {
                       name: event.actor.name || event.actor.id,

@@ -8,7 +8,8 @@ import (
 )
 
 // MarketRates 为管理员调价提取可完整执行的市场费率。
-// row 是市场完整记录，返回费率与稳定原因码；仅接受现有计费器可表达的单档 token 价格。
+// row 是市场完整记录，返回费率与稳定原因码；接受普通单档 token 及需逐次证明纯文本用量的文本/音频价表。
+// 文本/音频两价完整保留，接受价表不代表支持音频结算；软计费仍须校验请求与模态分桶，严格预算不放宽。
 // 多档、未知单位/计价项、缺美元价或范围不完整都要求人工配置，禁止偷偷取第一档或当作免费。
 func MarketRates(row map[string]any) ([]Rate, string) {
 	raw, err := json.Marshal(row["pricing_rules_v2"])
@@ -55,6 +56,23 @@ func MarketRates(row map[string]any) ([]Rate, string) {
 		}
 	}
 	rule := rules[0]
+	_, textInput := rule.DetailsV2["t_input"]
+	_, audioInput := rule.DetailsV2["a_input"]
+	_, tokenOutput := rule.DetailsV2["output"]
+	textAudio := textInput || audioInput
+	if textAudio {
+		// 只支持这份明确的单档报价形状，不能让通用输入、缓存或其他条件价掩盖模态差异。
+		if !textInput || !audioInput || !tokenOutput {
+			return nil, "unsupported_pricing"
+		}
+		for key := range rule.DetailsV2 {
+			switch key {
+			case "t_input", "a_input", "output", "web_search_req":
+			default:
+				return nil, "unsupported_pricing"
+			}
+		}
+	}
 	if rule.InputItemType != "" || rule.OutputItemType != "" {
 		return nil, "unsupported_pricing"
 	}
@@ -84,8 +102,9 @@ func MarketRates(row map[string]any) ([]Rate, string) {
 		// 来源把搜索按次标为 time；明确映射 query，不能误记为每秒费用。
 		search := key == "web_search_req" && (unit.UnitName == "time" || unit.UnitName == "query" || unit.UnitName == "request")
 		spec, known := knownKeys[key]
-		// 这里只开放普通 token、缓存及完整分时费率；推理/模态限定价需要额外用量事实。
-		if !known || (spec.side == "input" && spec.variant != "uncached") || (spec.side == "output" && spec.variant != "" && !search) || spec.side == "batch_input" || spec.side == "batch_output" {
+		// 文本/音频报价作为完整表冻结；仅软结算在请求及实测证明纯文本时选择 t_input，绝不压平 a_input。
+		modalInput := textAudio && (key == "t_input" || key == "a_input")
+		if !known || (spec.side == "input" && spec.variant != "uncached" && !modalInput) || (spec.side == "output" && spec.variant != "" && !search) || spec.side == "batch_input" || spec.side == "batch_output" {
 			return nil, "unsupported_pricing"
 		}
 		usd, ok := perUnit(unit)

@@ -23,6 +23,9 @@ rg 'GET|POST|DELETE|PATCH' internal/gateway/*/mount.go
 | `GET /notifications/unread` | `NotificationsUnread` | [mount.go](../../../internal/gateway/identity/mount.go) |
 | `POST /notifications/read` | `NotificationsRead` | [mount.go](../../../internal/gateway/identity/mount.go) |
 | `GET /spend/logs/ui/filter-options` | `LogFilterOptions` | [mount.go](../../../internal/gateway/usage/mount.go) |
+| `GET /reconciliation/sources/{id}/period` | `reconciliationHTTP` | [reconciliation.go](../../../internal/gateway/reconciliation.go) |
+
+The reconciliation period endpoint reads one daily, weekly, or monthly collection snapshot in the source timezone. An uncollected period is not a zero bill; overlapping historical windows are never combined.
 
 [Consumer API guide](api-reference.md)
 

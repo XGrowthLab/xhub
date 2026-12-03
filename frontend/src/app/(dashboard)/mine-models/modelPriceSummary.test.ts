@@ -34,7 +34,7 @@ describe("confirmed model price summary", () => {
   // 免费、旧平面字段、小额缓存与不同缓存时长均保留精度；不读取最新市场候选。
   it("keeps zero and tiny rates and supports flat deployments and cache variants", () => {
     expect(formatModelPrice(modelPriceRange(card({ input_price: 0 }), "input"))).toBe("$0");
-    expect(formatModelPrice(modelPriceRange(card({ output_price: 0.00000125 }), "output"))).toBe("$0.00000125");
+    expect(formatModelPrice(modelPriceRange(card({ output_price: 0.00000125 }), "output"))).toBe("$0.000001");
     const model = card({
       rates: [
         rate(0.0029, "cache_read"),

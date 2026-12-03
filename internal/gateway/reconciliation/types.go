@@ -36,13 +36,17 @@ type Source struct {
 
 // Capability 是经过验证的采集能力；仅日志能力不等于官方规则或逐尝试财务完整性。
 type Capability struct {
-	Platform    string   `json:"platform"`
-	Level       string   `json:"level"`
-	CanSync     bool     `json:"can_sync"`
-	CanImport   bool     `json:"can_import"`
-	VerifiedAt  string   `json:"verified_at"`
-	Limitations []string `json:"limitations"`
-	SampleCount int      `json:"sample_count"`
+	// UpstreamVersion 仅为公开接口自报的版本，不证明制品来源、字段语义或官方计费规则。
+	UpstreamVersion string `json:"upstream_version,omitempty"`
+	// UpstreamVersionSource 是固定的公开相对路径；版本缺失时省略，绝不包含凭据或查询参数。
+	UpstreamVersionSource string   `json:"upstream_version_source,omitempty"`
+	Platform              string   `json:"platform"`
+	Level                 string   `json:"level"`
+	CanSync               bool     `json:"can_sync"`
+	CanImport             bool     `json:"can_import"`
+	VerifiedAt            string   `json:"verified_at"`
+	Limitations           []string `json:"limitations"`
+	SampleCount           int      `json:"sample_count"`
 }
 
 // RunInput 使用 RFC3339 半开账期或来源时区包含起止日的 YYYY-MM-DD；Records 非 nil 表示导入，金额换算必须有显式来源单位。
@@ -81,19 +85,21 @@ type Totals struct {
 
 // Run 是不可变核对快照；包含当次来源映射、证据、覆盖限制，不修改原有账单。
 type Run struct {
-	ID                 string    `json:"id"`
-	SourceID           string    `json:"source_id"`
-	CreatedAt          string    `json:"created_at"`
-	From               string    `json:"from"`
-	To                 string    `json:"to"`
-	Status             string    `json:"status"`
-	CollectionComplete bool      `json:"collection_complete"`
-	RecordCount        int       `json:"record_count"`
-	MatchedCount       int       `json:"matched_count"`
-	Source             Source    `json:"source"`
-	Totals             Totals    `json:"totals"`
-	Limitations        []string  `json:"limitations"`
-	Findings           []Finding `json:"findings,omitempty"`
+	// collectionStartedAt 仅在本次在线采集到事务发布之间传递；不写入冻结 Run JSON，也不进入证据哈希。
+	collectionStartedAt time.Time
+	ID                  string    `json:"id"`
+	SourceID            string    `json:"source_id"`
+	CreatedAt           string    `json:"created_at"`
+	From                string    `json:"from"`
+	To                  string    `json:"to"`
+	Status              string    `json:"status"`
+	CollectionComplete  bool      `json:"collection_complete"`
+	RecordCount         int       `json:"record_count"`
+	MatchedCount        int       `json:"matched_count"`
+	Source              Source    `json:"source"`
+	Totals              Totals    `json:"totals"`
+	Limitations         []string  `json:"limitations"`
+	Findings            []Finding `json:"findings,omitempty"`
 }
 
 // LocalRecord 只包含授权范围的账单事实；Amount 从数据库 NUMERIC 原文读取，避免浮点转义。

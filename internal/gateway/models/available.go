@@ -35,6 +35,8 @@ func Available(s Host, w http.ResponseWriter, r *http.Request) {
 	list = probeViews(s, list)
 	teamID := r.URL.Query().Get("team_id")
 	ctx := r.Context()
+	// 当前参考目录独立于部署价；读取失败只使参考不可用，不影响授权模型和既有单价。
+	market, marketErr := readMarket(ctx, s)
 	data := make([]map[string]any, 0)
 	seen := map[string]int{}
 	for _, entry := range list {
@@ -44,6 +46,8 @@ func Available(s Host, w http.ResponseWriter, r *http.Request) {
 		if index, ok := seen[entry.ModelName]; ok {
 			previous := data[index]["endpoints"].([]providerdeployment.EndpointBinding)
 			next := availableCard(entry)
+			addAvailableReference(entry, next, market, marketErr)
+			mergeAvailableReference(data[index], next)
 			current := next["endpoints"].([]providerdeployment.EndpointBinding)
 			if len(current) > 0 {
 				if len(previous) == 0 {
@@ -62,7 +66,9 @@ func Available(s Host, w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		seen[entry.ModelName] = len(data)
-		data = append(data, availableCard(entry))
+		card := availableCard(entry)
+		addAvailableReference(entry, card, market, marketErr)
+		data = append(data, card)
 	}
 	body := map[string]any{"object": "list", "data": data}
 	if verifyKey {

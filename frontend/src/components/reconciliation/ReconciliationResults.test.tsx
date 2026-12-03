@@ -1,150 +1,317 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { I18nProvider, useI18n } from "@/i18n";
 import ReconciliationResults from "./ReconciliationResults";
 import type { Run } from "./types";
-
+const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+vi.mock("@/components/networking", () => ({
+  getProxyBaseUrl: () => "",
+  getGlobalLitellmHeaderName: () => "Authorization",
+}));
+vi.mock("@/lib/http/client", async (original) => ({
+  ...(await original<typeof import("@/lib/http/client")>()),
+  createApiClient: () => api,
+}));
 afterEach(cleanup);
-/** 用最小不完整批次验证已知零、未知金额、长编号、精度原文及筛选/导出事件；纯组件，不产生账务，结束清理DOM。 */
-it("preserves precision and distinguishes unknown amounts from zero", async () => {
+beforeEach(() => {
+  vi.clearAllMocks();
+  api.get.mockImplementation(async (path: string) =>
+    path.endsWith("review-summary")
+      ? { run_id: "run", resolutions: {}, scope_reasons: { "42": ["before_period"] } }
+      : { latest: null, data: [], next_before_revision: 0 },
+  );
+  localStorage.clear();
+  document.cookie = "xhub_locale=; max-age=0; path=/";
+});
+
+/** 单边账单在列表、概览和原值中按方向说明；双语覆盖正常/失败尝试及真缺金额，保留原模型和证据，清理DOM。 */
+it.each(["zh-CN", "en"] as const)("explains unmatched and genuinely unknown amounts in %s", async (locale) => {
   const user = userEvent.setup();
-  const onExport = vi.fn();
+  const en = locale === "en";
+  const noXhub = en ? "No matching XHub bill" : "未匹配 XHub 账单";
+  const noSupplier = en ? "No matching supplier bill" : "未匹配上游账单";
+  const cannotCompare = en ? "Cannot compare" : "无法比较";
+  const unknown = en ? "Unknown" : "未知";
+  const single = { id: "only", request_id: "original-request", model: "用户模型", reasons: [] };
   const run: Run = {
-    id: "run",
-    source_id: "source",
-    created_at: "",
-    from: "",
-    to: "",
-    status: "incomplete",
-    collection_complete: false,
-    record_count: 1,
-    matched_count: 0,
-    totals: {
-      xhub_usd: "0",
-      supplier_usd: "0.000000000000000001",
-      difference_usd: "0.000000000000000001",
-      unknown_amounts: 1,
-      noncomparable_currency_records: 1,
-    },
+    ...base,
     findings: [
-      {
-        id: "finding",
-        status: "unsupported",
-        request_id: "supplier-request-20261201-18164533191410008268d9d6BjK9swhB",
-        model: "用户模型",
+      { ...single, id: "supplier", model: "supplier-only", status: "unmatched_supplier", supplier_amount: "0.002" },
+      { ...single, id: "missing", model: "missing-amount", status: "unmatched_supplier", supplier_amount: "" },
+      ...[200, 502].map((status) => ({
+        ...single,
+        id: `xhub-${status}`,
+        model: `用户模型-${status}`,
+        status: "unmatched_xhub",
         xhub_amount: "0",
-        reasons: ["missing_amount"],
-      },
+        xhub_record: {
+          request_id: "original-request",
+          supplier: "supplier",
+          model: "用户模型",
+          amount: "0",
+          timestamp: "",
+          upstream_id: "upstream",
+          status_code: status,
+        },
+      })),
     ],
   };
+  const before = JSON.stringify(run);
+  render(
+    <I18nProvider initialLocale={locale}>
+      <ReconciliationResults detail={run} busy={false} onExport={vi.fn()} />
+    </I18nProvider>,
+  );
+  const table = screen.getByRole("table");
+  const missing = within(table).getByRole("row", { name: /missing-amount/ });
+  expect(within(missing).getByText(noXhub)).toBeVisible();
+  expect(within(missing).getByText(unknown)).toBeVisible();
+  expect(within(table).getAllByText(cannotCompare)).toHaveLength(4);
+  for (const model of ["supplier-only", "missing-amount", "用户模型-200", "用户模型-502"]) {
+    const row = within(table).getByRole("row", { name: new RegExp(model) });
+    await user.click(within(row).getByRole("button", { name: en ? "View evidence" : "查看证据" }));
+    const dialog = screen.getByRole("dialog");
+    const label = model.startsWith("用户模型") ? noSupplier : noXhub;
+    await user.click(within(dialog).getByText(en ? "Original recorded amounts" : "查看原始记账金额"));
+    expect(within(dialog).getAllByText(label)).toHaveLength(2);
+    expect(within(dialog).getAllByText(cannotCompare)).toHaveLength(2);
+    if (model === "missing-amount") expect(within(dialog).getAllByText(unknown)).toHaveLength(2);
+    else expect(within(dialog).queryByText(unknown)).not.toBeInTheDocument();
+    if (model.startsWith("用户模型")) {
+      expect(within(dialog).getByText("0 USD")).toBeVisible();
+      expect(within(dialog).getByText(en ? /missing match does not mean zero/i : /缺少配对账单不代表/)).toBeVisible();
+    }
+    if (model === "用户模型-502")
+      expect(within(dialog).getByText(en ? /This request returned HTTP 502/ : /本次请求返回 HTTP 502/)).toBeVisible();
+    if (model === "supplier-only")
+      expect(
+        within(dialog).getByText(en ? /Check for direct upstream calls/ : /请核对是否直接调用了上游/),
+      ).toBeVisible();
+    await user.keyboard("{Escape}");
+  }
+  expect(JSON.stringify(run)).toBe(before);
+});
+const base: Run = {
+  id: "run",
+  source_id: "source",
+  created_at: "2026-12-01T02:00:00Z",
+  from: "",
+  to: "",
+  status: "incomplete",
+  collection_complete: false,
+  record_count: 1,
+  matched_count: 0,
+  totals: {
+    xhub_usd: "0",
+    supplier_usd: "0.000000000000000001",
+    difference_usd: "0.000000000000000001",
+    unknown_amounts: 1,
+    noncomparable_currency_records: 1,
+  },
+  findings: [
+    {
+      id: "finding",
+      status: "unsupported",
+      request_id: "preserved-request-id",
+      model: "用户模型",
+      xhub_amount: "0",
+      reasons: ["missing_amount"],
+    },
+  ],
+};
+/** 汇总与明细统一六位且不吞掉五/六位非零金额；中英文均可访问，原值按需展开，输入证据不变，结束清理 DOM。 */
+it.each(["zh-CN", "en"] as const)("keeps six-decimal summaries and original evidence in %s", async (locale) => {
+  const run = {
+    ...base,
+    totals: {
+      xhub_usd: "0.000014",
+      supplier_usd: "1.234567890123",
+      difference_usd: "1.234553890123",
+      unknown_amounts: 0,
+    },
+  };
+  const original = JSON.stringify(run);
+  const en = locale === "en";
+  render(
+    <I18nProvider initialLocale={locale}>
+      <ReconciliationResults detail={run} busy={false} onExport={vi.fn()} />
+    </I18nProvider>,
+  );
+  expect(
+    within(screen.getByRole("group", { name: en ? "XHub charge" : "XHub 入账" })).getByText("0.000014"),
+  ).toBeVisible();
+  expect(
+    within(screen.getByRole("group", { name: en ? "Supplier bill" : "供应商账单" })).getByText("≈ 1.234568"),
+  ).toBeVisible();
+  expect(within(screen.getByRole("group", { name: en ? "Difference" : "差额" })).getByText("≈ 1.234554")).toBeVisible();
+  const user = userEvent.setup();
+  await user.click(screen.getByText(en ? "Collection details" : "采集信息"));
+  await user.click(screen.getByText(en ? "Original recorded amounts" : "查看原始记账金额", { selector: "summary" }));
+  expect(screen.getByText("1.234567890123 USD")).toBeVisible();
+  expect(JSON.stringify(run)).toBe(original);
+});
+/** 验证精确金额按需展开且微小非零不变零；未知金额/未完整提示常驻，空筛选可恢复，导出只调用回调，结束清理DOM。 */
+it("keeps exact amounts accessible, unknowns visible and filters recoverable", async () => {
+  const user = userEvent.setup();
+  const onExport = vi.fn();
   render(
     <I18nProvider initialLocale="en">
-      <ReconciliationResults detail={run} busy={false} onExport={onExport} />
+      <ReconciliationResults detail={base} busy={false} onExport={onExport} />
     </I18nProvider>,
   );
   expect(screen.getByText(/1 records lack a verified amount/)).toBeVisible();
   expect(screen.getByText(/XHub totals retain their known USD bills/)).toBeVisible();
+  expect(screen.getAllByText("Below 0.000001").length).toBeGreaterThan(0);
+  expect(screen.queryByText("1e-18")).not.toBeInTheDocument();
   expect(screen.getAllByText("Unknown")).toHaveLength(2);
-  expect(screen.getByText("supplier-request-20261201-18164533191410008268d9d6BjK9swhB")).toBeVisible();
+  await user.click(screen.getByText("Collection details"));
+  await user.click(screen.getByText("Original recorded amounts", { selector: "summary" }));
   expect(screen.getAllByText("0.000000000000000001 USD")).toHaveLength(2);
-  expect(screen.getByText("Collection is incomplete. Full agreement cannot be verified.")).toBeVisible();
+  await user.keyboard("{Escape}");
   await user.type(screen.getByLabelText("Filter by model, request, attempt or supplier"), "no-match");
-  expect(screen.queryByText("supplier-request-20261201-18164533191410008268d9d6BjK9swhB")).not.toBeInTheDocument();
-  await user.clear(screen.getByLabelText("Filter by model, request, attempt or supplier"));
+  expect(screen.getByText("No matching records")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "View all records" }));
   expect(screen.getByText("用户模型")).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Export evidence" }));
   expect(onExport).toHaveBeenCalledOnce();
 });
-
-/** 使用真实语言上下文切换，验证尝试编号、来源、HTTP 状态、未确认结果与用户标识保持独立。 */
-function SwitchAttemptLocale() {
+/** 真实i18n切换用于验证已打开侧栏；用户模型和证据不翻译，不产生网络写入。 */
+function SwitchLocale() {
   const { setLocale } = useI18n();
   return <button onClick={() => setLocale("en")}>EN</button>;
 }
-
-/** 验证两次尝试显示及筛选，缺失终态不能冒充已入库；语言切换不改模型、供应商和调用 ID。
- * 纯组件覆盖已完成/未知边界，结束清理 DOM 和语言存储，不调用外部服务。 */
-it("shows distinct attempt evidence and translates unconfirmed outcomes", async () => {
-  localStorage.clear();
-  document.cookie = "xhub_locale=; max-age=0; path=/";
+/** 概览紧凑展示，完整尝试/未知终态/原文放侧栏；验证双语和Escape关闭后恢复列表，结束清理DOM。 */
+it("opens precise attempt evidence in a bilingual drawer", async () => {
   const user = userEvent.setup();
-  const run: Run = {
-    id: "attempts",
-    source_id: "source",
-    source: {
-      id: "source",
-      name: "原始来源",
-      platform: "newapi",
-      base_url: "",
-      account_id: "7",
-      upstream_key_ids: [],
-      supplier_ids: ["stable-id"],
-      supplier_names: ["历史供应商"],
-      timezone: "UTC",
-      has_credential: false,
-      updated_at: "2026-12-01T01:00:00Z",
-    },
-    created_at: "2026-12-01T02:00:00Z",
-    from: "",
-    to: "",
-    status: "incomplete",
-    collection_complete: false,
-    record_count: 2,
-    matched_count: 2,
-    totals: { xhub_usd: "0", supplier_usd: "0", difference_usd: "0", unknown_amounts: 1 },
-    findings: [1, 2].map((ordinal) => ({
-      id: `finding-${ordinal}`,
-      status: ordinal === 1 ? "amounts_equal" : "unsupported",
-      request_id: `upstream-${ordinal}`,
-      model: "用户原模型",
-      xhub_request_id: "shared-call",
-      reasons: ordinal === 2 ? ["attempt_result_unconfirmed"] : [],
-      xhub_amount: ordinal === 1 ? "0" : undefined,
-      supplier_amount: "0",
-      xhub_record: {
-        request_id: "shared-call",
-        supplier: `供应商-${ordinal}`,
-        model: "用户原模型",
-        amount: ordinal === 1 ? "0" : "",
-        timestamp: "",
-        upstream_id: `upstream-${ordinal}`,
-        attempt_id: `attempt-${ordinal}`,
-        attempt_ordinal: ordinal,
-        attempt_state: "response_observed" as const,
-        attempt_finalized: ordinal === 1,
-        status_code: ordinal === 1 ? 400 : 200,
+  const run = {
+    ...base,
+    findings: [
+      {
+        ...base.findings![0],
+        xhub_record: {
+          request_id: "shared-call",
+          supplier: "供应商-2",
+          model: "用户模型",
+          amount: "",
+          timestamp: "",
+          upstream_id: "upstream-2",
+          attempt_id: "attempt-2",
+          attempt_ordinal: 2,
+          attempt_state: "response_observed" as const,
+          attempt_finalized: false,
+          status_code: 400,
+        },
       },
-    })),
+    ],
   };
   render(
     <I18nProvider initialLocale="zh-CN">
-      <SwitchAttemptLocale />
+      <SwitchLocale />
       <ReconciliationResults detail={run} busy={false} onExport={vi.fn()} />
     </I18nProvider>,
   );
-  expect(screen.getByText("数据源：原始来源")).toBeVisible();
-  expect(screen.getByText("供应商范围：历史供应商")).toBeVisible();
-  expect(screen.getByText("批次创建时间：2026-12-01T02:00:00Z")).toBeVisible();
-  expect(screen.getByText("尝试 1")).toBeVisible();
-  expect(screen.getByText("尝试 2")).toBeVisible();
-  expect(screen.getByText("上游 HTTP 400")).toBeVisible();
+  expect(screen.queryByText("上游 HTTP 400")).not.toBeInTheDocument();
+  await user.type(screen.getByLabelText("筛选模型、请求、尝试或供应商"), "attempt-2");
+  await user.click(screen.getByRole("button", { name: "查看证据" }));
   expect(screen.getByText("本次尝试结果尚未确认")).toBeVisible();
-  expect(screen.getAllByText("XHub 请求：shared-call")).toHaveLength(2);
-  await user.click(screen.getByRole("button", { name: "EN", exact: true }));
-  expect(screen.getByText("Source: 原始来源")).toBeVisible();
-  expect(screen.getByText("Supplier scope: 历史供应商")).toBeVisible();
-  expect(screen.getByText("Source last updated: 2026-12-01T01:00:00Z")).toBeVisible();
-  expect(screen.getByText("Attempt 2")).toBeVisible();
+  expect(screen.getByText("上游 HTTP 400")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "EN", hidden: true }));
   expect(screen.getByText("Attempt result is unconfirmed")).toBeVisible();
   expect(screen.getByText("Upstream HTTP 400")).toBeVisible();
-  expect(screen.queryByText("尝试 1")).not.toBeInTheDocument();
-  expect(screen.getAllByText("用户原模型")).toHaveLength(2);
-  await user.type(screen.getByLabelText("Filter by model, request, attempt or supplier"), "attempt-2");
-  expect(screen.queryByText("Attempt 1")).not.toBeInTheDocument();
-  await user.click(screen.getByText("View evidence", { selector: "summary" }));
-  expect(screen.getByText("Attempt outcome has not been confirmed; missing amounts remain unknown")).toBeVisible();
-  expect(screen.getByText("供应商-2")).toBeVisible();
-  localStorage.clear();
-  document.cookie = "xhub_locale=; max-age=0; path=/";
+  await user.click(screen.getByRole("tab", { name: "Raw evidence" }));
+  expect(screen.getByText(/"attempt_id": "attempt-2"/)).toBeVisible();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Filter by model, request, attempt or supplier")).toHaveValue("attempt-2");
+});
+/** 大批次只显示20行，分页/切分组/清空搜索回到有效页；范围外不混入待核查，金额相同不冒充规则认证。 */
+it("paginates findings and preserves exact export scope through filters", async () => {
+  const user = userEvent.setup();
+  const run = {
+    ...base,
+    collection_complete: true,
+    totals: { ...base.totals, unknown_amounts: 0, noncomparable_currency_records: 0 },
+    findings: Array.from({ length: 43 }, (_, i) => ({
+      ...base.findings![0],
+      id: String(i),
+      model: "model-" + i,
+      status: i === 41 ? "amounts_equal" : "difference",
+      supplier_amount: i === 41 ? "0" : "0.1",
+      difference: i === 41 ? "0" : "0.1",
+      reasons: i === 42 ? ["out_of_scope"] : [],
+      supplier_record: i === 42 ? { created_at: "2026-12-01T01:00:00Z" } : undefined,
+    })),
+  };
+  render(
+    <I18nProvider initialLocale="en">
+      <ReconciliationResults detail={run} busy={false} onExport={vi.fn()} accessToken="session" />
+    </I18nProvider>,
+  );
+  expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(21);
+  await user.click(screen.getByRole("button", { name: "Next page" }));
+  expect(screen.getByText("model-20")).toBeVisible();
+  await user.selectOptions(screen.getByLabelText("Amount status"), "equal");
+  expect(screen.getByText("model-41")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Previous page" })).toBeDisabled();
+  await user.click(await screen.findByText("Excluded collection records (1)", { selector: "summary" }));
+  expect(screen.getByText("model-42")).toBeVisible();
+  expect(screen.queryByText("model-20")).not.toBeInTheDocument();
+  const table = screen.getByRole("table", { name: "Excluded collection records", exact: true });
+  expect(within(table).queryByText("Unknown")).not.toBeInTheDocument();
+  expect(within(table).getByRole("columnheader", { name: "Reason excluded" })).toBeVisible();
+  await user.click(within(table).getByRole("button", { name: "View evidence" }));
+  expect(within(screen.getByRole("dialog")).queryByText("Unknown")).not.toBeInTheDocument();
+  expect(
+    within(screen.getByRole("dialog")).getByText(/They are retained as evidence and excluded from totals/),
+  ).toBeVisible();
+});
+
+/** 精度内记录统一汇总并退出待核查；中英文验证分组、零净额/非零绝对额、侧栏无差异警告及原值保留，结束清理DOM。 */
+it.each(["zh-CN", "en"] as const)("groups precision matches without repetitive alerts in %s", async (locale) => {
+  const user = userEvent.setup();
+  const tiny = {
+    ...base.findings![0],
+    status: "difference",
+    reasons: ["amount_difference"],
+    supplier_amount: "0.0000008",
+    xhub_amount: "0",
+    difference: "0.0000008",
+  };
+  const run: Run = {
+    ...base,
+    collection_complete: true,
+    totals: { ...base.totals, unknown_amounts: 0 },
+    findings: [
+      { ...tiny, id: "tiny-a", model: "tiny-a" },
+      { ...tiny, id: "tiny-b", model: "tiny-b", difference: "-0.0000008" },
+      { ...tiny, id: "threshold", model: "threshold", difference: "0.000001" },
+      { ...tiny, id: "conflict", model: "conflict", reasons: ["amount_difference", "model_difference"] },
+      { ...base.findings![0], id: "unknown", model: "unknown" },
+    ],
+  };
+  const before = JSON.stringify(run);
+  render(
+    <I18nProvider initialLocale={locale}>
+      <ReconciliationResults detail={run} busy={false} onExport={vi.fn()} />
+    </I18nProvider>,
+  );
+  const en = locale === "en";
+  expect(within(screen.getByRole("table")).getByText("tiny-a")).toBeVisible();
+  const summary = screen.getByLabelText(en ? "Differences within precision" : "精度内差额汇总");
+  expect(summary).toHaveTextContent(en ? "2 minor differences ignored" : "已忽略 2 条微小差额");
+  expect(within(summary).getByText("≈ 0.000002")).toBeVisible();
+  expect(within(summary).getByText("0")).toBeVisible();
+  expect(summary).not.toHaveTextContent("0.0000016");
+  await user.selectOptions(screen.getByLabelText(en ? "Amount status" : "金额状态"), "equal");
+  const table = screen.getByRole("table");
+  expect(within(table).queryByText(en ? "Amount difference" : "金额差异")).not.toBeInTheDocument();
+  expect(within(table).getAllByLabelText(en ? "Within precision" : "精度内一致")).toHaveLength(2);
+  await user.click(within(table).getAllByRole("button", { name: en ? "View evidence" : "查看证据" })[0]);
+  const dialog = screen.getByRole("dialog");
+  expect(dialog).not.toHaveTextContent(en ? "Amount difference" : "金额差异");
+  expect(dialog).not.toHaveTextContent(en ? "Amounts differ" : "双方金额不同");
+  await user.click(within(dialog).getByText(en ? "Original recorded amounts" : "查看原始记账金额"));
+  expect(within(dialog).getAllByText("0.0000008 USD")).toHaveLength(2);
+  expect(JSON.stringify(run)).toBe(before);
 });

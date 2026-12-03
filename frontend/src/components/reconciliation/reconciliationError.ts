@@ -21,6 +21,7 @@ const errors = new Set(
     "refresh_busy",
     "rate_limited",
     "collection_incomplete",
+    "period_not_started",
   ].map((code) => "reconciliation_" + code),
 );
 

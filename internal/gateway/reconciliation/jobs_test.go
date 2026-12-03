@@ -44,6 +44,20 @@ func (m *jobMemory) GetKV(k, id string) (map[string]any, error) {
 	return m.data.GetKV(k, id)
 }
 
+// GetKVs 在并发夹具中一次读取指定压缩块/处理记录，保持与真实事务存储相同的批量能力；内存随测试释放。
+func (m *jobMemory) GetKVs(ctx context.Context, kind string, ids []string) (map[string]map[string]any, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.data.GetKVs(ctx, kind, ids)
+}
+
+// GetKVsBounded 对并发压缩读取加入同一内存锁并验证字节预算；真实 SQL 先限长行为由存储回归覆盖。
+func (m *jobMemory) GetKVsBounded(ctx context.Context, kind string, ids []string, valueBytes, totalBytes int) (map[string]map[string]any, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.data.GetKVsBounded(ctx, kind, ids, valueBytes, totalBytes)
+}
+
 // PutKV 模拟序列化后持久化，禁止共享待写对象。
 func (m *jobMemory) PutKV(k, id, b string) error {
 	m.mu.Lock()

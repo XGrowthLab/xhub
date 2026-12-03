@@ -184,6 +184,35 @@ func TestRouteOwnershipAudit(t *testing.T) {
 	t.Logf("实际注册路由: %d", len(keys))
 }
 
+// TestReconciliationReadRouteOwnership 核实账期和人工摘要精确归属对账模块，不能被目录兜底或其他模块抢占。
+// 生产注册器只在内存挂载；真实401/403及业务读取由 TestReconciliationPeriodHTTP 覆盖，无持久化需清理。
+func TestReconciliationReadRouteOwnership(t *testing.T) {
+	snapshot, _ := collectRouteAudit(newRouteAuditServer())
+	for _, route := range []string{"GET /reconciliation/runs/{id}/review-summary", "GET /reconciliation/sources/{id}/period"} {
+		count := 0
+		for owner, paths := range snapshot.ModuleOnly {
+			for _, path := range paths {
+				if path == route {
+					count++
+					if owner != "reconciliation" {
+						t.Fatalf("%s归属错误：%s", route, owner)
+					}
+				}
+			}
+		}
+		for owner, paths := range snapshot.Catalog {
+			for _, path := range paths {
+				if path == route {
+					t.Fatalf("对账读取路由被目录处理器%s覆盖", owner)
+				}
+			}
+		}
+		if count != 1 {
+			t.Fatalf("对账读取路由必须且只能注册一次：%s count=%d", route, count)
+		}
+	}
+}
+
 // TestRouteAuditRegistrarBoundaries 用真实 Gin HTTP 调用验证先注册者和参数还原；非法或退役入口不得恢复。
 // 前置内存进程与两个确定性处理器；断言响应来自首个处理器，测试结束没有外部资源需要清理。
 func TestRouteAuditRegistrarBoundaries(t *testing.T) {

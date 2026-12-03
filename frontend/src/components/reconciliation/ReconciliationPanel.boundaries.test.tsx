@@ -5,6 +5,8 @@ import { I18nProvider } from "@/i18n";
 import { ApiError } from "@/lib/http/client";
 import ReconciliationPanel from "./ReconciliationPanel";
 
+// 本文件隔离表单/历史行为；自然账期读取由 ReconciliationPeriod.test.tsx 与真实 E2E 验证。
+vi.mock("./ReconciliationPeriod", () => ({ default: () => null }));
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), request: vi.fn(), delete: vi.fn() }));
 vi.mock("@/components/networking", () => ({
   getProxyBaseUrl: () => "",
@@ -65,8 +67,9 @@ async function selectSource() {
   );
   await user.selectOptions(
     screen.getByLabelText("Source"),
-    await screen.findByRole("option", { name: "Example source · NewAPI" }),
+    await screen.findByRole("option", { name: "Example source" }),
   );
+  await user.click(screen.getByRole("tab", { name: "Source", exact: true }));
   return user;
 }
 
@@ -77,8 +80,9 @@ it("edits source scope without replaying a stored credential", async () => {
   await user.click(screen.getByRole("button", { name: "Edit" }));
   await user.clear(screen.getByLabelText("Billing platform URL"));
   await user.type(screen.getByLabelText("Billing platform URL"), "https://updated.example");
-  await user.clear(screen.getByLabelText("Upstream key identifiers (comma separated)"));
-  await user.type(screen.getByLabelText("Upstream key identifiers (comma separated)"), "2, 3, 2");
+  await user.clear(screen.getByLabelText("Billing key IDs (optional)"));
+  await user.type(screen.getByLabelText("Billing key IDs (optional)"), "2, 3, 2");
+  await user.click(screen.getByText("Advanced settings", { selector: "summary" }));
   await user.clear(screen.getByLabelText("Billing timezone"));
   await user.type(screen.getByLabelText("Billing timezone"), "Asia/Shanghai");
   await user.click(screen.getByLabelText("Example supplier"));
@@ -116,7 +120,7 @@ it("deletes only after confirmation and clears the active scope", async () => {
   await waitFor(() =>
     expect(api.delete).toHaveBeenCalledWith("/reconciliation/sources/source", { accessToken: "fixture-session" }),
   );
-  expect(screen.getByLabelText("Source")).toHaveValue("");
+  expect(screen.getByRole("combobox", { name: "Source", exact: true })).toHaveValue("");
   expect(screen.queryByRole("button", { name: "Delete source" })).not.toBeInTheDocument();
 });
 
@@ -125,18 +129,61 @@ it("recovers verification from a translated error and keeps capability limits", 
   const user = await selectSource();
   api.post
     .mockRejectedValueOnce(new ApiError("private upstream diagnostic", 403, {}))
-    .mockResolvedValueOnce({ sample_count: 2, limitations: ["pricing_rule_not_verified"] });
+    .mockResolvedValueOnce({ can_sync: true, sample_count: 2, limitations: ["pricing_rule_not_verified"] });
   await user.click(screen.getByRole("button", { name: "Verify connection" }));
   expect(await screen.findByRole("alert")).not.toHaveTextContent("private upstream diagnostic");
   await user.click(screen.getByRole("button", { name: "Verify connection" }));
-  expect(await screen.findByText("Connection verified with 2 sample records.")).toBeVisible();
-  expect(screen.getByText("Official pricing rules are not verified")).toBeVisible();
+  expect(await screen.findByText("Billing endpoint readable · Samples: 2")).toBeVisible();
+  await user.click(screen.getByText("Connection verification scope", { selector: "summary" }));
+  expect(screen.getByText(/This checks only whether billing records can be read/)).toBeVisible();
+  expect(screen.queryByText("Official pricing rules are not verified")).not.toBeInTheDocument();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+/** 成功后再次验证失败或同ID保存时必须清除旧能力；接口只模拟管理边界，真实401与保留凭据由E2E覆盖。 */
+it("clears previous verification on a failed retry and a same-source edit", async () => {
+  const user = await selectSource();
+  const verified = { can_sync: true, sample_count: 2, limitations: [] };
+  api.post
+    .mockResolvedValueOnce(verified)
+    .mockRejectedValueOnce(new ApiError("private failure", 401, {}))
+    .mockResolvedValueOnce(verified);
+  await user.click(screen.getByRole("button", { name: "Verify connection" }));
+  expect(await screen.findByText("Billing endpoint readable · Samples: 2")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Verify connection" }));
+  expect(await screen.findByRole("alert")).toBeVisible();
+  expect(screen.queryByText("Billing endpoint readable · Samples: 2")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Verify connection" }));
+  expect(await screen.findByText("Billing endpoint readable · Samples: 2")).toBeVisible();
+  api.request.mockResolvedValue(source);
+  await user.click(screen.getByRole("button", { name: "Edit", exact: true }));
+  await user.click(screen.getByRole("button", { name: "Save source", exact: true }));
+  expect(await screen.findByText("Source saved.")).toBeVisible();
+  expect(screen.queryByText("Billing endpoint readable · Samples: 2")).not.toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Source", exact: true })).toHaveAttribute("aria-selected", "true");
+});
+
+/** 来源写入成功但随后列表刷新失败时，旧验证立即失效；失败可见且不回滚已写入事实，结束清理模拟DOM。 */
+it("invalidates verified capability when the saved source list fails to refresh", async () => {
+  const user = await selectSource();
+  api.post.mockResolvedValue({ can_sync: true, sample_count: 2, limitations: [] });
+  await user.click(screen.getByRole("button", { name: "Verify connection" }));
+  expect(await screen.findByText("Billing endpoint readable · Samples: 2")).toBeVisible();
+  api.request.mockResolvedValue(source);
+  api.get.mockRejectedValueOnce(new ApiError("private refresh diagnostic", 503, {}));
+  await user.click(screen.getByRole("button", { name: "Edit", exact: true }));
+  await user.click(screen.getByRole("button", { name: "Save source", exact: true }));
+  expect(await screen.findAllByRole("alert")).not.toHaveLength(0);
+  expect(api.request).toHaveBeenCalledOnce();
+  expect(screen.queryByText("Billing endpoint readable · Samples: 2")).not.toBeInTheDocument();
+  expect(screen.queryByText("private refresh diagnostic")).not.toBeInTheDocument();
 });
 
 /** 验证文件先预览再显式提交，坏JSON可恢复，quota按原文传递；此层只检查请求契约，真实导入已由E2E覆盖。 */
 it("previews files and imports only after explicit confirmation", async () => {
   const user = await selectSource();
+  await user.click(screen.getByRole("tab", { name: "Collection & schedule" }));
+  await user.click(screen.getByText("Import a billing file", { selector: "summary" }));
   const bad = new File(["{"], "broken.json", { type: "application/json" });
   Object.defineProperty(bad, "text", { value: async () => "{" });
   await user.upload(screen.getByLabelText("Choose billing file"), bad);

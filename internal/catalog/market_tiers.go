@@ -91,6 +91,12 @@ func MarketTiers(row map[string]any) ([]MarketTier, string) {
 		if reason != "" {
 			return nil, reason
 		}
+		// 模态投影当前只覆盖单档纯文本结算；不能因单档解析器支持新价表而误开放模态与上下文的组合档位。
+		for _, rate := range rates {
+			if rate.Side == "input" && (rate.Variant == "text" || rate.Variant == "a") {
+				return nil, "unsupported_pricing"
+			}
+		}
 		tiers = append(tiers, MarketTier{InputRange: in, OutputRange: out, Rates: append(rates, extra...)})
 	}
 	sort.Slice(tiers, func(i, j int) bool { return tiers[i].InputRange[0] < tiers[j].InputRange[0] })

@@ -30,9 +30,15 @@ type budgetPriceTier struct {
 // budgetSelectPrices 在已校验费率中选择请求时段及缓存期限；参数为费率、时段和TTL，返回独立价格或缺失错误。
 // 单档和多档共用，不根据是否命中缓存猜价格；未声明读取价只有实际读缓存时才拒绝结算。
 func budgetSelectPrices(rates []catalog.Rate, window, ttl string) (budgetTierPrices, error) {
+	return budgetSelectInputPrices(rates, window, ttl, "uncached")
+}
+
+// budgetSelectInputPrices 在已校验费率中精确选择输入变体；参数含时段、缓存期限和已证明的输入类型，返回独立价格或缺价错误。
+// 严格预算及多档只传 uncached；单档软结算在 softInputVariant 校验完整文本证据后可传 text，快照保留原始变体。
+func budgetSelectInputPrices(rates []catalog.Rate, window, ttl, inputVariant string) (budgetTierPrices, error) {
 	var p budgetTierPrices
 	var ok bool
-	p.Input, ok = budgetRate(rates, "input", "uncached", window)
+	p.Input, ok = budgetRate(rates, "input", inputVariant, window)
 	if !ok {
 		return p, budgetFailure("unsupported_budget", "strict budget requires an explicit input token rate")
 	}

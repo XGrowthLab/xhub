@@ -320,6 +320,14 @@ x-litellm-call-id 关联调用与日志，x-litellm-response-cost 表示这次�
 | `GET /.well-known/litellm-ui-config` | `uiConfig` | [health.go](../../../internal/gateway/health/health.go) |
 | `GET /litellm/.well-known/litellm-ui-config` | `uiConfig` | [health.go](../../../internal/gateway/health/health.go) |
 
+## internal/gateway/reconciliation.go
+
+| 方法与路径 | 处理器 | 注册源码 |
+| --- | --- | --- |
+| `GET /reconciliation/sources/{id}/period` | `reconciliationHTTP` | [reconciliation.go](../../../internal/gateway/reconciliation.go) |
+
+按数据源时区读取日、周或月的独立采集快照；尚未采集不代表费用为零，不拼接重叠历史窗口。
+
 ## internal/gateway/publichub
 
 | 方法与路径 | 处理器 | 注册源码 |

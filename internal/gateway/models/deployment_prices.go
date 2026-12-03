@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"reflect"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/sunqirui1987/xhub/internal/catalog"
@@ -105,16 +106,37 @@ func pricePreviewAt(dep config.ModelEntry, doc catalog.PriceDocument, now time.T
 			}
 		}
 	}
-	p.Changed = p.Reason == "" && (!samePrices(p.Current, p.Proposed) || !samePriceTiers(p.CurrentTiers, p.ProposedTiers))
+	missingSnapshot := needsModalPriceSnapshot(dep, p.Proposed)
+	p.Changed = p.Reason == "" && (missingSnapshot || !samePrices(p.Current, p.Proposed) || !samePriceTiers(p.CurrentTiers, p.ProposedTiers))
 	// 版本只包含影响价格决策的非敏感字段；不把 API Key 等凭据送入可见摘要。
 	attachOfficialComparisons(dep, &p, now)
-	p.Version = priceVersion(p.ID, p.Name, p.Base, p.Manual, dep.ParamString("model", ""), dep.ParamString("api_base", ""), dep.ParamString("custom_llm_provider", ""), dep.ParamString("litellm_credential_name", ""), dep.ModelInfo["transport"], dep.ModelInfo["endpoint_types"], p.Current, p.Proposed, p.CurrentTiers, p.ProposedTiers, p.Reason, pricing.Version, p.ProposedOfficial)
-	// 现价供管理员核对实际单位。保留上面原始快照版本，兼容发布前打开的确认窗口。
+	p.Version = priceVersion(p.ID, p.Name, p.Base, p.Manual, dep.ParamString("model", ""), dep.ParamString("api_base", ""), dep.ParamString("custom_llm_provider", ""), dep.ParamString("litellm_credential_name", ""), dep.ModelInfo["transport"], dep.ModelInfo["endpoint_types"], p.Current, p.Proposed, p.CurrentTiers, p.ProposedTiers, p.Reason, pricing.Version, p.ProposedOfficial, missingSnapshot)
+	// 现价供管理员核对实际单位；下面的展示转换不影响上面包含冻结状态的版本，升级前打开的旧预览需刷新。
 	p.Current = displayDeploymentRates(p.Current)
 	for i := range p.CurrentTiers {
 		p.CurrentTiers[i].Rates = displayDeploymentRates(p.CurrentTiers[i].Rates)
 	}
 	return p
+}
+
+// needsModalPriceSnapshot 判断旧目录部署是否仍缺少本次可执行的单档文本/音频价表；参数为部署和已通过市场验证的候选费率。
+// 仅明确catalog且没有任何显式费率、平价、原始分档或确认快照时返回true；手工价和已有快照不被当作迁移对象。
+// 价格预览据此允许管理员确认同价但未冻结的目录报价，并将该事实纳入版本；不自动调价或修改历史账单。
+func needsModalPriceSnapshot(dep config.ModelEntry, proposed []catalog.Rate) bool {
+	if dep.ModelInfo["pricing_source"] != "catalog" {
+		return false
+	}
+	for key, value := range dep.LiteLLMParams {
+		if value != nil && (key == "rates" || key == "pricing_rules_v2" || key == "market_price_tiers" || key == "market_tier_semantics" || strings.Contains(key, "cost_per_") || strings.Contains(key, "_token_cost")) {
+			return false
+		}
+	}
+	text, audio := false, false
+	for _, rate := range proposed {
+		text = text || rate.SourceKey == "t_input" && rate.Measure == "token" && rate.Side == "input" && rate.Variant == "text"
+		audio = audio || rate.SourceKey == "a_input" && rate.Measure == "token" && rate.Side == "input" && rate.Variant == "a"
+	}
+	return text && audio
 }
 
 // displayDeploymentRates 为管理预览复制费率并统一搜索单位；输入为冻结快照，返回展示用费率。

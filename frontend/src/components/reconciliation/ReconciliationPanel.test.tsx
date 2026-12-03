@@ -5,6 +5,8 @@ import { I18nProvider, useI18n } from "@/i18n";
 import { ApiError } from "@/lib/http/client";
 import ReconciliationPanel from "./ReconciliationPanel";
 
+// 本文件隔离表单/历史行为；自然账期读取由 ReconciliationPeriod.test.tsx 与真实 E2E 验证。
+vi.mock("./ReconciliationPeriod", () => ({ default: () => null }));
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), request: vi.fn(), delete: vi.fn() }));
 vi.mock("@/components/networking", () => ({
   getProxyBaseUrl: () => "",
@@ -56,7 +58,7 @@ describe("对账管理工作流", () => {
     );
     await user.click(screen.getByRole("button", { name: "新增数据源" }));
     await user.type(screen.getByLabelText("名称"), "用户账单源");
-    await user.type(screen.getByLabelText("上游账号标识"), "account-a");
+    await user.type(screen.getByLabelText("平台用户 ID"), "account-a");
     await user.type(screen.getByLabelText(/账单访问凭据/), "fixture-secret");
     await user.click(await screen.findByLabelText("Connection A"));
     await user.click(screen.getByRole("button", { name: "保存数据源" }));
@@ -74,6 +76,7 @@ describe("对账管理工作流", () => {
       ),
     );
     await waitFor(() => expect(screen.queryByLabelText(/账单访问凭据/)).not.toBeInTheDocument());
+    await user.click(screen.getByRole("tab", { name: "数据源", exact: true }));
     await user.click(screen.getByRole("button", { name: "编辑" }));
     expect(screen.getByLabelText(/账单访问凭据/)).toHaveValue("");
   });
@@ -92,11 +95,11 @@ describe("对账管理工作流", () => {
     );
     await user.click(screen.getByRole("button", { name: "新增数据源" }));
     await user.type(screen.getByLabelText("名称"), "用户原文");
-    await user.type(screen.getByLabelText("上游账号标识"), "account-a");
+    await user.type(screen.getByLabelText("平台用户 ID"), "account-a");
     await user.click(screen.getByRole("button", { name: "保存数据源" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("无法完整读取上游账单");
     expect(screen.queryByText("private upstream body")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "EN" }));
+    await user.click(screen.getByRole("button", { name: "EN", hidden: true }));
     expect(screen.getByLabelText("Source", { exact: true })).toHaveRole("combobox");
     expect(screen.getByRole("alert")).toHaveTextContent("Cannot read upstream bills");
     expect(screen.getByLabelText("Name")).toHaveValue("用户原文");
@@ -115,8 +118,9 @@ describe("对账管理工作流", () => {
     );
     await user.selectOptions(
       screen.getByLabelText("Source"),
-      await screen.findByRole("option", { name: "Supplier A · NewAPI" }),
+      await screen.findByRole("option", { name: "Supplier A" }),
     );
+    await user.click(screen.getByRole("tab", { name: "Collection & schedule" }));
     expect(screen.getByRole("button", { name: "Sync and reconcile" })).toBeDisabled();
     expect(screen.getByText(/No billing credential configured/)).toBeVisible();
   });
