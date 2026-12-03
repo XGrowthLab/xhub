@@ -111,7 +111,7 @@ test("my model prices compare current Modelink references without changing billi
     await stableGoto(page, "/mine-models");
     await page.getByRole("textbox", { name: "搜索", exact: true }).fill("reference-readable-e2e");
     const card = page.getByRole("article").filter({ hasText: "reference-readable-e2e" });
-    await expect(card).toContainText("$1.4493");
+    await expect(card).toContainText("$1.44928");
     await expect(card).toContainText("相对参考价倍率：0.72464×");
     await expect(card).toContainText("相对参考价倍率：2×");
     await card.getByRole("button", { name: "模型详情", exact: true }).click();

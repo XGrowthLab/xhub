@@ -50,7 +50,7 @@ it.each(["en", "zh-CN"] as const)(
       </I18nProvider>,
     );
     const card = screen.getByRole("article");
-    expect(within(card).getByText("$1.4493")).toBeInTheDocument();
+    expect(within(card).getByText("$1.44928")).toBeInTheDocument();
     expect(
       within(card).getByText(translate(locale, "myModels.relativeMultiplierSummary", { multiplier: "1" })),
     ).toBeInTheDocument();
@@ -95,7 +95,7 @@ it.each(["en", "zh-CN"] as const)("explains unknown references and zero bases in
     </I18nProvider>,
   );
   const table = screen.getByRole("table");
-  expect(within(table).getByText("$1.4493")).toBeInTheDocument();
+  expect(within(table).getByText("$1.44928")).toBeInTheDocument();
   expect(within(table).getByText(translate(locale, "myModels.referenceUnknown"))).toBeInTheDocument();
   expect(within(table).queryByText("1×")).not.toBeInTheDocument();
   await userEvent.setup().click(screen.getByText(translate(locale, "myModels.exactPrices")));

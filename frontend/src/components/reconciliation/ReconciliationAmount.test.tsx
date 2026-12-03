@@ -24,7 +24,7 @@ it.each(["zh-CN", "en"] as const)("labels unmatched bills without replacing know
   expect(screen.getByText(en ? "No matching supplier bill" : "未匹配上游账单")).toBeVisible();
   expect(screen.getByText(en ? "Cannot compare" : "无法比较")).toBeVisible();
   expect(screen.getByText(en ? "Unknown" : "未知")).toBeVisible();
-  expect(screen.getByText("0.000000")).toBeVisible();
+  expect(screen.getByText("0")).toBeVisible();
   expect(screen.getByLabelText(en ? "Excluded from this comparison" : "未参与本期核对")).toHaveTextContent("—");
 });
 afterEach(cleanup);
@@ -34,7 +34,7 @@ it.each(["zh-CN", "en"] as const)("distinguishes tiny, missing and excluded amou
   render(
     <I18nProvider initialLocale={locale}>
       <ReconciliationAmount value="-0.00000000002" difference />
-      <ReconciliationAmount value="0.132946023219999999974" digits={4} />
+      <ReconciliationAmount value="0.132946023219999999974" />
       <ReconciliationAmount />
       <ReconciliationAmount excluded />
       <ReconciliationAmount value="0.00000000001" difference withinPrecision />
@@ -44,7 +44,7 @@ it.each(["zh-CN", "en"] as const)("distinguishes tiny, missing and excluded amou
     "title",
     expect.stringContaining("-0.00000000002"),
   );
-  expect(screen.getByText("≈ 0.1329")).toBeVisible();
+  expect(screen.getByText("≈ 0.132946")).toBeVisible();
   expect(screen.getByText(locale === "en" ? "Unknown" : "未知")).toBeVisible();
   expect(screen.getByLabelText(locale === "en" ? "Excluded from this comparison" : "未参与本期核对")).toHaveTextContent(
     "—",

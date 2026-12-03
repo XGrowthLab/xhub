@@ -201,6 +201,8 @@ for (const platform of ["newapi", "sub2api"] as const) {
         expect(Number(result.run?.totals.supplier_usd)).toBeCloseTo(0.000014, 12);
         expect(Number(result.run?.totals.xhub_usd)).toBeCloseTo(0.000014, 12);
         expect(result.run?.id).not.toBe(oldRun.id);
+        // 六位金额在汇总与明细一致；后台仍保留原始高精度，后续导出和账本断言验证未被显示舍入。
+        await expect(page.getByRole("group", { name: "供应商账单", exact: true })).toContainText("0.000014");
         await page.getByRole("button", { name: /^两边都有\s*1$/ }).click();
         await expect(
           page.getByRole("table", { name: "对账记录", exact: true }).getByRole("row", { name: new RegExp(upstreamID) }),

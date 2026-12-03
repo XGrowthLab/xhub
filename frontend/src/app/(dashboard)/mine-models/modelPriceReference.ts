@@ -6,16 +6,15 @@ function valid(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
-/** 统一美元单价与倍率的可读格式；默认大于等于 1 保留四位、小额六位，极小正数显示上界。
+/** 统一美元单价与倍率的可读格式；默认最多六位小数并去尾零，极小正数显示上界。
  * exact 用于展开明细保留来源有效位；仅格式化，不改接口值、排序或计费。非法数返回空串交由调用方本地化。
  */
 export function formatPriceNumber(value: number, exact = false): string {
   if (!valid(value)) return "";
   if (!exact && value > 0 && value < 0.000001) return "<0.000001";
-  return new Intl.NumberFormat(
-    "en-US",
-    exact ? { maximumSignificantDigits: 21 } : { maximumFractionDigits: value >= 1 ? 4 : 6 },
-  ).format(value);
+  return new Intl.NumberFormat("en-US", exact ? { maximumSignificantDigits: 21 } : { maximumFractionDigits: 6 }).format(
+    value,
+  );
 }
 
 /** 按同一个基础单位格式化 USD；小于阈值时把比较符放到货币符前，避免视觉上像负价或免费。 */

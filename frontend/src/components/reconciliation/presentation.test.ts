@@ -36,9 +36,9 @@ it.each([
 it.each([
   [undefined, ""],
   ["", ""],
-  ["0", "0.000000"],
-  ["0.000000", "0.000000"],
-  ["12.300000000", "12.300000"],
+  ["0", "0"],
+  ["0.000000", "0"],
+  ["12.300000000", "12.3"],
   ["0.152129358439999997616", "≈ 0.152129"],
   ["-0.00000000022", "> −0.000001"],
   ["0.000000000000000001", "< 0.000001"],
@@ -151,14 +151,15 @@ it("separates out-of-scope evidence from equal and unknown outcomes", () => {
   expect(findingGroup({ ...base, status: "future-status" })).toBe("attention");
 });
 
-/** 汇总四位、明细六位采用十进制四舍五入；覆盖进位、负值、负零、微小值与精确边界，不写外部状态。 */
+/** 汇总和明细统一六位并去尾零；覆盖进位、整数尾零、负值、负零、微小值与精确边界，不写外部状态。 */
 it("rounds summary and row previews without floating point arithmetic", () => {
-  expect(previewAmount("0.132946023219999999974", 4)).toBe("≈ 0.1329");
-  expect(previewAmount("9.9999999", 6)).toBe("≈ 10.000000");
-  expect(previewAmount("-1.23455", 4)).toBe("≈ -1.2346");
-  expect(previewAmount("-0.000000", 4)).toBe("0.0000");
-  expect(previewAmount("0.000001", 6)).toBe("0.000001");
-  expect(previewAmount("0.00001", 4)).toBe("< 0.0001");
+  expect(previewAmount("0.132946023219999999974")).toBe("≈ 0.132946");
+  expect(previewAmount("9.9999999")).toBe("≈ 10");
+  expect(previewAmount("100000.000000")).toBe("100000");
+  expect(previewAmount("-1.2345675")).toBe("≈ -1.234568");
+  expect(previewAmount("-0.000000")).toBe("0");
+  expect(previewAmount("0.000001")).toBe("0.000001");
+  expect(previewAmount("0.00001")).toBe("0.00001");
 });
 /** 展示阈值不等于记账容差；零/阈值/缺失/异常不能误归微小差额，原始状态由后端决定。 */
 it.each([

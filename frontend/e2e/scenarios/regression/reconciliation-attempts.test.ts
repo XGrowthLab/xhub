@@ -220,7 +220,8 @@ test("reconciliation shows each fallback attempt and excludes local cache dispat
         failedDrawer.getByText(en ? /This request returned HTTP 400/ : /本次请求返回 HTTP 400/),
       ).toBeVisible();
       await failedDrawer.getByText(en ? "Original recorded amounts" : "查看原始记账金额", { exact: true }).click();
-      await expect(failedDrawer.getByText("0 USD", { exact: true })).toBeVisible();
+      // 概览与展开原值统一去尾零，两处零金额都应可见，不能靠旧六个尾零区分证据区域。
+      await expect(failedDrawer.getByText("0 USD", { exact: true }).filter({ visible: true })).toHaveCount(2);
       await expect(
         failedDrawer
           .getByText(en ? "No matching supplier bill" : "未匹配上游账单", { exact: true })
@@ -236,7 +237,7 @@ test("reconciliation shows each fallback attempt and excludes local cache dispat
         .getByRole("row")
         .filter({ has: page.getByRole("button", { name: en ? "View evidence" : "查看证据", exact: true }) });
       await expect(failedRow).toContainText(en ? "No matching supplier bill" : "未匹配上游账单");
-      await expect(failedRow).toContainText("0.000000");
+      await expect(failedRow.getByText("0", { exact: true })).toBeVisible();
     }
     expect(
       await (await page.request.get(GATEWAY + `/reconciliation/runs/${unmatchedRun.id}`, { headers })).json(),

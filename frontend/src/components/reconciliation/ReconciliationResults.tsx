@@ -162,7 +162,12 @@ export default function ReconciliationResults({
       )}
       <div className="grid gap-3 sm:grid-cols-3">
         {amountKeys.map((key) => (
-          <div key={key} className="min-w-0 rounded-xl border bg-card p-4">
+          <div
+            key={key}
+            role="group"
+            aria-label={t(`reconciliation.${key}`)}
+            className="min-w-0 rounded-xl border bg-card p-4"
+          >
             <p className="text-xs font-medium text-muted-foreground">
               {t(`reconciliation.${key}`)} <span className="float-right font-normal">USD</span>
             </p>
@@ -170,7 +175,7 @@ export default function ReconciliationResults({
               title={detail.totals[key]}
               className="mt-2 break-all font-mono text-xl font-semibold lg:text-2xl tracking-tight tabular-nums"
             >
-              <ReconciliationAmount value={detail.totals[key]} digits={4} difference={key === "difference_usd"} />
+              <ReconciliationAmount value={detail.totals[key]} difference={key === "difference_usd"} />
             </p>
             <p className="mt-1 text-xs text-muted-foreground">{t(`reconciliation.workspace.${amountHelp[key]}`)}</p>
           </div>

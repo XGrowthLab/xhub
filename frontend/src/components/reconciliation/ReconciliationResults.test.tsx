@@ -120,6 +120,37 @@ const base: Run = {
     },
   ],
 };
+/** 汇总与明细统一六位且不吞掉五/六位非零金额；中英文均可访问，原值按需展开，输入证据不变，结束清理 DOM。 */
+it.each(["zh-CN", "en"] as const)("keeps six-decimal summaries and original evidence in %s", async (locale) => {
+  const run = {
+    ...base,
+    totals: {
+      xhub_usd: "0.000014",
+      supplier_usd: "1.234567890123",
+      difference_usd: "1.234553890123",
+      unknown_amounts: 0,
+    },
+  };
+  const original = JSON.stringify(run);
+  const en = locale === "en";
+  render(
+    <I18nProvider initialLocale={locale}>
+      <ReconciliationResults detail={run} busy={false} onExport={vi.fn()} />
+    </I18nProvider>,
+  );
+  expect(
+    within(screen.getByRole("group", { name: en ? "XHub charge" : "XHub 入账" })).getByText("0.000014"),
+  ).toBeVisible();
+  expect(
+    within(screen.getByRole("group", { name: en ? "Supplier bill" : "供应商账单" })).getByText("≈ 1.234568"),
+  ).toBeVisible();
+  expect(within(screen.getByRole("group", { name: en ? "Difference" : "差额" })).getByText("≈ 1.234554")).toBeVisible();
+  const user = userEvent.setup();
+  await user.click(screen.getByText(en ? "Comparison scope & amount details" : "核对范围与金额详情"));
+  await user.click(screen.getByText(en ? "Original recorded amounts" : "查看原始记账金额", { selector: "summary" }));
+  expect(screen.getByText("1.234567890123 USD")).toBeVisible();
+  expect(JSON.stringify(run)).toBe(original);
+});
 /** 验证精确金额按需展开且微小非零不变零；未知金额/未完整提示常驻，空筛选可恢复，导出只调用回调，结束清理DOM。 */
 it("keeps exact amounts accessible, unknowns visible and filters recoverable", async () => {
   const user = userEvent.setup();

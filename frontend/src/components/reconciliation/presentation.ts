@@ -16,10 +16,11 @@ export function missingAmountReason(
     return "notComparable";
 }
 
-/** 将十进制金额按指定小数位四舍五入，仅供汇总(4位)和明细(6位)展示，不参与记账。
+/** 将十进制金额统一按最多六位小数四舍五入并去尾零，供汇总和明细展示，不参与记账。
  * 参数为后端原始字符串；纯字符串/BigInt运算避免浮点尾差，非零小额显示界限而非零，异常输入原样保留。 */
-export function previewAmount(value?: string, digits: 4 | 6 = 6): string {
+export function previewAmount(value?: string): string {
   if (!value) return "";
+  const digits = 6;
   const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(value);
   if (!match) return value;
   const [, sign, whole, fraction = ""] = match;
@@ -34,7 +35,8 @@ export function previewAmount(value?: string, digits: 4 | 6 = 6): string {
   if (tail[0] >= "5") scaled += BigInt(1);
   const rounded = scaled.toString().padStart(digits + 1, "0");
   const prefix = sign && scaled !== BigInt(0) ? sign : "";
-  return `${approximate ? "≈ " : ""}${prefix}${rounded.slice(0, -digits)}.${rounded.slice(-digits)}`;
+  const decimal = `${rounded.slice(0, -digits)}.${rounded.slice(-digits)}`.replace(/\.?0+$/, "");
+  return `${approximate ? "≈ " : ""}${prefix}${decimal}`;
 }
 
 /** 判断已确认非零十进制差额是否小于0.000001美元；只用于可读提示，未知/零/异常均不归为微小差异。 */
