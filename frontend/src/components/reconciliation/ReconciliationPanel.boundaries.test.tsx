@@ -133,6 +133,7 @@ it("recovers verification from a translated error and keeps capability limits", 
   expect(await screen.findByRole("alert")).not.toHaveTextContent("private upstream diagnostic");
   await user.click(screen.getByRole("button", { name: "Verify connection" }));
   expect(await screen.findByText("Connection verified with 2 sample records.")).toBeVisible();
+  await user.click(screen.getByText("Connection verification scope", { selector: "summary" }));
   expect(screen.getByText("Official pricing rules are not verified")).toBeVisible();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });

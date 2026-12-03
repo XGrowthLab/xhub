@@ -17,9 +17,8 @@ export const period = {
   future: "This period has not started. Bills can be collected once it begins.",
   empty: "No snapshot covers this full period yet. Sync to view bills; missing collection does not mean zero cost.",
   jobState: "This sync: {state}",
-  history: "Collection history",
-  historyHelp:
-    "Each collection preserves an evidence snapshot. Windows may overlap and their totals must not be added together. File imports and custom windows are also available here.",
+  history: "Saved collections",
+  historyHelp: "Open saved imports and collection results. Overlapping windows are not added together.",
   historyReading: "Viewing a historical collection window; its recorded range applies.",
   viewHistory: "View selected snapshot",
   returnToPeriod: "Back to day / week / month",

@@ -146,7 +146,7 @@ it.each(["zh-CN", "en"] as const)("keeps six-decimal summaries and original evid
   ).toBeVisible();
   expect(within(screen.getByRole("group", { name: en ? "Difference" : "差额" })).getByText("≈ 1.234554")).toBeVisible();
   const user = userEvent.setup();
-  await user.click(screen.getByText(en ? "Comparison scope & amount details" : "核对范围与金额详情"));
+  await user.click(screen.getByText(en ? "Collection details" : "采集信息"));
   await user.click(screen.getByText(en ? "Original recorded amounts" : "查看原始记账金额", { selector: "summary" }));
   expect(screen.getByText("1.234567890123 USD")).toBeVisible();
   expect(JSON.stringify(run)).toBe(original);
@@ -165,9 +165,10 @@ it("keeps exact amounts accessible, unknowns visible and filters recoverable", a
   expect(screen.getAllByText("Below 0.000001").length).toBeGreaterThan(0);
   expect(screen.queryByText("1e-18")).not.toBeInTheDocument();
   expect(screen.getAllByText("Unknown")).toHaveLength(2);
-  await user.click(screen.getByText("Comparison scope & amount details"));
+  await user.click(screen.getByText("Collection details"));
   await user.click(screen.getByText("Original recorded amounts", { selector: "summary" }));
   expect(screen.getAllByText("0.000000000000000001 USD")).toHaveLength(2);
+  await user.keyboard("{Escape}");
   await user.type(screen.getByLabelText("Filter by model, request, attempt or supplier"), "no-match");
   expect(screen.getByText("No matching records")).toBeVisible();
   await user.click(screen.getByRole("button", { name: "View all records" }));
@@ -236,6 +237,8 @@ it("paginates findings and preserves exact export scope through filters", async 
       id: String(i),
       model: "model-" + i,
       status: i === 41 ? "amounts_equal" : "difference",
+      supplier_amount: i === 41 ? "0" : "0.1",
+      difference: i === 41 ? "0" : "0.1",
       reasons: i === 42 ? ["out_of_scope"] : [],
       supplier_record: i === 42 ? { created_at: "2026-12-01T01:00:00Z" } : undefined,
     })),
@@ -248,7 +251,7 @@ it("paginates findings and preserves exact export scope through filters", async 
   expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(21);
   await user.click(screen.getByRole("button", { name: "Next page" }));
   expect(screen.getByText("model-20")).toBeVisible();
-  await user.selectOptions(screen.getByLabelText("Review status"), "equal");
+  await user.selectOptions(screen.getByLabelText("Amount status"), "equal");
   expect(screen.getByText("model-41")).toBeVisible();
   expect(screen.getByRole("button", { name: "Previous page" })).toBeDisabled();
   await user.click(await screen.findByText("Excluded collection records (1)", { selector: "summary" }));
@@ -294,15 +297,13 @@ it.each(["zh-CN", "en"] as const)("groups precision matches without repetitive a
     </I18nProvider>,
   );
   const en = locale === "en";
-  expect(
-    screen.getByText(en ? "2 records to review · 1 amount differences" : "2 条待核查 · 1 条金额差异"),
-  ).toBeVisible();
-  expect(within(screen.getByRole("table")).queryByText("tiny-a")).not.toBeInTheDocument();
+  expect(within(screen.getByRole("table")).getByText("tiny-a")).toBeVisible();
   const summary = screen.getByLabelText(en ? "Differences within precision" : "精度内差额汇总");
-  await user.click(within(summary).getByText(en ? /Records within precision: 2/ : /已合并 2 条精度内差额/));
-  expect(within(summary).getByText("0.0000016 USD")).toBeVisible();
-  expect(within(summary).getByText("0 USD")).toBeVisible();
-  await user.selectOptions(screen.getByLabelText(en ? "Review status" : "处理状态"), "equal");
+  expect(summary).toHaveTextContent(en ? "2 minor differences ignored" : "已忽略 2 条微小差额");
+  expect(within(summary).getByText("≈ 0.000002")).toBeVisible();
+  expect(within(summary).getByText("0")).toBeVisible();
+  expect(summary).not.toHaveTextContent("0.0000016");
+  await user.selectOptions(screen.getByLabelText(en ? "Amount status" : "金额状态"), "equal");
   const table = screen.getByRole("table");
   expect(within(table).queryByText(en ? "Amount difference" : "金额差异")).not.toBeInTheDocument();
   expect(within(table).getAllByLabelText(en ? "Within precision" : "精度内一致")).toHaveLength(2);

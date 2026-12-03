@@ -176,3 +176,27 @@ Export evidence and retain original supplier files where applicable. Exports con
 **AI Model Marketplace → Deployment price updates** uses Qiniu Modelink data and its own policy. Reconciliation sources read NewAPI or Sub2API billing evidence. Adding a source does not change the Modelink feed, enable price following or rewrite charges.
 
 If a price or cache rule is wrong, preserve evidence, confirm the actual model and intended rate, then use deployment price management for future requests. Official execution conditions, supplier multipliers and quota rounding are separate explanations. See [pricing behavior](development/en/pricing.md) and [usage and logs](user-guide.md#8-read-usage-costs-and-logs).
+
+## Evidence storage and maintenance
+
+New collections store a lightweight summary with ordered, shared evidence blocks instead of copying all findings for every daily, weekly or monthly result. Source-scoped content hashes and gzip compression reuse identical content. Changes to amounts, statuses or original logs create new evidence. Small insertions usually affect nearby blocks; each block is limited to 64 findings or 4 MiB, and each result to 20000 findings and 256 MiB of uncompressed evidence. If NewAPI renumbers every log row, the preserved original display IDs change too, so those collections cannot be guaranteed to reuse earlier blocks.
+
+The original inference ledger, run IDs, review history and export contents stay unchanged. Calendar periods still use their latest valid result. Historical results written in the new format keep lightweight summaries and shared references; references are not automatically deleted. Old inline runs remain readable. Missing, corrupt or oversized evidence fails with a storage error instead of appearing as a zero bill. The database checks per-block and total byte budgets before returning block bodies to the process.
+
+Existing records are not rewritten automatically at startup. Back up the original `reconciliation_run` bodies and export hashes first. Upgrade every reader before using the bounded local command. Supply `XHUB_DATABASE_URL` through a secure environment, never command arguments or reports:
+
+```sh
+go run ./cmd/reconciliation-compact --limit=20
+go run ./cmd/reconciliation-compact --limit=20 --execute --confirm-compatible-readers
+```
+
+The first command only previews; it does not create tables or write data. Each batch handles at most 100 runs. Pass the reported `next` as `--after` for the next batch, or use `--run-id` for one run. Each run is committed in its own transaction only after its public JSON SHA-256 matches. Failure preserves the last completed cursor, and retries do not duplicate evidence. Reports show canonical JSON sizes, referenced/new block sizes and hashes. Measure physical live-value storage separately with `pg_column_size`. The command does not run `VACUUM FULL`; lower live-data usage does not imply immediate database file shrinkage.
+
+**Stop compact-format writers before downgrading.** Older binaries cannot directly read shared blocks. After stopping writers and retaining backups, expand all runs:
+
+```sh
+go run ./cmd/reconciliation-compact --restore --limit=20
+go run ./cmd/reconciliation-compact --restore --limit=20 --execute --confirm-writers-stopped
+```
+
+Restoration also verifies each hash and retains shared blocks that other runs may reference. If new evidence contains numbers the old reader cannot represent exactly, such as integers above the JavaScript safe-integer range, restoration fails and rolls back instead of rounding to permit a downgrade. Keep a compatible version running, or use a verified original backup for the corresponding historical records.

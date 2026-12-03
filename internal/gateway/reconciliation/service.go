@@ -348,7 +348,8 @@ func (s *Service) Runs(source string) ([]Run, error) {
 	return page.Data, err
 }
 
-// GetRun 读取不可变批次详情，用于页面和导出；缺失与存储错误分别返回。
+// GetRun 读取不可变批次详情，用于页面和导出；兼容旧内联记录及共享压缩证据，缺失与损坏分别返回。
+// 返回原有 Run 协议，缺块不能冒充空明细；不修改账单、账期指针或人工处理记录。
 func (s *Service) GetRun(key string) (Run, error) {
 	var run Run
 	row, e := s.Store.GetKV(runKind, key)
@@ -358,6 +359,5 @@ func (s *Service) GetRun(key string) (Run, error) {
 	if e != nil {
 		return run, failure("storage", 500)
 	}
-	e = decode(row, &run)
-	return run, e
+	return s.decodeStoredRun(context.Background(), row)
 }

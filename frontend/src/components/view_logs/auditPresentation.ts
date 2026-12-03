@@ -38,6 +38,7 @@ const SPECIAL_ACTIONS: Record<string, string> = {
   "reconciliation.source.verify": "reconciliationVerify",
   "reconciliation.source.authorization": "reconciliationAuthorization",
   "reconciliation.run.export": "reconciliationExport",
+  "reconciliation.run.storage": "reconciliationStorage",
   "reconciliation.job.queued": "reconciliationQueued",
   "reconciliation.job.running": "reconciliationRunning",
   "reconciliation.job.retry_wait": "reconciliationRetry",

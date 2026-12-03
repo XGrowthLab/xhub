@@ -5,6 +5,7 @@ import {
   canConfirmDirectCall,
   canConfirmFailure,
   collectionEvidenceOnly,
+  comparisonStatus,
   differenceCause,
   findingTime,
   isConfirmedFailure,
@@ -409,4 +410,53 @@ it("reads both gateway timestamps and rejects invalid dates", () => {
   );
   expect(findingTime(failure({ supplier_record: { created_at: "invalid" } }))).toBe("");
   expect(findingTime(failure())).toBe("2026-12-02T01:00:00Z");
+});
+
+/** 列表金额判断独立于人工接受；已知零/精度尾差正常，阈值外差额保留，缺值和冲突待确认，不修改输入。 */
+it.each<[Partial<Finding>, string]>([
+  [{ status: "amounts_equal", xhub_amount: "0", supplier_amount: "0", difference: "0" }, "equal"],
+  [
+    {
+      status: "difference",
+      xhub_amount: "0",
+      supplier_amount: "0.00000001",
+      difference: "0.00000001",
+      reasons: ["amount_difference"],
+    },
+    "equal",
+  ],
+  [{ status: "difference", xhub_amount: "0", supplier_amount: "0.000001", difference: "0.000001" }, "differences"],
+  [{ status: "amounts_equal", xhub_amount: "0", difference: "0" }, "pending"],
+  [{ status: "difference", xhub_amount: "0", supplier_amount: "1e-6", difference: "0.000001" }, "pending"],
+  [
+    {
+      status: "difference",
+      xhub_amount: "0",
+      supplier_amount: "1",
+      difference: "1",
+      reasons: ["unsupported_currency"],
+    },
+    "pending",
+  ],
+  [
+    { status: "amounts_equal", xhub_amount: "0", supplier_amount: "0", difference: "0", reasons: ["out_of_scope"] },
+    "pending",
+  ],
+  [{ status: "unmatched_supplier", supplier_amount: "1" }, "supplier_only"],
+  [{ status: "unmatched_xhub", xhub_amount: "0" }, "xhub_only"],
+  [{ status: "unsupported", supplier_record: { id: "foreign" }, reasons: ["out_of_scope"] }, "pending"],
+  [{ status: "unsupported" }, "pending"],
+])("shows compact comparison status for %o", (patch, expected) => {
+  const finding: Finding = { id: "f", status: "unsupported", model: "model", request_id: "r", reasons: [], ...patch };
+  const original = JSON.stringify(finding);
+  const context = {
+    run: {} as Run,
+    summary: {
+      run_id: "r",
+      scope_reasons: {},
+      resolutions: { f: { state: "accepted", category: "amount_difference" } as ResolutionEvent },
+    },
+  };
+  expect(comparisonStatus(finding, context)).toBe(expected);
+  expect(JSON.stringify(finding)).toBe(original);
 });

@@ -37,6 +37,7 @@ import {
   Waypoints,
   Shield,
   ScrollText,
+  Scale,
   User,
   Users,
 } from "lucide-react";
@@ -164,7 +165,7 @@ const menuGroups: MenuGroup[] = [
       },
       { key: "model-providers", page: "model-providers", label: "nav.modelProviders", icon: <Building2 {...ICON} /> },
       { key: "audit-logs", page: "audit-logs", label: "nav.auditLogs", icon: <ScrollText {...ICON} /> },
-      { key: "reconciliation", page: "reconciliation", label: "reconciliation.title", icon: <ScrollText {...ICON} /> },
+      { key: "reconciliation", page: "reconciliation", label: "reconciliation.title", icon: <Scale {...ICON} /> },
       { key: "price-data", page: "price-data", label: "nav.priceData", icon: <Tags {...ICON} /> },
       { key: "guardrails", page: "guardrails", label: "nav.guardrails", icon: <Shield {...ICON} /> },
     ],

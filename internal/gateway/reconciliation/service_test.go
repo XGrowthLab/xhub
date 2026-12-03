@@ -65,6 +65,26 @@ func (m memoryStore) GetKVs(ctx context.Context, kind string, ids []string) (map
 	return out, nil
 }
 
+// GetKVsBounded 模拟真实数据库先检查正文预算再返回结果；只读指定内存键，超限不返回部分证据。
+func (m memoryStore) GetKVsBounded(ctx context.Context, kind string, ids []string, valueBytes, totalBytes int) (map[string]map[string]any, error) {
+	rows, err := m.GetKVs(ctx, kind, ids)
+	if err != nil {
+		return nil, err
+	}
+	total := 0
+	for _, row := range rows {
+		body, err := encode(row)
+		if err != nil {
+			return nil, err
+		}
+		total += len(body)
+		if len(body) > valueBytes || total > totalBytes {
+			return nil, failure("storage", 500)
+		}
+	}
+	return rows, nil
+}
+
 // PutKV 将序列化记录解码入内存，模拟重启后读取而非共享结构体指针。
 func (m memoryStore) PutKV(k, id, b string) error {
 	var v map[string]any

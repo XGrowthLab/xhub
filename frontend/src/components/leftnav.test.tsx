@@ -1,3 +1,5 @@
+import { isValidElement } from "react";
+import { Scale, ScrollText } from "lucide-react";
 import { screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderWithProviders } from "../../tests/test-utils";
@@ -112,7 +114,7 @@ const unbrandedTheme = () => ({
   setLogoUrlDark: vi.fn(),
   setFaviconUrl: vi.fn(),
 });
-let mockUseThemeImpl = unbrandedTheme;
+const mockUseThemeImpl = unbrandedTheme;
 vi.mock("@/contexts/ThemeContext", () => ({
   useTheme: () => mockUseThemeImpl(),
 }));
@@ -285,8 +287,8 @@ describe("Sidebar (leftnav)", () => {
       renderWithProviders(<Sidebar {...defaultProps} />);
       // Group headings are rendered as labels above their items, so the test
       // asserts on the heading text the deployment ships, not on an item.
-      expect(document.body.textContent).toContain("平台管理");
-      expect(document.body.textContent).toContain("团队");
+      expect(document.body).toHaveTextContent("平台管理");
+      expect(document.body).toHaveTextContent("团队");
     });
   });
 
@@ -305,7 +307,11 @@ describe("Sidebar (leftnav)", () => {
 
 /** 前置菜单定义，验证所有观测入口包含模型监控并生成翻译面包屑；不写外部数据，无清理需求。 */
 it("includes model monitor in observability", () => {
-  expect(menuGroups.find(group => group.groupLabel === "nav.groups.observability")?.items.some(item => item.key === "model-monitor")).toBe(true);
+  expect(
+    menuGroups
+      .find((group) => group.groupLabel === "nav.groups.observability")
+      ?.items.some((item) => item.key === "model-monitor"),
+  ).toBe(true);
   expect(getBreadcrumb("/ui/model-monitor").title).toBe(t("nav.modelMonitor"));
 });
 
@@ -314,4 +320,13 @@ it("does not highlight keys when viewing the notification center", () => {
   navState.pathname = "/ui/message-center";
   renderWithProviders(<Sidebar collapsed={false} />);
   expect(screen.getByRole("link", { name: t("nav.apiKeys") })).not.toHaveAttribute("data-active");
+});
+
+/** 对账导航使用天平，审计继续使用日志图标；读取静态菜单验证独立识别，不挂载页面或写数据。 */
+it("distinguishes reconciliation from audit with a scale icon", () => {
+  const items = menuGroups.flatMap((group) => group.items);
+  const reconciliation = items.find((item) => item.key === "reconciliation")?.icon;
+  const audit = items.find((item) => item.key === "audit-logs")?.icon;
+  expect(isValidElement(reconciliation) && reconciliation.type).toBe(Scale);
+  expect(isValidElement(audit) && audit.type).toBe(ScrollText);
 });

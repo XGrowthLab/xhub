@@ -641,6 +641,7 @@ export const en = {
       reconciliationVerify: "Verify billing source",
       reconciliationAuthorization: "Update billing authorization state",
       reconciliationExport: "Export reconciliation evidence",
+      reconciliationStorage: "Convert reconciliation evidence storage",
       reconciliationQueued: "Queue billing collection",
       reconciliationRunning: "Start billing collection",
       reconciliationRetry: "Schedule collection retry",

@@ -3,8 +3,10 @@ package reconciliation
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"regexp"
 	"sort"
@@ -379,11 +381,20 @@ func (s *Service) PersistRun(ctx context.Context, run Run) (Run, error) {
 	return saved, nil
 }
 
-// persistRunRecord 只写一条不可变 Run 或读取既有相同ID，新增时同步记录原有审计。
-// 供 PersistRun 的正常及导入哈希兼容路径使用；调用者负责整个发布事务，不修改已有快照。
+// persistRunRecord 新增轻量 Run 与共享压缩证据，或读取既有相同 ID；新增时同步记录原有审计。
+// 供 PersistRun 的正常及导入哈希兼容路径使用；调用者负责整个发布事务，失败不留孤块，不修改已有快照。
 func (s *Service) persistRunRecord(ctx context.Context, run Run) (Run, error) {
-	body, e := encode(run)
+	// 先检查幂等 ID，避免旧格式或兼容哈希已存在时无谓写入一份永远不会引用的块。
+	if row, err := s.Store.GetKV(runKind, run.ID); err == nil {
+		return s.decodeStoredRun(ctx, row)
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return Run{}, failure("storage", 500)
+	}
+	body, blocks, e := prepareStoredRun(run)
 	if e != nil {
+		return Run{}, e
+	}
+	if _, _, e = s.saveEvidenceBlocks(ctx, run.SourceID, blocks); e != nil {
 		return Run{}, e
 	}
 	created, e := s.Store.CreateKVIfAbsent(ctx, runKind, run.ID, body)

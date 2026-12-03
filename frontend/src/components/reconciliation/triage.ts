@@ -254,3 +254,36 @@ export function findingTime(finding: Finding): string {
   }
   return typeof stamp === "string" && Number.isFinite(Date.parse(stamp)) ? stamp : "";
 }
+
+/** 为紧凑账单列表生成金额比较状态；输入冻结明细与人工摘要，返回双边金额或单边缺账状态。
+ * 配对且金额完整时才判断一致；人工接受不改变算术结果，缺失/币种冲突/范围不明均待确认。
+ * 已确认失败只用于单边账单，具体失败原因仍由详情展示；此函数不修改证据或持久化状态。 */
+export function comparisonStatus(
+  finding: Finding,
+  context: ReviewContext,
+): "equal" | "differences" | "pending" | "supplier_only" | "xhub_only" | "failed" {
+  const relationship = billRelationship(finding);
+  if (relationship === "paired") {
+    const amountsKnown = [finding.xhub_amount, finding.supplier_amount, finding.difference].every((value) =>
+      decimal.test(value ?? ""),
+    );
+    const uncertain = finding.reasons.some((reason) =>
+      [
+        "out_of_scope",
+        "unsupported_currency",
+        "unsupported_precision",
+        "model_difference",
+        "ambiguous_match",
+        "attempt_result_unconfirmed",
+      ].includes(reason),
+    );
+    if (!amountsKnown || uncertain) return "pending";
+    if ((finding.status === "amounts_equal" && knownZero(finding.difference)) || isWithinPrecision(finding))
+      return "equal";
+    if (finding.status === "difference" && !knownZero(finding.difference)) return "differences";
+    return "pending";
+  }
+  if (finding.reasons.includes("out_of_scope")) return "pending";
+  if (reviewGroup(finding, context) === "failed") return "failed";
+  return relationship ?? "pending";
+}

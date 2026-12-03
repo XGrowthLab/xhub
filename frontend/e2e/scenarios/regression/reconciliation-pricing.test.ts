@@ -40,6 +40,7 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
   const port = (upstream.address() as { port: number }).port;
   const credential = `pricing-e2e-${Date.now()}`;
   const deploymentName = `${credential}-model`;
+  const unknownDeploymentName = `${deploymentName}-unknown`;
   let source = "",
     deployment = "",
     unknownDeployment = "";
@@ -79,7 +80,7 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
     const unknownSaved = await page.request.post(GATEWAY + "/model/new", {
       headers,
       data: {
-        model_name: deploymentName + "-unknown",
+        model_name: unknownDeploymentName,
         litellm_params: {
           model: "unknown-model",
           litellm_credential_name: credential,
@@ -104,7 +105,7 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
     const unpricedCall = await page.request.post(GATEWAY + "/v1/messages", {
       headers,
       data: {
-        model: deploymentName + "-unknown",
+        model: unknownDeploymentName,
         max_tokens: 10,
         messages: [{ role: "user", content: "Verify unpriced evidence." }],
       },
@@ -164,20 +165,40 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
       expect(reference.status()).toBe(200);
       expect((await reference.json()).estimate.reference_usd).toBe(expected);
     }
+    // 短表按用户可见的唯一部署名定位；真实覆盖接口仍核验内部 ID 与型号/状态对应，避免点错部署。
+    const coverageResponse = await page.request.get(GATEWAY + "/reconciliation/pricing/coverage", { headers });
+    expect(coverageResponse.status(), await coverageResponse.text()).toBe(200);
+    const coverageRows = (await coverageResponse.json()).data;
+    expect(coverageRows.find((row: { id: string }) => row.id === deployment)).toMatchObject({
+      name: deploymentName,
+      upstream_model: model,
+      status: "reference_available",
+    });
+    expect(coverageRows.find((row: { id: string }) => row.id === unknownDeployment)).toMatchObject({
+      name: unknownDeploymentName,
+      upstream_model: "unknown-model",
+      status: "unknown",
+    });
     await stableGoto(page, "/reconciliation");
     await page.getByRole("tab", { name: "价格依据", exact: true }).click();
-    await page.getByRole("button", { name: "查看价卡与覆盖", exact: true }).click();
-    const coverageTable = page.getByRole("table", { name: "已部署模型覆盖", exact: true });
-    await expect(coverageTable).toContainText("适用条件:");
+    const coverageTable = page.getByRole("table", { name: "部署规则覆盖", exact: true });
+    await expect(coverageTable).not.toContainText("适用条件:");
     await expect(coverageTable).not.toContainText("reconciliation.pricing.");
-    await expect(coverageTable.getByRole("row").filter({ hasText: unknownDeployment })).toContainText(
+    const unknownCoverage = coverageTable
+      .getByRole("row")
+      .filter({ has: page.getByText(unknownDeploymentName, { exact: true }) });
+    await expect(unknownCoverage).toContainText("未覆盖");
+    await unknownCoverage.getByRole("button", { name: "查看详情", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "规则覆盖详情", exact: true })).toContainText(
       "没有匹配精确型号的官方参考",
     );
+    await expect(page.getByRole("dialog")).toContainText("规则覆盖独立于模型广场价格同步");
+    await page.keyboard.press("Escape");
     await expect(
-      coverageTable.getByRole("row").filter({ hasText: deployment }).filter({ hasText: "claude-haiku-4-5-20251001" }),
-    ).toContainText("有精确型号参考");
+      coverageTable.getByRole("row").filter({ has: page.getByText(deploymentName, { exact: true }) }),
+    ).toContainText("已覆盖");
     await page.getByText("精确型号参考价卡", { exact: true }).click();
-    await page.getByText("claude-opus-5-5", { exact: true }).click();
+    await page.getByText("claude-opus-5-5", { exact: true }).and(page.locator("summary")).click();
     await expect(
       page
         .getByRole("link", { name: "官方依据 1", exact: true })
@@ -298,17 +319,15 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
         .pricing_analysis.estimate.reference_usd,
     ).toBe("0.00027");
     await expect(page.getByText("供应商记录 5 条，已关联 2 条。")).toBeVisible();
-    await page.getByLabel("处理状态", { exact: true }).selectOption("differences");
-    await page.getByLabel("差异原因", { exact: true }).selectOption("price_rule");
+    await page.getByLabel("金额状态", { exact: true }).selectOption("differences");
+    await expect(page.getByLabel("差异原因", { exact: true })).toHaveCount(0);
     await expect(page.getByRole("table", { name: /^(Comparison records|对账记录)$/ })).toContainText(
       "pricing-e2e-reference",
     );
-    await expect(page.getByRole("table", { name: /^(Comparison records|对账记录)$/ })).toContainText("费率或计价规则");
+    await expect(page.getByRole("table", { name: /^(Comparison records|对账记录)$/ })).toContainText("金额不一致");
     await page.getByRole("button", { name: "English", exact: true }).click();
-    await expect(page.getByLabel("Difference cause", { exact: true })).toHaveValue("price_rule");
-    await expect(page.getByRole("table", { name: /^(Comparison records|对账记录)$/ })).toContainText(
-      "Rates or pricing rules",
-    );
+    await expect(page.getByLabel("Amount status", { exact: true })).toHaveValue("differences");
+    await expect(page.getByRole("table", { name: /^(Comparison records|对账记录)$/ })).toContainText("Amounts differ");
     await page.getByRole("button", { name: "中文", exact: true }).click();
     const matchedRow = await openFinding(page, "pricing-e2e-reference", "zh-CN", true);
     await expect(matchedRow.getByText("三项守恒差额", { exact: true })).toBeVisible();
@@ -353,19 +372,18 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
     );
     await page.keyboard.press("Escape");
     await page.getByRole("tab", { name: "Pricing reference", exact: true }).click();
-    await page.getByRole("button", { name: "View prices and coverage", exact: true }).click();
-    await expect(page.getByRole("table", { name: "Deployed model coverage", exact: true })).toContainText(
-      "Required conditions:",
+    const englishCoverage = page.getByRole("table", { name: "Deployment rule coverage", exact: true });
+    await expect(englishCoverage).not.toContainText("Required conditions:");
+    await expect(englishCoverage).not.toContainText("reconciliation.pricing.");
+    const englishUnknown = englishCoverage
+      .getByRole("row")
+      .filter({ has: page.getByText(unknownDeploymentName, { exact: true }) });
+    await expect(englishUnknown).toContainText("Not covered");
+    await englishUnknown.getByRole("button", { name: "View details", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "Rule coverage details", exact: true })).toContainText(
+      "No official reference for the exact model identity",
     );
-    await expect(page.getByRole("table", { name: "Deployed model coverage", exact: true })).not.toContainText(
-      "reconciliation.pricing.",
-    );
-    await expect(
-      page
-        .getByRole("table", { name: "Deployed model coverage", exact: true })
-        .getByRole("row")
-        .filter({ hasText: unknownDeployment }),
-    ).toContainText("No official reference for the exact model identity");
+    await page.keyboard.press("Escape");
     await page.getByRole("tab", { name: "Results", exact: true }).click();
     const download = page.waitForEvent("download");
     await page.getByRole("button", { name: "Export evidence", exact: true }).click();

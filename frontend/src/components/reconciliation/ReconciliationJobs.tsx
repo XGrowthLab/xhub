@@ -170,7 +170,6 @@ export default function ReconciliationJobs({
   const disabled = busy || invalidSource || activeJob;
   return (
     <section className="space-y-4 text-sm" aria-label={t("reconciliation.jobs.title")}>
-      <p className="text-sm text-muted-foreground">{t("reconciliation.jobs.help")}</p>
       {(error || pollError) && (
         <p role="alert" className="text-destructive">
           {t(`reconciliation.errors.${error || pollError}`)}
@@ -188,19 +187,19 @@ export default function ReconciliationJobs({
             {t("reconciliation.jobs.schedule")}
             <ChevronDown aria-hidden className="ml-auto size-4 shrink-0 transition-transform group-open:rotate-180" />
           </summary>
-          <fieldset className="mt-4 space-y-3">
+          <fieldset className="mt-4 space-y-4 [&_label]:space-y-1.5">
             <legend className="sr-only">{t("reconciliation.jobs.schedule")}</legend>
             <label className="flex items-center gap-2">
               <input
                 type="checkbox"
-                className="size-4 accent-primary"
+                className="size-4 rounded border-input accent-primary"
                 checked={plan.enabled}
                 disabled={busy}
                 onChange={(event) => editPlan({ enabled: event.target.checked })}
               />
               {t("reconciliation.jobs.enabled")}
             </label>
-            <div className="flex flex-wrap gap-3">
+            <div className="grid gap-3 sm:grid-cols-2">
               <label>
                 {t("reconciliation.jobs.hour")}
                 <Input
@@ -222,7 +221,9 @@ export default function ReconciliationJobs({
                 />
               </label>
             </div>
-            <p>{t("reconciliation.jobs.timezone", { timezone: source.timezone })}</p>
+            <p className="text-xs text-muted-foreground">
+              {t("reconciliation.jobs.timezone", { timezone: source.timezone })}
+            </p>
             {plan.next_run && (
               <p>{t("reconciliation.jobs.next", { time: displayTime(plan.next_run, locale, source.timezone) })}</p>
             )}
@@ -271,17 +272,19 @@ export default function ReconciliationJobs({
           <span className="text-xs text-muted-foreground">{jobs.length}</span>
           <ChevronDown aria-hidden className="ml-auto size-4 shrink-0 transition-transform group-open:rotate-180" />
         </summary>
-        <ul className="mt-4 max-h-80 space-y-2 overflow-y-auto">
+        <ul className="mt-3 max-h-64 divide-y overflow-y-auto">
           {jobs.slice(0, 10).map((job) => (
-            <li key={job.id} className="space-y-1 break-words rounded border p-3">
-              <p>
+            <li key={job.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3 text-xs">
+              <p className="min-w-0 flex-1 text-muted-foreground">
                 {displayTime(job.from, locale, source.timezone)} – {displayTime(job.to, locale, source.timezone)}
               </p>
-              <p>
+              <p className="rounded-md bg-muted px-2 py-1">
                 {t(`reconciliation.jobs.states.${job.state}`)} ·{" "}
                 {t("reconciliation.jobs.attempts", { count: job.attempts })}
               </p>
-              {job.last_error && <p>{t(`reconciliation.errors.${job.last_error}`)}</p>}
+              {job.last_error && (
+                <p className="w-full text-destructive">{t(`reconciliation.errors.${job.last_error}`)}</p>
+              )}
               {job.not_before && job.state === "retry_wait" && (
                 <p>
                   {t("reconciliation.jobs.retryAt", { time: displayTime(job.not_before, locale, source.timezone) })}

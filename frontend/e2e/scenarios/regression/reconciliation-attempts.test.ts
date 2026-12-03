@@ -153,10 +153,6 @@ test("reconciliation shows each fallback attempt and excludes local cache dispat
       expect(finding.xhub_record.attempt_ordinal).toBe(index + 1);
       expect(finding.xhub_record.supplier).toBe(credentials[index]);
       expect(finding.xhub_amount).toBe(index === 0 ? "0" : "0.000012");
-      await page.getByText("核对范围与金额详情", { exact: true }).click();
-      await expect(
-        page.getByText("本地响应缓存命中不会请求上游，也不会生成上游尝试。历史证据缺失不能视为零出站。"),
-      ).toBeVisible();
       await openFinding(page, `attempt-upstream-${index + 1}`);
       await expect(page.getByText(`尝试 ${index + 1}`, { exact: true })).toBeVisible();
       await expect(page.getByText(`上游 HTTP ${index === 0 ? 400 : 200}`, { exact: true })).toBeVisible();
@@ -244,7 +240,6 @@ test("reconciliation shows each fallback attempt and excludes local cache dispat
     ).toEqual(unmatchedRun);
     // 文件完整性未证明，失败先留待核查；只有真实后台接受人工证据后才移动分组，刷新也不能丢失。
     await page.getByLabel("筛选模型、请求、尝试或供应商", { exact: true }).fill("");
-    await expect(page.getByText("2 条待核查 · 0 条金额差异", { exact: true })).toBeVisible();
     await openFinding(page, observed[0]);
     await page.getByRole("tab", { name: "处理差异", exact: true }).click();
     const failedReview = page.getByRole("region", { name: "人工差异处理", exact: true });
@@ -270,12 +265,11 @@ test("reconciliation shows each fallback attempt and excludes local cache dispat
     await expect(
       page.getByRole("table", { name: "对账记录", exact: true }).getByText("请求失败", { exact: true }),
     ).toHaveCount(1);
-    await expect(page.getByText("1 条待核查 · 0 条金额差异", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "English", exact: true }).click();
     await stableGoto(page, "/reconciliation");
     await page.getByLabel("Source", { exact: true }).selectOption(sources[0]);
     await openHistory(page, "en", unmatchedRun.id);
-    await page.getByLabel("Review status", { exact: true }).selectOption("failed");
+    await page.getByLabel("Amount status", { exact: true }).selectOption("failed");
     await expect(
       page.getByRole("table", { name: "Comparison records", exact: true }).getByText("Request failed", { exact: true }),
     ).toHaveCount(1);
@@ -290,8 +284,7 @@ test("reconciliation shows each fallback attempt and excludes local cache dispat
     await englishReview.getByRole("button", { name: "Append review record", exact: true }).click();
     await expect(englishReview.getByText("Review state: Open · Revision 2", { exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
-    await expect(page.getByText("2 records to review · 0 amount differences", { exact: true })).toBeVisible();
-    await page.getByLabel("Review status", { exact: true }).selectOption("failed");
+    await page.getByLabel("Amount status", { exact: true }).selectOption("failed");
     await expect(page.getByRole("table", { name: "Comparison records", exact: true }).getByRole("row")).toHaveCount(1);
     await openFinding(page, observed[0], "en");
     await page.getByRole("tab", { name: "Review finding", exact: true }).click();
@@ -323,17 +316,16 @@ test("reconciliation shows each fallback attempt and excludes local cache dispat
       revision: 1,
     });
     await page.keyboard.press("Escape");
-    await expect(page.getByText("0 records to review · 0 amount differences", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Clear filters", exact: true }).click();
-    await expect(page.getByRole("button", { name: /^Supplier bill · XHub unmatched\s*1$/ })).toBeVisible();
-    await expect(page.getByRole("button", { name: /^XHub bill · supplier unmatched\s*1$/ })).toBeVisible();
-    await page.getByLabel("Review status", { exact: true }).selectOption("failed");
+    await expect(page.getByRole("button", { name: /^Supplier-only bills\s*1$/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^XHub-only bills\s*1$/ })).toBeVisible();
+    await page.getByLabel("Amount status", { exact: true }).selectOption("failed");
     await expect(page.getByRole("table", { name: "Comparison records", exact: true }).getByRole("row")).toHaveCount(2);
-    await page.getByLabel("Review status", { exact: true }).selectOption("explained");
+    await page.getByLabel("Amount status", { exact: true }).selectOption("all");
     await expect(
       page
         .getByRole("table", { name: "Comparison records", exact: true })
-        .getByText("Reviewed with evidence", { exact: true }),
+        .getByText("XHub bill missing", { exact: true }),
     ).toHaveCount(1);
     const reviewSummary = await page.request.get(GATEWAY + `/reconciliation/runs/${unmatchedRun.id}/review-summary`, {
       headers,

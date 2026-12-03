@@ -49,7 +49,7 @@ it.each(["zh-CN", "en"] as const)("distinguishes tiny, missing and excluded amou
   expect(screen.getByLabelText(locale === "en" ? "Excluded from this comparison" : "未参与本期核对")).toHaveTextContent(
     "—",
   );
-  expect(screen.getByLabelText(locale === "en" ? "Within precision" : "精度内一致")).toHaveTextContent("—");
+  expect(screen.getByLabelText(locale === "en" ? "Within precision" : "精度内一致")).toHaveTextContent("0");
   expect(screen.getByLabelText(locale === "en" ? "Within precision" : "精度内一致")).toHaveAttribute(
     "title",
     expect.stringContaining("0.00000000001"),

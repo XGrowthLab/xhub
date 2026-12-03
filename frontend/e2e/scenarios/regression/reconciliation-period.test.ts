@@ -203,7 +203,7 @@ for (const platform of ["newapi", "sub2api"] as const) {
         expect(result.run?.id).not.toBe(oldRun.id);
         // 六位金额在汇总与明细一致；后台仍保留原始高精度，后续导出和账本断言验证未被显示舍入。
         await expect(page.getByRole("group", { name: "供应商账单", exact: true })).toContainText("0.000014");
-        await page.getByRole("button", { name: /^两边都有\s*1$/ }).click();
+        await page.getByRole("button", { name: /^双方匹配账单\s*1$/ }).click();
         await expect(
           page.getByRole("table", { name: "对账记录", exact: true }).getByRole("row", { name: new RegExp(upstreamID) }),
         ).toBeVisible();
@@ -241,9 +241,10 @@ for (const platform of ["newapi", "sub2api"] as const) {
       expect(Date.parse(repeatedDay.collected_at!)).toBeGreaterThanOrEqual(Date.parse(snapshots[0].collected_at!));
       await page.getByRole("button", { name: "English", exact: true }).click();
       await expect(page.getByRole("button", { name: "Sync this period", exact: true })).toBeVisible();
-      await expect(page.getByRole("button", { name: /^Both sides\s*1$/ })).toBeVisible();
-      await page.getByText("Collection history", { exact: true }).and(page.locator("summary")).click();
+      await expect(page.getByRole("button", { name: /^Matched bills\s*1$/ })).toBeVisible();
+      await page.getByRole("button", { name: "Saved collections", exact: true }).click();
       await page.getByRole("combobox", { name: "Reconciliation runs", exact: true }).selectOption(oldRun.id);
+      await page.getByRole("button", { name: "View selected snapshot", exact: true }).click();
       await expect(page.getByText(/Viewing a historical collection window/)).toBeVisible();
       await expect(page.getByRole("button", { name: "Back to day / week / month" })).toBeVisible();
       expect(

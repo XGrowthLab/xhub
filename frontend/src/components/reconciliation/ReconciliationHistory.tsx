@@ -1,21 +1,23 @@
 "use client";
-import { Download } from "lucide-react";
+import { useState } from "react";
+import { History, Download } from "lucide-react";
 import { useI18n, useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { ReconciliationSelect } from "./ReconciliationControls";
 import { displayTime } from "./presentation";
 import type { Run } from "./types";
 
-/** 历史采集次级入口，展示原窗口、固定选择与分页；参数由父页提供，组件不读取或修改账单。
- * 选择及加载动作由回调执行；窗口可能重叠，文案明确禁止将批次金额相加，空态/加载/双语随父状态更新。 */
+/** 通过显式对话框定位已保存的导入/采集记录；参数为轻量摘要、当前阅读项和异步操作回调。
+ * 打开只显示摘要，选择后点击查看才读取完整证据；分页保留选择，失败可重试，不把窗口金额相加。 */
 export default function ReconciliationHistory({
   runs,
   detail,
-  historyMode,
   historyBusy,
   busy,
   nextCursor,
   timezone,
+  error,
   onSelect,
   onMore,
 }: {
@@ -26,61 +28,87 @@ export default function ReconciliationHistory({
   busy: boolean;
   nextCursor: string;
   timezone?: string;
+  error?: string;
   onSelect: (id: string) => void;
   onMore: () => void;
 }) {
   const t = useT();
   const { locale } = useI18n();
+  const [open, setOpen] = useState(false);
+  const [chosen, setChosen] = useState("");
+  const selected = runs.find((run) => run.id === chosen) ?? runs.find((run) => run.id === detail?.id) ?? runs[0];
   return (
-    <details className="rounded-lg border bg-card p-4" open={historyMode || undefined}>
-      <summary className="cursor-pointer text-sm font-medium">{t("reconciliation.period.history")}</summary>
-      <p className="my-3 text-xs text-muted-foreground">{t("reconciliation.period.historyHelp")}</p>
-      <section aria-label={t("reconciliation.runs")} className="flex flex-wrap items-end gap-3">
-        <label className="block w-full min-w-0 space-y-1.5 text-xs font-medium text-muted-foreground sm:max-w-2xl sm:flex-1">
-          {t("reconciliation.runs")}
-          <ReconciliationSelect
-            aria-label={t("reconciliation.runs")}
-            value={detail?.id ?? ""}
-            disabled={busy || historyBusy || !runs.length}
-            onChange={(event) => onSelect(event.target.value)}
-          >
-            <option value="">{t(historyBusy ? "reconciliation.loadingRuns" : "reconciliation.noRuns")}</option>
-            {runs.map((run) => (
-              <option key={run.id} value={run.id}>
-                {t("reconciliation.workspace.runOption", {
-                  created: displayTime(run.created_at, locale, timezone),
-                  count: run.record_count,
+    <>
+      <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
+        <History aria-hidden />
+        {t("reconciliation.period.history")}
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle>{t("reconciliation.period.history")}</DialogTitle>
+            <DialogDescription>{t("reconciliation.period.historyHelp")}</DialogDescription>
+          </DialogHeader>
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {t(`reconciliation.errors.${error}`)}
+            </p>
+          )}
+          <section aria-label={t("reconciliation.runs")} className="space-y-4">
+            <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
+              {t("reconciliation.runs")}
+              <ReconciliationSelect
+                aria-label={t("reconciliation.runs")}
+                value={selected?.id ?? ""}
+                disabled={busy || historyBusy || !runs.length}
+                onChange={(event) => setChosen(event.target.value)}
+              >
+                {!runs.length && (
+                  <option value="">{t(historyBusy ? "reconciliation.loadingRuns" : "reconciliation.noRuns")}</option>
+                )}
+                {runs.map((run) => (
+                  <option key={run.id} value={run.id}>
+                    {t("reconciliation.workspace.runOption", {
+                      created: displayTime(run.created_at, locale, timezone),
+                      count: run.record_count,
+                    })}
+                  </option>
+                ))}
+              </ReconciliationSelect>
+            </label>
+            {selected && (
+              <p className="text-xs text-muted-foreground">
+                {t("reconciliation.workspace.billingWindow", {
+                  from: displayTime(selected.from, locale, selected.source?.timezone ?? timezone),
+                  to: displayTime(selected.to, locale, selected.source?.timezone ?? timezone),
                 })}
-              </option>
-            ))}
-          </ReconciliationSelect>
-        </label>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={busy || historyBusy || !runs.length}
-          onClick={() => onSelect(detail?.id || runs[0].id)}
-        >
-          {t("reconciliation.period.viewHistory")}
-        </Button>
-        {nextCursor && (
-          <Button variant="outline" disabled={historyBusy} onClick={onMore}>
-            <Download aria-hidden />
-            {t("reconciliation.loadMoreRuns")}
-          </Button>
-        )}
-        {detail && (
-          <p className="w-full text-xs text-muted-foreground">
-            {t("reconciliation.workspace.billingWindow", {
-              from: displayTime(detail.from, locale, detail.source?.timezone ?? timezone),
-              to: displayTime(detail.to, locale, detail.source?.timezone ?? timezone),
-            })}
-          </p>
-        )}
-      </section>
-      {!runs.length && !historyBusy && (
-        <p className="mt-3 text-sm text-muted-foreground">{t("reconciliation.noRuns")}</p>
-      )}
-    </details>
+              </p>
+            )}
+            <div className="flex flex-wrap justify-end gap-2">
+              {nextCursor && (
+                <Button variant="outline" disabled={historyBusy} onClick={onMore}>
+                  <Download aria-hidden />
+                  {t("reconciliation.loadMoreRuns")}
+                </Button>
+              )}
+              <Button
+                disabled={busy || historyBusy || !selected}
+                onClick={() => {
+                  if (selected) {
+                    setOpen(false);
+                    onSelect(selected.id);
+                  }
+                }}
+              >
+                {t("reconciliation.period.viewHistory")}
+              </Button>
+            </div>
+            {!runs.length && !historyBusy && (
+              <p className="text-sm text-muted-foreground">{t("reconciliation.noRuns")}</p>
+            )}
+          </section>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }

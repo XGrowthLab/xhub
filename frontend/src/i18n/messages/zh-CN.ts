@@ -636,6 +636,7 @@ export const zhCN = {
       reconciliationVerify: "验证账单数据源",
       reconciliationAuthorization: "更新账单授权状态",
       reconciliationExport: "导出对账证据",
+      reconciliationStorage: "转换对账证据存储",
       reconciliationQueued: "创建账单采集任务",
       reconciliationRunning: "开始账单采集",
       reconciliationRetry: "安排账单采集重试",

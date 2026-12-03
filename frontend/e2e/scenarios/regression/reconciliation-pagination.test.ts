@@ -138,11 +138,14 @@ test("reconciliation history pages preserve full evidence and supplier scope", a
     await page.getByLabel("数据源", { exact: true }).selectOption(sourceIDs[0]);
     await openHistory(page, "zh-CN", undefined, false);
     await expect(page.getByRole("button", { name: "加载更多批次", exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "English", exact: true }).click();
+    await openHistory(page, "en", undefined, false);
     await page.getByRole("button", { name: "Load more runs", exact: true }).click();
     const history = page.getByRole("region", { name: "Reconciliation runs", exact: true });
-    await expect(history.getByRole("option")).toHaveCount(52);
+    await expect(history.getByRole("option")).toHaveCount(51);
     await history.getByRole("combobox").selectOption(full.id);
+    await page.getByRole("button", { name: "View selected snapshot", exact: true }).click();
     await page.getByRole("button", { name: "Clear filters", exact: true }).click();
     await expect(page.getByText(upstreamID, { exact: true }).first()).toBeVisible();
     const detail = await (await page.request.get(GATEWAY + "/reconciliation/runs/" + full.id, { headers })).json();

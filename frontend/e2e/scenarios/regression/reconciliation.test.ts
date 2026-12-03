@@ -1,5 +1,11 @@
 import { expect, test } from "@playwright/test";
-import { createSource, openCollection, openFinding, openHistory } from "../../reconciliation-source";
+import {
+  closeReconciliationDialog,
+  createSource,
+  openCollection,
+  openFinding,
+  openHistory,
+} from "../../reconciliation-source";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { GATEWAY, loginAdmin, sessionBearer, stableGoto } from "../../helpers";
@@ -144,7 +150,7 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     if (originalViewport) await page.setViewportSize(originalViewport);
 
     await expect(page.getByText("采集范围尚不完整，不能判断全部一致。").filter({ visible: true })).toBeVisible();
-    await page.getByText("核对范围与金额详情", { exact: true }).click();
+    await page.getByText("采集信息", { exact: true }).click();
     await expect(page.getByText("文件按账单内容指纹去重；相同内容不能证明只有一个原始计费事件。")).toBeVisible();
     await openCollection(page, "zh-CN", "file");
     const repeated = page.waitForResponse(
@@ -195,9 +201,9 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     await review.getByLabel("理由与依据", { exact: true }).fill("等待供应商提供舍入规则");
     await review.getByRole("button", { name: "追加处理记录", exact: true }).click();
     await expect(review.getByText("处理状态：等待供应商 · 版本 2")).toBeVisible();
-    await page.keyboard.press("Escape");
+    await closeReconciliationDialog(page);
     await page.getByRole("button", { name: "English", exact: true }).click();
-    await page.getByText("Comparison scope & amount details", { exact: true }).click();
+    await page.getByText("Collection details", { exact: true }).click();
     await expect(
       page.getByText(
         "Files are deduplicated by bill content fingerprints. Identical content does not prove that there was only one original billing event.",
@@ -221,19 +227,21 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     expect(historyBody.next_before_revision).toBe(2);
     const unchanged = await page.request.get(GATEWAY + `/reconciliation/runs/${run.id}`, { headers });
     expect(await unchanged.json()).toEqual(run);
-    await page.keyboard.press("Escape");
+    await closeReconciliationDialog(page);
     await page.getByRole("button", { name: "中文", exact: true }).click();
 
     sources.push(await createSource(page, "Source B " + suffix, credentials[1], "8"));
     await openHistory(page, "zh-CN", undefined, false);
     await expect(page.getByText("此数据源尚无对账批次。", { exact: true }).filter({ visible: true })).toBeVisible();
+    // 空历史入口保留模态窗供检查，先关闭再验证外层来源隔离和切换语言。
+    await closeReconciliationDialog(page);
     await expect(page.getByRole("table", { name: /^(Comparison records|对账记录)$/ })).toHaveCount(0);
     await page.getByRole("button", { name: "English", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Reconciliation", exact: true })).toBeVisible();
     await page.getByLabel("Source", { exact: true }).selectOption(sources[0]);
     await openHistory(page, "en", run.id);
     await expect(page.getByText("1 supplier records; 1 linked.")).toBeVisible();
-    await page.getByText("Comparison scope & amount details", { exact: true }).click();
+    await page.getByText("Collection details", { exact: true }).click();
     await expect(page.getByText("Imported file coverage has not been verified")).toBeVisible();
     await openCollection(page, "en", "file");
     await page
@@ -276,14 +284,13 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     expect(Math.abs(Number(linkedFinding.difference))).toBeGreaterThan(0);
     expect(Math.abs(Number(linkedFinding.difference))).toBeLessThan(0.000001);
     // 精度内尾差退出待核查，按完整批次统一汇总；原始后端状态和导出继续保留精确证据。
-    await expect(page.getByText("43 records to review · 0 amount differences", { exact: true })).toBeVisible();
     await expect(page.getByRole("group", { name: "Bill relationship", exact: true }).getByRole("button")).toHaveCount(
       3,
     );
-    await expect(page.getByRole("button", { name: /^Supplier bill · XHub unmatched\s*43$/ })).toBeVisible();
-    await expect(page.getByRole("button", { name: /^Both sides\s*1$/ })).toBeVisible();
-    await expect(page.getByText(/Records within precision: 1/)).toBeVisible();
-    await page.getByLabel("Review status", { exact: true }).selectOption("equal");
+    await expect(page.getByRole("button", { name: /^Supplier-only bills\s*43$/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Matched bills\s*1$/ })).toBeVisible();
+    await expect(page.getByText(/1 minor differences ignored/)).toBeVisible();
+    await page.getByLabel("Amount status", { exact: true }).selectOption("equal");
     await page.getByLabel("Filter by model, request, attempt or supplier", { exact: true }).fill(records[0].request_id);
     await expect(
       page
@@ -294,13 +301,13 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
       page
         .getByRole("table", { name: /^(Comparison records|对账记录)$/ })
         .getByLabel("Within precision", { exact: true }),
-    ).toHaveText("—");
+    ).toHaveText("0");
     await page.getByRole("button", { name: "View evidence", exact: true }).click();
     const preciseDrawer = page.getByRole("dialog", { name: "Bill details", exact: true });
     await expect(preciseDrawer).not.toContainText("Amount difference");
     await preciseDrawer.getByText("Original recorded amounts", { exact: true }).click();
     await expect(preciseDrawer.getByText(linkedFinding.difference + " USD", { exact: true })).toBeVisible();
-    await page.keyboard.press("Escape");
+    await closeReconciliationDialog(page);
     const precisionExport = page.waitForEvent("download");
     await page.getByRole("button", { name: "Export evidence", exact: true }).click();
     const precisionStream = await (await precisionExport).createReadStream();
@@ -311,8 +318,8 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     await page.getByRole("button", { name: "中文", exact: true }).click();
     await expect(
       page.getByRole("table", { name: /^(Comparison records|对账记录)$/ }).getByLabel("精度内一致", { exact: true }),
-    ).toHaveText("—");
-    await expect(page.getByText(/已合并 1 条精度内差额/)).toBeVisible();
+    ).toHaveText("0");
+    await expect(page.getByText(/已忽略 1 条微小差额/)).toBeVisible();
     await page.getByRole("button", { name: "English", exact: true }).click();
     // 上游单边缺配对与上游账单自身缺金额必须分开；列表、详情及原值按同一含义显示，原批次不变。
     for (const locale of ["en", "zh-CN"] as const) {
@@ -340,7 +347,7 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
         await expect(
           unmatchedDrawer.getByText(en ? "Unknown" : "未知", { exact: true }).filter({ visible: true }),
         ).toHaveCount(index === 44 ? 2 : 0);
-        await page.keyboard.press("Escape");
+        await closeReconciliationDialog(page);
         const unmatchedRow = page
           .getByRole("table", { name: /^(Comparison records|对账记录)$/ })
           .getByRole("row")
@@ -369,7 +376,7 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     );
     expect(scopeSummary.scope_reasons[missingAccount.id]).toContain("missing_account");
     expect(scopeSummary.scope_reasons[earlier.id]).toEqual(["before_period"]);
-    await page.getByLabel("处理状态", { exact: true }).selectOption("attention");
+    await page.getByLabel("金额状态", { exact: true }).selectOption("pending");
     await page.getByLabel("筛选模型、请求、尝试或供应商", { exact: true }).fill("workspace-bill-41");
     await expect(page.getByRole("table", { name: /^(Comparison records|对账记录)$/ })).toContainText(
       "workspace-bill-41",
@@ -377,7 +384,7 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     await page.getByRole("button", { name: "English", exact: true }).click();
     await page.getByLabel("Filter by model, request, attempt or supplier", { exact: true }).fill("");
     await page.getByText("Excluded collection records (1)", { exact: true }).and(page.locator("summary")).click();
-    await expect(page.getByText(/Records within precision: 1/)).toBeVisible();
+    await expect(page.getByText(/1 minor differences ignored/)).toBeVisible();
     const excludedTable = page.getByRole("table", { name: "Excluded collection records", exact: true });
     await expect(excludedTable.getByRole("row")).toHaveCount(2);
     await expect(excludedTable).toContainText("Before this billing window");
@@ -390,7 +397,7 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     await expect(page.getByRole("dialog")).toContainText("早于本次账期");
     await expect(page.getByRole("dialog")).toContainText("记录时间：");
     await expect(page.getByRole("dialog")).toContainText("时区：UTC");
-    await page.keyboard.press("Escape");
+    await closeReconciliationDialog(page);
     await page.getByRole("button", { name: "English", exact: true }).click();
     await page.getByRole("button", { name: "Clear filters", exact: true }).click();
     const table = page.getByRole("table", { name: "Comparison records", exact: true });
@@ -410,7 +417,7 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     expect((await drawer.boundingBox())!.width).toBeLessThanOrEqual(768);
     await drawer.getByRole("tab", { name: "Raw evidence", exact: true }).click();
     await expect(drawer.locator("pre")).toBeVisible();
-    await page.keyboard.press("Escape");
+    await closeReconciliationDialog(page);
     await expect(drawer).toHaveCount(0);
     await expect(evidenceButton).toBeFocused();
     await page.setViewportSize({ width: 390, height: 844 });
@@ -425,12 +432,17 @@ test("platform reconciliation links real bills and keeps suppliers isolated", as
     expect(tabLayout.overflow).toBe("visible");
     expect(tabLayout.width).toBeLessThanOrEqual(tabLayout.screen);
     await expect(page.getByRole("tab", { name: "Pricing reference", exact: true })).toBeVisible();
+    await expect(page.getByRole("combobox", { name: "Reconciliation runs", exact: true })).toHaveCount(0);
+    await page.getByRole("button", { name: "Saved collections", exact: true }).click();
+    const savedCollections = page.getByRole("dialog", { name: "Saved collections", exact: true });
+    expect((await savedCollections.boundingBox())!.width).toBeLessThanOrEqual(390);
     expect(
-      await page
+      await savedCollections
         .getByRole("combobox", { name: "Reconciliation runs", exact: true })
         .locator("option:checked")
         .textContent(),
     ).not.toContain(workspaceData.id.slice(0, 6));
+    await closeReconciliationDialog(page);
     await page.screenshot({ path: test.info().outputPath("workspace-mobile.png"), fullPage: true });
     if (originalViewport) await page.setViewportSize(originalViewport);
     await stableGoto(page, "/audit-logs");
