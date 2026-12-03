@@ -28,6 +28,7 @@ describe("Readable Chinese audit events", () => {
     ["reconciliation.source.create", "reconciliation_source", "创建账单数据源", "Create Billing source"],
     ["reconciliation.run.export", "reconciliation_run", "导出对账证据", "Export reconciliation evidence"],
     ["reconciliation.job.succeeded", "reconciliation_job", "完成账单采集", "Complete billing collection"],
+    ["reconciliation.period.snapshot", "reconciliation_run", "更新账期采集快照", "Update billing period snapshot"],
     [
       "reconciliation.schedule.update",
       "reconciliation_schedule",

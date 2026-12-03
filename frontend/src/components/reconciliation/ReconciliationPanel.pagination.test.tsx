@@ -5,6 +5,8 @@ import { I18nProvider } from "@/i18n";
 import { ApiError } from "@/lib/http/client";
 import ReconciliationPanel from "./ReconciliationPanel";
 import type { Run } from "./types";
+// 本文件隔离表单/历史行为；自然账期读取由 ReconciliationPeriod.test.tsx 与真实 E2E 验证。
+vi.mock("./ReconciliationPeriod", () => ({ default: () => null }));
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), request: vi.fn(), delete: vi.fn() }));
 vi.mock("@/components/networking", () => ({
   getProxyBaseUrl: () => "",
@@ -70,6 +72,7 @@ it.each(["zh-CN", "en"] as const)("loads older runs with a recoverable page fail
     </I18nProvider>,
   );
   await user.selectOptions(await screen.findByRole("combobox", { name: locale === "en" ? "Source" : "数据源" }), "a");
+  await user.click(screen.getByText(locale === "en" ? "Collection history" : "历史采集记录", { selector: "summary" }));
   const label = locale === "en" ? "Load more runs" : "加载更多批次";
   await user.click(await screen.findByRole("button", { name: label }));
   expect(await screen.findByRole("alert")).toBeVisible();
@@ -106,14 +109,17 @@ it("ignores an older page after switching supplier", async () => {
   );
   const select = await screen.findByRole("combobox", { name: "Source" });
   await user.selectOptions(select, "a");
+  await user.click(screen.getByText("Collection history", { selector: "summary" }));
   await user.click(await screen.findByRole("button", { name: "Load more runs" }));
   await user.selectOptions(select, "b");
+  const summary = screen.getByText("Collection history", { selector: "summary" });
+  if (!summary.parentElement?.hasAttribute("open")) await user.click(summary);
   await waitFor(() => expect(screen.getByText("No runs for this source yet.", { selector: "p" })).toBeVisible());
   await act(async () => {
     release({ data: [older], next_cursor: "cursor-old" });
   });
   const history = screen.getByRole("region", { name: "Reconciliation runs" });
-  expect(within(history).queryByRole("button")).not.toBeInTheDocument();
+  expect(within(history).queryByRole("button", { name: "Load more runs" })).not.toBeInTheDocument();
 });
 
 /** 手动选定历史批次后新采集只更新下拉列表；显式再采集才跟随结果，测试结束清理DOM，无账务写入。 */
@@ -134,6 +140,7 @@ it("keeps a manually selected run until an explicit collection starts", async ()
       <ReconciliationPanel accessToken="fixture" />
     </I18nProvider>,
   );
+  await user.click(await screen.findByText("Collection history", { selector: "summary" }));
   const selector = await screen.findByRole("combobox", { name: "Reconciliation runs" });
   await waitFor(() => expect(selector).toHaveValue("first"));
   await user.selectOptions(selector, "older");
@@ -146,4 +153,48 @@ it("keeps a manually selected run until an explicit collection starts", async ()
     jobCallbacks.onRun(collected as Run);
   });
   expect(selector).toHaveValue("collected");
+});
+
+/** 验证后台刷新首屏时保留第2页固定记录并锁住旧游标，防止下拉选择丢失或分页串接；受控请求全部释放后清理DOM。 */
+it("preserves a pinned second-page record while refreshing the history cursor", async () => {
+  const historic = { ...first, ...older };
+  const latest = { ...first, id: "latest", created_at: "latest" };
+  let refreshing = false;
+  let finishRefresh: (value: unknown) => void = () => {};
+  api.get.mockImplementation(async (path: string, options: { query?: { cursor?: string } }) => {
+    if (path.endsWith("/review-summary")) return { run_id: path.split("/")[3], resolutions: {}, scope_reasons: {} };
+    if (path === "/reconciliation/sources") return { data: [sources[0]] };
+    if (path === "/credentials") return { data: [] };
+    if (path === "/reconciliation/runs/first") return first;
+    if (path === "/reconciliation/runs/older") return historic;
+    if (options.query?.cursor) return { data: [historic], next_cursor: "old-page-cursor" };
+    if (refreshing)
+      return new Promise((resolve) => {
+        finishRefresh = resolve;
+      });
+    return { data: [first], next_cursor: "first-page-cursor" };
+  });
+  const user = userEvent.setup();
+  render(
+    <I18nProvider initialLocale="en">
+      <ReconciliationPanel accessToken="fixture" />
+    </I18nProvider>,
+  );
+  await user.click(await screen.findByText("Collection history", { selector: "summary" }));
+  await user.click(await screen.findByRole("button", { name: "Load more runs" }));
+  const selector = screen.getByRole("combobox", { name: "Reconciliation runs" });
+  await user.selectOptions(selector, "older");
+  await waitFor(() => expect(selector).toHaveValue("older"));
+  refreshing = true;
+  act(() => jobCallbacks.onRun(latest as Run));
+  expect(screen.getByRole("button", { name: "Load more runs" })).toBeDisabled();
+  await act(async () => finishRefresh({ data: [latest, first], next_cursor: "new-page-cursor" }));
+  await waitFor(() => expect(selector).toBeEnabled());
+  expect(selector).toHaveValue("older");
+  expect(screen.getByRole("option", { name: /Created older/ })).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Load more runs" }));
+  expect(api.get).toHaveBeenLastCalledWith(
+    "/reconciliation/runs",
+    expect.objectContaining({ query: { source_id: "a", cursor: "new-page-cursor" } }),
+  );
 });

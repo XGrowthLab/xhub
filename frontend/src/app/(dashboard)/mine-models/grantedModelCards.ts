@@ -16,7 +16,28 @@ export type ModelPriceTier = {
   rates: ModelPriceRate[];
 };
 
+/** 当前目录的一项只读对价；倍率只描述当前 USD 单价之比，原币报价不参与换汇或收费。 */
+export type ModelReferenceRate = Omit<ModelPriceRate, "usd"> & {
+  current_usd: number;
+  reference_usd?: number;
+  relative_multiplier?: number;
+  reason?: string;
+  original_quote?: { currency: "CNY"; amount: number; unit_size: number; unit_name: string };
+};
+
+/** 服务端按精确型号、维度与档位匹配的当前 Modelink 参考，缺失或部分状态不能视为完整官价核验。 */
+export type ModelPriceReference = {
+  status: "available" | "partial" | "unavailable";
+  reason?: string;
+  model_id?: string;
+  source?: string;
+  generated_at?: string;
+  rates?: ModelReferenceRate[];
+  tiers?: { input_range: [number, number]; output_range: [number, number]; rates: ModelReferenceRate[] }[];
+};
+
 export type MyModelCard = {
+  price_reference?: ModelPriceReference;
   price_tiers?: ModelPriceTier[];
   rates?: ModelPriceRate[];
   endpoints?: ModelEndpoint[];

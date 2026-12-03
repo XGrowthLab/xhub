@@ -87,6 +87,10 @@ func TestReconciliationJobsHTTP(t *testing.T) {
 	if run["collection_complete"] != true || run["matched_count"] != float64(1) {
 		t.Fatalf("采集未关联真实推理账单: %+v", run)
 	}
+	period := h.ok("GET", path+"/period?granularity=day&date="+day, admin, nil).json()
+	if period["coverage"] != "as_of" || period["run"].(map[string]any)["id"] != run["id"] || period["collected_at"] == nil {
+		t.Fatalf("后台任务成功与账期指针必须同时可见: %+v", period)
+	}
 	if _, err := h.store.GetKV("reconciliation_job", jobID); err != nil {
 		t.Fatal("任务应持久化", err)
 	}

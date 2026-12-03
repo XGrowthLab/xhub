@@ -42,6 +42,7 @@ const SPECIAL_ACTIONS: Record<string, string> = {
   "reconciliation.job.running": "reconciliationRunning",
   "reconciliation.job.retry_wait": "reconciliationRetry",
   "reconciliation.job.succeeded": "reconciliationSucceeded",
+  "reconciliation.period.snapshot": "reconciliationPeriodSnapshot",
   "reconciliation.job.failed": "reconciliationFailed",
   "reconciliation.job.needs_auth": "reconciliationNeedsAuth",
   "reconciliation.job.canceled": "reconciliationCanceled",

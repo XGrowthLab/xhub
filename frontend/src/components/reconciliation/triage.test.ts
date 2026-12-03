@@ -1,8 +1,10 @@
 import { expect, it } from "vitest";
-import type { Finding, ResolutionEvent, Run } from "./types";
+import type { Finding, LocalRecord, ResolutionEvent, Run } from "./types";
 import {
+  billRelationship,
   canConfirmDirectCall,
   canConfirmFailure,
+  collectionEvidenceOnly,
   differenceCause,
   findingTime,
   isConfirmedFailure,
@@ -12,6 +14,55 @@ import {
   scopeReasons,
   type ReviewContext,
 } from "./triage";
+
+/** 三关系只使用记录证据和已确定的机器状态；覆盖缺金额、歧义、旧数据及非法证据，不访问网络或修改输入。 */
+it.each<[Partial<Finding>, string | null]>([
+  [{ status: "unmatched_supplier", supplier_amount: "" }, "supplier_only"],
+  [{ status: "unmatched_xhub", xhub_amount: undefined }, "xhub_only"],
+  [{ status: "amounts_equal" }, "paired"],
+  [{ status: "difference", reasons: ["model_difference"] }, "paired"],
+  [{ status: "unsupported", supplier_record: { request_id: "supplier" } }, "supplier_only"],
+  [{ status: "ambiguous", supplier_record: { request_id: "duplicated" } }, "supplier_only"],
+  [{ status: "unsupported", xhub_record: failure().xhub_record, supplier_record: { quota: "bad" } }, "paired"],
+  [{ status: "unsupported", xhub_record: failure().xhub_record }, "xhub_only"],
+  [{ status: "unsupported", supplier_record: {}, supplier_amount: "0" }, null],
+  [{ status: "unsupported", xhub_record: {} as LocalRecord, xhub_amount: "0" }, null],
+  [{ status: "unsupported", supplier_record: [] }, null],
+  [{ status: "future_status", supplier_record: "invalid" }, null],
+])("preserves evidence-based bill relationships: %o", (patch, expected) => {
+  const finding: Finding = {
+    id: "r",
+    model: "model",
+    request_id: "request",
+    reasons: [],
+    status: "unsupported",
+    ...patch,
+  };
+  const before = JSON.stringify(finding);
+  expect(billRelationship(finding)).toBe(expected);
+  expect(JSON.stringify(finding)).toBe(before);
+});
+
+/** 确证排除项仅放采集证据；重新打开、等待供应商及未知范围恢复主核查，人工说明不把其他账期混入金额。 */
+it("separates confirmed collection exclusions without concealing reopened or uncertain evidence", () => {
+  const finding = failure({ reasons: ["out_of_scope"] });
+  const ctx = context();
+  ctx.summary!.scope_reasons.failed = ["before_period"];
+  expect(collectionEvidenceOnly(finding, ctx)).toBe(true);
+  expect(collectionEvidenceOnly({ ...finding, reasons: [] }, ctx)).toBe(false);
+  expect(collectionEvidenceOnly(finding, { run: ctx.run })).toBe(false);
+  ctx.summary!.scope_reasons.failed = ["before_period", "missing_key"];
+  expect(collectionEvidenceOnly(finding, ctx)).toBe(false);
+  for (const [event, expected] of [
+    [{ action: "reopen", state: "open" }, false],
+    [{ action: "waiting_supplier", state: "waiting_supplier" }, false],
+    [{ action: "accept_difference", state: "accepted", category: "other" }, true],
+  ] as const) {
+    const reviewed = context(true, event);
+    reviewed.summary!.scope_reasons.failed = ["before_period"];
+    expect(collectionEvidenceOnly(finding, reviewed)).toBe(expected);
+  }
+});
 
 /** 构造具有完整失败终态的冻结证据；参数覆盖单个边界，返回独立对象，无外部数据或清理副作用。 */
 function failure(patch: Partial<Finding> = {}): Finding {

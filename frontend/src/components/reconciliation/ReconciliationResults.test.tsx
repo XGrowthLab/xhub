@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { I18nProvider, useI18n } from "@/i18n";
@@ -217,16 +217,15 @@ it("paginates findings and preserves exact export scope through filters", async 
   expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(21);
   await user.click(screen.getByRole("button", { name: "Next page" }));
   expect(screen.getByText("model-20")).toBeVisible();
-  await user.click(screen.getByRole("button", { name: /^Matching amounts/ }));
+  await user.selectOptions(screen.getByLabelText("Review status"), "equal");
   expect(screen.getByText("model-41")).toBeVisible();
   expect(screen.getByRole("button", { name: "Previous page" })).toBeDisabled();
-  await waitFor(() => expect(screen.getByRole("button", { name: /^Excluded this period\s*1$/ })).toBeVisible());
-  await user.click(screen.getByRole("button", { name: /^Excluded this period/ }));
+  await user.click(await screen.findByText("Excluded collection records (1)", { selector: "summary" }));
   expect(screen.getByText("model-42")).toBeVisible();
   expect(screen.queryByText("model-20")).not.toBeInTheDocument();
-  const table = screen.getByRole("table");
+  const table = screen.getByRole("table", { name: "Excluded collection records", exact: true });
   expect(within(table).queryByText("Unknown")).not.toBeInTheDocument();
-  expect(within(table).getAllByLabelText("Excluded from this comparison")).toHaveLength(3);
+  expect(within(table).getByRole("columnheader", { name: "Reason excluded" })).toBeVisible();
   await user.click(within(table).getByRole("button", { name: "View evidence" }));
   expect(within(screen.getByRole("dialog")).queryByText("Unknown")).not.toBeInTheDocument();
   expect(
@@ -264,14 +263,15 @@ it.each(["zh-CN", "en"] as const)("groups precision matches without repetitive a
     </I18nProvider>,
   );
   const en = locale === "en";
-  expect(screen.getByRole("button", { name: en ? /^To review\s*2$/ : /^待核查\s*2$/ })).toBeVisible();
-  expect(screen.getByRole("button", { name: en ? /^Amount differences\s*1$/ : /^金额差异\s*1$/ })).toBeVisible();
+  expect(
+    screen.getByText(en ? "2 records to review · 1 amount differences" : "2 条待核查 · 1 条金额差异"),
+  ).toBeVisible();
   expect(within(screen.getByRole("table")).queryByText("tiny-a")).not.toBeInTheDocument();
   const summary = screen.getByLabelText(en ? "Differences within precision" : "精度内差额汇总");
   await user.click(within(summary).getByText(en ? /Records within precision: 2/ : /已合并 2 条精度内差额/));
   expect(within(summary).getByText("0.0000016 USD")).toBeVisible();
   expect(within(summary).getByText("0 USD")).toBeVisible();
-  await user.click(screen.getByRole("button", { name: en ? /^Matching amounts\s*2$/ : /^金额一致\s*2$/ }));
+  await user.selectOptions(screen.getByLabelText(en ? "Review status" : "处理状态"), "equal");
   const table = screen.getByRole("table");
   expect(within(table).queryByText(en ? "Amount difference" : "金额差异")).not.toBeInTheDocument();
   expect(within(table).getAllByLabelText(en ? "Within precision" : "精度内一致")).toHaveLength(2);

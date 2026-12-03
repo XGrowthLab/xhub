@@ -1,0 +1,40 @@
+/** 自然账期英文文案；插值与中文保持一致，原始模型及证据内容不翻译。 */
+export const period = {
+  title: "Compare billing periods",
+  granularity: "Billing period granularity",
+  day: "Day",
+  week: "Week",
+  month: "Month",
+  date: "Billing period date",
+  previous: "Previous billing period",
+  next: "Next billing period",
+  sync: "Sync this period",
+  syncing: "Syncing…",
+  timezone: "Billing timezone: {timezone} · Weeks start on Monday",
+  loading: "Loading this billing period…",
+  retry: "Reload period",
+  invalidDate: "Choose a valid billing date.",
+  future: "This period has not started. Bills can be collected once it begins.",
+  empty: "No snapshot covers this full period yet. Sync to view bills; missing collection does not mean zero cost.",
+  jobState: "This sync: {state}",
+  history: "Collection history",
+  historyHelp:
+    "Each collection preserves an evidence snapshot. Windows may overlap and their totals must not be added together. File imports and custom windows are also available here.",
+  historyReading: "Viewing a historical collection window; its recorded range applies.",
+  viewHistory: "View selected snapshot",
+  returnToPeriod: "Back to day / week / month",
+  coverage: {
+    complete: "Full period collected · Updated {time}",
+    as_of: "Bills as of {time} · This period is still open",
+    collection_required: "Existing snapshot collected {time} · Sync again to verify the full period",
+  },
+  reasons: {
+    period_snapshot_required: "Collect the selected full period. Historical windows are not automatically combined.",
+    period_not_started: "Future periods cannot be collected yet.",
+    period_not_finalized: "This snapshot was collected before the period ended. Sync again.",
+    credential_required:
+      "Configure billing access in the source. File import is available under Collection & schedule.",
+    reauthorization_required: "Upstream billing authorization expired. Update the source credential first.",
+    unverified: "Period completeness is unverified. Check the source and collection history.",
+  },
+};

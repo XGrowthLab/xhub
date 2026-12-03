@@ -19,6 +19,7 @@ import (
 func reconciliationModule(s *Server) util.Module {
 	return util.Bind("reconciliation", func(reg util.Registrar) {
 		mountReconciliationPricing(s, reg)
+		reg.Handle("GET /reconciliation/sources/{id}/period", s.reconciliationHTTP)
 		for _, path := range []string{"GET /reconciliation/sources", "POST /reconciliation/sources", "PUT /reconciliation/sources/{id}", "DELETE /reconciliation/sources/{id}", "POST /reconciliation/sources/{id}/verify", "POST /reconciliation/sources/{id}/runs", "GET /reconciliation/runs", "GET /reconciliation/runs/{id}", "GET /reconciliation/runs/{id}/export", "GET /reconciliation/runs/{id}/resolutions", "POST /reconciliation/runs/{id}/resolutions", "GET /reconciliation/runs/{id}/review-summary"} {
 			reg.Handle(path, s.reconciliationHTTP)
 		}
@@ -58,6 +59,8 @@ func (s *Server) reconciliationHTTP(w http.ResponseWriter, r *http.Request) {
 		return true
 	}
 	switch {
+	case strings.HasSuffix(r.URL.Path, "/period"):
+		result, err = svc.Period(r.Context(), key, r.URL.Query().Get("granularity"), r.URL.Query().Get("date"), time.Now())
 	case strings.HasSuffix(r.URL.Path, "/review-summary"):
 		result, err = svc.ReviewSummary(r.Context(), key)
 	case strings.HasSuffix(r.URL.Path, "/resolutions"):

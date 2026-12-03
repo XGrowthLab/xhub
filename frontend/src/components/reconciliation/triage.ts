@@ -1,8 +1,10 @@
 import { isWithinPrecision } from "./presentation";
 import type { Finding, LocalRecord, ReviewSummary, Run } from "./types";
 
-/** 用户任务分组；已说明和失败不占缺账核查，金额差异仍保留独立处理入口。 */
+/** 次级核查状态；不代替账单关系，已核实和失败不占缺账核查。 */
 export type ReviewGroup = "attention" | "differences" | "failed" | "explained" | "equal" | "outside";
+/** 主视图的三种账单关系；单边只表示当前证据没有配对，不证明另一侧从未发生调用。 */
+export type BillRelationship = "supplier_only" | "xhub_only" | "paired";
 /** 原始证据给出的差额类别；仅定位原因线索，不自动接受差额。 */
 export type DifferenceCause = "price_configuration" | "price_rule" | "usage" | "rounding" | "unexplained";
 /** 分流所需的完整账期与最新人工状态；摘要不可用时不能自动隐藏可能已重新打开的记录。 */
@@ -22,6 +24,36 @@ const failureConflicts = [
   "unsupported_currency",
   "unsupported_precision",
 ];
+
+/** 核查原始记录是否含可读取字段；供账单关系判断使用，空对象、数组和非法类型不冒充一侧账单。
+ * 参数来自可能不完整的旧快照，返回是否有对象证据，不读取或修改业务金额。 */
+function hasRecordEvidence(record: unknown): boolean {
+  if (record == null || typeof record !== "object" || Array.isArray(record)) return false;
+  return Object.keys(record).length > 0;
+}
+
+/** 根据冻结记录和已确定机器状态判断双方证据的关系，供主分类与计数使用。
+ * 参数为单条对账结果；返回三种关系，完全缺少归属证据时返回 null 并留待核查。
+ * 有记录但缺金额仍属于该侧；人工处理不改变关系，不能凭缺少金额认定缺账或直接调用。 */
+export function billRelationship(finding: Finding): BillRelationship | null {
+  const paired = ["amounts_equal", "difference"].includes(finding.status);
+  const hasSupplier = hasRecordEvidence(finding.supplier_record) || finding.status === "unmatched_supplier" || paired;
+  const hasXhub = hasRecordEvidence(finding.xhub_record) || finding.status === "unmatched_xhub" || paired;
+  if (hasSupplier && hasXhub) return "paired";
+  if (hasSupplier) return "supplier_only";
+  if (hasXhub) return "xhub_only";
+  return null;
+}
+
+/** 判断记录是否只属于采集证据详情；只接受已核实的范围排除理由，不根据空金额排除。
+ * 参数包含冻结记录和人工摘要；返回 true 时不加入三关系列表或计数，但原证据/金额不变。
+ * 重新打开、等待供应商和缺失范围依据必须继续可核查；人工备注不能让正常范围外记录混入本期。 */
+export function collectionEvidenceOnly(finding: Finding, context: ReviewContext): boolean {
+  if (!finding.reasons.includes("out_of_scope")) return false;
+  const resolution = context.summary?.resolutions[finding.id];
+  if (resolution?.action === "reopen" || resolution?.state === "waiting_supplier") return false;
+  return scopeReasons(finding, context).every((reason) => excludedReasons.includes(reason));
+}
 
 /** 判断金额是否为已知十进制零；空值、异常及科学计数法均不冒充零，用于失败证据边界。 */
 export function knownZero(value?: string): boolean {

@@ -20,4 +20,7 @@ it("localizes incomplete pages and unsupported currencies without exposing upstr
   expect(reconciliationError(new ApiError("private upstream body", 502, { error: { type: "secret-error" } }))).toBe(
     "failed",
   );
+  const future = reconciliationError(new ApiError("private diagnostic", 400, { error: { code: "reconciliation_period_not_started" } }));
+  expect(translate("en", `reconciliation.errors.${future}`)).toContain("has not started");
+  expect(translate("zh-CN", `reconciliation.errors.${future}`)).toContain("尚未开始");
 });

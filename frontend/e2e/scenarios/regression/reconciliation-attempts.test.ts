@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { createSource, openCollection, openFinding } from "../../reconciliation-source";
+import { createSource, openCollection, openFinding, openHistory } from "../../reconciliation-source";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { GATEWAY, loginAdmin, sessionBearer, stableGoto } from "../../helpers";
@@ -171,6 +171,7 @@ test("reconciliation shows each fallback attempt and excludes local cache dispat
     await page.keyboard.press("Escape");
     await page.getByLabel("Source", { exact: true }).selectOption(sources[0]);
     await expect(page.getByText("Attempt 2", { exact: true })).toHaveCount(0);
+    await openHistory(page, "en");
     await openFinding(page, "attempt-upstream-1", "en");
     await expect(page.getByText("Attempt 1", { exact: true })).toBeVisible();
     await expect(page.getByText("Upstream HTTP 400", { exact: true })).toBeVisible();
@@ -231,7 +232,7 @@ test("reconciliation shows each fallback attempt and excludes local cache dispat
       await expect(failedDrawer.getByText(en ? "Unknown" : "未知", { exact: true })).toHaveCount(0);
       await page.keyboard.press("Escape");
       const failedRow = page
-        .getByRole("table")
+        .getByRole("table", { name: /^(Comparison records|对账记录)$/ })
         .getByRole("row")
         .filter({ has: page.getByRole("button", { name: en ? "View evidence" : "查看证据", exact: true }) });
       await expect(failedRow).toContainText(en ? "No matching supplier bill" : "未匹配上游账单");
@@ -242,7 +243,7 @@ test("reconciliation shows each fallback attempt and excludes local cache dispat
     ).toEqual(unmatchedRun);
     // 文件完整性未证明，失败先留待核查；只有真实后台接受人工证据后才移动分组，刷新也不能丢失。
     await page.getByLabel("筛选模型、请求、尝试或供应商", { exact: true }).fill("");
-    await expect(page.getByRole("button", { name: /^待核查\s*2$/ })).toBeVisible();
+    await expect(page.getByText("2 条待核查 · 0 条金额差异", { exact: true })).toBeVisible();
     await openFinding(page, observed[0]);
     await page.getByRole("tab", { name: "处理差异", exact: true }).click();
     const failedReview = page.getByRole("region", { name: "人工差异处理", exact: true });
@@ -265,13 +266,18 @@ test("reconciliation shows each fallback attempt and excludes local cache dispat
       revision: 1,
     });
     await page.keyboard.press("Escape");
-    await expect(page.getByRole("button", { name: /^请求失败\s*1$/ })).toBeVisible();
-    await expect(page.getByRole("button", { name: /^待核查\s*1$/ })).toBeVisible();
+    await expect(
+      page.getByRole("table", { name: "对账记录", exact: true }).getByText("请求失败", { exact: true }),
+    ).toHaveCount(1);
+    await expect(page.getByText("1 条待核查 · 0 条金额差异", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "English", exact: true }).click();
     await stableGoto(page, "/reconciliation");
     await page.getByLabel("Source", { exact: true }).selectOption(sources[0]);
-    await page.getByRole("combobox", { name: "Reconciliation runs", exact: true }).selectOption(unmatchedRun.id);
-    await expect(page.getByRole("button", { name: /^Failed requests\s*1$/ })).toBeVisible();
+    await openHistory(page, "en", unmatchedRun.id);
+    await page.getByLabel("Review status", { exact: true }).selectOption("failed");
+    await expect(
+      page.getByRole("table", { name: "Comparison records", exact: true }).getByText("Request failed", { exact: true }),
+    ).toHaveCount(1);
     await openFinding(page, observed[0], "en");
     await page.getByRole("tab", { name: "Review finding", exact: true }).click();
     const englishReview = page.getByRole("region", { name: "Manual review", exact: true });
@@ -283,8 +289,9 @@ test("reconciliation shows each fallback attempt and excludes local cache dispat
     await englishReview.getByRole("button", { name: "Append review record", exact: true }).click();
     await expect(englishReview.getByText("Review state: Open · Revision 2", { exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
-    await expect(page.getByRole("button", { name: /^To review\s*2$/ })).toBeVisible();
-    await expect(page.getByRole("button", { name: /^Failed requests\s*0$/ })).toBeVisible();
+    await expect(page.getByText("2 records to review · 0 amount differences", { exact: true })).toBeVisible();
+    await page.getByLabel("Review status", { exact: true }).selectOption("failed");
+    await expect(page.getByRole("table", { name: "Comparison records", exact: true }).getByRole("row")).toHaveCount(1);
     await openFinding(page, observed[0], "en");
     await page.getByRole("tab", { name: "Review finding", exact: true }).click();
     await englishReview.getByLabel("Review action", { exact: true }).selectOption("confirm_failure");
@@ -315,9 +322,18 @@ test("reconciliation shows each fallback attempt and excludes local cache dispat
       revision: 1,
     });
     await page.keyboard.press("Escape");
-    await expect(page.getByRole("button", { name: /^To review\s*0$/ })).toBeVisible();
-    await expect(page.getByRole("button", { name: /^Failed requests\s*1$/ })).toBeVisible();
-    await expect(page.getByRole("button", { name: /^Explained\s*1$/ })).toBeVisible();
+    await expect(page.getByText("0 records to review · 0 amount differences", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+    await expect(page.getByRole("button", { name: /^Supplier bill · XHub unmatched\s*1$/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^XHub bill · supplier unmatched\s*1$/ })).toBeVisible();
+    await page.getByLabel("Review status", { exact: true }).selectOption("failed");
+    await expect(page.getByRole("table", { name: "Comparison records", exact: true }).getByRole("row")).toHaveCount(2);
+    await page.getByLabel("Review status", { exact: true }).selectOption("explained");
+    await expect(
+      page
+        .getByRole("table", { name: "Comparison records", exact: true })
+        .getByText("Reviewed with evidence", { exact: true }),
+    ).toHaveCount(1);
     const reviewSummary = await page.request.get(GATEWAY + `/reconciliation/runs/${unmatchedRun.id}/review-summary`, {
       headers,
     });

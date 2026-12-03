@@ -1,4 +1,4 @@
-import { openCollection } from "../../reconciliation-source";
+import { openCollection, openHistory } from "../../reconciliation-source";
 import { expect, test } from "@playwright/test";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -207,6 +207,7 @@ test("reconciliation jobs persist, collect real bills and recover visibly", asyn
     expect(run.findings[0].supplier_amount).toBe("0.000014");
     await page.reload();
     await page.getByLabel("数据源", { exact: true }).selectOption(sourceID);
+    await openHistory(page, "zh-CN", run.id);
     await expect(page.getByText("供应商记录 1 条，已关联 1 条。", { exact: true })).toBeVisible();
     await openCollection(page);
     failing = true;

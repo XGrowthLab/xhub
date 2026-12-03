@@ -298,13 +298,17 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
         .pricing_analysis.estimate.reference_usd,
     ).toBe("0.00027");
     await expect(page.getByText("供应商记录 5 条，已关联 2 条。")).toBeVisible();
-    await page.getByRole("button", { name: /^金额差异\s*1$/ }).click();
+    await page.getByLabel("处理状态", { exact: true }).selectOption("differences");
     await page.getByLabel("差异原因", { exact: true }).selectOption("price_rule");
-    await expect(page.getByRole("table")).toContainText("pricing-e2e-reference");
-    await expect(page.getByRole("table")).toContainText("费率或计价规则");
+    await expect(page.getByRole("table", { name: /^(Comparison records|对账记录)$/ })).toContainText(
+      "pricing-e2e-reference",
+    );
+    await expect(page.getByRole("table", { name: /^(Comparison records|对账记录)$/ })).toContainText("费率或计价规则");
     await page.getByRole("button", { name: "English", exact: true }).click();
     await expect(page.getByLabel("Difference cause", { exact: true })).toHaveValue("price_rule");
-    await expect(page.getByRole("table")).toContainText("Rates or pricing rules");
+    await expect(page.getByRole("table", { name: /^(Comparison records|对账记录)$/ })).toContainText(
+      "Rates or pricing rules",
+    );
     await page.getByRole("button", { name: "中文", exact: true }).click();
     const matchedRow = await openFinding(page, "pricing-e2e-reference", "zh-CN", true);
     await expect(matchedRow.getByText("三项守恒差额", { exact: true })).toBeVisible();

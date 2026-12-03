@@ -81,19 +81,21 @@ type Totals struct {
 
 // Run 是不可变核对快照；包含当次来源映射、证据、覆盖限制，不修改原有账单。
 type Run struct {
-	ID                 string    `json:"id"`
-	SourceID           string    `json:"source_id"`
-	CreatedAt          string    `json:"created_at"`
-	From               string    `json:"from"`
-	To                 string    `json:"to"`
-	Status             string    `json:"status"`
-	CollectionComplete bool      `json:"collection_complete"`
-	RecordCount        int       `json:"record_count"`
-	MatchedCount       int       `json:"matched_count"`
-	Source             Source    `json:"source"`
-	Totals             Totals    `json:"totals"`
-	Limitations        []string  `json:"limitations"`
-	Findings           []Finding `json:"findings,omitempty"`
+	// collectionStartedAt 仅在本次在线采集到事务发布之间传递；不写入冻结 Run JSON，也不进入证据哈希。
+	collectionStartedAt time.Time
+	ID                  string    `json:"id"`
+	SourceID            string    `json:"source_id"`
+	CreatedAt           string    `json:"created_at"`
+	From                string    `json:"from"`
+	To                  string    `json:"to"`
+	Status              string    `json:"status"`
+	CollectionComplete  bool      `json:"collection_complete"`
+	RecordCount         int       `json:"record_count"`
+	MatchedCount        int       `json:"matched_count"`
+	Source              Source    `json:"source"`
+	Totals              Totals    `json:"totals"`
+	Limitations         []string  `json:"limitations"`
+	Findings            []Finding `json:"findings,omitempty"`
 }
 
 // LocalRecord 只包含授权范围的账单事实；Amount 从数据库 NUMERIC 原文读取，避免浮点转义。

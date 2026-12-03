@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useI18n, useT } from "@/i18n";
+import { useT } from "@/i18n";
 import { getProxyBaseUrl, getGlobalLitellmHeaderName } from "@/components/networking";
 import { createApiClient } from "@/lib/http/client";
 import { Button } from "@/components/ui/button";
@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { parseRecords, splitScope } from "./importRecords";
 import type { Capability, Run, Source } from "./types";
 import ReconciliationResults from "./ReconciliationResults";
+import ReconciliationPeriod from "./ReconciliationPeriod";
 import ReconciliationJobs from "./ReconciliationJobs";
 import { reconciliationError as errorKey } from "./reconciliationError";
 import PricingCoveragePanel from "./PricingCoveragePanel";
@@ -19,7 +20,6 @@ import {
   Plus,
   RefreshCw,
   Settings2,
-  Download,
   Cable,
   Pencil,
   Trash2,
@@ -30,7 +30,7 @@ import {
   Database,
 } from "lucide-react";
 import { ReconciliationSelect } from "./ReconciliationControls";
-import { displayTime } from "./presentation";
+import ReconciliationHistory from "./ReconciliationHistory";
 
 const api = createApiClient({ getBaseUrl: getProxyBaseUrl, getAuthHeaderName: getGlobalLitellmHeaderName });
 
@@ -51,7 +51,6 @@ const emptyForm = {
  * 操作只写对账资源，未完整验证的金额不展示为全面一致；错误按当前语言显示，凭据不回填。 */
 export default function ReconciliationPanel({ accessToken }: { accessToken: string }) {
   const t = useT();
-  const { locale } = useI18n();
   const [view, setView] = useState("results");
   const [sources, setSources] = useState<Source[]>([]);
   const [suppliers, setSuppliers] = useState<{ id: string; credential_name: string }[]>([]);
@@ -63,6 +62,8 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
   const [nextCursor, setNextCursor] = useState("");
   const [historyBusy, setHistoryBusy] = useState(false);
   const [detail, setDetail] = useState<Run | null>(null);
+  const [historyMode, setHistoryMode] = useState(false);
+  const [collectionRevision, setCollectionRevision] = useState(0);
   const [capability, setCapability] = useState<Capability | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -75,12 +76,21 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
   const activeSource = sources.find((source) => source.id === selected);
   const generation = useRef(0);
   const detailPinned = useRef(false);
+  const pinnedRun = useRef<Run | null>(null);
 
-  /** 后台采集完成后显示不可变批次并更新列表；稳定回调避免重复启动轮询。 */
+  /** 后台采集完成后更新历史和账期读取版本；仅历史阅读模式显示此批次，不能冒充日周月快照。 */
   const collected = useCallback((run: Run) => {
     if (!detailPinned.current) setDetail(run);
     setNotice("collected");
     setRuns((previous) => [run, ...previous.filter((item) => item.id !== run.id)]);
+    setHistoryBusy(true);
+    setCollectionRevision((value) => value + 1);
+  }, []);
+
+  /** 自然账期采集完成后刷新历史索引；稳定回调供任务观察组件使用，不覆盖固定的历史证据。 */
+  const periodCollected = useCallback(() => {
+    setHistoryBusy(true);
+    setCollectionRevision((value) => value + 1);
   }, []);
 
   /** 获取来源和可映射供应商；读请求失败保留现有页面并显示错误，不创建空成功批次。 */
@@ -129,14 +139,20 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
         })
         .then(async (result) => {
           if (generation.current !== version) return;
-          setRuns(result.data);
+          // 刷新首屏后从新游标继续翻页；保留用户固定阅读的旧项，避免第2页选择从下拉列表中消失。
+          const pinned = pinnedRun.current;
+          const keepPinned =
+            detailPinned.current &&
+            pinned?.source_id === selected &&
+            !result.data.some((item) => item.id === pinned.id);
+          setRuns(keepPinned ? [...result.data, pinned!] : result.data);
           setNextCursor(result.next_cursor || "");
-          // 首次或切换来源默认读取最新批次；旧来源的迟到明细不能覆盖新选择。
-          if (result.data[0]) {
+          // 历史入口预读最新证据，但不会用它替代完整自然账期；固定的历史选择不受后台刷新覆盖。
+          if (result.data[0] && !detailPinned.current) {
             const latest = await api.get<Run>(`/reconciliation/runs/${encodeURIComponent(result.data[0].id)}`, {
               accessToken,
             });
-            if (generation.current === version) setDetail(latest);
+            if (generation.current === version && !detailPinned.current) setDetail(latest);
           }
         })
         .catch((cause) => {
@@ -145,7 +161,7 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
         .finally(() => {
           if (generation.current === version) setHistoryBusy(false);
         });
-  }, [selected, accessToken, activeSource?.updated_at]);
+  }, [selected, accessToken, activeSource?.updated_at, collectionRevision]);
 
   /** 加载同一来源的下一页摘要；失败保留现有页与游标，切源后的迟到响应不得混入新范围。 */
   async function loadMoreRuns() {
@@ -177,17 +193,25 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
     if (id === selected) return;
     ++generation.current;
     detailPinned.current = false;
+    pinnedRun.current = null;
     setSelected(id);
     setRuns([]);
     setNextCursor("");
     setHistoryBusy(Boolean(id));
     setDetail(null);
+    setHistoryMode(false);
     setCapability(null);
     setRecords(null);
     setFilename("");
     setNotice("");
     setError("");
     setQuotaUnit("");
+  }
+  /** 自定义窗口采集由管理员显式启动，允许跟随完成批次；自然账期选择仍由独立工作台保持。 */
+  function startCustomCollection() {
+    detailPinned.current = false;
+    pinnedRun.current = null;
+    setHistoryMode(true);
   }
   /** 打开新来源表单，清空之前可能存在的秘密和编辑身份；无网络写入。 */
   function startCreate() {
@@ -255,35 +279,40 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
       "/reconciliation/sources" + (editing ? "/" + encodeURIComponent(editing) : ""),
       { accessToken, body },
     );
+    setHistoryBusy(true);
     await refresh();
+    setCollectionRevision((value) => value + 1);
     selectSource(source.id);
     setForm(emptyForm);
     setShowForm(false);
     setNotice("saved");
   }
 
-  /** 对选定来源执行导入或同步；日期由来源时区解释，成功后显示已持久化结果。 */
+  /** 对选定来源执行文件导入或自定义同步；成功进入历史窗口阅读，不将文件覆盖或片段视为整期采集。 */
   async function collect(importing: boolean) {
     const run = await api.post<Run>(`/reconciliation/sources/${encodeURIComponent(selected)}/runs`, {
       accessToken,
       body: { from, to, ...(importing ? { records } : {}), ...(quotaUnit ? { quota_per_unit: quotaUnit } : {}) },
     });
     setDetail(run);
+    detailPinned.current = true;
+    pinnedRun.current = run;
+    setHistoryMode(true);
     setRuns((previous) => [run, ...previous.filter((item) => item.id !== run.id)]);
     setNotice("collected");
     setView("results");
   }
 
   /** 从持久化接口导出证据；创建临时下载链接后释放 URL，无自动改账副作用。 */
-  async function exportEvidence() {
-    if (!detail) return;
-    const evidence = await api.get<unknown>(`/reconciliation/runs/${encodeURIComponent(detail.id)}/export`, {
+  async function exportEvidence(run: Run | null = detail) {
+    if (!run) return;
+    const evidence = await api.get<unknown>(`/reconciliation/runs/${encodeURIComponent(run.id)}/export`, {
       accessToken,
     });
     const url = URL.createObjectURL(new Blob([JSON.stringify(evidence, null, 2)], { type: "application/json" }));
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = `reconciliation-${detail.id}.json`;
+    anchor.download = `reconciliation-${run.id}.json`;
     anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
@@ -291,9 +320,12 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
   /** 显式选择历史批次并固定阅读位置；切源按钮在请求期间禁用，失败保留旧证据且可重试。 */
   function selectRun(id: string) {
     detailPinned.current = true;
-    void perform(async () =>
-      setDetail(await api.get<Run>(`/reconciliation/runs/${encodeURIComponent(id)}`, { accessToken })),
-    );
+    setHistoryMode(true);
+    void perform(async () => {
+      const run = await api.get<Run>(`/reconciliation/runs/${encodeURIComponent(id)}`, { accessToken });
+      pinnedRun.current = run;
+      setDetail(run);
+    });
   }
 
   return (
@@ -370,47 +402,44 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
         <TabsContent value="results" className="space-y-4">
           {selected ? (
             <>
-              <section aria-label={t("reconciliation.runs")} className="flex flex-wrap items-end gap-3">
-                <label className="block w-full min-w-0 space-y-1.5 text-xs font-medium text-muted-foreground sm:max-w-2xl sm:flex-1">
-                  {t("reconciliation.runs")}
-                  <ReconciliationSelect
-                    aria-label={t("reconciliation.runs")}
-                    value={detail?.id ?? ""}
-                    disabled={busy || historyBusy || !runs.length}
-                    onChange={(event) => selectRun(event.target.value)}
-                  >
-                    <option value="">{t(historyBusy ? "reconciliation.loadingRuns" : "reconciliation.noRuns")}</option>
-                    {runs.map((run) => (
-                      <option key={run.id} value={run.id}>
-                        {t("reconciliation.workspace.runOption", {
-                          created: displayTime(run.created_at, locale, activeSource?.timezone),
-                          count: run.record_count,
-                        })}
-                      </option>
-                    ))}
-                  </ReconciliationSelect>
-                </label>
-                {nextCursor && (
-                  <Button variant="outline" disabled={historyBusy} onClick={() => void loadMoreRuns()}>
-                    <Download aria-hidden />
-                    {t("reconciliation.loadMoreRuns")}
+              {activeSource && (
+                <div hidden={historyMode}>
+                  <ReconciliationPeriod
+                    key={activeSource.id + ":" + activeSource.updated_at}
+                    source={activeSource}
+                    accessToken={accessToken}
+                    refreshVersion={collectionRevision}
+                    busy={busy}
+                    onChanged={periodCollected}
+                    onExport={(run) => void perform(() => exportEvidence(run))}
+                  />
+                </div>
+              )}
+              {historyMode && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card p-4 text-sm">
+                  <span>{t("reconciliation.period.historyReading")}</span>
+                  <Button variant="outline" size="sm" onClick={() => setHistoryMode(false)}>
+                    {t("reconciliation.period.returnToPeriod")}
                   </Button>
-                )}
-                {detail && (
-                  <p className="w-full text-xs text-muted-foreground">
-                    {t("reconciliation.workspace.billingWindow", {
-                      from: displayTime(detail.from, locale, detail.source?.timezone ?? activeSource?.timezone),
-                      to: displayTime(detail.to, locale, detail.source?.timezone ?? activeSource?.timezone),
-                    })}
-                  </p>
-                )}
-              </section>
-              {historyBusy && (
+                </div>
+              )}
+              <ReconciliationHistory
+                runs={runs}
+                detail={detail}
+                historyMode={historyMode}
+                historyBusy={historyBusy}
+                busy={busy}
+                nextCursor={nextCursor}
+                timezone={activeSource?.timezone}
+                onSelect={selectRun}
+                onMore={() => void loadMoreRuns()}
+              />
+              {historyMode && historyBusy && (
                 <p role="status" className="text-sm text-muted-foreground">
                   {t("reconciliation.loadingRuns")}
                 </p>
               )}
-              {detail && (
+              {historyMode && detail && (
                 <ReconciliationResults
                   key={detail.id}
                   detail={detail}
@@ -419,7 +448,7 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
                   onExport={() => void perform(exportEvidence)}
                 />
               )}
-              {!detail && !historyBusy && (
+              {historyMode && !detail && !historyBusy && (
                 <div className="rounded-xl border border-dashed p-10 text-center">
                   <Database aria-hidden className="mx-auto mb-3 size-8 text-muted-foreground" />
                   <p className="mb-4 text-sm text-muted-foreground">{t("reconciliation.noRuns")}</p>
@@ -463,9 +492,7 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
                 to={to}
                 accessToken={accessToken}
                 onRun={collected}
-                onStart={() => {
-                  detailPinned.current = false;
-                }}
+                onStart={startCustomCollection}
               />
               {!activeSource.has_credential && (
                 <p className="text-sm text-muted-foreground">{t("reconciliation.importOnly")}</p>

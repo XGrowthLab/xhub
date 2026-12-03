@@ -161,21 +161,42 @@ it.each(["zh-CN", "en"] as const)("explains failure, amount and scope categories
       <ReconciliationResults detail={run} busy={false} accessToken="session" onExport={vi.fn()} />
     </I18nProvider>,
   );
-  expect(await screen.findByRole("button", { name: en ? /^To review\s*2$/ : /^待核查\s*2$/ })).toBeVisible();
+  await screen.findByText(en ? "2 records to review · 1 amount differences" : "2 条待核查 · 1 条金额差异");
+  const relations = screen.getByRole("group", { name: en ? "Bill relationship" : "账单关系" });
+  expect(within(relations).getAllByRole("button")).toHaveLength(3);
+  expect(
+    within(relations).getByRole("button", {
+      name: en ? /^Supplier bill · XHub unmatched\s*2$/ : /^上游有 · XHub 未匹配\s*2$/,
+    }),
+  ).toBeVisible();
+  expect(
+    within(relations).getByRole("button", {
+      name: en ? /^XHub bill · supplier unmatched\s*2$/ : /^XHub 有 · 上游未匹配\s*2$/,
+    }),
+  ).toBeVisible();
+  expect(within(relations).getByRole("button", { name: en ? /^Both sides\s*1$/ : /^两边都有\s*1$/ })).toBeVisible();
   expect(
     screen.getByText(en ? "2 records to review · 1 amount differences" : "2 条待核查 · 1 条金额差异"),
   ).toBeVisible();
   expect(
-    within(screen.getByRole("table")).getByText(en ? "Upstream account is missing" : "缺少上游账号"),
+    within(screen.getByRole("table", { name: en ? "Comparison records" : "对账记录" })).getByText(
+      en ? "Upstream account is missing" : "缺少上游账号",
+    ),
   ).toBeVisible();
-  await user.click(screen.getByRole("button", { name: en ? /^Amount differences\s*1$/ : /^金额差异\s*1$/ }));
+  await user.selectOptions(screen.getByLabelText(en ? "Review status" : "处理状态"), "differences");
   await user.selectOptions(screen.getByLabelText(en ? "Difference cause" : "差异原因"), "price_configuration");
-  expect(within(screen.getByRole("table")).getByText(en ? "Pricing not configured" : "价格未配置")).toBeVisible();
-  expect(within(screen.getByRole("table")).getByText("用户原始模型")).toBeVisible();
+  expect(
+    within(screen.getByRole("table", { name: en ? "Comparison records" : "对账记录" })).getByText(
+      en ? "Pricing not configured" : "价格未配置",
+    ),
+  ).toBeVisible();
+  expect(
+    within(screen.getByRole("table", { name: en ? "Comparison records" : "对账记录" })).getByText("用户原始模型"),
+  ).toBeVisible();
   await user.selectOptions(screen.getByLabelText(en ? "Difference cause" : "差异原因"), "usage");
   expect(screen.getByText(en ? "No matching records" : "没有符合条件的记录")).toBeVisible();
-  await user.click(screen.getByRole("button", { name: en ? /^Failed requests\s*2$/ : /^请求失败\s*2$/ }));
-  const failedTable = screen.getByRole("table");
+  await user.selectOptions(screen.getByLabelText(en ? "Review status" : "处理状态"), "failed");
+  const failedTable = screen.getByRole("table", { name: en ? "Comparison records" : "对账记录" });
   expect(within(failedTable).getByText(en ? "Insufficient upstream balance" : "上游余额不足")).toBeVisible();
   expect(
     within(failedTable).getByText(en ? "HTTP 502 · exact cause not confirmed" : "HTTP 502 · 具体原因尚未确认"),
@@ -192,9 +213,15 @@ it.each(["zh-CN", "en"] as const)("explains failure, amount and scope categories
   expect(within(drawer).getByText("已查上游错误正文，余额不足。")).toBeVisible();
   expect(within(drawer).getByText(/核查人原名/)).toBeVisible();
   await user.keyboard("{Escape}");
-  await user.click(screen.getByRole("button", { name: en ? /^Excluded this period\s*1$/ : /^本期未纳入\s*1$/ }));
-  expect(within(screen.getByRole("table")).getByText(en ? "Before this billing window" : "早于本次账期")).toBeVisible();
-  await user.click(within(screen.getByRole("table")).getByRole("button", { name: en ? "View evidence" : "查看证据" }));
+  await user.click(
+    screen.getByText(en ? "Excluded collection records (1)" : "采集时排除的记录（1）", { selector: "summary" }),
+  );
+  const excludedTable = screen.getByRole("table", {
+    name: en ? "Excluded collection records" : "采集时排除的记录",
+    exact: true,
+  });
+  expect(within(excludedTable).getByText(en ? "Before this billing window" : "早于本次账期")).toBeVisible();
+  await user.click(within(excludedTable).getByRole("button", { name: en ? "View evidence" : "查看证据" }));
   const scope = screen.getByRole("dialog");
   expect(within(scope).getByText(en ? /Record time:.*02:00:00/ : /记录时间：.*02:00:00/)).toBeVisible();
   expect(
@@ -215,10 +242,12 @@ it("keeps exceptions visible when summary loading fails and recovers on retry", 
     </I18nProvider>,
   );
   expect(await screen.findByRole("alert")).toHaveTextContent("Potential exceptions remain visible");
-  expect(screen.getByRole("button", { name: /^To review\s*5$/ })).toBeVisible();
+  expect(screen.getByText("5 records to review · 1 amount differences")).toBeVisible();
   expect(screen.queryByText("private backend details")).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Retry classifications" }));
-  expect(await screen.findByRole("button", { name: /^Failed requests\s*2$/ })).toBeVisible();
+  expect(await screen.findByText("2 records to review · 1 amount differences")).toBeVisible();
+  await user.selectOptions(screen.getByLabelText("Review status"), "failed");
+  expect(within(screen.getByRole("table", { name: "Comparison records" })).getAllByRole("row")).toHaveLength(3);
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
@@ -281,7 +310,7 @@ it("refreshes result groups after confirming and reopening a direct upstream cal
     reason: "已核实为直连请求",
   });
   await user.keyboard("{Escape}");
-  await user.click(await screen.findByRole("button", { name: /^Explained\s*1$/ }));
+  await user.selectOptions(screen.getByLabelText("Review status"), "explained");
   await user.click(screen.getByRole("button", { name: "View evidence" }));
   expect(within(screen.getByRole("tabpanel", { name: "Overview" })).getByText("已核实为直连请求")).toBeVisible();
   await user.click(screen.getByRole("tab", { name: "Review finding" }));
@@ -296,8 +325,81 @@ it("refreshes result groups after confirming and reopening a direct upstream cal
     expected_revision: 1,
   });
   await user.keyboard("{Escape}");
-  await user.click(await screen.findByRole("button", { name: /^To review\s*1$/ }));
-  expect(within(screen.getByRole("table")).getByText("Reopened")).toBeVisible();
+  await user.selectOptions(screen.getByLabelText("Review status"), "attention");
+  expect(within(screen.getByRole("table", { name: "Comparison records" })).getByText("Reopened")).toBeVisible();
   expect(api.get.mock.calls.filter(([path]) => path.endsWith("review-summary"))).toHaveLength(3);
   expect(JSON.stringify(run)).toBe(before);
+});
+
+/** 三个主关系与次级状态正交；已确认失败仍属XHub单边，缺金额不抹除双方，清空筛选恢复全部本期记录且不改导出。 */
+it("keeps exactly three primary relationships independent from review status", async () => {
+  const user = userEvent.setup();
+  const { run, summary } = fixture();
+  const onExport = vi.fn();
+  api.get.mockResolvedValue(summary);
+  render(
+    <I18nProvider initialLocale="en">
+      <ReconciliationResults detail={run} busy={false} accessToken="session" onExport={onExport} />
+    </I18nProvider>,
+  );
+  await screen.findByText("2 records to review · 1 amount differences");
+  expect(screen.getByText("Showing: All bill relationships · To review")).toBeVisible();
+  const relationGroup = screen.getByRole("group", { name: "Bill relationship" });
+  expect(within(relationGroup).getAllByRole("button")).toHaveLength(3);
+  const table = screen.getByRole("table", { name: "Comparison records" });
+  await user.click(within(relationGroup).getByRole("button", { name: /^XHub bill · supplier unmatched/ }));
+  expect(screen.getByLabelText("Review status")).toHaveValue("all");
+  expect(within(table).getAllByRole("row")).toHaveLength(3);
+  expect(within(table).getAllByText("Request failed")).toHaveLength(2);
+  await user.selectOptions(screen.getByLabelText("Review status"), "attention");
+  expect(within(table).getAllByRole("row")).toHaveLength(1);
+  await user.click(within(relationGroup).getByRole("button", { name: /^Supplier bill · XHub unmatched/ }));
+  expect(within(table).getByText("missing-account-model")).toBeVisible();
+  expect(within(table).getByText("direct-model")).toBeVisible();
+  expect(within(table).queryByText("Direct upstream call")).not.toBeInTheDocument();
+  await user.click(within(relationGroup).getByRole("button", { name: /^Both sides/ }));
+  expect(within(table).getByText("用户原始模型")).toBeVisible();
+  expect(within(table).getAllByRole("row")).toHaveLength(2);
+  await user.type(screen.getByLabelText("Filter by model, request, attempt or supplier"), "not-a-model");
+  await user.click(screen.getByRole("button", { name: "Clear filters" }));
+  expect(within(table).getAllByRole("row")).toHaveLength(6);
+  expect(within(table).queryByText("early-model")).not.toBeInTheDocument();
+  expect(screen.getByText("Showing: All bill relationships · All")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Export evidence" }));
+  expect(onExport).toHaveBeenCalledOnce();
+});
+
+/** 采集排除证据独立分页，不占主关系；缺归属旧记录保留核查、已证实排除项可查看原始详情，结束清理DOM。 */
+it("paginates excluded collection evidence while retaining unknown bill relationships", async () => {
+  const user = userEvent.setup();
+  const { run, summary } = fixture();
+  const excluded = run.findings!.find((finding) => finding.id === "early")!;
+  run.findings = [
+    { id: "legacy", status: "unsupported", request_id: "legacy", model: "legacy-model", reasons: [] },
+    ...Array.from({ length: 41 }, (_, index) => ({ ...excluded, id: `early-${index}`, model: `early-model-${index}` })),
+  ];
+  summary.scope_reasons = Object.fromEntries(run.findings.slice(1).map((finding) => [finding.id, ["before_period"]]));
+  api.get.mockResolvedValue(summary);
+  render(
+    <I18nProvider initialLocale="en">
+      <ReconciliationResults detail={run} busy={false} accessToken="session" onExport={vi.fn()} />
+    </I18nProvider>,
+  );
+  await screen.findByText("1 records to review · 0 amount differences");
+  const relationGroup = screen.getByRole("group", { name: "Bill relationship" });
+  for (const button of within(relationGroup).getAllByRole("button")) expect(button).toHaveTextContent(/0$/);
+  expect(screen.getByText("Bill relationship unconfirmed")).toBeVisible();
+  expect(screen.getByText(/1 records lack enough evidence to identify the bill relationship/)).toBeVisible();
+  await user.click(screen.getByText("Excluded collection records (41)", { selector: "summary" }));
+  const excludedTable = screen.getByRole("table", { name: "Excluded collection records", exact: true });
+  expect(within(excludedTable).getAllByRole("row")).toHaveLength(21);
+  await user.click(screen.getByRole("button", { name: "Next excluded page" }));
+  expect(within(excludedTable).getByText("early-model-20")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Next excluded page" }));
+  expect(within(excludedTable).getByText("early-model-40")).toBeVisible();
+  expect(within(excludedTable).getAllByRole("row")).toHaveLength(2);
+  expect(screen.getByRole("button", { name: "Next excluded page" })).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "Previous excluded page" }));
+  expect(within(excludedTable).getByText("early-model-20")).toBeVisible();
+  expect(screen.getByRole("table", { name: "Comparison records" })).toHaveTextContent("legacy-model");
 });

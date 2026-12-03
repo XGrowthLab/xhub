@@ -29,6 +29,7 @@ import type { MyModelCard } from "./grantedModelCards";
 import { MyModelDetail, type ModelDetailTab } from "./MyModelDetail";
 import { formatModelPrice, modelPriceRange } from "./modelPriceSummary";
 import { displayModelCategory } from "./modelCategory";
+import { ModelReferenceSummary } from "./ModelReferenceSummary";
 
 export type { MyModelCard };
 
@@ -55,7 +56,15 @@ function categoryLabel(category: string): string {
 /** 展示授权模型摘要及详情、调试两个入口；参数为模型、展示品牌及打开回调，返回卡片。
  * 供我的模型列表调用；五个子网格行按相邻卡片的真实内容共同伸展，使价格与操作对齐而不写死高度。
  * 只按实际绑定展示可用状态，不因目录分类推断接口；分档价只读已确认快照。 */
-function ModelCard({ model, brand, onOpen }: { model: MyModelCard; brand?: string; onOpen: (tab: ModelDetailTab) => void }) {
+function ModelCard({
+  model,
+  brand,
+  onOpen,
+}: {
+  model: MyModelCard;
+  brand?: string;
+  onOpen: (tab: ModelDetailTab) => void;
+}) {
   const { t, locale } = useI18n();
   const capabilityIcons: Record<string, typeof Wrench> = {
     tools: Wrench,
@@ -78,9 +87,7 @@ function ModelCard({ model, brand, onOpen }: { model: MyModelCard; brand?: strin
           <h2 title={model.id} className="truncate text-base font-semibold leading-6">
             {model.id}
           </h2>
-          <p className="mt-0.5 truncate text-sm text-muted-foreground">
-            {brand ?? t("myModels.unknownProvider")}
-          </p>
+          <p className="mt-0.5 truncate text-sm text-muted-foreground">{brand ?? t("myModels.unknownProvider")}</p>
         </div>
         <Badge
           className={cn(
@@ -141,9 +148,9 @@ function ModelCard({ model, brand, onOpen }: { model: MyModelCard; brand?: strin
       <div data-testid="model-price-summary" className="mt-5 border-t border-border pt-4">
         <dl className="grid grid-cols-2 gap-3">
           {[
-            { label: t("Input"), value: modelPriceRange(model, "input") },
-            { label: t("Output"), value: modelPriceRange(model, "output") },
-          ].map(({ label, value }) => (
+            { label: t("Input"), side: "input" as const, value: modelPriceRange(model, "input") },
+            { label: t("Output"), side: "output" as const, value: modelPriceRange(model, "output") },
+          ].map(({ label, side, value }) => (
             <div key={label} className="min-w-0">
               <dt className="text-xs text-muted-foreground">{label}</dt>
               <dd className="mt-1 flex flex-wrap items-baseline gap-1.5">
@@ -154,20 +161,23 @@ function ModelCard({ model, brand, onOpen }: { model: MyModelCard; brand?: strin
                 </span>
                 {value != null && <span className="sr-only">{t("consoleUi.units")}</span>}
               </dd>
+              <ModelReferenceSummary model={model} side={side} />
             </div>
           ))}
         </dl>
         {(cacheRead || cacheWrite) && (
           <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
             {cacheRead != null && (
-              <span>
+              <div>
                 {t("Cache Read")} {formatModelPrice(cacheRead)}
-              </span>
+                <ModelReferenceSummary model={model} side="cache_read" />
+              </div>
             )}
             {cacheWrite != null && (
-              <span>
+              <div>
                 {t("Cache Write")} {formatModelPrice(cacheWrite)}
-              </span>
+                <ModelReferenceSummary model={model} side="cache_write" />
+              </div>
             )}
           </div>
         )}
@@ -210,11 +220,17 @@ export function MyModels({
   );
   // 同一原厂名称用于卡片、搜索和筛选，兼容协议标识只作为旧数据输入。
   const brands = useMemo(
-    () => new Map(models.map((model) => [model.id, resolveModelBrand({ model: model.id, provider: model.provider })?.name])),
+    () =>
+      new Map(
+        models.map((model) => [model.id, resolveModelBrand({ model: model.id, provider: model.provider })?.name]),
+      ),
     [models],
   );
   const providers = useMemo(
-    () => Array.from(new Set(brands.values())).filter((value): value is string => Boolean(value)).sort(),
+    () =>
+      Array.from(new Set(brands.values()))
+        .filter((value): value is string => Boolean(value))
+        .sort(),
     [brands],
   );
   const activeFilters = Number(category !== "all") + Number(provider !== "all");
@@ -227,10 +243,7 @@ export function MyModels({
         if (provider !== "all" && (brand ?? "unknown") !== provider) return false;
         return (
           !search ||
-          [model.id, brand ?? "", model.category, ...model.capabilities]
-            .join(" ")
-            .toLowerCase()
-            .includes(search)
+          [model.id, brand ?? "", model.category, ...model.capabilities].join(" ").toLowerCase().includes(search)
         );
       })
       .sort((a, b) => {
@@ -392,7 +405,12 @@ export function MyModels({
                   <h2 className="mb-3 text-sm font-semibold text-muted-foreground">{categoryLabel(group)}</h2>
                   <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
                     {items.map((model) => (
-                      <ModelCard key={model.id} model={model} brand={brands.get(model.id)} onOpen={(tab) => setDetail({ model, tab })} />
+                      <ModelCard
+                        key={model.id}
+                        model={model}
+                        brand={brands.get(model.id)}
+                        onOpen={(tab) => setDetail({ model, tab })}
+                      />
                     ))}
                   </div>
                 </section>

@@ -5,6 +5,8 @@ import { I18nProvider, useI18n } from "@/i18n";
 import { ApiError } from "@/lib/http/client";
 import ReconciliationPanel from "./ReconciliationPanel";
 
+// 本文件隔离表单/历史行为；自然账期读取由 ReconciliationPeriod.test.tsx 与真实 E2E 验证。
+vi.mock("./ReconciliationPeriod", () => ({ default: () => null }));
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), request: vi.fn(), delete: vi.fn() }));
 vi.mock("@/components/networking", () => ({
   getProxyBaseUrl: () => "",

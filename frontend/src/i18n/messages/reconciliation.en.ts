@@ -1,7 +1,28 @@
 import { pricing } from "./reconciliationPricing.en";
 import { resolution } from "./reconciliationResolution.en";
+import { period } from "./reconciliationPeriod.en";
 export const reconciliation = {
+  period,
   workspace: {
+    relationshipFilter: "Bill relationship",
+    relationships: {
+      supplier_only: "Supplier bill · XHub unmatched",
+      xhub_only: "XHub bill · supplier unmatched",
+      paired: "Both sides",
+      all: "All bill relationships",
+    },
+    currentFilter: "Showing: {relationship} · {status}",
+    reviewStatusFilter: "Review status",
+    clearFilters: "Clear filters",
+    comparisonRecords: "Comparison records",
+    unknownRelationships:
+      "{count} records lack enough evidence to identify the bill relationship. They remain available under all relationships for review.",
+    relationshipUnknown: "Bill relationship unconfirmed",
+    excludedCollectionTitle: "Excluded collection records ({count})",
+    excludedCollectionTable: "Excluded collection records",
+    exclusionReason: "Reason excluded",
+    previousExcluded: "Previous excluded page",
+    nextExcluded: "Next excluded page",
     originalAmounts: "Original recorded amounts",
     unmatchedXhubBill: "No matching XHub bill",
     unmatchedSupplierBill: "No matching supplier bill",
@@ -22,14 +43,14 @@ export const reconciliation = {
     precisionNet: "Net difference (supplier − XHub)",
     precisionAbsolute: "Absolute differences (without offsetting)",
     outsideHelp:
-      "These records belong to another period, account or key, or are not consumption records. They are retained as evidence and excluded from totals. Each record shows the reason; incomplete scope fields remain under To review.",
+      "These collected records are outside the selected period, account or key, or are not consumption records. They are retained as evidence and excluded from totals and the three bill relationships. Each record shows the reason; incomplete scope fields remain under To review.",
     summaryLoading: "Loading review classifications…",
     summaryFailed:
       "Could not load review classifications. Potential exceptions remain visible for review; retry to restore confirmed classifications.",
     retrySummary: "Retry classifications",
     differences: "Amount differences",
     failed: "Failed requests",
-    explained: "Explained",
+    explained: "Reviewed with evidence",
     differenceCause: "Difference cause",
     allCauses: "All causes",
     differenceHelpDetailed:
@@ -82,7 +103,7 @@ export const reconciliation = {
     rawHelp: "Original fields and exact amounts from both sides for traceability.",
     findingReasons: "Review notes",
     differenceHelp: "Supplier − XHub; expand for exact amounts",
-    xhubHelp: "Known charges in this batch",
+    xhubHelp: "Known charges within this scope",
     supplierHelp: "Upstream USD bills within this scope",
     attentionCount: "{count} records to review",
     reviewCounts: "{attention} records to review · {differences} amount differences",
@@ -93,10 +114,10 @@ export const reconciliation = {
     attention: "To review",
     all: "All",
     equal: "Matching amounts",
-    outside: "Excluded this period",
+    outside: "Outside collection scope",
     actions: "Actions",
     noMatches: "No matching records",
-    noMatchesHelp: "Adjust the filters or view all records in this batch.",
+    noMatchesHelp: "Adjust the relationship or review-status filter, or clear all filters.",
     showAll: "View all records",
     pagination: "Page {page} / {pages} · {count} records",
     previous: "Previous page",
@@ -105,14 +126,14 @@ export const reconciliation = {
       amounts_equal: "Equal amounts",
       within_precision: "Within precision",
       difference: "Amount difference",
-      unmatched_supplier: "Supplier only",
-      unmatched_xhub: "XHub only",
+      unmatched_supplier: "Supplier bill awaiting match",
+      unmatched_xhub: "XHub bill awaiting match",
       ambiguous: "Ambiguous match",
       unsupported: "Insufficient evidence",
-      outside: "Excluded this period",
+      outside: "Outside collection scope",
       scope_uncertain: "Scope needs review",
       failed: "Request failed",
-      explained: "Explained",
+      explained: "Reviewed with evidence",
       reopened: "Reopened",
       waiting_supplier: "Waiting for supplier",
     },
@@ -281,6 +302,7 @@ export const reconciliation = {
     out_of_scope: "Record is outside the configured scope",
   },
   errors: {
+    reconciliation_period_not_started: "This billing period has not started and cannot be collected yet.",
     reconciliation_collection_incomplete:
       "Upstream data contains indistinguishable records or duplicate/missing stable record IDs. Collection completeness could not be verified; no batch was published.",
     reconciliation_schedule_corrupt:

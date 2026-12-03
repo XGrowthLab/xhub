@@ -213,6 +213,9 @@ func (c *Collector) enqueueLocked(src Source, input RunInput, key, trigger strin
 	if err != nil {
 		return CollectionJob{}, err
 	}
+	if from.After(c.now()) {
+		return CollectionJob{}, failure("period_not_started", 400)
+	}
 	jobs, err := c.Jobs(src.ID)
 	if err != nil {
 		return CollectionJob{}, err
