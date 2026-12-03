@@ -10,8 +10,9 @@ def modality_market_model() -> dict:
 
     无参数；返回值按百万 Token 报价，不修改共享状态，也不声称是任何真实型号的官方价。
     """
-    return {
-        "id": "e2e-market-modality-text", "name": "e2e-market-modality-text",
+    model = {
+        # 沿用内置型号身份与同价四维报价，以覆盖旧部署回落内置目录却缺少冻结快照的升级边界。
+        "id": "google/gemini-3.1-flash-lite", "name": "e2e-market-modality-text",
         "issuer": {"name": "Google"}, "support_api_protocols": ["openai"],
         "architecture": {"input_modalities": ["text", "audio"], "output_modalities": ["text"]},
         "model_constraints": {"context_length": 1000000, "max_completion_tokens": 64000},
@@ -20,6 +21,10 @@ def modality_market_model() -> dict:
             for key, value in {"t_input": .25, "a_input": .5, "output": 1.5}.items()
         }}],
     }
+    model["pricing_rules_v2"][0]["details_v2"]["web_search_req"] = {
+        "unit_name": "time", "unit_size": 1, "unit_price_usd": .014,
+    }
+    return model
 
 
 def serve_modality_pricing(handler, request: dict) -> bool:

@@ -37,3 +37,50 @@ func TestDeploymentTextAudioPricePreview(t *testing.T) {
 		t.Fatalf("未知输入维度仍可快捷调价: %+v", p)
 	}
 }
+
+// TestLegacyModalSnapshotPreview 验证内置目录回退数字同价但缺冻结快照时仍可确认，确认后版本改变且不再待更新。
+// 使用内置Gemini资料的只读副本，手工/平价/分档/非法现有表不冒充旧目录迁移；纯内存无需清理。
+func TestLegacyModalSnapshotPreview(t *testing.T) {
+	const base = "google/gemini-3.1-flash-lite"
+	row, exists := catalog.ModelRow(base)
+	if !exists {
+		t.Fatal("缺少用于旧目录兼容验证的内置Gemini资料")
+	}
+	doc := catalog.PriceDocument{Models: map[string]map[string]any{base: row}}
+	dep := config.ModelEntry{ModelName: "legacy-modal", LiteLLMParams: map[string]any{"model": base}, ModelInfo: map[string]any{"id": "legacy", "db_model": true, "base_model": base, "pricing_source": "catalog"}}
+	preview := pricePreview(dep, doc)
+	if !samePrices(preview.Current, preview.Proposed) || !preview.Changed || preview.Reason != "" {
+		t.Fatalf("同价但未冻结的旧模态部署无法确认: %+v", preview)
+	}
+	dep.LiteLLMParams["rates"] = preview.Proposed
+	after := pricePreview(dep, doc)
+	if after.Changed || after.Version == preview.Version {
+		t.Fatalf("冻结后仍待更新或旧预览版本未失效: before=%+v after=%+v", preview, after)
+	}
+	for _, tc := range []struct {
+		name, source string
+		params       map[string]any
+		want         bool
+	}{
+		{"absent", "catalog", nil, true},
+		{"null cleared", "catalog", map[string]any{"rates": nil, "input_cost_per_token": nil}, true},
+		{"manual", "manual", nil, false},
+		{"implicit source", "", nil, false},
+		{"frozen", "catalog", map[string]any{"rates": preview.Proposed}, false},
+		{"invalid explicit rates", "catalog", map[string]any{"rates": []any{}}, false},
+		{"explicit flat", "catalog", map[string]any{"input_cost_per_token": 0}, false},
+		{"raw tiers", "catalog", map[string]any{"pricing_rules_v2": []any{}}, false},
+		{"frozen tiers", "catalog", map[string]any{"market_price_tiers": []any{}}, false},
+		{"tier semantics", "catalog", map[string]any{"market_tier_semantics": "unknown"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := config.ModelEntry{LiteLLMParams: tc.params, ModelInfo: map[string]any{"pricing_source": tc.source}}
+			if got := needsModalPriceSnapshot(item, preview.Proposed); got != tc.want {
+				t.Fatalf("旧目录迁移判定错误: got=%v want=%v", got, tc.want)
+			}
+		})
+	}
+	if needsModalPriceSnapshot(config.ModelEntry{ModelInfo: map[string]any{"pricing_source": "catalog"}}, nil) {
+		t.Fatal("不可用候选不应产生可确认迁移")
+	}
+}

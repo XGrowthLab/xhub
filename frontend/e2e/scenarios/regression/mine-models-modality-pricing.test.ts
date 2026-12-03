@@ -2,8 +2,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { GATEWAY, UPSTREAM, loginAdmin, sessionBearer, stableGoto, t } from "../../helpers";
+import { legacyModalitySnapshot } from "../../modality-pricing-snapshot.cjs";
 
-const catalogModel = "e2e-market-modality-text";
+const catalogModel = "google/gemini-3.1-flash-lite";
 const expectedCost = 0.000013;
 
 /** 校验运行器提供的专属 schema 和本机网关，供变更合成目录前调用；无返回、不访问数据库。
@@ -62,7 +63,7 @@ async function readBill(page: Page, headers: Record<string, string>, callID: str
 }
 
 /** 从我的模型页面核对完整公开价格并切换语言；参数为当前中文页面和部署名，无返回。
- * 只读模型详情，三项独立报价必须保留，关闭弹窗后切语言，最终恢复中文供 Playground 使用。 */
+ * 只读模型详情，三项 Token 报价与搜索价必须独立保留，关闭弹窗后切语言，最终恢复中文供 Playground 使用。 */
 async function inspectPublicPrices(page: Page, model: string) {
   await stableGoto(page, "/mine-models");
   for (const locale of ["zh-CN", "en"] as const) {
@@ -72,7 +73,7 @@ async function inspectPublicPrices(page: Page, model: string) {
     await card.getByRole("button", { name: locale === "en" ? "Model details" : "模型详情", exact: true }).click();
     const detail = page.getByRole("dialog");
     const table = detail.getByRole("table", { name: locale === "en" ? "Model pricing" : "模型价格", exact: true });
-    await expect(table.getByRole("row")).toHaveCount(4);
+    await expect(table.getByRole("row")).toHaveCount(5);
     const text = table.getByRole("row").filter({ has: page.getByText("text", { exact: true }) });
     const audio = table
       .getByRole("row")
@@ -83,6 +84,10 @@ async function inspectPublicPrices(page: Page, model: string) {
     await expect(text).toContainText("$0.25");
     await expect(audio).toContainText("$0.5");
     await expect(output).toContainText("$1.5");
+    const search = table
+      .getByRole("row")
+      .filter({ has: page.getByText(locale === "en" ? "Web search" : "联网搜索", { exact: true }) });
+    await expect(search).toContainText("$0.014");
     await expect(table).not.toContainText(locale === "en" ? "Price unavailable" : "价格不可用");
     await test.info().attach("text-audio-prices-" + locale, {
       body: await detail.screenshot({ animations: "disabled" }),
@@ -124,8 +129,90 @@ async function submitTextInPlayground(page: Page, model: string) {
   return response.headers()["x-litellm-call-id"];
 }
 
+/** 仅为本轮已收费部署移除数据库冻结快照，随后从价格更新页面重新确认；参数含页面、凭据及唯一部署身份。
+ * 同价目录回落仍必须可选，确认后核对真实 PG 和公开 API 四价、已匹配状态；不调用普通模型编辑以免把内存旧价写回。
+ * 无返回值、无历史账单写入；调用方随后验证新请求和既有账单，finally 删除本例部署。 */
+async function upgradeLegacySnapshot(
+  page: Page,
+  headers: Record<string, string>,
+  identity: { modelID: string; modelName: string },
+) {
+  const snapshot = legacyModalitySnapshot({
+    runDir: process.env.E2E_RUN_DIR,
+    database: process.env.E2E_DATABASE || "xhub",
+    ...identity,
+  });
+  snapshot.remove();
+  expect(snapshot.read()).toEqual({ rates: null, revision: null });
+  /** 读取最新持久部署预览并按本例 ID 精确定位，错误立即失败；不改目录或模型价格。 */
+  const preview = async () => {
+    const response = await page.request.get(GATEWAY + "/price/deployments", { headers });
+    expect(response.status(), await response.text()).toBe(200);
+    return (await response.json()).deployments.find((item: { id: string }) => item.id === identity.modelID);
+  };
+  const before = await preview();
+  const expectedPreview = { changed: true, reason: "", manual: false, base_model: catalogModel };
+  expect(before).toMatchObject(expectedPreview);
+  // 证明是同价但缺少冻结证据，避免仅因报价不同而误通过旧部署升级回归。
+  for (const rates of [before.current, before.proposed]) {
+    expect(rates).toHaveLength(4);
+    expect(rates).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ side: "input", variant: "text", usd: 0.00000025 }),
+        expect.objectContaining({ side: "input", variant: "a", usd: 0.0000005 }),
+        expect.objectContaining({ side: "output", measure: "token", usd: 0.0000015 }),
+        expect.objectContaining({ source_key: "web_search_req", usd: 0.014 }),
+      ]),
+    );
+  }
+  await stableGoto(page, "/price-data");
+  await page.getByRole("tab", { name: "部署价格更新", exact: true }).click();
+  const section = page.getByRole("region", { name: "部署价格更新", exact: true });
+  const row = section.getByRole("row").filter({ hasText: identity.modelName });
+  const checkbox = row.getByRole("checkbox", { name: "选择 " + identity.modelName, exact: true });
+  await expect(checkbox).toBeEnabled();
+  await checkbox.check();
+  await section.getByRole("button", { name: "核对已选价格（1）", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "确认更新 1 个部署", exact: true });
+  const applied = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname.endsWith("/price/deployments/apply") && response.request().method() === "POST",
+  );
+  await dialog.getByRole("button", { name: "确认更新价格", exact: true }).click();
+  const response = await applied;
+  expect(response.status(), await response.text()).toBe(200);
+  await expect(dialog).toHaveCount(0);
+  await expect(row).toHaveCount(0);
+  const frozen = snapshot.read();
+  expect(frozen.revision).toEqual(expect.any(String));
+  expect(frozen.revision).not.toBe("");
+  const stored = frozen.rates;
+  expect(stored).toHaveLength(4);
+  expect(stored).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ source_key: "t_input", variant: "text", usd: 0.00000025 }),
+      expect.objectContaining({ source_key: "a_input", variant: "a", usd: 0.0000005 }),
+      expect.objectContaining({ source_key: "output", usd: 0.0000015 }),
+      expect.objectContaining({ source_key: "web_search_req", usd: 0.014 }),
+    ]),
+  );
+  const available = await page.request.get(GATEWAY + "/model/available", { headers });
+  expect(available.status()).toBe(200);
+  const publicModel = (await available.json()).data.find((item: { id: string }) => item.id === identity.modelName);
+  expect(publicModel.rates).toHaveLength(4);
+  expect(publicModel.rates).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ side: "input", variant: "text", usd: 0.00000025 }),
+      expect.objectContaining({ side: "input", variant: "a", usd: 0.0000005 }),
+      expect.objectContaining({ side: "output", measure: "token", usd: 0.0000015 }),
+    ]),
+  );
+  expect(await preview()).toMatchObject({ changed: false, reason: "" });
+}
+
 /** 真实 catalog 创建保留 text/audio 分价；我的模型双语可见，Playground 与 SSE 文本请求按用量入账。
  * 缺分桶、音图/缓存/未知输入和音频请求保留 unpriced；真实 400 可见且零扣费。
+ * 同价旧部署缺快照时仍能从价格更新页面确认，持久保存完整价目且不追改历史账单。
  * 前置专属 schema、本地 fixture；finally 删除部署、恢复目录与浏览器偏好，运行器回收账单和进程。 */
 test("catalog text and audio prices bill confirmed text and retain unpriced boundaries", async ({ page }) => {
   requireIsolatedFixture();
@@ -165,7 +252,7 @@ test("catalog text and audio prices bill confirmed text and retain unpriced boun
     const available = await page.request.get(GATEWAY + "/model/available", { headers });
     expect(available.status()).toBe(200);
     const granted = (await available.json()).data.find((row: { id: string }) => row.id === model);
-    expect(granted.rates).toHaveLength(3);
+    expect(granted.rates).toHaveLength(4);
     expect(granted.rates).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ side: "input", variant: "text", usd: 0.00000025 }),
@@ -194,6 +281,13 @@ test("catalog text and audio prices bill confirmed text and retain unpriced boun
       ]),
     };
     expect(bill.metadata.cost_breakdown).toMatchObject(expectedBreakdown);
+    await upgradeLegacySnapshot(page, headers, { modelID, modelName: model });
+    const confirmed = await invokeFromBrowser(page, bearer, { model, scenario: "text" });
+    expect(confirmed.status, confirmed.text).toBe(200);
+    expect((await readBill(page, headers, confirmed.callID)).metadata.cost_breakdown).toMatchObject(expectedBreakdown);
+    const previousBill = await readBill(page, headers, textCallID);
+    expect(previousBill.spend).toBe(bill.spend);
+    expect(previousBill.metadata.cost_breakdown).toEqual(bill.metadata.cost_breakdown);
     const stream = await invokeFromBrowser(page, bearer, { model, scenario: "text", stream: true });
     expect(stream.status, stream.text).toBe(200);
     expect(stream.text).toContain("[DONE]");

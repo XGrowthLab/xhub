@@ -35,12 +35,12 @@ class BrowserUpstreamQueueTest(unittest.TestCase):
 
 class ArkUpstreamTest(unittest.TestCase):
     def test_market_text_audio_fixture(self):
-        """验证专属分价目录默认不出现，启用后完整保留 text/audio/output 的独立单位及边界。
+        """验证专属分价目录默认不出现，启用后完整保留 text/audio/output/search 的独立单位及边界。
         前置 setUp 的本机服务；finally 恢复目录开关，tearDown 关闭线程，不读写外部目录或数据库。
         """
         previous = self.request("/e2e/market-modality", {"enabled": False})["previous"]
         try:
-            self.assertNotIn("e2e-market-modality-text", [row["id"] for row in self.request("/v1/market/models")["data"]])
+            self.assertNotIn("google/gemini-3.1-flash-lite", [row["id"] for row in self.request("/v1/market/models")["data"]])
             self.assertEqual(self.request("/e2e/market-modality", {"enabled": True}), {"enabled": True, "previous": False})
             rows = self.request("/v1/market/models")["data"]
             with self.assertRaises(HTTPError) as error:
@@ -49,13 +49,14 @@ class ArkUpstreamTest(unittest.TestCase):
             error.exception.close()
         finally:
             self.request("/e2e/market-modality", {"enabled": previous})
-        model = next(row for row in rows if row["id"] == "e2e-market-modality-text")
+        model = next(row for row in rows if row["id"] == "google/gemini-3.1-flash-lite")
         self.assertEqual(model["model_constraints"], {"context_length": 1000000, "max_completion_tokens": 64000})
         rule, = model["pricing_rules_v2"]
         self.assertEqual(rule["input_range"], [0, 1000000])
         self.assertEqual(rule["output_range"], [0, 64000])
-        self.assertEqual({key: value["unit_price_usd"] for key, value in rule["details_v2"].items()}, {"t_input": .25, "a_input": .5, "output": 1.5})
-        self.assertTrue(all(value["unit_name"] == "token" and value["unit_size"] == 1000000 for value in rule["details_v2"].values()))
+        self.assertEqual({key: value["unit_price_usd"] for key, value in rule["details_v2"].items()}, {"t_input": .25, "a_input": .5, "output": 1.5, "web_search_req": .014})
+        self.assertTrue(all(rule["details_v2"][key]["unit_name"] == "token" and rule["details_v2"][key]["unit_size"] == 1000000 for key in ("t_input", "a_input", "output")))
+        self.assertEqual(rule["details_v2"]["web_search_req"], {"unit_name": "time", "unit_size": 1, "unit_price_usd": .014})
 
     def test_modality_usage_fixture(self):
         """验证正常与 SSE 文本用量、七类未计价边界及明确 400，保证浏览器测试使用的事实可独立确认。
