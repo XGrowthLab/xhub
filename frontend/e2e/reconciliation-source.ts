@@ -13,8 +13,9 @@ export async function closeReconciliationDialog(page: Page) {
 export async function createSource(page: Page, name: string, supplier: string, account: string) {
   await page.getByRole("button", { name: "新增数据源", exact: true }).click();
   await page.getByLabel("名称", { exact: true }).fill(name);
-  await page.getByLabel("上游账号标识", { exact: true }).fill(account);
-  await page.getByLabel("上游 Key 标识（逗号分隔）", { exact: true }).fill("3");
+  await page.getByLabel("平台用户 ID", { exact: true }).fill(account);
+  await page.getByLabel("账单 Key 编号（可选）", { exact: true }).fill("3");
+  await page.getByText("高级设置", { exact: true }).click();
   await page.getByLabel("账期时区", { exact: true }).fill("UTC");
   await page.getByRole("checkbox", { name: supplier, exact: true }).check();
   const response = page.waitForResponse(

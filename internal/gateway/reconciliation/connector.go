@@ -178,6 +178,7 @@ func (s *Service) Verify(ctx context.Context, key string) (Capability, error) {
 	if len(rows) == 0 {
 		cap.Limitations = append(cap.Limitations, "no_sample_records")
 	}
+	cap.UpstreamVersion, cap.UpstreamVersionSource = s.reportedVersion(ctx, src)
 	return cap, nil
 }
 

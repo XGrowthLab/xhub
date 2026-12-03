@@ -170,8 +170,9 @@ test("reconciliation jobs persist, collect real bills and recover visibly", asyn
     await page.getByRole("button", { name: "新增数据源", exact: true }).click();
     await page.getByLabel("名称", { exact: true }).fill("Queue " + suffix);
     await page.getByLabel("账单后台地址", { exact: true }).fill(base);
-    await page.getByLabel("上游账号标识", { exact: true }).fill("7");
-    await page.getByLabel("上游 Key 标识（逗号分隔）", { exact: true }).fill("3");
+    await page.getByLabel("平台用户 ID", { exact: true }).fill("7");
+    await page.getByLabel("账单 Key 编号（可选）", { exact: true }).fill("3");
+    await page.getByText("高级设置", { exact: true }).click();
     await page.getByLabel("账期时区", { exact: true }).fill("UTC");
     await page.getByLabel(/账单访问凭据/).fill("fixture-pat");
     await page.getByRole("checkbox", { name: supplier, exact: true }).check();
@@ -240,6 +241,7 @@ test("reconciliation jobs persist, collect real bills and recover visibly", asyn
     await page.getByRole("button", { name: "Edit", exact: true }).click();
     await page.getByLabel("Billing platform", { exact: true }).selectOption("sub2api");
     await page.getByLabel(/^Billing credential/).fill("expired-access");
+    await page.getByText("Advanced settings", { exact: true }).click();
     await page.getByLabel(/^Refresh token/).fill("fixture-refresh");
     // 页面只保留单行授权状态；刷新令牌是否持久化由真实保存响应和公开来源接口验证。
     const savedAuthorization = page.waitForResponse(
@@ -251,10 +253,10 @@ test("reconciliation jobs persist, collect real bills and recover visibly", asyn
     expect(await authorizationResponse.json()).toMatchObject({ id: sourceID, has_refresh_token: true });
     await expect(page.getByText("Billing credential configured", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Verify connection", exact: true }).click();
-    await expect(page.getByText("Connection verified with 1 sample records.", { exact: true })).toBeVisible();
+    await expect(page.getByText("Billing endpoint readable · Samples: 1", { exact: true })).toBeVisible();
     expect(refreshes).toBe(1);
     await page.getByRole("button", { name: "Verify connection", exact: true }).click();
-    await expect(page.getByText("Connection verified with 1 sample records.", { exact: true })).toBeVisible();
+    await expect(page.getByText("Billing endpoint readable · Samples: 1", { exact: true })).toBeVisible();
     expect(refreshes).toBe(1);
     const publicSources = await page.request.get(GATEWAY + "/reconciliation/sources", { headers });
     expect(publicSources.status(), await publicSources.text()).toBe(200);

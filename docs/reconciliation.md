@@ -8,20 +8,22 @@ The result separates request matching, recorded-amount comparison, and usage/pri
 
 ## Use the reconciliation workspace
 
-The page selects the first source and its latest run by default. Four tabs separate the work:
+The page compares a source over calendar days, weeks or months. Historical runs remain in Collection history. Four tabs separate the work:
 
 | Tab | Actions |
 | --- | --- |
-| Results | Select a historical run, inspect XHub/supplier/difference totals, filter findings and export complete evidence |
+| Results | Select a day, week or month, inspect amounts, filter upstream-only, XHub-only or matched bills, and export evidence |
 | Collection & schedule | Choose a billing window; expand daily collection, job history or file import as needed |
 | Source | Inspect account scope, edit the connection, verify access or delete the source; create/edit forms open in a dialog |
 | Pricing reference | Inspect reference profiles, deployment coverage and adapter capabilities without changing actual billing |
 
-Results initially show **To review**, with 20 findings per page. Amount differences, failed requests, explained records, matching amounts and records excluded this period have separate views; an empty search offers a reset to all records. Totals use 4 decimal places and rows use 6; `≈` marks display rounding. Matched records with known amounts and only an absolute monetary residual strictly below $0.000001 are shown as **Within precision**, grouped with matching amounts and excluded from the review count. Their row delta is a dash. A batch summary retains the count, signed net difference and sum of absolute differences; expand it for exact values. Model conflicts, unknown amounts, unmatched records and other anomalies remain reviewable. In **Comparison scope & amount details** or **View evidence**, expand **Original recorded amounts** for full precision. Excluded amounts show a dash for not compared; truly missing amounts remain unknown. Filtering and pagination never narrow the export.
+Results group upstream-only bills, XHub-only bills and matched bills, with 20 records per page. Matched records then show equal amounts, different amounts or pending comparison. Amounts show at most 6 decimal places without trailing zeros; evidence and exports keep full precision. An absolute residual strictly below $0.000001, with no other conflict, displays as equal with a zero row delta; a single summary retains small residuals. This does not hide missing bills, unknown amounts, model conflicts or incompatible currencies. Filtering and pagination do not change the export scope.
 
-### Which records still need action
+### Interpreting review information
 
-| View | Meaning |
+These are supporting conclusions in evidence and review history, not additional relationship tabs on the main page.
+
+| Review information | Meaning |
 | --- | --- |
 | To review | Unexplained unmatched bills, unknown amounts, identity conflicts, unconfirmed attempts or missing scope evidence; these may represent missing accounting |
 | Amount differences | Both amounts are known and exceed the display tolerance; categories identify price configuration, pricing rules, usage, rounding or unexplained differences. Identifying a cause does not fix the bill. |
@@ -47,11 +49,11 @@ First configure the XHub provider and model deployment using the [customer guide
 | Name | A recognizable label, such as `Supplier A production` |
 | Platform | NewAPI or Sub2API |
 | Billing backend URL | The backend origin, for example `https://billing.example.invalid`; this is separate from an inference URL ending in `/v1` |
-| Upstream account ID | The numeric ID of the account whose logs you are authorized to read |
-| Upstream key IDs | Identifiers such as `8,9`, not secret values. Empty means no key filter inside this account. |
-| XHub suppliers | Existing connections that use this billing account |
+| Upstream user ID | The numeric account ID belonging to this billing authorization, corresponding to `user_id`; not a username or XHub user ID |
+| Billing key IDs | NewAPI `token_id` or Sub2API `api_key_id`, such as `8,9`, never a secret `sk-…` key. Empty includes all keys in this account. |
+| XHub model providers | Existing Model providers connections that actually use the specified account and keys. Select multiple connections only when they share that account. |
 | Billing timezone | An IANA timezone, such as `Asia/Shanghai` or `UTC` |
-| Usage contract | A tested field version, only after confirming the deployment uses those semantics; otherwise keep **Unknown / not verified** |
+| Usage parsing rules | An advanced option selected after confirming field semantics; otherwise keep unknown. This does not lock the upstream version. |
 
 Use one source for a billing account shared by several XHub connections, selecting all relevant connections. Separate accounts or installations need separate sources. Do not add totals from overlapping sources: the same charge can appear in both. Narrow key IDs when other applications share the account; an unmatched supplier record may belong to another application.
 
@@ -64,7 +66,26 @@ A run freezes its source mapping. Renaming a source or rotating its token preser
 | NewAPI | Use the same account's personal access token (PAT) with `usage:read`. The connector reads `/api/status`, `/api/log/self` and `/api/log/self/export`. An inference key is not a billing PAT. |
 | Sub2API | Use the account's access JWT, optionally with its corresponding refresh token. The connector reads `/api/v1/auth/me` and `/api/v1/usage`; authorized renewal uses `/api/v1/auth/refresh`. An inference key is not an access JWT. |
 
-Select **Verify connection** to check identity and interface capability. Stored tokens are encrypted and not returned by source lists or exports; XHub needs a configured master key. File-only sources may omit credentials but cannot synchronize until authorization is provided.
+Complete Billing connection, then Comparison scope, save, and select **Verify connection**. Timezone, refresh token and usage parsing rules are advanced options. Verification reads one sample page and checks any sample account IDs. Empty logs establish interface readability only, not account identity. Missing credentials cannot report successful synchronization; editing a source or retrying verification clears the previous success state. Stored tokens are encrypted and not returned by source lists or exports; XHub needs a configured master key. File-only sources may omit credentials.
+
+The short verification note describes its scope, not detected billing errors: full retry history, amount differences and official prices require their respective evidence. The minimal NewAPI `usage:read` scope cannot list profiles or keys, so automatic ID discovery is not a prerequisite. Sub2API key listings include secret inference keys and must not be forwarded directly into the form.
+
+### Versions and upgrades
+
+XHub does not remotely lock or update a customer's upstream. Connection verification can anonymously read NewAPI `/api/status` or Sub2API `/api/v1/settings/public`, displayed as a **Reported upstream version**. Hidden endpoints, timeouts and unrecognized text produce an unknown version without invalidating successful log access. This diagnostic neither changes usage parsing rules nor certifies the binary or all billing rules.
+
+Release review as of 2026-12-03:
+
+| Platform | Fixed test baseline and release boundary |
+| --- | --- |
+| NewAPI | Tested `v1.0.0-rc.52` / `04dfcbb7`. Upstream marks it Latest, but its name remains RC. The latest non-RC tag, `v0.13.2`, lacks the current read-only PAT and full `/api/log/self/export` interface and is not directly compatible with automatic collection. File import can still compare evidenced fields and units; automatic support for that version needs separate authorization and complete-pagination work. |
+| Sub2API | Upgraded from `v0.2.26` and pinned to release `v0.2.27` / `4f41f253`, verified against a database copy, unchanged historical ledgers and live GPT/Claude/Gemini reconciliation. Pin the tag, commit and official artifact SHA256. |
+
+Both upstream security policies support only the latest version and do not promise an LTS branch: [NewAPI security policy](https://github.com/QuantumNous/new-api/security/policy), [Sub2API security policy](https://github.com/Wei-Shaw/sub2api/security/policy). Pinning is not a promise of indefinite security support. Avoid unattended replacement through a floating `latest` tag.
+
+This demo selects the current official Latest releases: the explicitly identified NewAPI RC above and the Sub2API release. Both use pinned artifacts; choosing the latest version does not enable unvalidated automatic upgrades.
+
+An upstream release does not always require an XHub release. Check authorization, log endpoints, complete pagination/export, amount units, usage fields and billing semantics. Compatible releases can retain the adapter; relevant changes require implementation and regression checks. Back up, test upgrades in isolation, compare old ledgers and new requests, then pin the new artifact. There is no automatic upstream release tracker or automatic certification of new versions.
 
 On a Sub2API `401`, XHub can refresh once, save the rotated pair, then retry. **Refreshing authorization** is temporary; **Reauthorization required** needs new administrator-supplied authorization. Do not reuse a consumed refresh token. Leaving both fields blank preserves existing authorization when address/account are unchanged. Entering a new access token without a new refresh token clears the previous refresh token. Changing the backend or account also prevents reuse of old authorization.
 

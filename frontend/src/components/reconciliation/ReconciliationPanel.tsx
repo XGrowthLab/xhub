@@ -259,12 +259,15 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
       "/reconciliation/sources" + (editing ? "/" + encodeURIComponent(editing) : ""),
       { accessToken, body },
     );
+    // 写入已生效即废弃旧验证；后续刷新列表失败也不能保留旧配置的成功状态。
+    setCapability(null);
     setHistoryBusy(true);
     await refresh();
     setCollectionRevision((value) => value + 1);
     selectSource(source.id);
     setForm(emptyForm);
     setShowForm(false);
+    setView("sources");
     setNotice("saved");
   }
 
@@ -483,6 +486,7 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
               onEdit={startEdit}
               onVerify={() =>
                 void perform(async () => {
+                  setCapability(null);
                   setCapability(
                     await api.post<Capability>(`/reconciliation/sources/${encodeURIComponent(selected)}/verify`, {
                       accessToken,
@@ -510,6 +514,7 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
       <ReconciliationSourceEditor
         open={showForm}
         editing={editing}
+        source={editing ? activeSource : undefined}
         busy={busy}
         error={error}
         form={form}

@@ -36,13 +36,17 @@ type Source struct {
 
 // Capability 是经过验证的采集能力；仅日志能力不等于官方规则或逐尝试财务完整性。
 type Capability struct {
-	Platform    string   `json:"platform"`
-	Level       string   `json:"level"`
-	CanSync     bool     `json:"can_sync"`
-	CanImport   bool     `json:"can_import"`
-	VerifiedAt  string   `json:"verified_at"`
-	Limitations []string `json:"limitations"`
-	SampleCount int      `json:"sample_count"`
+	// UpstreamVersion 仅为公开接口自报的版本，不证明制品来源、字段语义或官方计费规则。
+	UpstreamVersion string `json:"upstream_version,omitempty"`
+	// UpstreamVersionSource 是固定的公开相对路径；版本缺失时省略，绝不包含凭据或查询参数。
+	UpstreamVersionSource string   `json:"upstream_version_source,omitempty"`
+	Platform              string   `json:"platform"`
+	Level                 string   `json:"level"`
+	CanSync               bool     `json:"can_sync"`
+	CanImport             bool     `json:"can_import"`
+	VerifiedAt            string   `json:"verified_at"`
+	Limitations           []string `json:"limitations"`
+	SampleCount           int      `json:"sample_count"`
 }
 
 // RunInput 使用 RFC3339 半开账期或来源时区包含起止日的 YYYY-MM-DD；Records 非 nil 表示导入，金额换算必须有显式来源单位。

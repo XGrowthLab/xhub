@@ -26,6 +26,9 @@ export interface Capability {
   verified_at: string;
   limitations: string[];
   sample_count: number;
+  /** 上游公开接口自报的版本及固定相对路径；不代表已核验计费规则，旧接口可省略。 */
+  upstream_version?: string;
+  upstream_version_source?: string;
 }
 /** 一次授权范围内的 XHub 账单证据；缺 attempt_id 表示历史日志，不能推断为零出站。 */
 export interface LocalRecord {

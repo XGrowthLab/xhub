@@ -58,7 +58,7 @@ describe("对账管理工作流", () => {
     );
     await user.click(screen.getByRole("button", { name: "新增数据源" }));
     await user.type(screen.getByLabelText("名称"), "用户账单源");
-    await user.type(screen.getByLabelText("上游账号标识"), "account-a");
+    await user.type(screen.getByLabelText("平台用户 ID"), "account-a");
     await user.type(screen.getByLabelText(/账单访问凭据/), "fixture-secret");
     await user.click(await screen.findByLabelText("Connection A"));
     await user.click(screen.getByRole("button", { name: "保存数据源" }));
@@ -95,7 +95,7 @@ describe("对账管理工作流", () => {
     );
     await user.click(screen.getByRole("button", { name: "新增数据源" }));
     await user.type(screen.getByLabelText("名称"), "用户原文");
-    await user.type(screen.getByLabelText("上游账号标识"), "account-a");
+    await user.type(screen.getByLabelText("平台用户 ID"), "account-a");
     await user.click(screen.getByRole("button", { name: "保存数据源" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("无法完整读取上游账单");
     expect(screen.queryByText("private upstream body")).not.toBeInTheDocument();
