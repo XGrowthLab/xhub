@@ -393,7 +393,8 @@ export default function ReconciliationPanel({ accessToken }: { accessToken: stri
             {t("reconciliation.workspace.pricingTab")}
           </TabsTrigger>
         </TabsList>
-        <TabsContent value="results" className="space-y-4">
+        {/* 保留账期组件状态，避免查看配置后返回时日期和粒度跳回默认值；切换来源仍由来源 key 重置。 */}
+        <TabsContent value="results" className="space-y-4" keepMounted>
           {selected ? (
             <>
               {activeSource && (

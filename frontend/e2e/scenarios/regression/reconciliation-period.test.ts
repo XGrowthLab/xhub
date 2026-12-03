@@ -209,6 +209,14 @@ for (const platform of ["newapi", "sub2api"] as const) {
         ).toBeVisible();
         const relationship = page.getByRole("group", { name: "账单关系", exact: true });
         await expect(relationship.getByRole("button")).toHaveCount(3);
+        // 查看采集/数据源再返回，所选日期、粒度与真实账单必须保留；不能悄悄跳回默认昨日空账。
+        for (const tab of ["采集与计划", "数据源"]) {
+          await page.getByRole("tab", { name: tab, exact: true }).click();
+          await page.getByRole("tab", { name: "核对结果", exact: true }).click();
+          await expect(page.getByLabel("账期日期", { exact: true })).toHaveValue(day);
+          await expect(page.getByRole("button", { name: label, exact: true })).toHaveAttribute("aria-pressed", "true");
+          await expect(page.getByRole("group", { name: "供应商账单", exact: true })).toContainText("0.000014");
+        }
       }
       expect(new Set(snapshots.map((item) => item.run?.id)).size).toBe(3);
       const dayStart = new Date(`${day}T00:00:00+08:00`).getTime();

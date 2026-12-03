@@ -22,6 +22,7 @@ type SoftPricePlan struct {
 	tokenOnly        bool
 	searchRequested  bool
 	standardDialogue bool
+	textDialogue     bool
 }
 
 // WithSearchRequest 冻结本次实际出站请求是否声明联网搜索；requested 为已解析标记，返回独立计费计划。
@@ -148,7 +149,11 @@ func (p SoftPricePlan) Charge(raw map[string]any) (catalog.Charge, error) {
 				rates[i] = query
 			}
 		}
-		prices, e := budgetSelectPrices(rates, snapshot.Window, "")
+		inputVariant, e := softInputVariant(rates, raw, u, p.textDialogue)
+		if e != nil {
+			return catalog.Charge{}, e
+		}
+		prices, e := budgetSelectInputPrices(rates, snapshot.Window, "", inputVariant)
 		if e != nil {
 			return catalog.Charge{}, e
 		}
@@ -218,7 +223,7 @@ func (p SoftPricePlan) EvidenceSnapshot() json.RawMessage {
 			prices[key] = value
 		}
 	}
-	result := map[string]any{"model": p.dep.ParamString("model", ""), "pricing_source": p.dep.ModelInfo["pricing_source"], "prices": prices, "frozen_at": p.started.UTC().Format(time.RFC3339Nano), "token_only": p.tokenOnly, "search_requested": p.searchRequested, "standard_dialogue_request": p.standardDialogue}
+	result := map[string]any{"model": p.dep.ParamString("model", ""), "pricing_source": p.dep.ModelInfo["pricing_source"], "prices": prices, "frozen_at": p.started.UTC().Format(time.RFC3339Nano), "token_only": p.tokenOnly, "search_requested": p.searchRequested, "standard_dialogue_request": p.standardDialogue, "text_dialogue_request": p.textDialogue}
 	raw, err := json.Marshal(result)
 	if err != nil {
 		return nil

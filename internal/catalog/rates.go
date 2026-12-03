@@ -88,7 +88,9 @@ var knownKeys = map[string]rateSpec{
 	"th_output":  {"output", "thinking", "all"},
 
 	// GPT-image text vs image input
-	"t_input":  {"input", "text", "all"},
+	"t_input": {"input", "text", "all"},
+	// 音频输入沿用历史推导的 a 变体，避免已冻结费率与新目录的语义分裂。
+	"a_input":  {"input", "a", "all"},
 	"i_input":  {"input", "image", "all"},
 	"t_output": {"output", "text", "all"},
 	"i_output": {"output", "image", "all"},

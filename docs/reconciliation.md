@@ -155,6 +155,8 @@ Regular dialogue uses real-time token prices, even when the same tariff lists ba
 
 An explicit zero audio/video count differs from `null`: zero establishes no usage in that dimension; `null` does not. Soft token billing leaves nonzero, null or malformed audio/video measurements unpriced instead of substituting a text rate.
 
+A single-tier `t_input` / `a_input` / `output` catalog tariff retains both text and audio input quotes. Text billing requires a recognized text-only Chat, Responses or Messages request and an explicit upstream `text_tokens` count equal to total input tokens. Image, audio or cached input, missing modality details and unknown measurements remain unpriced. This does not add audio billing, combined modality/context tiers or strict-budget support. Existing deployments require an administrator to confirm the price update; historical unpriced records are not recalculated.
+
 ## Retries, caches and multiple suppliers
 
 One client call can create multiple XHub outbound attempts, possibly switching connections or models. Match each attempt with its supplier and provider request ID. A dispatch marker proves entry into the send boundary, not provider acceptance or payment. An unconfirmed attempt keeps an unknown result.

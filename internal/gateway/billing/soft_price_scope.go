@@ -13,6 +13,7 @@ import (
 // 软预算准入调用，复用严格请求维度校验但不拒绝/修改原请求；未知扩展、音频、批处理保持false，不能据此省略其报价。
 func (p SoftPricePlan) WithRequestContext(protocol string, raw []byte) SoftPricePlan {
 	p.standardDialogue = false
+	p.textDialogue = false
 	if protocol != "openai-chat" && protocol != "openai-responses" && protocol != "anthropic-messages" {
 		return p
 	}
@@ -25,6 +26,7 @@ func (p SoftPricePlan) WithRequestContext(protocol string, raw []byte) SoftPrice
 	images := false
 	_, err := budgetRequest(body, protocol, &images)
 	p.standardDialogue = err == nil
+	p.textDialogue = err == nil && !images
 	return p
 }
 
@@ -88,4 +90,95 @@ func softTokenRates(rates []catalog.Rate, inactiveAudio bool) ([]catalog.Rate, e
 		result = append(result, r)
 	}
 	return result, nil
+}
+
+// softInputVariant 为单档软结算选择明确的输入变体；参数是已校验费率、原始及归一化用量、冻结的纯文本请求事实。
+// 普通价沿用 uncached；t_input 必须有完整且一致的文本分桶并排除其他输入/缓存/非Token维度，返回 text 或错误。
+// 不改变费率或原用量；未知明细与缺失事实不能变成较低文字价，已冻结 a_input 仍保留在证据快照中。
+func softInputVariant(rates []catalog.Rate, raw map[string]any, usage catalog.Usage, textDialogue bool) (string, error) {
+	text := false
+	for _, rate := range rates {
+		text = text || rate.Measure == "token" && rate.Side == "input" && rate.Variant == "text"
+	}
+	if !text {
+		return "uncached", nil
+	}
+	fail := func() (string, error) {
+		return "", budgetFailure("invalid_usage", "text token price requires complete text-only request and usage evidence")
+	}
+	if !textDialogue || usage.PricingBlocked != "" || usage.CachedTokens != 0 || usage.CacheWriteTokens != 0 || !usage.InputTokenDetails || usage.InputTextTokens != usage.PromptTokens || usage.InputImageTokens != 0 {
+		return fail()
+	}
+	if err := budgetUsageDimensions(raw, "", false); err != nil {
+		return fail()
+	}
+	// 新模态分支不借 token-only 转换丢弃独立时长；显式零可以保留，错误类型也不能按零处理。
+	for _, key := range []string{"input_seconds", "seconds", "duration_seconds", "video_seconds", "audio_seconds"} {
+		if value, exists := raw[key]; exists {
+			if n, valid := budgetUsageInteger(value); !valid || n != 0 {
+				return fail()
+			}
+		}
+	}
+	for _, rate := range rates {
+		if rate.Measure == "token" && (rate.Side == "input" && (rate.Variant != "text" || rate.SourceKey != "t_input") || rate.Side == "cache_read" || rate.Side == "cache_write") {
+			return fail()
+		}
+	}
+	full := catalog.NormalizeUsage(raw)
+	if full.InputImages != 0 || full.Images != 0 || full.InputSeconds != 0 || full.Seconds != 0 || full.ImageVariant != "" || full.OutputVariant != "" {
+		return fail()
+	}
+	for _, key := range []string{"prompt_tokens_details", "input_tokens_details"} {
+		value, exists := raw[key]
+		if !exists {
+			continue
+		}
+		details, ok := value.(map[string]any)
+		if !ok {
+			return fail()
+		}
+		for field, count := range details {
+			n, valid := budgetUsageInteger(count)
+			switch field {
+			case "text_tokens":
+				if !valid || n != usage.PromptTokens {
+					return fail()
+				}
+			case "image_tokens", "audio_tokens", "cached_tokens", "cache_creation_tokens", "cache_write_tokens":
+				if !valid || n != 0 {
+					return fail()
+				}
+			default:
+				return fail()
+			}
+		}
+	}
+	for _, key := range []string{"completion_tokens_details", "output_tokens_details"} {
+		value, exists := raw[key]
+		if !exists {
+			continue
+		}
+		details, ok := value.(map[string]any)
+		if !ok {
+			return fail()
+		}
+		for field, count := range details {
+			n, valid := budgetUsageInteger(count)
+			switch field {
+			case "text_tokens", "reasoning_tokens":
+				// 普通 output 报价含推理输出；分桶可以重叠，但每个已报告子集不得超过总量。
+				if !valid || n > usage.CompletionTokens {
+					return fail()
+				}
+			case "audio_tokens", "image_tokens":
+				if !valid || n != 0 {
+					return fail()
+				}
+			default:
+				return fail()
+			}
+		}
+	}
+	return "text", nil
 }
