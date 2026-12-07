@@ -27,6 +27,22 @@ try {
   const page = await context.newPage();
   const pageErrors = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
+  // 目的：新增月度接口能从双语处理器索引进入真实使用指南；前置已构建静态站，验证接口表、源码链接和刷新后的指南，无业务写入，最终关闭浏览器。
+  await scenario("月度接口索引 → 双语填报指南 → 刷新", async () => {
+    for (const [locale, guide, title, slug] of [["zh-CN", "月度填报指南", "月度填报与报表", "monthly-forms.zh-CN"], ["en", "Monthly forms guide", "Monthly forms and reports", "monthly-forms"]]) {
+      await page.goto(base + `docs/development/${locale}/handler-index.html`);
+      const article = page.getByRole("article");
+      for (const route of ["GET /monthly-forms/context", "POST /monthly-forms/{form_id}/publish", "GET /monthly-exports/{export_id}", "PUT /monthly-roles/{role_id}/members"]) {
+        await expect(article.getByRole("cell", { name: route, exact: true })).toBeVisible();
+      }
+      await expect(article.getByRole("link", { name: "monthly_mount.go", exact: true }).first()).toHaveAttribute("href", "https://github.com/qiniu/xhub/blob/main/internal/gateway/identity/monthly_mount.go");
+      await article.getByRole("link", { name: guide, exact: true }).click();
+      await page.waitForURL(`**/docs/${slug}.html`);
+      await page.reload();
+      await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
+      assert.equal((await page.request.get(page.url())).status(), 200, `${locale} 月度指南必须由站点实际返回`);
+    }
+  });
   // 目的：迁移后中英文首页、安装正文及源码入口均指向七牛仓库；前置真实构建与 HTTP 服务，刷新验证后关闭上下文，不写业务数据。
   await scenario("七牛仓库迁移 → 双语安装与源码链接 → 刷新", async () => {
     for (const [home, setup] of [["", "getting-started.zh-CN"], ["en/", "getting-started"]]) {

@@ -45,3 +45,26 @@ The reconciliation period endpoint reads one daily, weekly, or monthly collectio
 | `GET /price/deployments/history` | `DeploymentPriceHistory` | [mount.go](../../../internal/gateway/models/mount.go) |
 | `POST /price/deployments/reference` | `SetDeploymentPriceReference` | [mount.go](../../../internal/gateway/models/mount.go) |
 | `POST /price/deployments/reference/check` | `CheckDeploymentOfficialReference` | [mount.go](../../../internal/gateway/models/mount.go) |
+
+## Monthly forms and organization business roles
+
+[Monthly forms guide](../../monthly-forms.md). These endpoints require a login session and recheck each action within its organization/team scope. Recording a choice does not change a gateway budget.
+
+| Method and path | Handler | Registration source |
+| --- | --- | --- |
+| `GET /monthly-forms/context` | `MonthlyContext` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `GET /monthly-forms` | `MonthlyForms` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `POST /monthly-forms` | `MonthlyForms` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `GET /monthly-forms/{form_id}` | `MonthlyFormDetail` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `PUT /monthly-forms/{form_id}` | `MonthlyFormDetail` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `POST /monthly-forms/{form_id}/publish` | `MonthlyPublish` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `GET /monthly-forms/{form_id}/entries` | `MonthlyEntries` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `PUT /monthly-forms/{form_id}/response` | `MonthlyResponse` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `PUT /monthly-forms/{form_id}/entries/{user_id}` | `MonthlySupplement` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `GET /monthly-forms/{form_id}/export` | `MonthlyExport` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `GET /monthly-exports/{export_id}` | `MonthlyExportDownload` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `GET /monthly-roles` | `MonthlyRoles` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `POST /monthly-roles` | `MonthlyRoles` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `PUT /monthly-roles/{role_id}` | `MonthlyRoleDetail` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `DELETE /monthly-roles/{role_id}` | `MonthlyRoleDetail` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `PUT /monthly-roles/{role_id}/members` | `MonthlyRoleMembers` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |

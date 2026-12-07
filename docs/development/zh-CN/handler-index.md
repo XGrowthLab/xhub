@@ -165,6 +165,29 @@ x-litellm-call-id 关联调用与日志，x-litellm-response-cost 表示这次�
 | `GET /audit/logs` | `AuditLog` | [mount.go](../../../internal/gateway/identity/mount.go) |
 
 
+### 月度填报与组织业务角色
+
+[月度填报指南](../../monthly-forms.zh-CN.md)。这些接口仅接受登录会话，并按每个动作与组织/团队范围重新授权；填报选项不会自动改动网关预算。
+
+| 方法与路径 | 处理器 | 注册源码 |
+| --- | --- | --- |
+| `GET /monthly-forms/context` | `MonthlyContext` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `GET /monthly-forms` | `MonthlyForms` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `POST /monthly-forms` | `MonthlyForms` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `GET /monthly-forms/{form_id}` | `MonthlyFormDetail` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `PUT /monthly-forms/{form_id}` | `MonthlyFormDetail` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `POST /monthly-forms/{form_id}/publish` | `MonthlyPublish` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `GET /monthly-forms/{form_id}/entries` | `MonthlyEntries` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `PUT /monthly-forms/{form_id}/response` | `MonthlyResponse` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `PUT /monthly-forms/{form_id}/entries/{user_id}` | `MonthlySupplement` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `GET /monthly-forms/{form_id}/export` | `MonthlyExport` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `GET /monthly-exports/{export_id}` | `MonthlyExportDownload` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `GET /monthly-roles` | `MonthlyRoles` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `POST /monthly-roles` | `MonthlyRoles` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `PUT /monthly-roles/{role_id}` | `MonthlyRoleDetail` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `DELETE /monthly-roles/{role_id}` | `MonthlyRoleDetail` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `PUT /monthly-roles/{role_id}/members` | `MonthlyRoleMembers` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+
 ## internal/gateway/keys
 
 [目录契约](../../../internal/gateway/keys/readme_cn.md)

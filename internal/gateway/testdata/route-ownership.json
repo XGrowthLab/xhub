@@ -869,9 +869,17 @@
       "PUT /scim/v2/connections/{connection_id}/Users/{id}"
     ],
     "identity": [
+      "DELETE /monthly-roles/{role_id}",
       "GET /account/log-capture",
       "GET /audit/logs",
       "GET /budget/reservations",
+      "GET /monthly-exports/{export_id}",
+      "GET /monthly-forms",
+      "GET /monthly-forms/context",
+      "GET /monthly-forms/{form_id}",
+      "GET /monthly-forms/{form_id}/entries",
+      "GET /monthly-forms/{form_id}/export",
+      "GET /monthly-roles",
       "GET /notifications",
       "GET /notifications/market-detail",
       "GET /notifications/unread",
@@ -885,6 +893,9 @@
       "GET /team/models",
       "GET /user/available_users",
       "POST /budget/reservations/{reservation_id}/reconcile",
+      "POST /monthly-forms",
+      "POST /monthly-forms/{form_id}/publish",
+      "POST /monthly-roles",
       "POST /notifications/read",
       "POST /organization/member_delete",
       "POST /project/delete",
@@ -899,7 +910,12 @@
       "POST /team/move",
       "POST /user/set_password",
       "POST /user/{user_id}/password",
-      "PUT /account/log-capture"
+      "PUT /account/log-capture",
+      "PUT /monthly-forms/{form_id}",
+      "PUT /monthly-forms/{form_id}/entries/{user_id}",
+      "PUT /monthly-forms/{form_id}/response",
+      "PUT /monthly-roles/{role_id}",
+      "PUT /monthly-roles/{role_id}/members"
     ],
     "ingress": [
       "POST /audio/translations",
