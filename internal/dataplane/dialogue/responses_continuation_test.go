@@ -63,3 +63,24 @@ func TestResponsesStreamCommitsBeforeCompletion(t *testing.T) {
 		}
 	}
 }
+
+// TestResponsesRequestRestoresCodexContext 验证已授权历史与 Codex 上下文合并，原始入站数组保持不变。
+// 参数为测试上下文；对旧解析和原生解析都检查低权限消息及游标处理，纯内存无需清理。
+func TestResponsesRequestRestoresCodexContext(t *testing.T) {
+	item := map[string]any{"type": "function_call_output", "namespace": "agent", "name": "browser_tabs", "output": "[]"}
+	history := []llmdialogue.Turn{{Role: "user", Text: "Prior user input"}}
+	for _, native := range []bool{false, true} {
+		body := map[string]any{"input": []any{item}, "previous_response_id": "resp-context"}
+		result, err := ResponsesRequestBody(body, history, native)
+		if err != nil {
+			t.Fatalf("无法保留上下文并恢复历史: %v", err)
+		}
+		input := result["input"].([]any)
+		if len(input) != 2 || input[1].(map[string]any)["role"] != "user" || result["previous_response_id"] != nil {
+			t.Fatalf("续接未保留用户上下文或把游标传给上游: %v", result)
+		}
+		if item["type"] != "function_call_output" || len(body["input"].([]any)) != 1 || body["previous_response_id"] != "resp-context" {
+			t.Fatal("响应正文组装修改了入站日志载体")
+		}
+	}
+}

@@ -840,6 +840,35 @@ class Handler(BaseHTTPRequestHandler):
             if req.get("stream_options") != {"reasoning_summary_delivery": "sequential_cutoff", "include_obfuscation": False}:
                 self.send_error(400, "native stream options lost")
                 return
+        if "responses" in path and model == "e2e-codex-context-native":
+            # 本地严格上游模拟 HTTP 工具协议，拒绝无关联的真实工具结果并验证独立文本权限。
+            items = req.get("input", [])
+            outputs = [item for item in items if item.get("type") == "function_call_output"]
+            if any(not item.get("call_id") for item in outputs):
+                error = b'{"error":{"type":"invalid_request_error","message":"function_call_output requires call_id on HTTP requests"}}'
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(error)))
+                self.end_headers()
+                self.wfile.write(error)
+                return
+            context = items[0] if items else {}
+            content = context.get("content", [])
+            if context.get("role") != "user" or not isinstance(content, list) or not content:
+                self.send_error(400, "Codex context must be a user message")
+                return
+            data = content[0].get("text", "").partition("\n")[2]
+            try:
+                context_data = json.loads(data)
+            except ValueError:
+                self.send_error(400, "Codex context must carry its original text as data")
+                return
+            if context_data != {"name": "codex_apps_open_page", "output": '{"page_id":null}'}:
+                self.send_error(400, "Codex context text lost")
+                return
+            if len(outputs) != 1 or outputs[0].get("call_id") != "call_read":
+                self.send_error(400, "Real tool call association lost")
+                return
         if "responses" in path and model == "e2e-tool-images-native":
             # 专属工具图片夹具断言完整内容与关联ID；仅本地合成输入，运行器结束清理。
             items = req.get("input", [])
