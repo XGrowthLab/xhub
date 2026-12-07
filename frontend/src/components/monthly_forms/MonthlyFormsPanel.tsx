@@ -1,0 +1,342 @@
+"use client";
+
+import { useCallback, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { ClipboardList, Plus } from "lucide-react";
+import { useI18n } from "@/i18n";
+import { monthlyAPI } from "@/lib/http/monthlyForms";
+import { ConsolePageHeader } from "@/components/console/ConsolePrimitives";
+import { Button } from "@/components/ui/button";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { MonthlyErrorNotice, MonthlySelect } from "./MonthlyControls";
+import MonthlyFormEditor from "./MonthlyFormEditor";
+import MonthlyResponse from "./MonthlyResponse";
+import MonthlyEntries from "./MonthlyEntries";
+import MonthlyRoles from "./MonthlyRoles";
+import { formatMonthlyDate, monthlyFormState } from "./formState";
+import type { MonthlyForm } from "./types";
+
+/** 月度填报统一入口；参数为当前会话，返回本人填报、组织收集与角色授权页签。
+ * 组织和资源权限均由后台返回，查询键包含身份和组织防止串数据；所有写入由专用 API 执行，不修改既有预算。 */
+export default function MonthlyFormsPanel({ accessToken }: { accessToken: string | null }) {
+  const { t, locale } = useI18n();
+  const [organizationID, setOrganizationID] = useState("");
+  const [view, setView] = useState("mine");
+  const [selectedID, setSelectedID] = useState("");
+  const [editor, setEditor] = useState<MonthlyForm | "new" | null>(null);
+  const [publishing, setPublishing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [notice, setNotice] = useState("");
+  const [now] = useState(() => Date.now());
+  const context = useQuery({
+    queryKey: ["monthly-context", accessToken],
+    queryFn: () => monthlyAPI.context(accessToken!),
+    enabled: Boolean(accessToken),
+    retry: false,
+  });
+  const organizations = context.data?.organizations ?? [];
+  const organization = organizations.find((item) => item.id === organizationID) ?? organizations[0];
+  const canCollect = Boolean(organization?.permissions.length);
+  const viewAllowed = (view !== "roles" || organization?.can_manage_roles) && (view !== "collection" || canCollect);
+  const activeView = viewAllowed ? view : "mine";
+  const forms = useQuery({
+    queryKey: ["monthly-forms", accessToken, organization?.id, activeView === "mine"],
+    queryFn: () => monthlyAPI.forms(accessToken!, organization!.id, activeView === "mine"),
+    enabled: Boolean(accessToken && organization && activeView !== "roles"),
+    retry: false,
+  });
+  const selected = forms.data?.forms.find((form) => form.id === selectedID) ?? forms.data?.forms[0];
+  const detail = useQuery({
+    queryKey: ["monthly-detail", accessToken, selected?.id],
+    queryFn: () => monthlyAPI.detail(accessToken!, selected!.id),
+    enabled: Boolean(accessToken && selected && activeView !== "roles"),
+    retry: false,
+  });
+  const form = detail.data?.form;
+  const permissions = detail.data?.permissions ?? [];
+  const refetchDetail = detail.refetch;
+  const refreshDetail = useCallback(() => {
+    void refetchDetail();
+  }, [refetchDetail]);
+  const loadingContext = !accessToken || context.isPending;
+  const loadingForm = forms.isPending || Boolean(selected && detail.isPending);
+
+  /** 更换期次时清理上个资源的操作提示；参数为新表单 ID，无后台写入，详情由查询键自动刷新。 */
+  const selectForm = (id: string) => {
+    setSelectedID(id);
+    setError(null);
+    setNotice("");
+  };
+
+  /** 切换组织或视图前清理当前资源引用；参数为目标视图，避免另一组织的旧草稿或错误短暂出现在新页面。 */
+  const changeView = (next: string) => {
+    setView(next);
+    setSelectedID("");
+    setEditor(null);
+    setPublishing(false);
+    setNotice("");
+    setError(null);
+  };
+
+  /** 草稿保存完成后定位到该表单；参数为后台保存结果，重新查询列表，不把本地草稿当作发布成功。 */
+  const saved = (savedForm: MonthlyForm) => {
+    setEditor(null);
+    setSelectedID(savedForm.id);
+    setNotice("savedDraft");
+    void forms.refetch();
+    if (selected?.id === savedForm.id) void detail.refetch();
+  };
+
+  /** 发布当前草稿；无参数，提交已读修订号，成功后刷新参与者快照，失败保留确认窗和详细原因。 */
+  const publish = async () => {
+    if (!form || !accessToken) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await monthlyAPI.publish(accessToken, form.id, form.revision);
+      setPublishing(false);
+      setNotice("published");
+      await Promise.all([forms.refetch(), detail.refetch()]);
+    } catch (failure) {
+      setError(failure);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mx-auto w-full max-w-7xl space-y-6 p-4 sm:p-6">
+      <ConsolePageHeader title={t("monthlyForms.title")} description={t("monthlyForms.description")} />
+      <MonthlyErrorNotice error={context.error} />
+      {context.isError && (
+        <Button variant="outline" onClick={() => context.refetch()}>
+          {t("monthlyForms.retry")}
+        </Button>
+      )}
+      {loadingContext && (
+        <p role="status" className="text-sm text-muted-foreground">
+          {t("monthlyForms.loading")}
+        </p>
+      )}
+      {!loadingContext && !context.isError && !organization && (
+        <div className="rounded-xl border border-dashed p-8 text-center text-muted-foreground">
+          {t("monthlyForms.noOrganization")}
+        </div>
+      )}
+      {!loadingContext && organization && (
+        <>
+          <label className="grid max-w-sm gap-2 text-sm font-medium">
+            {t("monthlyForms.organization")}
+            <MonthlySelect
+              value={organization.id}
+              onChange={(event) => {
+                setOrganizationID(event.target.value);
+                changeView("mine");
+              }}
+            >
+              {organizations.map((item) => (
+                <option value={item.id} key={item.id}>
+                  {item.name}
+                </option>
+              ))}
+            </MonthlySelect>
+          </label>
+          <Tabs value={activeView} onValueChange={(next) => changeView(String(next))}>
+            <TabsList className="max-w-full overflow-x-auto">
+              <TabsTrigger value="mine">{t("monthlyForms.mine")}</TabsTrigger>
+              {canCollect && <TabsTrigger value="collection">{t("monthlyForms.collection")}</TabsTrigger>}
+              {organization.can_manage_roles && <TabsTrigger value="roles">{t("monthlyForms.roles")}</TabsTrigger>}
+            </TabsList>
+            {(["mine", "collection"] as const)
+              .filter((tab) => tab === "mine" || canCollect)
+              .map((tab) => (
+                <TabsContent key={tab} value={tab} className="space-y-5 pt-4">
+                  <div className="flex flex-wrap items-end justify-between gap-3">
+                    {(forms.data?.forms.length ?? 0) > 0 && (
+                      <label className="grid min-w-0 max-w-lg flex-1 gap-2 text-sm font-medium">
+                        {t("monthlyForms.selectForm")}
+                        <MonthlySelect value={selected?.id ?? ""} onChange={(event) => selectForm(event.target.value)}>
+                          {forms.data!.forms.map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.month} · {item.title}
+                            </option>
+                          ))}
+                        </MonthlySelect>
+                      </label>
+                    )}
+                    {tab === "collection" && organization.permissions.includes("form.write") && (
+                      <Button onClick={() => setEditor("new")}>
+                        <Plus aria-hidden className="size-4" />
+                        {t("monthlyForms.newForm")}
+                      </Button>
+                    )}
+                  </div>
+                  {tab === "collection" && (
+                    <p className="text-sm leading-6 text-muted-foreground">{t("monthlyForms.manualHint")}</p>
+                  )}
+                  <MonthlyErrorNotice error={forms.error || detail.error || (!publishing ? error : null)} />
+                  {(forms.isError || detail.isError) && (
+                    <Button
+                      variant="outline"
+                      onClick={() => {
+                        void forms.refetch();
+                        if (selected) void detail.refetch();
+                      }}
+                    >
+                      {t("monthlyForms.retry")}
+                    </Button>
+                  )}
+                  {notice && (
+                    <p role="status" className="text-sm text-emerald-700 dark:text-emerald-400">
+                      {t(`monthlyForms.${notice}`)}
+                    </p>
+                  )}
+                  {loadingForm && (
+                    <p role="status" className="text-sm text-muted-foreground">
+                      {t("monthlyForms.loading")}
+                    </p>
+                  )}
+                  {!loadingForm && !forms.isError && !selected && (
+                    <div className="rounded-xl border border-dashed p-10 text-center">
+                      <ClipboardList aria-hidden className="mx-auto mb-3 size-8 text-muted-foreground" />
+                      <p className="text-sm text-muted-foreground">
+                        {t(tab === "mine" ? "monthlyForms.emptyMine" : "monthlyForms.empty")}
+                      </p>
+                    </div>
+                  )}
+                  {!loadingForm &&
+                    selected &&
+                    form &&
+                    accessToken &&
+                    (tab === "mine" ? (
+                      <MonthlyResponse
+                        key={form.id}
+                        form={form}
+                        entry={detail.data!.my_entry}
+                        accessToken={accessToken}
+                        onRefresh={refreshDetail}
+                      />
+                    ) : (
+                      <>
+                        <section className="space-y-4 rounded-xl border bg-card p-5">
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                              <h2 className="text-lg font-semibold">{form.title}</h2>
+                              <p className="mt-1 text-sm text-muted-foreground">
+                                {form.month} · {t(`monthlyForms.status.${monthlyFormState(form, now)}`)}
+                              </p>
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                              {form.status === "draft" && permissions.includes("form.write") && (
+                                <Button variant="outline" onClick={() => setEditor(form)}>
+                                  {t("monthlyForms.editForm")}
+                                </Button>
+                              )}
+                              {form.status === "draft" && permissions.includes("form.publish") && (
+                                <Button
+                                  onClick={() => {
+                                    setPublishing(true);
+                                    setError(null);
+                                  }}
+                                >
+                                  {t("monthlyForms.publish")}
+                                </Button>
+                              )}
+                            </div>
+                          </div>
+                          {form.description && (
+                            <p className="whitespace-pre-wrap text-sm text-muted-foreground">{form.description}</p>
+                          )}
+                          {form.audience_limited && (
+                            <p className="text-sm text-muted-foreground">{t("monthlyForms.audienceLimited")}</p>
+                          )}
+                          <dl className="grid gap-3 text-sm sm:grid-cols-2">
+                            <div>
+                              <dt className="text-muted-foreground">{t("monthlyForms.period")}</dt>
+                              <dd className="mt-1">
+                                {formatMonthlyDate(form.period_start, locale, form.timezone)} —{" "}
+                                {formatMonthlyDate(form.period_end, locale, form.timezone)}
+                              </dd>
+                            </div>
+                            <div>
+                              <dt className="text-muted-foreground">{t("monthlyForms.deadline")}</dt>
+                              <dd className="mt-1">
+                                {formatMonthlyDate(form.closes_at, locale, form.timezone)} · {form.timezone}
+                              </dd>
+                            </div>
+                          </dl>
+                          <div className="flex flex-wrap gap-2">
+                            {form.options.map((option) => (
+                              <span key={option.id} className="rounded-full bg-muted px-3 py-1 text-xs">
+                                {option.label}
+                                {option.id === form.default_option_id && <> · {t("monthlyForms.defaultBadge")}</>}
+                              </span>
+                            ))}
+                          </div>
+                        </section>
+                        {form.status === "published" && (
+                          <MonthlyEntries
+                            key={form.id}
+                            form={form}
+                            permissions={permissions}
+                            accessToken={accessToken}
+                          />
+                        )}
+                      </>
+                    ))}
+                </TabsContent>
+              ))}
+            {organization.can_manage_roles && accessToken && (
+              <TabsContent value="roles" className="pt-4">
+                <MonthlyRoles key={organization.id} organization={organization} accessToken={accessToken} />
+              </TabsContent>
+            )}
+          </Tabs>
+          {editor && accessToken && (
+            <MonthlyFormEditor
+              organization={organization}
+              form={editor === "new" ? undefined : editor}
+              accessToken={accessToken}
+              onClose={() => setEditor(null)}
+              onSaved={saved}
+            />
+          )}
+          {publishing && form && (
+            <Dialog
+              open
+              onOpenChange={(open) => {
+                if (!busy) setPublishing(open);
+              }}
+            >
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle>{t("monthlyForms.publishTitle")}</DialogTitle>
+                  <DialogDescription>{t("monthlyForms.publishHint")}</DialogDescription>
+                </DialogHeader>
+                <p className="font-medium">{form.title}</p>
+                <MonthlyErrorNotice error={error} />
+                <DialogFooter>
+                  <Button variant="outline" disabled={busy} onClick={() => setPublishing(false)}>
+                    {t("monthlyForms.cancel")}
+                  </Button>
+                  <Button disabled={busy} onClick={publish}>
+                    {t(busy ? "monthlyForms.pending" : "monthlyForms.publish")}
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

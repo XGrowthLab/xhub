@@ -1,0 +1,465 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { I18nProvider, useI18n } from "@/i18n";
+import { ApiError } from "@/lib/http/client";
+import MonthlyFormsPanel from "./MonthlyFormsPanel";
+import { monthlyActions, type MonthlyDetail, type MonthlyForm, type MonthlyOrganization } from "./types";
+
+const api = vi.hoisted(() => ({
+  context: vi.fn(),
+  forms: vi.fn(),
+  detail: vi.fn(),
+  saveForm: vi.fn(),
+  publish: vi.fn(),
+  entries: vi.fn(),
+  respond: vi.fn(),
+  supplement: vi.fn(),
+  roles: vi.fn(),
+  saveRole: vi.fn(),
+  roleMembers: vi.fn(),
+  deleteRole: vi.fn(),
+}));
+const reports = vi.hoisted(() => ({ fetch: vi.fn(), save: vi.fn() }));
+vi.mock("@/lib/http/monthlyForms", () => ({ monthlyAPI: api, fetchMonthlyReport: reports.fetch }));
+vi.mock("./MonthlyControls", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./MonthlyControls")>()),
+  saveMonthlyDownload: reports.save,
+}));
+
+/** 创建独立测试表单；参数覆盖少量业务状态，返回每例专属对象，不持久写入。 */
+function fixtureForm(patch: Partial<MonthlyForm> = {}): MonthlyForm {
+  return {
+    id: "form-1",
+    organization_id: "org-1",
+    title: "自定义 AI benefit",
+    description: "原始说明 keep unchanged",
+    month: "2099-01",
+    timezone: "UTC",
+    opens_at: "2020-01-01T00:00:00Z",
+    closes_at: "2099-01-01T00:00:00Z",
+    period_start: "2099-01-01T00:00:00Z",
+    period_end: "2099-02-01T00:00:00Z",
+    options: [
+      { id: "company", label: "公司 Gateway", amount_usd: 1000 },
+      { id: "reimburse", label: "报销 Reimbursement", amount_usd: null },
+    ],
+    default_option_id: "company",
+    team_ids: [],
+    status: "published",
+    revision: 2,
+    ...patch,
+  };
+}
+
+/** 构造授权上下文；管理员只影响本期动作目录，测试结束统一清理查询缓存。 */
+function fixtureOrganization(admin = false): MonthlyOrganization {
+  return {
+    id: "org-1",
+    name: "Example company",
+    permissions: admin ? [...monthlyActions] : [],
+    grants: admin ? monthlyActions.map((action) => ({ action, team_ids: [] })) : [],
+    can_manage_roles: admin,
+    teams: [{ id: "team-a", name: "Research" }],
+    members: [{ id: "member-1", name: "Employee One", email: "one@example.com" }],
+  };
+}
+
+/** 提供语言切换测试入口；不修改被测表单输入，只更新真实 i18n 上下文。 */
+function LanguageControls() {
+  const { setLocale } = useI18n();
+  return (
+    <>
+      <button onClick={() => setLocale("en")}>English</button>
+      <button onClick={() => setLocale("zh-CN")}>中文</button>
+    </>
+  );
+}
+
+const clients: QueryClient[] = [];
+/** 使用真实 QueryClient 和 i18n 渲染页面；参数为初始语言，返回 testing-library 句柄，缓存由 afterEach 清理。 */
+function show(locale: "en" | "zh-CN" = "zh-CN") {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  clients.push(client);
+  return render(
+    <QueryClientProvider client={client}>
+      <I18nProvider initialLocale={locale}>
+        <LanguageControls />
+        <MonthlyFormsPanel accessToken="session" />
+      </I18nProvider>
+    </QueryClientProvider>,
+  );
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  localStorage.clear();
+  document.cookie = "xhub_locale=; max-age=0; path=/";
+  api.context.mockResolvedValue({ organizations: [fixtureOrganization()] });
+  api.forms.mockResolvedValue({ forms: [fixtureForm()] });
+  api.detail.mockResolvedValue({
+    form: fixtureForm(),
+    my_entry: {
+      form_id: "form-1",
+      user_id: "member-1",
+      name: "Employee One",
+      email: "one@example.com",
+      team_id: "team-a",
+      team_name: "Research",
+      option_id: "",
+      effective_option_id: "company",
+      source: "unfilled",
+      revision: 0,
+      updated_at: null,
+      can_submit: true,
+      can_supplement: false,
+    },
+    permissions: [],
+  } satisfies MonthlyDetail);
+  api.respond.mockResolvedValue({ entry: {} });
+  api.roles.mockResolvedValue({ roles: [] });
+  api.entries.mockResolvedValue({ entries: [] });
+});
+afterEach(() => {
+  cleanup();
+  clients.splice(0).forEach((client) => client.clear());
+});
+
+/** 验证员工中英文完整填报、默认提示和用户文案保持原样；接口以 mock 隔离，真实数据面由 E2E 覆盖。 */
+it.each(["zh-CN", "en"] as const)("submits a real choice without translating custom content in %s", async (locale) => {
+  show(locale);
+  await userEvent.click(await screen.findByRole("radio", { name: "报销 Reimbursement", exact: true }));
+  await userEvent.click(
+    screen.getByRole("button", { name: locale === "en" ? "Save choice" : "保存选择", exact: true }),
+  );
+  await waitFor(() => expect(api.respond).toHaveBeenCalledWith("session", "form-1", "reimburse", 0));
+  expect(screen.getByText("原始说明 keep unchanged")).toBeVisible();
+  expect(screen.queryByRole("tab", { name: locale === "en" ? "Collection" : "组织收集" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: locale === "en" ? "Create form" : "新建表单" })).not.toBeInTheDocument();
+});
+
+/** 验证切换语言后标签、动态参数和错误即时变化且未保存选择保留；清理组件会取消边界计时器。 */
+it("keeps the selected custom option when switching language and translates rejection", async () => {
+  api.respond.mockRejectedValue(new ApiError("closed", 409, { error: { code: "monthly_closed", param: "closes_at" } }));
+  show();
+  await userEvent.click(await screen.findByRole("radio", { name: "报销 Reimbursement", exact: true }));
+  await userEvent.click(screen.getByRole("button", { name: "English", exact: true }));
+  expect(screen.getByRole("radio", { name: "报销 Reimbursement", exact: true })).toBeChecked();
+  await userEvent.click(screen.getByRole("button", { name: "Save choice", exact: true }));
+  expect(await screen.findByText("The submission window has closed. Your previous choice was kept.")).toBeVisible();
+  expect(screen.getByText("Field: closes_at")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "中文", exact: true }));
+  expect(screen.getByText("填写时间已截止，原有选择已保留。")).toBeVisible();
+  expect(screen.getByText("字段：closes_at")).toBeVisible();
+});
+
+/** 验证截止后即使陈旧能力标记为真也不显示保存按钮；前置为过期表单，无请求和数据副作用。 */
+it("locks an expired form instead of trusting a stale submission capability", async () => {
+  api.detail.mockImplementation(async () => ({
+    form: fixtureForm({ closes_at: "2021-01-01T00:00:00Z" }),
+    my_entry: {
+      user_id: "member-1",
+      effective_option_id: "company",
+      source: "unfilled",
+      revision: 0,
+      can_submit: true,
+    },
+    permissions: [],
+  }));
+  show();
+  expect(await screen.findByText("表单已截止。如需更正，请联系有补录权限的人员。")).toBeVisible();
+  expect(screen.getByRole("radio", { name: "公司 Gateway", exact: true })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "保存选择" })).not.toBeInTheDocument();
+  expect(api.respond).not.toHaveBeenCalled();
+});
+
+/** 验证管理员草稿保存包含明确 UTC 和修订号，输入校验失败不发送请求；发布由单独确认执行。 */
+it("creates a draft and publishes it only after explicit confirmation", async () => {
+  const draft = fixtureForm({ status: "draft", revision: 1 });
+  api.context.mockResolvedValue({ organizations: [fixtureOrganization(true)] });
+  api.forms.mockResolvedValue({ forms: [draft] });
+  api.detail.mockResolvedValue({ form: draft, my_entry: null, permissions: monthlyActions });
+  api.saveForm.mockResolvedValue({ form: draft });
+  api.publish.mockResolvedValue({ form: { ...draft, status: "published" } });
+  show();
+  await userEvent.click(await screen.findByRole("tab", { name: "组织收集", exact: true }));
+  await userEvent.click(screen.getByRole("button", { name: "新建表单", exact: true }));
+  const dialog = screen.getByRole("dialog", { name: "新建表单" });
+  fireEvent.change(within(dialog).getByLabelText("问题标题"), { target: { value: "原文 Custom request" } });
+  fireEvent.change(within(dialog).getByLabelText("时区", { exact: true }), { target: { value: "invalid" } });
+  await userEvent.click(within(dialog).getByRole("button", { name: "保存草稿" }));
+  expect(api.saveForm).not.toHaveBeenCalled();
+  fireEvent.change(within(dialog).getByLabelText("时区", { exact: true }), { target: { value: "UTC" } });
+  await userEvent.click(within(dialog).getByRole("button", { name: "保存草稿" }));
+  await waitFor(() =>
+    expect(api.saveForm).toHaveBeenCalledWith(
+      "session",
+      expect.objectContaining({
+        organization_id: "org-1",
+        title: "原文 Custom request",
+        revision: 0,
+        opens_at: expect.stringMatching(/Z$/),
+      }),
+    ),
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  await userEvent.click(screen.getByRole("button", { name: "发布表单", exact: true }));
+  expect(api.publish).not.toHaveBeenCalled();
+  await userEvent.click(
+    within(screen.getByRole("dialog", { name: "发布本期表单？" })).getByRole("button", {
+      name: "发布表单",
+      exact: true,
+    }),
+  );
+  await waitFor(() => expect(api.publish).toHaveBeenCalledWith("session", "form-1", 1));
+});
+
+/** 验证授权补录必须有原因且保留目标成员/修订号；失败路径不误提交，成功刷新真实页面状态。 */
+it("requires a reason before recording a correction", async () => {
+  api.context.mockResolvedValue({ organizations: [fixtureOrganization(true)] });
+  api.detail.mockResolvedValue({ form: fixtureForm(), my_entry: null, permissions: monthlyActions });
+  api.entries.mockResolvedValue({
+    entries: [
+      {
+        form_id: "form-1",
+        user_id: "member-1",
+        name: "Employee One",
+        email: "one@example.com",
+        team_id: "team-a",
+        team_name: "Research",
+        option_id: "",
+        effective_option_id: "company",
+        source: "unfilled",
+        revision: 0,
+        updated_at: null,
+        can_supplement: true,
+      },
+    ],
+  });
+  api.supplement.mockResolvedValue({ entry: {} });
+  show();
+  await userEvent.click(await screen.findByRole("tab", { name: "组织收集" }));
+  await userEvent.click(await screen.findByRole("button", { name: "补录", exact: true }));
+  const dialog = screen.getByRole("dialog", { name: "为 Employee One 补录" });
+  await userEvent.click(within(dialog).getByRole("button", { name: "保存补录" }));
+  expect(api.supplement).not.toHaveBeenCalled();
+  await userEvent.selectOptions(within(dialog).getByLabelText("最终选择"), "reimburse");
+  await userEvent.type(within(dialog).getByLabelText("补录原因"), "HR confirmed / 已确认");
+  await userEvent.click(within(dialog).getByRole("button", { name: "保存补录" }));
+  await waitFor(() =>
+    expect(api.supplement).toHaveBeenCalledWith("session", "form-1", "member-1", {
+      option_id: "reimburse",
+      revision: 0,
+      reason: "HR confirmed / 已确认",
+    }),
+  );
+});
+
+/** 验证多动作角色的范围分别绑定，未选团队时禁止保存，复制/编辑不授予平台权限；无真实权限修改。 */
+it("keeps each custom role action bound to its own team scope", async () => {
+  api.context.mockResolvedValue({ organizations: [fixtureOrganization(true)] });
+  api.saveRole.mockResolvedValue({ role: { id: "role-1" } });
+  show();
+  await userEvent.click(await screen.findByRole("tab", { name: "角色授权" }));
+  await userEvent.click(screen.getByRole("button", { name: "创建角色" }));
+  const dialog = screen.getByRole("dialog", { name: "创建角色" });
+  await userEvent.type(within(dialog).getByLabelText("角色名称"), "Finance 自定义");
+  await userEvent.click(within(dialog).getByRole("checkbox", { name: "查看他人填报", exact: true }));
+  const scope = within(dialog).getByRole("group", { name: "查看他人填报的适用范围" });
+  await userEvent.click(within(scope).getByRole("radio", { name: "指定团队" }));
+  await userEvent.click(within(dialog).getByRole("button", { name: "保存角色" }));
+  expect(api.saveRole).not.toHaveBeenCalled();
+  await userEvent.click(within(scope).getByRole("checkbox", { name: "Research" }));
+  await userEvent.click(within(dialog).getByRole("checkbox", { name: "导出选择表", exact: true }));
+  await userEvent.click(within(dialog).getByRole("button", { name: "保存角色" }));
+  await waitFor(() =>
+    expect(api.saveRole).toHaveBeenCalledWith(
+      "session",
+      expect.objectContaining({
+        name: "Finance 自定义",
+        revision: 0,
+        grants: [
+          { action: "entry.read", team_ids: ["team-a"] },
+          { action: "entry.export", team_ids: [] },
+        ],
+      }),
+    ),
+  );
+});
+
+/** 验证角色复制不带成员，成员授权与删除分别携带组织和修订号，删除必须确认；仅模拟业务接口，无真实授权副作用。 */
+it("copies roles without members and separately assigns and deletes with revisions", async () => {
+  api.context.mockResolvedValue({ organizations: [fixtureOrganization(true)] });
+  api.roles.mockResolvedValue({
+    roles: [
+      {
+        id: "role-1",
+        organization_id: "org-1",
+        name: "Finance 财务",
+        grants: [{ action: "entry.read", team_ids: [] }],
+        user_ids: [],
+        revision: 4,
+      },
+    ],
+  });
+  api.saveRole.mockResolvedValue({ role: {} });
+  api.roleMembers.mockResolvedValue({ role: {} });
+  api.deleteRole.mockResolvedValue({ status: "success" });
+  show("en");
+  await userEvent.click(await screen.findByRole("tab", { name: "Roles & access" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Copy role", exact: true }));
+  let dialog = screen.getByRole("dialog", { name: "Create role", exact: true });
+  await userEvent.click(within(dialog).getByRole("button", { name: "Save role" }));
+  await waitFor(() =>
+    expect(api.saveRole).toHaveBeenCalledWith(
+      "session",
+      expect.objectContaining({
+        id: undefined,
+        user_ids: [],
+        revision: 0,
+        grants: [{ action: "entry.read", team_ids: [] }],
+      }),
+    ),
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  await userEvent.click(screen.getByRole("button", { name: "Assign members", exact: true }));
+  dialog = screen.getByRole("dialog", { name: "Assign members", exact: true });
+  await userEvent.click(within(dialog).getByRole("checkbox", { name: /Employee One/ }));
+  await userEvent.click(within(dialog).getByRole("button", { name: "Save assignments" }));
+  await waitFor(() =>
+    expect(api.roleMembers).toHaveBeenCalledWith("session", "role-1", {
+      user_ids: ["member-1"],
+      revision: 4,
+      organization_id: "org-1",
+    }),
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  await userEvent.click(screen.getByRole("button", { name: "Delete role", exact: true }));
+  expect(api.deleteRole).not.toHaveBeenCalled();
+  await userEvent.click(
+    within(screen.getByRole("dialog", { name: "Delete role" })).getByRole("button", { name: "Delete role" }),
+  );
+  await waitFor(() => expect(api.deleteRole).toHaveBeenCalledWith("session", "role-1", "org-1", 4));
+});
+
+/** 验证仅有选择表导出权限时不请求员工名册、不展示用量导出，成功才下载；第二次失败展示当前语言且不生成空文件。 */
+it("gates each export separately and never downloads a failed report", async () => {
+  api.context.mockResolvedValue({ organizations: [{ ...fixtureOrganization(), permissions: ["entry.export"] }] });
+  api.detail.mockResolvedValue({ form: fixtureForm(), my_entry: null, permissions: ["entry.export"] });
+  const file = { blob: new Blob(["report"]), filename: "monthly.xlsx" };
+  reports.fetch
+    .mockResolvedValueOnce(file)
+    .mockRejectedValueOnce(
+      new ApiError("denied", 403, { error: { code: "monthly_forbidden", param: "entry.export" } }),
+    );
+  show("en");
+  await userEvent.click(await screen.findByRole("tab", { name: "Collection" }));
+  const exportButton = await screen.findByRole("button", { name: "Export choices (.xlsx)" });
+  expect(screen.queryByRole("button", { name: "Export usage (.xlsx)" })).not.toBeInTheDocument();
+  expect(api.entries).not.toHaveBeenCalled();
+  await userEvent.click(exportButton);
+  await waitFor(() => expect(reports.save).toHaveBeenCalledExactlyOnceWith(file));
+  expect(reports.fetch).toHaveBeenCalledWith("session", "form-1", "choices", "en");
+  await userEvent.click(exportButton);
+  expect(await screen.findByText("You do not have permission for this action or data scope.")).toBeVisible();
+  expect(reports.save).toHaveBeenCalledTimes(1);
+  expect(screen.getByText("Field: entry.export")).toBeVisible();
+});
+
+/** 验证组织上下文失败可重试且错误不会伪装空名册；重试成功后恢复普通员工填报入口，查询缓存统一清理。 */
+it("recovers a failed context request through the retry control", async () => {
+  api.context.mockRejectedValueOnce(new ApiError("failed", 500, { error: { code: "monthly_internal" } }));
+  show("en");
+  expect(await screen.findByText("The request failed. Please retry or contact your administrator.")).toBeVisible();
+  expect(screen.queryByText("You do not belong to an organization with monthly forms.")).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("radio", { name: "公司 Gateway", exact: true })).toBeVisible();
+  expect(api.context).toHaveBeenCalledTimes(2);
+});
+
+/** 验证编辑草稿保留成员范围与修订，选项增删/默认及金额变更正确提交；失败保留全部输入，取消不误保存，无真实写库。 */
+it("edits all draft fields and keeps the draft intact after a rejected save", async () => {
+  const draft = fixtureForm({ status: "draft", revision: 5, user_ids: ["member-1"] });
+  api.context.mockResolvedValue({ organizations: [fixtureOrganization(true)] });
+  api.forms.mockResolvedValue({ forms: [draft] });
+  api.detail.mockResolvedValue({ form: draft, my_entry: null, permissions: monthlyActions });
+  api.saveForm.mockRejectedValue(new ApiError("conflict", 409, { error: { code: "monthly_conflict" } }));
+  show("en");
+  await userEvent.click(await screen.findByRole("tab", { name: "Collection" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Edit draft" }));
+  const dialog = screen.getByRole("dialog", { name: "Edit draft" });
+  fireEvent.change(within(dialog).getByLabelText("Question title"), { target: { value: "Revised 自定义" } });
+  fireEvent.change(within(dialog).getByLabelText("Description"), { target: { value: "Keep 原文" } });
+  fireEvent.change(within(dialog).getByLabelText("Month label"), { target: { value: "2099-02" } });
+  for (const [label, value] of [
+    ["Opens at (UTC)", "2099-01-26T00:00:00"],
+    ["Deadline (UTC)", "2099-02-01T00:00:00"],
+    ["Period starts (UTC)", "2099-02-01T00:00:00"],
+    ["Period ends (UTC)", "2099-03-01T00:00:00"],
+  ]) {
+    fireEvent.change(within(dialog).getByLabelText(label), { target: { value } });
+  }
+  await userEvent.click(within(dialog).getByRole("button", { name: "Add option" }));
+  fireEvent.change(within(dialog).getByLabelText("Option 3", { exact: true }), { target: { value: "Custom 自定义" } });
+  fireEvent.change(within(dialog).getByLabelText("Amount for option 3 (USD)"), { target: { value: "750" } });
+  await userEvent.click(within(dialog).getByRole("radio", { name: "Use option 3 as default" }));
+  await userEvent.click(within(dialog).getByRole("button", { name: "Remove option 1" }));
+  await userEvent.click(within(dialog).getByRole("radio", { name: "Selected teams" }));
+  await userEvent.click(within(dialog).getByRole("checkbox", { name: "Research" }));
+  await userEvent.click(within(dialog).getByRole("button", { name: "Save draft" }));
+  await waitFor(() =>
+    expect(api.saveForm).toHaveBeenCalledWith(
+      "session",
+      expect.objectContaining({
+        id: "form-1",
+        revision: 5,
+        user_ids: ["member-1"],
+        team_ids: ["team-a"],
+        title: "Revised 自定义",
+        description: "Keep 原文",
+        month: "2099-02",
+        default_option_id: "option-1",
+        options: [
+          { id: "reimburse", label: "报销 Reimbursement", amount_usd: null },
+          { id: "option-1", label: "Custom 自定义", amount_usd: 750 },
+        ],
+      }),
+    ),
+  );
+  expect(
+    await within(dialog).findByText("This record changed after you opened it. Refresh before saving again."),
+  ).toBeVisible();
+  expect(within(dialog).getByLabelText("Question title")).toHaveValue("Revised 自定义");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  expect(api.saveForm).toHaveBeenCalledTimes(1);
+});
+
+/** 验证只有局部写入授权时不允许选择全组织，默认选中可写团队而不借用导出范围；创建请求始终限制在授权团队。 */
+it("starts a delegated writer inside the allowed team scope", async () => {
+  const organization: MonthlyOrganization = {
+    ...fixtureOrganization(),
+    permissions: ["form.write", "usage.export"],
+    grants: [
+      { action: "form.write", team_ids: ["team-a"] },
+      { action: "usage.export", team_ids: [] },
+    ],
+    teams: [
+      { id: "team-a", name: "Research" },
+      { id: "team-b", name: "Sales" },
+    ],
+  };
+  api.context.mockResolvedValue({ organizations: [organization] });
+  api.saveForm.mockResolvedValue({ form: fixtureForm({ status: "draft" }) });
+  show("en");
+  await userEvent.click(await screen.findByRole("tab", { name: "Collection" }));
+  await userEvent.click(screen.getByRole("button", { name: "Create form" }));
+  const dialog = screen.getByRole("dialog", { name: "Create form" });
+  expect(within(dialog).getByRole("radio", { name: "All teams in this organization" })).toBeDisabled();
+  expect(within(dialog).getByRole("checkbox", { name: "Research" })).toBeChecked();
+  expect(within(dialog).queryByRole("checkbox", { name: "Sales" })).not.toBeInTheDocument();
+  await userEvent.click(within(dialog).getByRole("button", { name: "Save draft" }));
+  await waitFor(() =>
+    expect(api.saveForm).toHaveBeenCalledWith("session", expect.objectContaining({ team_ids: ["team-a"] })),
+  );
+});

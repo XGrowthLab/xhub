@@ -68,6 +68,14 @@ const retiredStandalone = [
 ];
 
 describe("dashboardAppPath", () => {
+  /** 月度页面别名由 Next 渲染，资源详情和 /gw 请求仍进后台；前置真实路径解析器，无数据写入。 */
+  it("routes monthly forms without swallowing resource APIs", () => {
+    expect(dashboardAppPath("/ui/monthly-forms")).toBe("/monthly-forms");
+    expect(dashboardAppPath("/monthly-forms/context")).toBeNull();
+    expect(dashboardAppPath("/monthly-forms/form-1")).toBeNull();
+    const response = middleware(new NextRequest("https://console.example/gw/monthly-forms?mine=true"));
+    expect(response.headers.get("x-middleware-rewrite")).toBe(new URL("/monthly-forms?mine=true", process.env.XHUB_GATEWAY_ORIGIN || "http://127.0.0.1:4000").href);
+  });
   /** 消息页独立于消息 API；/ui 别名进入页面，原始 API 仍由网关处理。 */
   it("routes the notifications UI without shadowing the notifications API", () => {
     expect(dashboardAppPath("/ui/message-center")).toBe("/message-center");

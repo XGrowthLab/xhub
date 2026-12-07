@@ -1,0 +1,81 @@
+"use client";
+
+import type { ComponentProps } from "react";
+import { AlertCircle, ChevronDown } from "lucide-react";
+import { useT } from "@/i18n";
+import { ApiError, readErrorMessage } from "@/lib/http/client";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { cn } from "@/lib/cva.config";
+
+/** 月度页面统一原生下拉框；参数沿用 select 属性，返回可键盘操作的选择器，只触发调用方传入的值变更。 */
+export function MonthlySelect({ className, children, ...props }: ComponentProps<"select">) {
+  return (
+    <div className="relative min-w-0">
+      <select
+        {...props}
+        className={cn(
+          "h-10 w-full appearance-none rounded-lg border border-input bg-background py-2 pl-3 pr-9 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
+          className,
+        )}
+      >
+        {children}
+      </select>
+      <ChevronDown className="pointer-events-none absolute right-3 top-3 size-4 text-muted-foreground" aria-hidden />
+    </div>
+  );
+}
+
+/** 将接口错误转为当前语言提示；参数为失败对象，返回错误区或空节点。
+ * 月度表单及角色操作调用；已知错误保留字段诊断，未知错误保留后端详情，不隐藏失败。 */
+export function MonthlyErrorNotice({ error }: { error: unknown }) {
+  const t = useT();
+  if (!error) return null;
+  const body = error instanceof ApiError ? (error.body as { error?: { code?: string; param?: string } }) : undefined;
+  const code = body?.error?.code ?? "";
+  const suffix = code.replace(/^monthly_/, "");
+  const known: Record<string, string> = {
+    invalid: "invalid",
+    forbidden: "forbidden",
+    not_found: "not_found",
+    conflict: "conflict",
+    closed: "closed",
+    not_open: "not_open",
+    published: "published",
+    form_limit: "form_limit",
+    participant_limit: "participant_limit",
+    internal: "unknown",
+  };
+  const statusMessages: Record<number, string> = { 403: "forbidden", 404: "not_found", 409: "conflict" };
+  const fallback = error instanceof ApiError ? statusMessages[error.status] : "";
+  const translation = known[suffix] || fallback;
+  return (
+    <Alert variant="destructive">
+      <AlertCircle aria-hidden />
+      <AlertTitle>{t("monthlyForms.errorTitle")}</AlertTitle>
+      <AlertDescription>
+        {translation
+          ? t(`monthlyForms.errors.${translation}`)
+          : readErrorMessage(error) || t("monthlyForms.errors.unknown")}
+        {body?.error?.param && (
+          <p className="mt-1 font-mono text-xs">{t("monthlyForms.errorField", { field: body.error.param })}</p>
+        )}
+      </AlertDescription>
+    </Alert>
+  );
+}
+
+/** 浏览器保存后台生成的文件；参数为 Blob 和文件名，返回无值，下载后撤销临时 URL。
+ * 仅在用户点击导出且接口成功后调用，不把报表持久存入浏览器缓存。 */
+export function saveMonthlyDownload({ blob, filename }: { blob: Blob; filename: string }): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  try {
+    anchor.click();
+  } finally {
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  }
+}

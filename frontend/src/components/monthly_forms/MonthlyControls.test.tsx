@@ -1,0 +1,70 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import { I18nProvider } from "@/i18n";
+import { ApiError } from "@/lib/http/client";
+import { MonthlyErrorNotice, saveMonthlyDownload } from "./MonthlyControls";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+/** 验证未知接口错误保留诊断正文，而已知资源上限双语可读；无网络请求，组件与语言状态每例清理。 */
+it.each(["en", "zh-CN"] as const)("shows an explicit participant-limit error in %s", (locale) => {
+  localStorage.clear();
+  document.cookie = "xhub_locale=; max-age=0; path=/";
+  render(
+    <I18nProvider initialLocale={locale}>
+      <MonthlyErrorNotice
+        error={new ApiError("limit", 400, { error: { code: "monthly_participant_limit", param: "team_ids" } })}
+      />
+    </I18nProvider>,
+  );
+  expect(
+    screen.getByText(
+      locale === "en"
+        ? "This form has too many participants. Select a smaller team scope."
+        : "本表单的参与人数超出上限，请缩小团队范围。",
+    ),
+  ).toBeVisible();
+  expect(screen.getByText(locale === "en" ? "Field: team_ids" : "字段：team_ids")).toBeVisible();
+});
+
+/** 验证未知错误不会被笼统文案吞掉；参数保留实际失败原因，卸载组件即可清理。 */
+it("keeps an unknown server diagnostic visible", () => {
+  render(
+    <I18nProvider initialLocale="en">
+      <MonthlyErrorNotice error={new ApiError("Gateway timed out at report generation", 502, {})} />
+    </I18nProvider>,
+  );
+  expect(screen.getByText("Gateway timed out at report generation")).toBeVisible();
+});
+
+/** 验证下载成功或点击失败后均回收临时 Blob URL 和链接；模拟浏览器点击，不生成真实文件或残留 DOM。 */
+it.each([false, true])("cleans up a temporary download even when click fails=%s", (fails) => {
+  const created = vi.fn(() => "blob:monthly-report");
+  const revoked = vi.fn();
+  vi.stubGlobal(
+    "URL",
+    class extends URL {
+      static createObjectURL = created;
+      static revokeObjectURL = revoked;
+    },
+  );
+  const click = vi
+    .spyOn(HTMLAnchorElement.prototype, "click")
+    .mockClear()
+    .mockImplementation(function (this: HTMLAnchorElement) {
+      expect(this.download).toBe("monthly.xlsx");
+      expect(this.href).toBe("blob:monthly-report");
+      if (fails) throw new Error("Download interrupted");
+    });
+  const file = { blob: new Blob(["report"]), filename: "monthly.xlsx" };
+  if (fails) expect(() => saveMonthlyDownload(file)).toThrow("Download interrupted");
+  else saveMonthlyDownload(file);
+  expect(created).toHaveBeenCalledExactlyOnceWith(file.blob);
+  expect(revoked).toHaveBeenCalledExactlyOnceWith("blob:monthly-report");
+  expect(click).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("link")).not.toBeInTheDocument();
+});

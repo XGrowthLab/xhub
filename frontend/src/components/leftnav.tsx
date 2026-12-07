@@ -23,6 +23,7 @@ import {
   BarChart3,
   Boxes,
   Building2,
+  ClipboardList,
   ChevronRight,
   ExternalLink,
   Folder,
@@ -143,6 +144,7 @@ const menuGroups: MenuGroup[] = [
     // administrator the team, and everyone else only what is theirs.
     groupLabel: "nav.groups.team",
     items: [
+      { key: "monthly-forms", page: "monthly-forms", label: "monthlyForms.title", icon: <ClipboardList {...ICON} /> },
       { key: "teams", page: "teams", label: "nav.teams", icon: <Users {...ICON} /> },
       { key: "projects", page: "projects", label: "nav.projects", icon: <Folder {...ICON} /> },
       { key: "organizations", page: "organizations", label: "nav.organizations", icon: <Building2 {...ICON} /> },

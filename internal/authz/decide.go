@@ -13,6 +13,8 @@ import (
 type Action string
 
 const (
+	// ActionMonthlyAccess 仅检查新填报域的有效组织身份；具体动作及团队范围在同一领域授权器内校验。
+	ActionMonthlyAccess Action = "monthly.access"
 	// Account management.
 	ActionUserRead  Action = "user.read"
 	ActionUserWrite Action = "user.write"
@@ -460,6 +462,11 @@ func (g *Guard) decide(ctx context.Context, action Action, obj Object) error {
 	}
 
 	switch action {
+	case ActionMonthlyAccess:
+		if g.z == nil || g.z.db == nil {
+			return ErrForbidden
+		}
+		return g.z.db.MonthlyPermission(ctx, iam.Actor{ID: g.actor.UserID, Kind: string(g.actor.Kind)}, obj.OrgID, "", "")
 	// ---------- account ----------
 	case ActionUserRead, ActionUserWrite, ActionUserCreate, ActionUserDelete:
 		return g.decideUser(action, obj, admin)

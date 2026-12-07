@@ -1,0 +1,131 @@
+import { createApiClient, ApiError, deriveErrorMessage } from "./client";
+import { getRequestBaseUrl, getAuthHeaderName } from "./runtime";
+import type {
+  MonthlyDetail,
+  MonthlyEntry,
+  MonthlyForm,
+  MonthlyOrganization,
+  MonthlyRole,
+} from "@/components/monthly_forms/types";
+
+const client = createApiClient({ getBaseUrl: getRequestBaseUrl, getAuthHeaderName });
+
+type FormSaveInput = Omit<MonthlyForm, "id" | "status"> & { id?: string };
+type RoleSaveInput = Omit<MonthlyRole, "id" | "user_ids"> & { id?: string };
+
+/** 构造严格的草稿写入 DTO；参数允许包含读取结果，返回后台认可的配置字段。
+ * 保存接口调用；主动剔除 ID、状态和权限等只读字段，编辑时保留指定成员范围，不扩大参与人员。 */
+function formInput(body: FormSaveInput) {
+  return {
+    title: body.title,
+    description: body.description,
+    month: body.month,
+    timezone: body.timezone,
+    opens_at: body.opens_at,
+    closes_at: body.closes_at,
+    period_start: body.period_start,
+    period_end: body.period_end,
+    options: body.options.map(({ id, label, amount_usd }) => ({ id, label, amount_usd })),
+    default_option_id: body.default_option_id,
+    team_ids: body.team_ids,
+    user_ids: body.user_ids ?? [],
+    revision: body.revision,
+  };
+}
+
+/** 构造角色定义 DTO；参数为角色草稿，返回名称、各动作范围、所属组织和修订号。
+ * 新建、编辑与复制共用；成员授权必须经过单独接口，不能随角色定义隐式复制或覆盖。 */
+function roleInput(body: RoleSaveInput) {
+  return {
+    organization_id: body.organization_id,
+    name: body.name,
+    grants: body.grants.map(({ action, team_ids }) => ({ action, team_ids })),
+    revision: body.revision,
+  };
+}
+
+/** 月度填报的专用接口集合；参数包含当前会话与组织/资源编号，返回后台授权后的数据。
+ * 调用方为月度填报页面；所有写入由服务端复核权限和版本，失败以 ApiError 传播，不修改旧额度或权限接口。 */
+export const monthlyAPI = {
+  context: (accessToken: string) =>
+    client.get<{ organizations: MonthlyOrganization[] }>("/monthly-forms/context", { accessToken }),
+  forms: (accessToken: string, organization_id: string, mine: boolean) =>
+    client.get<{ forms: MonthlyForm[] }>("/monthly-forms", { accessToken, query: { organization_id, mine } }),
+  detail: (accessToken: string, id: string) =>
+    client.get<MonthlyDetail>(`/monthly-forms/${encodeURIComponent(id)}`, { accessToken }),
+  saveForm: (accessToken: string, body: FormSaveInput) =>
+    body.id
+      ? client.put<{ form: MonthlyForm }>(`/monthly-forms/${encodeURIComponent(body.id)}`, {
+          accessToken,
+          body: formInput(body),
+        })
+      : client.post<{ form: MonthlyForm }>("/monthly-forms", {
+          accessToken,
+          body: { ...formInput(body), organization_id: body.organization_id },
+        }),
+  publish: (accessToken: string, id: string, revision: number) =>
+    client.post<{ form: MonthlyForm }>(`/monthly-forms/${encodeURIComponent(id)}/publish`, {
+      accessToken,
+      body: { revision },
+    }),
+  entries: (accessToken: string, id: string) =>
+    client.get<{ entries: MonthlyEntry[] }>(`/monthly-forms/${encodeURIComponent(id)}/entries`, { accessToken }),
+  respond: (accessToken: string, id: string, option_id: string, revision: number) =>
+    client.put<{ entry: MonthlyEntry }>(`/monthly-forms/${encodeURIComponent(id)}/response`, {
+      accessToken,
+      body: { option_id, revision },
+    }),
+  supplement: (
+    accessToken: string,
+    id: string,
+    userID: string,
+    body: { option_id: string; revision: number; reason: string },
+  ) =>
+    client.put<{ entry: MonthlyEntry }>(
+      `/monthly-forms/${encodeURIComponent(id)}/entries/${encodeURIComponent(userID)}`,
+      { accessToken, body },
+    ),
+  roles: (accessToken: string, organization_id: string) =>
+    client.get<{ roles: MonthlyRole[] }>("/monthly-roles", { accessToken, query: { organization_id } }),
+  saveRole: (accessToken: string, body: RoleSaveInput) =>
+    body.id
+      ? client.put<{ role: MonthlyRole }>(`/monthly-roles/${encodeURIComponent(body.id)}`, {
+          accessToken,
+          body: roleInput(body),
+        })
+      : client.post<{ role: MonthlyRole }>("/monthly-roles", { accessToken, body: roleInput(body) }),
+  roleMembers: (
+    accessToken: string,
+    id: string,
+    body: { user_ids: string[]; revision: number; organization_id: string },
+  ) =>
+    client.put<{ role: MonthlyRole }>(`/monthly-roles/${encodeURIComponent(id)}/members`, {
+      accessToken,
+      body,
+    }),
+  deleteRole: (accessToken: string, id: string, organization_id: string, revision: number) =>
+    client.delete(`/monthly-roles/${encodeURIComponent(id)}`, { accessToken, query: { organization_id, revision } }),
+};
+
+/** 获取后台生成的 Excel；参数为会话、期次、报表类型和界面语言，返回文件内容与安全文件名。
+ * 月度导出按钮调用；保留服务端错误详情，失败不产生空下载文件，不通过查询参数发送凭据。 */
+export async function fetchMonthlyReport(
+  accessToken: string,
+  id: string,
+  kind: "choices" | "usage",
+  locale: string,
+): Promise<{ blob: Blob; filename: string }> {
+  const url = `${getRequestBaseUrl()}/monthly-forms/${encodeURIComponent(id)}/export?${new URLSearchParams({ kind, locale })}`;
+  const response = await fetch(url, { headers: { [getAuthHeaderName()]: `Bearer ${accessToken}` } });
+  if (!response.ok) {
+    const raw = await response.text();
+    let body: unknown = raw;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      /* 非 JSON 上游错误仍保留原文供诊断。 */
+    }
+    throw new ApiError(typeof body === "string" ? body : deriveErrorMessage(body), response.status, body);
+  }
+  return { blob: await response.blob(), filename: `monthly-${kind}-${id}.xlsx` };
+}

@@ -161,6 +161,13 @@ describe("Sidebar (leftnav)", () => {
   });
 
   describe("layering by identity", () => {
+    /** 普通组织成员应能发现月度填报入口；导航不假设管理员权限，实际操作由页面上下文授权；组件卸载即清理。 */
+    it("shows monthly forms to members without granting administration", () => {
+      setIdentity(MEMBER_CAPS, [{ team_id: "t1", role: "member" }]);
+      renderWithProviders(<Sidebar {...defaultProps} />);
+      expect(screen.getByRole("link", { name: "Monthly forms", exact: true })).toHaveAttribute("href", "/ui/monthly-forms");
+      expect(screen.queryByRole("link", { name: "Organizations", exact: true })).not.toBeInTheDocument();
+    });
     it("gives a platform administrator every group", () => {
       setIdentity(PLATFORM_ADMIN_CAPS);
       renderWithProviders(<Sidebar {...defaultProps} />);
