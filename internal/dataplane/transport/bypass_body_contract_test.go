@@ -197,3 +197,28 @@ func BenchmarkBypassBodyProjection(b *testing.B) {
 		})
 	}
 }
+
+// TestBypassCodexResponsesContext 验证 JSON 透传只替换已知 Codex 上下文；使用本地原始字节，不访问上游。
+// 验证原载体、未知扩展、精确整数和正常工具字段均保留；不创建外部资源。
+func TestBypassCodexResponsesContext(t *testing.T) {
+	raw := []byte(`{"model":"fixture","extension":9007199254740993,"input":[{"type":"function_call_output","namespace":"agent","name":"browser_tabs","output":"[]"},{"type":"function_call_output","call_id":"call_1","output":"unchanged","nested_number":9007199254740995}]}`)
+	original, err := ParseBypassBody(raw, "application/json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := original.WithCodexResponsesContext()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(got.Raw, []byte(`"role":"user"`)) || !bytes.Contains(got.Raw, []byte("9007199254740993")) ||
+		!bytes.Contains(got.Raw, []byte("9007199254740995")) || !bytes.Contains(got.Raw, []byte(`"call_id":"call_1"`)) {
+		t.Fatalf("透传出了错误的内容: %s", got.Raw)
+	}
+	if original.Fields["input"].([]any)[0].(map[string]any)["type"] != "function_call_output" || !bytes.Equal(original.Raw, raw) {
+		t.Fatal("原始日志载体被更改")
+	}
+	again, err := got.WithCodexResponsesContext()
+	if err != nil || !bytes.Equal(again.Raw, got.Raw) {
+		t.Fatal("已经规范化的载体不应重复改写")
+	}
+}

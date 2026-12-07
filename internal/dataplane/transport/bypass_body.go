@@ -7,9 +7,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"mime/multipart"
 	"net/textproto"
+	"slices"
+
+	llmdialogue "github.com/sunqirui1987/xhub/internal/llm/dialogue"
 )
 
 // bypassPart 保存 multipart 一个原始分段的头、名称及字节内容。
@@ -26,8 +30,7 @@ type bypassPart struct {
 
 // BypassBody 同时保存原生请求的完整字节和可用于路由、会话及计价的字段投影。
 // ParseBypassBody 产生，原生执行器消费；JSON 保留原始精度，multipart 保留边界、文件及分段顺序。
-// Payload 构建上游载荷时消费网关控制字段，不改写 Raw；字段投影不能替代原始正文进行无损转发。
-// 由 ParseBypassBody 构造后在当前请求内只读传递；Raw、Fields、Parts 不得原地修改或跨请求共享。
+// Raw、Fields、Parts 只在当前请求内使用，不得原地修改或跨请求共享。
 type BypassBody struct {
 	// 客户端原始正文；模型替换或控制字段过滤时构建新的正文，不原地改写观测内容。
 	Raw []byte
@@ -39,6 +42,44 @@ type BypassBody struct {
 	Boundary string
 	// 按原始顺序保存的分段；网关字段可移除，其余字段和文件保持原协议。
 	Parts []bypassPart
+}
+
+// WithCodexResponsesContext 用替换后的 JSON 载体承接 Codex 的独立文本上下文。
+// 仅 Responses 创建调用；参数为只读载体自身，返回副本或序列化错误。未匹配时直接返回原值，不重写未知字段和精确数字。
+// 调用方保留原载体用于入站日志；转换不增加网络尝试、不修改已关联的工具结果。
+func (b BypassBody) WithCodexResponsesContext() (BypassBody, error) {
+	if b.Media != "application/json" {
+		return b, nil
+	}
+	replacements := llmdialogue.CodexContextReplacements(b.Fields["input"])
+	if len(replacements) == 0 {
+		return b, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(b.Raw, &fields); err != nil {
+		return b, err
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(fields["input"], &items); err != nil {
+		return b, err
+	}
+	input := slices.Clone(b.Fields["input"].([]any))
+	if len(items) != len(input) {
+		return b, fmt.Errorf("invalid Responses input")
+	}
+	for index, message := range replacements {
+		items[index], _ = json.Marshal(message)
+		input[index] = message
+	}
+	fields["input"], _ = json.Marshal(items)
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		return b, err
+	}
+	b.Raw = raw
+	b.Fields = maps.Clone(b.Fields)
+	b.Fields["input"] = input
+	return b, nil
 }
 
 // ParseBypassBody 提取原生载荷的路由/计价字段，同时保留完整原字节和 multipart 分段。

@@ -80,6 +80,7 @@ func ServeBypass(h dpcontract.Bypass, w http.ResponseWriter, r *http.Request, hi
 // 返回值：无，写入原生响应或网关错误；由 ServeBypass 的创建/计数分支调用，计数不预留或结算生成费用。
 // 公开模型可来自正文或登记路径；路径固定模型必须唯一映射公开别名，歧义时要求显式选择。
 // 每个候选都复核实际模型/组权限，附加服务端凭据，用登记传输替换模型并移除网关字段。
+// Responses 创建入口兼容 Codex 独立文本上下文，保留原始入站正文供日志使用。
 // 同步对话且非 background 才允许安全重放；异步创建遭遇网络中断、超时或 5xx 时可能已创建付费任务，因此不能盲目再创建。
 // disable_fallbacks 只禁止跨目标回退；Required 父响应归属同时禁止普通重放。流写出后发生错误也立即终止。
 // 原生对话遇到明确的历史验签 400 时，可保留正在执行的工具轮次，用同一部署补一次兼容请求。
@@ -90,6 +91,14 @@ func serveBypassCreate(h dpcontract.Bypass, w http.ResponseWriter, r *http.Reque
 	countOnly := hit.Action.Name == "count_tokens"
 	// 复用入口已验证的载体，避免再次解码 JSON 或复制 multipart 文件；候选改写不修改原载体。
 	body, raw := requestBody.Fields, requestBody.Raw
+	if hit.Transport.Protocol == "openai-responses" && hit.Action.Name == "create" {
+		prepared, err := requestBody.WithCodexResponsesContext()
+		if err != nil {
+			util.WriteTypedError(w, r.URL.Path, 400, "invalid_request", err.Error())
+			return
+		}
+		requestBody, body = prepared, prepared.Fields
+	}
 	policyBody := body
 	if countOnly {
 		// 只读 token 计数不会执行搜索，不受生成请求的搜索限制。
