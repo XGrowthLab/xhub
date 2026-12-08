@@ -139,7 +139,9 @@ export function registerMonthlyFormsScenario(locale: Locale) {
       const description = "Original 中文说明 must stay unchanged";
       const now = new Date();
       const start = new Date(now.getTime() + 2 * 86400000);
-      await stableGoto(page, "/monthly-forms");
+      // 首页书签须进入当前独立页并保留额外查询，随后继续真实建表、发布和员工填报，防止仅修复静态映射测试。
+      await stableGoto(page, "/?page=monthly-forms&source=monthly-bookmark");
+      await expect(page).toHaveURL(/\/ui\/monthly-forms\/?\?source=monthly-bookmark$/);
       await expect(page.getByRole("heading", { name: tr("title"), exact: true })).toBeVisible();
       await page.getByRole("combobox", { name: tr("organization"), exact: true }).selectOption(organization);
       await page.getByRole("tab", { name: tr("collection"), exact: true }).click();

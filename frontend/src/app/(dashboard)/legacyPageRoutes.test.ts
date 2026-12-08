@@ -5,6 +5,13 @@ import { legacyPageRedirectHref } from "./legacyPageRoutes";
 const redirect = (query: string) => legacyPageRedirectHref(new URLSearchParams(query));
 
 describe("legacyPageRedirectHref", () => {
+  /** 月度填报首页书签应进入独立页面，保留业务查询且不接受近似入口；前置纯查询参数，无外部资源或清理。 */
+  it("opens monthly form bookmarks without dropping unrelated query parameters", () => {
+    const original = new URLSearchParams("page=monthly-forms&organization_id=org%2B1&source=bookmark");
+    expect(legacyPageRedirectHref(original)).toBe("/ui/monthly-forms?organization_id=org%2B1&source=bookmark");
+    expect(original.get("page")).toBe("monthly-forms");
+    expect(redirect("page=monthly-forms-admin")).toBeNull();
+  });
   /** 验证对账书签保留来源参数并拒绝近似路径；纯函数，无外部资源需要清理。 */
   it("opens reconciliation bookmarks with the original source query", () => {
     expect(redirect("page=reconciliation&source_id=supplier-a")).toBe("/ui/reconciliation?source_id=supplier-a");

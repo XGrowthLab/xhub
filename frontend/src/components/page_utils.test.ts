@@ -9,6 +9,7 @@ import { menuGroups } from "./leftnav";
 import { pageDescriptions } from "./page_metadata";
 import { internalUserRoles } from "@/utils/roles";
 import { t } from "@/i18n";
+import { setActiveLocale } from "@/i18n/runtime";
 
 /**
  * Check if a page is accessible to internal users
@@ -26,6 +27,19 @@ const isPageAccessibleToInternalUsers = (pageRoles?: string[]): boolean => {
 };
 
 describe("Page Utils - LeftNav Sync", () => {
+  /** 月度填报的页面设置使用实际双语说明而非未翻译键；前置真实导航及词典，验证标签和说明后恢复英文运行时。 */
+  it.each([
+    ["en", "Monthly forms", "Collect monthly choices and export submissions and usage reports"],
+    ["zh-CN", "月度填报", "按月收集员工选择，导出填报与用量报表"],
+  ] as const)("localizes the monthly forms page metadata in %s", (locale, label, description) => {
+    setActiveLocale(locale);
+    try {
+      expect(getAvailablePages().find((page) => page.page === "monthly-forms")).toMatchObject({ label, description });
+      expect(pageDescriptions["monthly-forms"]).toBe("desc.monthly-forms");
+    } finally {
+      setActiveLocale("en");
+    }
+  });
   it("should return all pages from leftnav configuration", () => {
     const availablePages = getAvailablePages();
 
