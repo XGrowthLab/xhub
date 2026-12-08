@@ -21,22 +21,30 @@ import MonthlyFormEditor from "./MonthlyFormEditor";
 import MonthlyResponse from "./MonthlyResponse";
 import MonthlyEntries from "./MonthlyEntries";
 import MonthlyRoles from "./MonthlyRoles";
+import QuotaApprovalsPanel from "@/components/quota_approvals/QuotaApprovalsPanel";
+import { quotaDeepLink } from "@/components/quota_approvals/state";
 import BudgetCyclesPanel from "@/components/budget_cycles/BudgetCyclesPanel";
 import { formatMonthlyDate, monthlyFormState } from "./formState";
 import type { MonthlyForm } from "./types";
 
-/** 月度填报统一入口；参数为当前会话与本人编号，返回填报、额度周期和授权页签。
+/** 月度业务统一入口；参数为当前会话、本人编号和可选站内查询，返回填报、额度周期、提额审批和授权页签。
+ * initialSearch 只定位组织/申请，不能授予读取或办理权限；路由按会话与查询变化重新挂载。
  * 组织和资源权限均由后台返回，查询键包含身份和组织防止串数据；所有写入由专用 API 执行，额度周期另行使用预算权限校验。 */
 export default function MonthlyFormsPanel({
   accessToken,
   currentUserID,
+  initialSearch,
 }: {
   accessToken: string | null;
   currentUserID?: string | null;
+  initialSearch?: string;
 }) {
   const { t, locale } = useI18n();
-  const [organizationID, setOrganizationID] = useState("");
-  const [view, setView] = useState("mine");
+  const [link] = useState(() =>
+    quotaDeepLink(initialSearch ?? (typeof window === "undefined" ? "" : window.location.search)),
+  );
+  const [organizationID, setOrganizationID] = useState(link.organizationID);
+  const [view, setView] = useState(link.approvals ? "approvals" : "mine");
   const [selectedID, setSelectedID] = useState("");
   const [editor, setEditor] = useState<MonthlyForm | "new" | null>(null);
   const [publishing, setPublishing] = useState(false);
@@ -52,7 +60,11 @@ export default function MonthlyFormsPanel({
   });
   const organizations = context.data?.organizations ?? [];
   const organization = organizations.find((item) => item.id === organizationID) ?? organizations[0];
-  const canCollect = Boolean(organization?.permissions.length);
+  const canCollect = Boolean(
+    organization?.permissions.some(
+      (action) => action.startsWith("form.") || action.startsWith("entry.") || action === "usage.export",
+    ),
+  );
   const viewAllowed = (view !== "roles" || organization?.can_manage_roles) && (view !== "collection" || canCollect);
   const activeView = viewAllowed ? view : "mine";
   const forms = useQuery({
@@ -162,6 +174,7 @@ export default function MonthlyFormsPanel({
               <TabsTrigger value="mine">{t("monthlyForms.mine")}</TabsTrigger>
               {canCollect && <TabsTrigger value="collection">{t("monthlyForms.collection")}</TabsTrigger>}
               <TabsTrigger value="budget-cycles">{t("budgetCycles.title")}</TabsTrigger>
+              <TabsTrigger value="approvals">{t("quotaApprovals.title")}</TabsTrigger>
               {organization.can_manage_roles && <TabsTrigger value="roles">{t("monthlyForms.roles")}</TabsTrigger>}
             </TabsList>
             {(["mine", "collection"] as const)
@@ -304,15 +317,27 @@ export default function MonthlyFormsPanel({
                 </TabsContent>
               ))}
             {accessToken && (
-              <TabsContent value="budget-cycles" className="pt-4">
-                <BudgetCyclesPanel
-                  key={organization.id}
-                  organizationID={organization.id}
-                  currentUserID={currentUserID}
-                  accessToken={accessToken}
-                  canExport={organization.permissions.includes("usage.export")}
-                />
-              </TabsContent>
+              <>
+                <TabsContent value="approvals" className="pt-4">
+                  {accessToken && (
+                    <QuotaApprovalsPanel
+                      key={`${accessToken}:${organization.id}`}
+                      accessToken={accessToken}
+                      organizationID={organization.id}
+                      initialRequestID={link.organizationID === organization.id ? link.requestID : ""}
+                    />
+                  )}
+                </TabsContent>
+                <TabsContent value="budget-cycles" className="pt-4">
+                  <BudgetCyclesPanel
+                    key={organization.id}
+                    organizationID={organization.id}
+                    currentUserID={currentUserID}
+                    accessToken={accessToken}
+                    canExport={organization.permissions.includes("usage.export")}
+                  />
+                </TabsContent>
+              </>
             )}
             {organization.can_manage_roles && accessToken && (
               <TabsContent value="roles" className="pt-4">

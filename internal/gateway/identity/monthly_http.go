@@ -36,9 +36,10 @@ func monthlySession(g Gate, w http.ResponseWriter, r *http.Request) (*auth.Princ
 	return p, true
 }
 
-// monthlyBody 严格读取有限大小的 JSON 对象；请求包含未知字段、多段 JSON 或空正文时响应明确错误。
+// monthlyBody 严格读取有限大小的 JSON 对象；required 可指定必须显式提供的字段路径。
+// 请求包含未知字段、多段 JSON、空正文或必填 null 时响应明确错误，保留显式 false/零值。
 // handler 调用；返回输入及成功标志，不访问数据库，失败后调用方不得执行写入。
-func monthlyBody[T any](w http.ResponseWriter, r *http.Request) (T, bool) {
+func monthlyBody[T any](w http.ResponseWriter, r *http.Request, required ...string) (T, bool) {
 	var value T
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
 	var raw json.RawMessage
@@ -68,6 +69,10 @@ func monthlyBody[T any](w http.ResponseWriter, r *http.Request) (T, bool) {
 		monthlyFailure(w, r, &iam.MonthlyError{Code: "monthly_invalid", Field: field})
 		return value, false
 	}
+	if err := monthlyRequiredFields(raw, required); err != nil {
+		monthlyFailure(w, r, err)
+		return value, false
+	}
 	return value, true
 }
 
@@ -79,6 +84,10 @@ func monthlyFailure(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.As(err, &domain) {
 		code, field = domain.Code, domain.Field
 		switch {
+		case code == "quota_approval_self_review":
+			status = http.StatusForbidden
+		case code == "quota_approval_no_approver", code == "quota_approval_expired", code == "quota_approval_stale", code == "quota_approval_pending", code == "quota_approval_not_pending", code == "quota_approval_not_retryable", code == "quota_approval_disabled":
+			status = http.StatusConflict
 		case strings.Contains(code, "forbidden"):
 			status = http.StatusForbidden
 		case strings.Contains(code, "not_found"):

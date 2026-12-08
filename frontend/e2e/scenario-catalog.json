@@ -3588,5 +3588,19 @@
     "title": "budget cycles activate adjust expire and export zh-CN",
     "kind": "implemented",
     "environment": "default offline; E2E_BUDGET_CYCLES=1; real PostgreSQL and local supplier; calendar clock is test-only"
+  },
+  {
+    "id": "REG-quota-approvals-en",
+    "file": "e2e/scenarios/regression/quota-approvals-en.test.ts",
+    "title": "quota approvals configure delegate apply bill and expire en",
+    "kind": "implemented",
+    "environment": "default offline; E2E_BUDGET_CYCLES=1; real PostgreSQL and local supplier; approval clock and dispatch control are test-only"
+  },
+  {
+    "id": "REG-quota-approvals-zh-CN",
+    "file": "e2e/scenarios/regression/quota-approvals-zh-CN.test.ts",
+    "title": "quota approvals configure delegate apply bill and expire zh-CN",
+    "kind": "implemented",
+    "environment": "default offline; E2E_BUDGET_CYCLES=1; real PostgreSQL and local supplier; approval clock and dispatch control are test-only"
   }
 ]

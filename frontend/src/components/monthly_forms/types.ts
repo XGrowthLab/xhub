@@ -5,7 +5,12 @@ export type MonthlyAction =
   | "entry.read"
   | "entry.supplement"
   | "entry.export"
-  | "usage.export";
+  | "usage.export"
+  | "quota.request"
+  | "quota.review"
+  | "quota.configure"
+  | "quota.delegate"
+  | "quota.reassign";
 
 export interface MonthlyOrganization {
   id: string;
@@ -85,4 +90,9 @@ export const monthlyActions: MonthlyAction[] = [
   "entry.supplement",
   "entry.export",
   "usage.export",
+  "quota.request",
+  "quota.review",
+  "quota.configure",
+  "quota.delegate",
+  "quota.reassign",
 ];

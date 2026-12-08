@@ -9,7 +9,7 @@ import (
 	"unicode/utf8"
 )
 
-var monthlyActions = []string{"form.read", "form.write", "form.publish", "entry.read", "entry.supplement", "entry.export", "usage.export"}
+var monthlyActions = []string{"form.read", "form.write", "form.publish", "entry.read", "entry.supplement", "entry.export", "usage.export", "quota.request", "quota.review", "quota.configure", "quota.delegate", "quota.reassign"}
 var monthlyOptionID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 
 // monthlyError 创建可由 HTTP 层按 code/field 翻译的领域错误；不把用户输入拼入错误文本。

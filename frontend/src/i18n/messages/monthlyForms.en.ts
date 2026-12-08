@@ -94,6 +94,12 @@ export const monthlyFormsEn = {
   permissions: "Allowed actions",
   roleHint: "Each action has its own team scope. These roles do not grant platform, model, key or conversation access.",
   permission: {
+    quota_request: "Submit own allowance requests",
+    quota_review: "Review assigned requests",
+    quota_configure: "Configure organization approval rules",
+    quota_delegate: "Manage approval delegations",
+    quota_reassign: "Reassign pending requests",
+
     form_read: "View forms",
     form_write: "Create and edit drafts",
     form_publish: "Publish forms",

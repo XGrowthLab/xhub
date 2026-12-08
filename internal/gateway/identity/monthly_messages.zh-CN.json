@@ -75,5 +75,15 @@
   "cycle_stopped": "已停止续期",
   "cycle_export_note": "每行额度属于所列完整周期，不跨周期相加。实际用量仅统计报表区间与周期的交集，并按请求开始时的部门归属列出；调整明细列出相关周期的全部调整。未入账费用会出现在后续导出版本。",
   "budget_cycle_scope_removed": "管理员在整批生效前明确取消了此成员的待发放额度，其他成员仍按原冻结额度执行。",
-  "budget_cycle_report_scope_conflict": "所选区间含跨部门调岗消费，当前权限不能同时覆盖对应周期额度；请由获授权覆盖相关部门的管理员导出完整报表。"
+  "budget_cycle_report_scope_conflict": "所选区间含跨部门调岗消费，当前权限不能同时覆盖对应周期额度；请由获授权覆盖相关部门的管理员导出完整报表。",
+  "quota_approval_disabled": "提额申请尚未启用，请联系组织管理员配置。",
+  "quota_approval_conflict": "记录已变化或幂等键已被不同操作使用，请刷新后重试。",
+  "quota_approval_no_approver": "该步骤没有唯一且具备权限的有效审批人，请检查人员、团队负责人和角色配置。",
+  "quota_approval_self_review": "不能审批自己的提额申请，请由其他有权人员办理。",
+  "quota_approval_expired": "申请所属额度周期已结束，不能将此次提额加到下一期，请重新申请。",
+  "quota_approval_stale": "申请后的额度、人员归属或授权已变化，不能按旧信息生效，请撤回并重新申请。",
+  "quota_approval_pending": "当前周期已有未完成的提额申请，请先办理或撤回。",
+  "quota_approval_not_pending": "该申请当前不在待审批状态，无法执行此次操作，请刷新进度。",
+  "quota_approval_not_retryable": "只有最终节点的有效审批人或代理人可以重试执行失败的申请。",
+  "quota_approval_invalid_delegation": "代理配置无效，请检查双方权限、团队范围和起止时间；不支持多级转委托。"
 }

@@ -1,3 +1,4 @@
+import { quotaApprovals } from "./quotaApprovals.zh-CN";
 import { monthlyFormsZhCN } from "./monthlyForms.zh-CN";
 import { budgetCyclesZhCN } from "./budgetCycles.zh-CN";
 import { reconciliation } from "./reconciliation.zh-CN";
@@ -20,6 +21,7 @@ import { cacheAdminZhCN } from "./cacheAdmin.zh-CN";
 
 export const zhCN = {
   monthlyForms: monthlyFormsZhCN,
+  quotaApprovals,
   budgetCycles: budgetCyclesZhCN,
   reconciliation,
   versionUpdates: {

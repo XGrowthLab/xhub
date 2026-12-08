@@ -2397,6 +2397,38 @@
       "status": "peripheral-unmigrated"
     },
     {
+      "route": "GET /quota-approvals/context",
+      "sources": [
+        "internal/gateway/identity/quota_approval_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "GET /quota-approvals/delegations",
+      "sources": [
+        "internal/gateway/identity/quota_approval_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "GET /quota-approvals/requests",
+      "sources": [
+        "internal/gateway/identity/quota_approval_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "GET /quota-approvals/requests/{request_id}",
+      "sources": [
+        "internal/gateway/identity/quota_approval_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
       "route": "GET /reconciliation/sources/{id}/period",
       "sources": [
         "internal/gateway/reconciliation.go"
@@ -5554,6 +5586,54 @@
       "status": "peripheral-unmigrated"
     },
     {
+      "route": "POST /quota-approvals/delegations",
+      "sources": [
+        "internal/gateway/identity/quota_approval_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "POST /quota-approvals/requests",
+      "sources": [
+        "internal/gateway/identity/quota_approval_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "POST /quota-approvals/requests/{request_id}/decision",
+      "sources": [
+        "internal/gateway/identity/quota_approval_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "POST /quota-approvals/requests/{request_id}/reassign",
+      "sources": [
+        "internal/gateway/identity/quota_approval_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "POST /quota-approvals/requests/{request_id}/retry",
+      "sources": [
+        "internal/gateway/identity/quota_approval_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "POST /quota-approvals/requests/{request_id}/withdraw",
+      "sources": [
+        "internal/gateway/identity/quota_approval_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
       "route": "POST /rag/ingest",
       "sources": [
         "catalog"
@@ -7175,6 +7255,22 @@
       "route": "PUT /prompts/{prompt_id}",
       "sources": [
         "catalog"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "PUT /quota-approvals/delegations/{delegation_id}",
+      "sources": [
+        "internal/gateway/identity/quota_approval_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "PUT /quota-approvals/policy",
+      "sources": [
+        "internal/gateway/identity/quota_approval_mount.go"
       ],
       "contract": null,
       "status": "peripheral-unmigrated"
