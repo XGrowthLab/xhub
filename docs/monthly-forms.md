@@ -4,7 +4,7 @@
 
 Monthly forms collect a single choice from existing XHub employees for a specified period, such as a company gateway allowance or tool reimbursement. Each organization defines its own question, options, default, USD amounts, dates and teams. LDAP or an HR directory is not required.
 
-This is phase one of [#312](https://github.com/XGrowthLab/xhub/issues/312). **Selecting an option does not change a gateway budget.** Organization-wide cycles, base allowances and temporary increase approvals come later. Existing individual monthly refresh settings remain effective; see [individual monthly budgets](development/en/user-monthly-budget.md).
+Monthly forms are the phase-one capability of [#312](https://github.com/XGrowthLab/xhub/issues/312). **Selecting an option does not change a gateway budget.** See [Budget cycles](budget-cycles.md) for organization-wide allowances and [Quota approvals](quota-approvals.md) for current-period increases and delegates. Existing individual monthly refresh settings remain effective; see [individual monthly budgets](development/en/user-monthly-budget.md).
 
 ## Configure and publish
 
@@ -35,7 +35,7 @@ For example, a finance role may read, supplement and export the Product team's e
 
 Both reports include a metadata sheet with the form, month, timezone, deadline, exact reporting period, export ID, version and generation time. Unfilled and zero-usage members remain present. The stable XHub member ID is the join key; the system does not assume an email prefix is an LDAP or employee ID.
 
-Usage comes from `usage_events`, with inclusive start and exclusive end. It does not depend on retained request bodies or error logs. Request totals count the events in that billing source, not every rejected gateway access. Historical spending stays with the team recorded when it occurred, so a transferred member can have multiple rows. Option amounts and actual spending are separate; period base allowances and adjustments await phase two.
+Usage comes from `usage_events`, with inclusive start and exclusive end. It does not depend on retained request bodies or error logs. Request totals count the events in that billing source, not every rejected gateway access. Historical spending stays with the team recorded when it occurred, so a transferred member can have multiple rows. Option amounts and actual spending are separate; usage exports attach period base allowances and adjustments when organization cycles are enabled.
 
 Every new export saves an immutable data snapshot with a new version. Corrections or late billing can be reflected by generating another version. Historical downloads recheck current permissions; revoked or narrowed access blocks a report outside the new scope. Original names, choices and reasons are preserved while headings and system statuses follow the selected language. Text cells cannot execute as Excel formulas.
 
@@ -46,7 +46,7 @@ Every new export saves an immutable data snapshot with a new version. Correction
 - At most 1,000 forms per organization list. History is not deleted automatically.
 - JSON export snapshots remain in the database; XLSX files are generated in memory. Each new version adds storage. Automatic retention and cleanup are not implemented yet.
 - Publication and export validate Excel text limits and finite amounts, returning a field-specific error without saving a failed report. Current profile data can be corrected before publication. Invalid historical identity or billing fields require an administrator's controlled repair; editing a current name does not rewrite a published snapshot.
-- Automatic recurring publication, organization reset controls, approvals, notifications, department trees, built-in role templates and form feature switches are deferred. The UI does not claim these are enabled.
+- Automatic recurring publication, department trees, built-in role templates and separate form feature switches remain deferred. Budget cycles and quota approvals are configured independently and are not automatically enabled for an organization.
 - Existing budgets, model/Key permissions and coverage thresholds remain unchanged.
 
 See the [developer notes](development/monthly-forms.md) for the HTTP contract and persistence boundaries.

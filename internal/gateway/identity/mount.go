@@ -25,6 +25,7 @@ func Module(h interface {
 	return util.Bind("identity", func(reg util.Registrar) {
 		// 月度填报独立授权，业务角色不扩展旧模型、预算或平台权限；公开读取也只返回本人或授权范围。
 		mountMonthly(reg, h)
+		mountQuotaApprovals(reg, h)
 		// 消息中心只允许当前登录用户访问自己的消息，不改变已有权限规则。
 		reg.Handle("GET /notifications", func(w http.ResponseWriter, r *http.Request) { NotificationsList(h, w, r) })
 		reg.Handle("GET /notifications/market-detail", func(w http.ResponseWriter, r *http.Request) { NotificationMarketDetail(h, w, r) })

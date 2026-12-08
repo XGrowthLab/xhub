@@ -160,6 +160,9 @@ func (db *DB) Migrate(ctx context.Context) error {
 	if _, err := db.Engine.Context(ctx).Exec(budgetCycleSchemaSQL); err != nil {
 		return err
 	}
+	if _, err := db.Engine.Context(ctx).Exec(quotaApprovalSchemaSQL); err != nil {
+		return err
+	}
 	return db.migrateMonitorTPS(ctx)
 }
 

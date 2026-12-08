@@ -75,5 +75,15 @@
   "cycle_stopped": "Renewal stopped",
   "cycle_export_note": "Each allowance belongs to its full period; do not add limits across periods. Usage covers only the intersection of the report range and each period, grouped by the department at request start. Adjustments list all changes for those periods. Pending charges may appear in later export versions.",
   "budget_cycle_scope_removed": "This member’s pending allowance was explicitly cancelled before the batch activated. Other members keep their frozen allocations.",
-  "budget_cycle_report_scope_conflict": "This range includes usage after a department transfer. Your permissions do not cover the corresponding original allowance period. Ask an administrator authorized for the involved departments to export a complete report."
+  "budget_cycle_report_scope_conflict": "This range includes usage after a department transfer. Your permissions do not cover the corresponding original allowance period. Ask an administrator authorized for the involved departments to export a complete report.",
+  "quota_approval_disabled": "Quota requests are disabled. Ask your organization administrator to configure the workflow.",
+  "quota_approval_conflict": "The record changed or this idempotency key was used for another operation. Refresh and retry.",
+  "quota_approval_no_approver": "This step has no unique eligible approver. Check the assigned person, team administrators and role permissions.",
+  "quota_approval_self_review": "You cannot approve or reject your own quota request. Another authorized person must handle it.",
+  "quota_approval_expired": "The request period has ended. This increase cannot be applied to the next period; submit a new request.",
+  "quota_approval_stale": "The allowance, membership or authorization changed after submission. Withdraw and submit a new request using the current information.",
+  "quota_approval_pending": "An unresolved quota request already exists for this period. Complete or withdraw it first.",
+  "quota_approval_not_pending": "This request is no longer pending and cannot accept this action. Refresh its progress.",
+  "quota_approval_not_retryable": "Only the effective final approver or delegate can retry a request whose execution failed.",
+  "quota_approval_invalid_delegation": "The delegation is invalid. Check both users’ permissions, team scope and validity dates. Chained delegation is not supported."
 }

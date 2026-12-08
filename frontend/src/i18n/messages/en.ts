@@ -1,3 +1,4 @@
+import { quotaApprovals } from "./quotaApprovals.en";
 import { monthlyFormsEn } from "./monthlyForms.en";
 import { budgetCyclesEn } from "./budgetCycles.en";
 import { reconciliation } from "./reconciliation.en";
@@ -19,6 +20,7 @@ import { cacheAdminEn } from "./cacheAdmin.en";
 
 export const en = {
   monthlyForms: monthlyFormsEn,
+  quotaApprovals,
   budgetCycles: budgetCyclesEn,
   reconciliation,
   versionUpdates: {

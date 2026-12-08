@@ -320,7 +320,7 @@ func TestBrowserEnterpriseFixture(t *testing.T) {
 	defer closeSpoolControl()
 	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if browserBudgetCycleControl(w, r, s, &budgetCycleEpoch, os.Getenv("E2E_BUDGET_CYCLES") == "1") || browserOfficialPriceClockControl(w, r, &priceReferenceEpoch, os.Getenv("E2E_MARKET_PRICE_POLICY") == "1") || browserBillingPendingControl(w, r, s) || spoolControl(w, r) || browserQueueConflictControl(w, r, s, dir) {
+		if browserQuotaApprovalControl(w, r, s.IAM.ScanQuotaApprovalNotifications, os.Getenv("E2E_BUDGET_CYCLES") == "1") || browserBudgetCycleControl(w, r, s, &budgetCycleEpoch, os.Getenv("E2E_BUDGET_CYCLES") == "1") || browserOfficialPriceClockControl(w, r, &priceReferenceEpoch, os.Getenv("E2E_MARKET_PRICE_POLICY") == "1") || browserBillingPendingControl(w, r, s) || spoolControl(w, r) || browserQueueConflictControl(w, r, s, dir) {
 			return
 		}
 		switch r.URL.Path {

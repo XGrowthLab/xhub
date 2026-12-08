@@ -21,6 +21,8 @@ const api = vi.hoisted(() => ({
   roleMembers: vi.fn(),
   deleteRole: vi.fn(),
 }));
+const quotaAPI = vi.hoisted(() => ({ context: vi.fn(), list: vi.fn(), detail: vi.fn() }));
+vi.mock("@/lib/http/quotaApprovals", () => ({ quotaApprovalAPI: quotaAPI }));
 const cycleAPI = vi.hoisted(() => ({ view: vi.fn(), preview: vi.fn() }));
 vi.mock("@/lib/http/budgetCycles", () => ({ budgetCycleAPI: cycleAPI }));
 const reports = vi.hoisted(() => ({ fetch: vi.fn(), save: vi.fn() }));
@@ -96,6 +98,9 @@ function show(locale: "en" | "zh-CN" = "zh-CN") {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.history.replaceState({}, "", "/monthly-forms");
+  quotaAPI.context.mockResolvedValue({ enabled: false, can_configure: false, can_delegate: false, can_reassign: false, can_request: false, policy: null, permissions: [], members: [], teams: [], periods: [] });
+  quotaAPI.list.mockResolvedValue({ requests: [], next_cursor: "" });
   localStorage.clear();
   document.cookie = "xhub_locale=; max-age=0; path=/";
   cycleAPI.view.mockResolvedValue({ policy: null, can_manage: false, periods: [], members: [], warnings: [] });
@@ -534,4 +539,26 @@ it("locks form writes while organization dates are being reused", async () => {
   expect(api.saveForm).not.toHaveBeenCalled();
   finish({ effective_at: "2099-03-15T00:00:00Z", next_end: "2099-04-15T00:00:00Z" });
   await waitFor(() => expect(within(dialog).getByRole("button", { name: "Save draft" })).toBeEnabled());
+});
+
+/** 只获审批动作的成员不显示收表管理；入口独立请求审批范围，中文英文同步，测试清理QueryClient。 */
+it("exposes approvals without granting collection management", async () => {
+  api.context.mockResolvedValue({ organizations: [{ ...fixtureOrganization(), permissions: ["quota.request"] }] });
+  show("en");
+  await userEvent.click(await screen.findByRole("tab", { name: "Allowance requests" }));
+  expect(screen.queryByRole("tab", { name: "Collection" })).not.toBeInTheDocument();
+  expect(await screen.findByText("Allowance requests are not enabled for this organization.")).toBeVisible();
+  expect(quotaAPI.context).toHaveBeenCalledWith("session", "org-1");
+  await userEvent.click(screen.getByRole("button", { name: "中文" }));
+  expect(screen.getByRole("tab", { name: "提额申请" })).toHaveAttribute("aria-selected", "true");
+});
+
+/** 通知深链只能选择已授权组织，详情请求须重新验权；非法资源显示错误而不加载其他申请内容。 */
+it("opens only the linked authorized approval resource", async () => {
+  window.history.replaceState({}, "", "/monthly-forms?view=approvals&organization_id=org-1&request_id=request1");
+  quotaAPI.detail.mockRejectedValue(new ApiError("denied", 403, { error: { code: "monthly_forbidden" } }));
+  show("en");
+  expect(await screen.findByRole("dialog", { name: "Request details" })).toBeVisible();
+  expect(quotaAPI.detail).toHaveBeenCalledWith("session", "org-1", "request1");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Your account cannot perform this action");
 });

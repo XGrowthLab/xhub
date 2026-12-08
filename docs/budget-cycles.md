@@ -40,7 +40,7 @@ Background scanning and request admission both catch up due periods. Multiple in
 
 Existing soft budgets remain: positive balance admits a request, and actual in-flight charges may overshoot. This feature adds no estimated-cost hard reservation or model/key privileges. Migration creates tables only; no company is automatically enrolled.
 
-Approval workflows, delegates, notifications, form-driven allocation, HR synchronization and parent budget resets are outside this phase. JSON export snapshots currently have no automatic retention policy.
+Approval workflows, delegates and inbox notifications are configured separately in [Quota approvals](quota-approvals.md). Form-driven allocation, HR synchronization and parent budget resets remain out of scope. JSON export snapshots currently have no automatic retention policy.
 
 See the [handler index](development/en/handler-index.md) and [issue #312](https://github.com/XGrowthLab/xhub/issues/312).
 

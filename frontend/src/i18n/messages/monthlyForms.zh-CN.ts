@@ -85,6 +85,12 @@ export const monthlyFormsZhCN = {
   permissions: "允许的操作",
   roleHint: "每项操作单独设置团队范围。这些角色不会授予平台管理、模型配置、密钥或对话内容权限。",
   permission: {
+    quota_request: "提交本人提额申请",
+    quota_review: "办理分派的审批",
+    quota_configure: "配置组织审批规则",
+    quota_delegate: "管理审批代理",
+    quota_reassign: "改派待审批申请",
+
     form_read: "查看表单",
     form_write: "创建和编辑草稿",
     form_publish: "发布表单",

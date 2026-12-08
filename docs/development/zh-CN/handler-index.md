@@ -391,3 +391,22 @@ x-litellm-call-id 关联调用与日志，x-litellm-response-cost 表示这次�
 | `POST /budget-cycles/members/{user_id}/release` | `BudgetCycleRelease` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
 | `GET /budget-cycles/export` | `BudgetCycleExport` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
 | `GET /budget-cycle-exports/{export_id}` | `BudgetCycleExportDownload` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+
+## 提额审批流程
+
+[提额使用说明](../../quota-approvals.zh-CN.md)。仅登录会话可用，每个动作独立校验团队范围；审批权限不授予直接预算管理权限。
+
+| Route | Handler | Source |
+| --- | --- | --- |
+| `GET /quota-approvals/context` | `QuotaApprovalContext` | [quota_approval_mount.go](../../../internal/gateway/identity/quota_approval_mount.go) |
+| `PUT /quota-approvals/policy` | `QuotaApprovalPolicy` | [quota_approval_mount.go](../../../internal/gateway/identity/quota_approval_mount.go) |
+| `GET /quota-approvals/delegations` | `QuotaApprovalDelegations` | [quota_approval_mount.go](../../../internal/gateway/identity/quota_approval_mount.go) |
+| `POST /quota-approvals/delegations` | `QuotaApprovalDelegations` | [quota_approval_mount.go](../../../internal/gateway/identity/quota_approval_mount.go) |
+| `PUT /quota-approvals/delegations/{delegation_id}` | `QuotaApprovalDelegations` | [quota_approval_mount.go](../../../internal/gateway/identity/quota_approval_mount.go) |
+| `GET /quota-approvals/requests` | `QuotaApprovalRequests` | [quota_approval_mount.go](../../../internal/gateway/identity/quota_approval_mount.go) |
+| `POST /quota-approvals/requests` | `QuotaApprovalRequests` | [quota_approval_mount.go](../../../internal/gateway/identity/quota_approval_mount.go) |
+| `GET /quota-approvals/requests/{request_id}` | `QuotaApprovalDetail` | [quota_approval_mount.go](../../../internal/gateway/identity/quota_approval_mount.go) |
+| `POST /quota-approvals/requests/{request_id}/decision` | `QuotaApprovalDecision` | [quota_approval_mount.go](../../../internal/gateway/identity/quota_approval_mount.go) |
+| `POST /quota-approvals/requests/{request_id}/withdraw` | `QuotaApprovalWithdraw` | [quota_approval_mount.go](../../../internal/gateway/identity/quota_approval_mount.go) |
+| `POST /quota-approvals/requests/{request_id}/retry` | `QuotaApprovalRetry` | [quota_approval_mount.go](../../../internal/gateway/identity/quota_approval_mount.go) |
+| `POST /quota-approvals/requests/{request_id}/reassign` | `QuotaApprovalReassign` | [quota_approval_mount.go](../../../internal/gateway/identity/quota_approval_mount.go) |

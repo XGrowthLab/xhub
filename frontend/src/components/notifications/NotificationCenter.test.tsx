@@ -266,3 +266,24 @@ describe("personal notifications", () => {
     expect(get).toHaveBeenCalledWith("/notifications", expect.objectContaining({ query: { offset: 20, limit: 20 } }));
   });
 });
+
+/** 双语审批消息只显示最小事件并生成固定站内深链；不渲染注入的正文、预算或外部URL，结束清理DOM。 */
+it.each([
+  ["en", "Allowance approval update", "View request progress"],
+  ["zh-CN", "额度审批进度", "查看申请进度"],
+] as const)("renders safe approval notification links in %s", async (locale, title, link) => {
+  get.mockResolvedValue({ items: [{ id: "approval", type: "quota_approval", created_at: "2026-12-08T00:00:00Z", read: false, data: { organization_id: "org/a", request_id: "request?x", event: "pending", status: "pending", url: "https://evil.test", reason: "PRIVATE_DO_NOT_RENDER", target_budget: 123456 } }], total: 1 });
+  view(locale, <NotificationCenter />);
+  expect(await screen.findByRole("heading", { name: title })).toBeVisible();
+  expect(screen.getByRole("link", { name: link })).toHaveAttribute("href", "/ui/monthly-forms?view=approvals&organization_id=org%2Fa&request_id=request%3Fx");
+  expect(screen.queryByText("PRIVATE_DO_NOT_RENDER")).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "https://evil.test" })).not.toBeInTheDocument();
+});
+
+/** 畸形/未知审批事件不产生操作入口；未知类型占位保留，不能凭未经验证的消息字段跳转。 */
+it("does not expose links for malformed approval events", async () => {
+  get.mockResolvedValue({ items: [{ id: "bad", type: "quota_approval", created_at: "bad", read: true, data: { organization_id: "org", request_id: "request", event: "unknown", status: "pending" } }], total: 1 });
+  view("en", <NotificationCenter />);
+  expect(await screen.findByRole("heading", { name: "This notification type is not supported yet." })).toBeVisible();
+  expect(screen.queryByRole("link", { name: "View request progress" })).not.toBeInTheDocument();
+});
