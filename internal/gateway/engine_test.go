@@ -27,3 +27,20 @@ func TestCORSExposesUpstreamRequestIDs(t *testing.T) {
 		}
 	}
 }
+
+// TestCORSExposesBudgetExportMetadata 验证独立控制台能读取财务导出的文件名和快照版本；
+// 前置仅内存请求，正常跨源和无Origin边界均不改变鉴权或公开原始文件，无资源需要清理。
+func TestCORSExposesBudgetExportMetadata(t *testing.T) {
+	for _, origin := range []string{"", "https://console.example.test"} {
+		r := httptest.NewRequest(http.MethodGet, "/budget-cycles/export", nil)
+		r.Header.Set("Origin", origin)
+		w := httptest.NewRecorder()
+		setCORS(w, r)
+		exposed := "," + strings.ReplaceAll(strings.ToLower(w.Header().Get("Access-Control-Expose-Headers")), " ", "") + ","
+		for _, name := range []string{"content-disposition", "x-export-id", "x-export-version", "x-export-created-at"} {
+			if got := strings.Contains(exposed, ","+name+","); got != (origin != "") {
+				t.Errorf("报表元数据跨源可见性错误：origin=%q header=%s exposed=%v", origin, name, got)
+			}
+		}
+	}
+}

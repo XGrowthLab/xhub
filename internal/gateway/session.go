@@ -16,6 +16,7 @@ import (
 
 	"github.com/sunqirui1987/xhub/internal/auth"
 	"github.com/sunqirui1987/xhub/internal/authz"
+	"github.com/sunqirui1987/xhub/internal/gateway/identity"
 	"github.com/sunqirui1987/xhub/internal/iam"
 	"github.com/sunqirui1987/xhub/internal/util"
 )
@@ -645,12 +646,15 @@ func (s *Server) writeAuthzError(w http.ResponseWriter, r *http.Request, err err
 	}
 }
 
-// writeIAMError maps an iam failure onto a response. A conflict is a 409, a rejected value or a protected last administrator is a 400, and a dependency failure is a 500.
+// writeIAMError 将IAM失败映射为响应；周期托管拒绝使用双语具体原因，旧冲突/非法值/依赖故障仍按原状态码返回。
 // 参数 w（http.ResponseWriter）：调用方的 HTTP 响应，状态码和正文写在这里；r（*http.Request）：入站 HTTP 请求，用来读路径、头和正文；err（error）：失败原因，nil 表示这一步成功。
 // 调用：gateway/access.go、gateway/wire.go
 // 测试：无直接单测
 // 返回：无。状态码和正文写进调用方的响应。
 func (s *Server) writeIAMError(w http.ResponseWriter, r *http.Request, err error) {
+	if identity.WriteBudgetCycleManagementError(w, r, err) {
+		return
+	}
 	switch {
 	case err == nil:
 		return

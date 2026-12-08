@@ -107,6 +107,10 @@ func FlushLoop(ctx context.Context, h Runtime, interval time.Duration) {
 				if err := db.ResetDueBudgets(ctx, time.Now()); err != nil {
 					util.Error("budget reset failed: %v", err)
 				}
+				// 组织周期失败只阻止新请求，不阻止已有请求结算；扫描和刷账必须独立推进。
+				if err := db.ReconcileManagedBudgetCycles(ctx, db.BudgetCycleNow()); err != nil {
+					util.Error("managed budget cycle reconciliation failed: %v", err)
+				}
 			}
 			Flush(h)
 		}
@@ -166,11 +170,37 @@ func Flush(h Runtime) {
 	// logs 与 raw 是同一有效前缀的两种表示；只确认这段前缀，不越过损坏记录删除后续数据。
 	records := make([]iam.UsageRecord, 0, len(logs))
 	for i, row := range logs {
+		started, timeErr := time.Parse(time.RFC3339Nano, row.Start)
+		if timeErr != nil || started.IsZero() {
+			// 缺少原始受理时间就无法确定旧周期归属；保留原文和热费用，绝不能猜为刷账时刻。
+			util.Error("spend queue retained request=%s reason=missing_or_invalid_start field=Start", row.RequestID)
+			if i == 0 {
+				if _, err := redis.RotateSpendHead(context.Background(), head); err != nil {
+					util.Error("invalid-start queue rotation failed request=%s: %v", row.RequestID, err)
+				}
+				return
+			}
+			// 本轮只提交损坏条目前的合法前缀，后续轮转坏队头后继续处理正常账单。
+			logs, raw, n = logs[:i], raw[:i], i
+			break
+		}
 		if row.DeliverySnapshot != "" {
 			var confirmed iam.UsageRecord
 			if err := json.Unmarshal([]byte(row.DeliverySnapshot), &confirmed); err != nil || confirmed.RequestID != row.RequestID || confirmed.Cost != row.Spend || confirmed.KeyID != row.KeyID || confirmed.UserID != row.UserID || confirmed.TeamID != row.TeamID || confirmed.OrganizationID != row.OrgID || confirmed.ProjectID != row.ProjectID || confirmed.KeyHash != row.APIKey {
 				util.Error("invalid confirmed delivery queue snapshot request=%s", row.RequestID)
 				return
+			}
+			if confirmed.TS.IsZero() || !confirmed.TS.Equal(started) {
+				// 双层持久快照必须指向同一原始起点；零值或冲突不能交给stamp推断为当前周期。
+				util.Error("spend queue retained request=%s reason=invalid_delivery_start field=DeliverySnapshot.TS", row.RequestID)
+				if i == 0 {
+					if _, err := redis.RotateSpendHead(context.Background(), head); err != nil {
+						util.Error("invalid-delivery-start queue rotation failed request=%s: %v", row.RequestID, err)
+					}
+					return
+				}
+				logs, raw, n = logs[:i], raw[:i], i
+				break
 			}
 			if err := db.SettleConfirmedDelivery(context.Background(), confirmed); err != nil {
 				util.Error("confirmed delivery flush failed request=%s: %v", row.RequestID, err)
@@ -221,17 +251,14 @@ func Flush(h Runtime) {
 
 // queuedUsageRecord 将一条 Redis 日志转成完整数据库用量快照。
 // 参数 row 为队列记录；返回 iam.UsageRecord；Flush 的批量转换调用，无网络或存储副作用。
-// 解析纳秒时间戳，非法起止时间各自回退到当前时间；SpendValid 为 false 时费用保留零。
+// 原始起点已由Flush验证，非法值保持零且不猜当前周期；结束时间缺失仅记零耗时，费用仍沿原始起点。
 // 推理强度、会话来源、端点、供应商、流标志、原始上游诊断及价格快照直接继承，不能根据正文保存开关猜测或丢弃。
 // 只做字段映射，不重新测量 token、重新定价或推断旧记录缺失的归属。
 func queuedUsageRecord(row live.SpendLog) iam.UsageRecord {
-	start, err := time.Parse(time.RFC3339Nano, row.Start)
-	if err != nil {
-		start = time.Now()
-	}
+	start, _ := time.Parse(time.RFC3339Nano, row.Start)
 	end, err := time.Parse(time.RFC3339Nano, row.End)
 	if err != nil {
-		end = time.Now()
+		end = start
 	}
 	spend := 0.0
 	if row.SpendValid {

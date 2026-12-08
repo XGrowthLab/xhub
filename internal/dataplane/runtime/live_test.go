@@ -4,7 +4,6 @@ package runtime
 
 import (
 	"testing"
-	"time"
 
 	"encoding/json"
 	"github.com/sunqirui1987/xhub/internal/live"
@@ -26,9 +25,8 @@ func TestQueuedUsageRecordSessionAttribution(t *testing.T) {
 			})
 		}
 	}
-	before := time.Now()
 	got := queuedUsageRecord(live.SpendLog{Start: "invalid", End: "invalid", Spend: 99})
-	if got.ReasoningEffort != "" || got.SessionSource != "" || got.SessionID != "" || got.APIBase != "" || got.Supplier != "" || got.UpstreamModel != "" || got.TS.Before(before) || got.EndedAt.Before(before) || got.Cost != 0 {
+	if got.ReasoningEffort != "" || got.SessionSource != "" || got.SessionID != "" || got.APIBase != "" || got.Supplier != "" || got.UpstreamModel != "" || !got.TS.IsZero() || !got.EndedAt.IsZero() || got.Cost != 0 {
 		t.Fatalf("旧载荷或非法时间不得伪造会话与计费事实：%+v", got)
 	}
 }
@@ -61,7 +59,7 @@ func TestQueuedUsageRecordEndpoints(t *testing.T) {
 		})
 	}
 	got := queuedUsageRecord(live.SpendLog{Start: "invalid", End: "invalid", Spend: 100})
-	if got.InboundEndpoint != "" || got.OutboundEndpoint != "" || got.TS.IsZero() || got.EndedAt.IsZero() || got.Cost != 0 {
+	if got.InboundEndpoint != "" || got.OutboundEndpoint != "" || !got.TS.IsZero() || !got.EndedAt.IsZero() || got.Cost != 0 {
 		t.Fatalf("缺失端点或非法计量不能伪造事实: %+v", got)
 	}
 }

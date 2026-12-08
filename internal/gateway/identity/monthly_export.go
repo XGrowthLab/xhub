@@ -103,5 +103,10 @@ func monthlyWorkbook(report *iam.MonthlyExport, locale string) ([]byte, error) {
 		}
 		rows = append(rows, row)
 	}
-	return exportxlsx.Workbook([]exportxlsx.Sheet{{Name: t("metadata"), Rows: meta}, {Name: t(report.Kind), Rows: rows}})
+	sheets := []exportxlsx.Sheet{{Name: t("metadata"), Rows: meta}, {Name: t(report.Kind), Rows: rows}}
+	if report.CycleReport != nil {
+		sheets[0].Rows = append(sheets[0].Rows, []exportxlsx.Cell{text(t("cycle_allowances")), text(t("cycle_export_note"))})
+		sheets = append(sheets, budgetCycleSheets(report.CycleReport, locale)...)
+	}
+	return exportxlsx.Workbook(sheets)
 }

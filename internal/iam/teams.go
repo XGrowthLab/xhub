@@ -227,13 +227,21 @@ func (db *DB) UpdateOrg(ctx context.Context, by Actor, id string, in OrgUpdate) 
 	return out, err
 }
 
-// DeleteOrg refuses while teams remain (foreign key RESTRICT).
+// DeleteOrg 删除没有团队和受管周期成员的组织；必须先停止并显式退出托管，避免遗留无法处理的门禁。
 // 参数 ctx（context.Context）：上下文，取消时停止；by（Actor）：执行这次修改的操作者。审计日志记这个人的 id 和角色；id（string）：组织 id。空串表示没有指定组织。
 // 返回 error（error）：失败原因，nil 表示这一步成功。
 // 调用：gateway/identity/handlers.go
 // 测试：无直接单测
 func (db *DB) DeleteOrg(ctx context.Context, by Actor, id string) error {
 	return db.tx(ctx, func(s *xorm.Session) error {
+		// 必须先显式停止并退出周期管理，否则删除组织会留下无法授权处理的托管门禁。
+		managed, err := s.Where("organization_id=?", id).Exist(new(budgetCycleEnrollment))
+		if err != nil {
+			return err
+		}
+		if managed {
+			return monthlyError("budget_cycle_managed", "organization_id")
+		}
 		if err := affected(s.ID(id).Delete(&Organization{})); err != nil {
 			return err
 		}
@@ -967,6 +975,16 @@ func (db *DB) SetMemberRoleBudget(ctx context.Context, by Actor, teamID, userID,
 			}
 		}
 		if budget != nil {
+			// 团队管理员仍有原个人额度权限，但托管成员须写入当期调整流水。
+			currentUser, err := getUser(ctx, s, userID)
+			if err != nil {
+				return err
+			}
+			if !budgetCycleBudgetsEqual(currentUser.MaxBudget, *budget) {
+				if err := budgetCycleManagedWrite(s, userID); err != nil {
+					return err
+				}
+			}
 			if _, err := s.ID(userID).Cols("max_budget").Update(&User{MaxBudget: *budget}); err != nil {
 				return err
 			}

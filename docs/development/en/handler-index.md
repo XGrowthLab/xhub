@@ -68,3 +68,19 @@ The reconciliation period endpoint reads one daily, weekly, or monthly collectio
 | `PUT /monthly-roles/{role_id}` | `MonthlyRoleDetail` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
 | `DELETE /monthly-roles/{role_id}` | `MonthlyRoleDetail` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
 | `PUT /monthly-roles/{role_id}/members` | `MonthlyRoleMembers` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+
+
+## Organization allowance cycles
+
+[Cycle guide](../../budget-cycles.md). Session-only endpoints; configuration and adjustments retain existing budget permissions. Export uses scoped `usage.export`.
+
+| Route | Handler | Source |
+| --- | --- | --- |
+| `GET /budget-cycles` | `BudgetCycles` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `PUT /budget-cycles` | `BudgetCycles` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `POST /budget-cycles/preview` | `BudgetCyclePreview` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `GET /budget-cycles/periods` | `BudgetCyclePeriods` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `POST /budget-cycles/periods/{period_id}/adjustments` | `BudgetCycleAdjust` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `POST /budget-cycles/members/{user_id}/release` | `BudgetCycleRelease` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `GET /budget-cycles/export` | `BudgetCycleExport` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `GET /budget-cycle-exports/{export_id}` | `BudgetCycleExportDownload` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |

@@ -51,7 +51,7 @@ func configureUserBudget(u *User, day int, now time.Time) error {
 func (db *DB) ResetUserBudgets(ctx context.Context, now time.Time) error {
 	s := db.session(ctx)
 	defer s.Close()
-	due, err := s.Where("budget_reset_day > 0 AND budget_reset_at <= ?", now.UTC()).Exist(&User{})
+	due, err := s.Where("budget_reset_day > 0 AND budget_reset_at <= ? AND NOT EXISTS (SELECT 1 FROM budget_cycle_enrollments e WHERE e.user_id=users.id)", now.UTC()).Exist(&User{})
 	if err != nil || !due {
 		return err
 	}
@@ -62,7 +62,7 @@ func (db *DB) ResetUserBudgets(ctx context.Context, now time.Time) error {
 // 停机多月直接推进到当前月，不累积额度；历史账单和其他层级保持原值，重复执行不会再次清零。
 func resetUserBudgets(s *xorm.Session, now time.Time) error {
 	var rows []User
-	if err := s.Where("budget_reset_day > 0 AND budget_reset_at <= ?", now.UTC()).Find(&rows); err != nil {
+	if err := s.Where("budget_reset_day > 0 AND budget_reset_at <= ? AND NOT EXISTS (SELECT 1 FROM budget_cycle_enrollments e WHERE e.user_id=users.id)", now.UTC()).Find(&rows); err != nil {
 		return err
 	}
 	for _, u := range rows {

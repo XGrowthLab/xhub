@@ -21,12 +21,19 @@ import MonthlyFormEditor from "./MonthlyFormEditor";
 import MonthlyResponse from "./MonthlyResponse";
 import MonthlyEntries from "./MonthlyEntries";
 import MonthlyRoles from "./MonthlyRoles";
+import BudgetCyclesPanel from "@/components/budget_cycles/BudgetCyclesPanel";
 import { formatMonthlyDate, monthlyFormState } from "./formState";
 import type { MonthlyForm } from "./types";
 
-/** 月度填报统一入口；参数为当前会话，返回本人填报、组织收集与角色授权页签。
- * 组织和资源权限均由后台返回，查询键包含身份和组织防止串数据；所有写入由专用 API 执行，不修改既有预算。 */
-export default function MonthlyFormsPanel({ accessToken }: { accessToken: string | null }) {
+/** 月度填报统一入口；参数为当前会话与本人编号，返回填报、额度周期和授权页签。
+ * 组织和资源权限均由后台返回，查询键包含身份和组织防止串数据；所有写入由专用 API 执行，额度周期另行使用预算权限校验。 */
+export default function MonthlyFormsPanel({
+  accessToken,
+  currentUserID,
+}: {
+  accessToken: string | null;
+  currentUserID?: string | null;
+}) {
   const { t, locale } = useI18n();
   const [organizationID, setOrganizationID] = useState("");
   const [view, setView] = useState("mine");
@@ -51,14 +58,14 @@ export default function MonthlyFormsPanel({ accessToken }: { accessToken: string
   const forms = useQuery({
     queryKey: ["monthly-forms", accessToken, organization?.id, activeView === "mine"],
     queryFn: () => monthlyAPI.forms(accessToken!, organization!.id, activeView === "mine"),
-    enabled: Boolean(accessToken && organization && activeView !== "roles"),
+    enabled: Boolean(accessToken && organization && (activeView === "mine" || activeView === "collection")),
     retry: false,
   });
   const selected = forms.data?.forms.find((form) => form.id === selectedID) ?? forms.data?.forms[0];
   const detail = useQuery({
     queryKey: ["monthly-detail", accessToken, selected?.id],
     queryFn: () => monthlyAPI.detail(accessToken!, selected!.id),
-    enabled: Boolean(accessToken && selected && activeView !== "roles"),
+    enabled: Boolean(accessToken && selected && (activeView === "mine" || activeView === "collection")),
     retry: false,
   });
   const form = detail.data?.form;
@@ -154,6 +161,7 @@ export default function MonthlyFormsPanel({ accessToken }: { accessToken: string
             <TabsList className="max-w-full overflow-x-auto">
               <TabsTrigger value="mine">{t("monthlyForms.mine")}</TabsTrigger>
               {canCollect && <TabsTrigger value="collection">{t("monthlyForms.collection")}</TabsTrigger>}
+              <TabsTrigger value="budget-cycles">{t("budgetCycles.title")}</TabsTrigger>
               {organization.can_manage_roles && <TabsTrigger value="roles">{t("monthlyForms.roles")}</TabsTrigger>}
             </TabsList>
             {(["mine", "collection"] as const)
@@ -295,6 +303,17 @@ export default function MonthlyFormsPanel({ accessToken }: { accessToken: string
                     ))}
                 </TabsContent>
               ))}
+            {accessToken && (
+              <TabsContent value="budget-cycles" className="pt-4">
+                <BudgetCyclesPanel
+                  key={organization.id}
+                  organizationID={organization.id}
+                  currentUserID={currentUserID}
+                  accessToken={accessToken}
+                  canExport={organization.permissions.includes("usage.export")}
+                />
+              </TabsContent>
+            )}
             {organization.can_manage_roles && accessToken && (
               <TabsContent value="roles" className="pt-4">
                 <MonthlyRoles key={organization.id} organization={organization} accessToken={accessToken} />

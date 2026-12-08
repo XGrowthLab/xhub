@@ -497,6 +497,12 @@ func (db *DB) AdminUpdateUser(ctx context.Context, by Actor, id string, in UserU
 		if err != nil {
 			return err
 		}
+		// 托管额度只能通过周期调整入口修改，避免旧编辑页面覆盖当期台账或恢复独立刷新。
+		if (in.MaxBudget != nil && !budgetCycleBudgetsEqual(cur.MaxBudget, *in.MaxBudget)) || (in.BudgetResetDay != nil && *in.BudgetResetDay != cur.BudgetResetDay) {
+			if err := budgetCycleManagedWrite(s, id); err != nil {
+				return err
+			}
+		}
 		next := *cur
 		if in.BudgetResetDay != nil {
 			if err := configureUserBudget(&next, *in.BudgetResetDay, time.Now()); err != nil {

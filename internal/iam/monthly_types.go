@@ -163,6 +163,8 @@ type MonthlyExportRow struct {
 
 // MonthlyExport 是不可变的导出结果；Version 在同一表单内递增，不保存 XLSX 二进制。
 type MonthlyExport struct {
+	// CycleReport只在用量表附带授权范围内的周期额度与调整；nil兼容尚未启用周期或历史第一阶段快照。
+	CycleReport    *BudgetCycleReport `json:"cycle_report,omitempty"`
 	Form           MonthlyForm        `json:"form"`
 	ID             string             `json:"id"`
 	FormID         string             `json:"form_id"`

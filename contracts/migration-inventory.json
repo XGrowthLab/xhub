@@ -818,6 +818,38 @@
       "status": "peripheral-unmigrated"
     },
     {
+      "route": "GET /budget-cycle-exports/{export_id}",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "GET /budget-cycles",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "GET /budget-cycles/export",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "GET /budget-cycles/periods",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
       "route": "GET /budget/list",
       "sources": [
         "catalog"
@@ -4128,6 +4160,30 @@
       "status": "peripheral-unmigrated"
     },
     {
+      "route": "POST /budget-cycles/members/{user_id}/release",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "POST /budget-cycles/periods/{period_id}/adjustments",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "POST /budget-cycles/preview",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
       "route": "POST /budget/delete",
       "sources": [
         "catalog"
@@ -7007,6 +7063,14 @@
       "route": "PUT /admin/enterprise/sso/{connection_id}/refresh",
       "sources": [
         "internal/gateway/directory.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "PUT /budget-cycles",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
       ],
       "contract": null,
       "status": "peripheral-unmigrated"

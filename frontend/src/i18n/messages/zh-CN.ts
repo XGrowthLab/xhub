@@ -1,4 +1,5 @@
 import { monthlyFormsZhCN } from "./monthlyForms.zh-CN";
+import { budgetCyclesZhCN } from "./budgetCycles.zh-CN";
 import { reconciliation } from "./reconciliation.zh-CN";
 import { consoleDetailsZhCN } from "./consoleDetailsMessages";
 import { usagePolishZhCN } from "./usagePolish";
@@ -19,6 +20,7 @@ import { cacheAdminZhCN } from "./cacheAdmin.zh-CN";
 
 export const zhCN = {
   monthlyForms: monthlyFormsZhCN,
+  budgetCycles: budgetCyclesZhCN,
   reconciliation,
   versionUpdates: {
     "title": "版本更新",

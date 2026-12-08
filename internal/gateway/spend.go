@@ -150,7 +150,8 @@ func (s *Server) recordSpend(w http.ResponseWriter, p *auth.Principal, callID, a
 	if usage == nil {
 		usage = map[string]any{}
 	}
-	quote := s.quoteSpend(callID, alias, depID, usage, start, cacheHit, status)
+	pricingStart, _ := s.budgetCycleTimes(callID, start, start)
+	quote := s.quoteSpend(callID, alias, depID, usage, pricingStart, cacheHit, status)
 	billed, charge := quote.billed, quote.charge
 	total, in, out, okc := quote.total, quote.input, quote.output, quote.priced
 	pt, ct := billed.PromptTokens, billed.CompletionTokens
@@ -239,6 +240,8 @@ func (s *Server) recordSpend(w http.ResponseWriter, p *auth.Principal, callID, a
 		}
 	}
 	guardrail := s.takeGuardrail(callID)
+	// TTFT已按真实单调时钟计算；账单Start/End整体平移，跨期不会把请求耗时变成一个月。
+	start, end = s.budgetCycleTimes(callID, start, end)
 	if !cacheHit && tokens > 0 && !note.SkipRouteUsage {
 		if pending := deliveryBuffer(w); pending != nil && status >= 200 && status < 300 && !note.Streamed && note.TaskRequestID == "" {
 			// 对话写出失败不计入成功路由用量；最终写入成功后由入口提交。
