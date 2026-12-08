@@ -3574,5 +3574,19 @@
     "title": "monthly forms collect revise supplement and export zh-CN",
     "kind": "implemented",
     "environment": "default offline"
+  },
+  {
+    "id": "SC-447",
+    "file": "e2e/scenarios/regression/budget-cycles-en.test.ts",
+    "title": "budget cycles activate adjust expire and export en",
+    "kind": "implemented",
+    "environment": "default offline; E2E_BUDGET_CYCLES=1; real PostgreSQL and local supplier; calendar clock is test-only"
+  },
+  {
+    "id": "SC-448",
+    "file": "e2e/scenarios/regression/budget-cycles-zh-CN.test.ts",
+    "title": "budget cycles activate adjust expire and export zh-CN",
+    "kind": "implemented",
+    "environment": "default offline; E2E_BUDGET_CYCLES=1; real PostgreSQL and local supplier; calendar clock is test-only"
   }
 ]

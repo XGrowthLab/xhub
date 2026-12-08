@@ -78,6 +78,13 @@ func (db *DB) CreateMonthlyExport(ctx context.Context, by Actor, formID, kind st
 		snapshotForm.AudienceLimited = !a.covers(action, f)
 		monthlyExportFormScope(&snapshotForm, rows)
 		out = MonthlyExport{ID: newID(), FormID: f.ID, OrganizationID: f.OrganizationID, Kind: kind, Version: version, CreatedAt: time.Now(), PeriodStart: f.PeriodStart, PeriodEnd: f.PeriodEnd, Form: snapshotForm, Rows: rows}
+		if kind == "usage" {
+			// 复用同一可重复读事务；只关联本报表名单和独立usage.export范围，不能泄露未参与者或其他团队额度。
+			out.CycleReport, err = budgetCycleReportRows(s, a, f.OrganizationID, f.PeriodStart, f.PeriodEnd, snapshotForm.UserIDs)
+			if err != nil {
+				return err
+			}
+		}
 		if err = validateMonthlyExport(&out); err != nil {
 			return err
 		}
@@ -225,6 +232,14 @@ func (db *DB) GetMonthlyExport(ctx context.Context, by Actor, id string) (*Month
 		r.CanSupplement = false
 	}
 	monthlyExportFormScope(&out.Form, out.Rows)
+	if out.CycleReport != nil {
+		if out.CycleReport.OrganizationID != out.OrganizationID || !out.CycleReport.RangeStart.Equal(out.PeriodStart) || !out.CycleReport.RangeEnd.Equal(out.PeriodEnd) {
+			return nil, monthlyError("monthly_invalid", "cycle_report")
+		}
+		if err = budgetCycleReportAccess(a, out.CycleReport); err != nil {
+			return nil, err
+		}
+	}
 	if err = validateMonthlyExport(&out); err != nil {
 		return nil, err
 	}

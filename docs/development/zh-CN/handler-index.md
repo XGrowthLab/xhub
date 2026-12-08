@@ -375,3 +375,19 @@ x-litellm-call-id 关联调用与日志，x-litellm-response-cost 表示这次�
 [SAML 配置与元数据注册](saml-login.md)
 
 [未知费用的人工对账](budget-reconciliation.md)
+
+
+## 组织额度周期
+
+[周期使用指南](../../budget-cycles.zh-CN.md)。仅接受登录会话；配置、调额和退出保留原有预算权限，导出独立校验 `usage.export` 范围。
+
+| Route | Handler | Source |
+| --- | --- | --- |
+| `GET /budget-cycles` | `BudgetCycles` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `PUT /budget-cycles` | `BudgetCycles` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `POST /budget-cycles/preview` | `BudgetCyclePreview` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `GET /budget-cycles/periods` | `BudgetCyclePeriods` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `POST /budget-cycles/periods/{period_id}/adjustments` | `BudgetCycleAdjust` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `POST /budget-cycles/members/{user_id}/release` | `BudgetCycleRelease` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `GET /budget-cycles/export` | `BudgetCycleExport` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `GET /budget-cycle-exports/{export_id}` | `BudgetCycleExportDownload` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |

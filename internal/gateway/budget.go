@@ -59,6 +59,8 @@ func billingPendingCause(err error) string {
 // 每次重试重新核对余额并冻结最终请求的标准非音频事实；放行后按实际token结算，并发调用可能使余额变负。
 // 同步对话首次出站前还会持久化不含正文的交付标记；标记不可用时以 503 阻断上游调用。
 func (s *Server) PrepareBudgetAttempt(w http.ResponseWriter, r *http.Request, p *auth.Principal, callID string, dep config.ModelEntry, protocol string, body []byte, start time.Time) ([]byte, bool) {
+	// 请求受理映射只在入口冻结一次；计价和交付快照复用它，路由耗时继续使用执行器原单调时钟。
+	start, _ = s.budgetCycleTimes(callID, start, start)
 	// 每次重新冻结价格。首次尝试直接进入磁盘准入，旧尝试的普通槽由队列在同一次加锁时处理。
 	s.clearBudgetPrice(callID)
 	pendingBills, admitted := s.admitUsageSpool(w, r, callID)
@@ -84,6 +86,8 @@ func (s *Server) PrepareBudgetAttempt(w http.ResponseWriter, r *http.Request, p 
 		util.WriteTypedError(w, r.URL.Path, 503, "billing_storage_pending", "pending token charges must settle before another request")
 		return nil, false
 	}
+	// 周期准入已经在两类真实HTTP入口冻结；跨边界重试沿原受理周期结算，不能因旧期关闭而改归新期。
+	// 每次出站仍执行下方原有软余额校验，权限与路由复核也保持在执行器的既有位置。
 	kind, id := "user", p.UserID
 	if p.Key != nil {
 		kind, id = "key", p.KeyID

@@ -72,6 +72,13 @@ func TestBrowserEnterpriseFixture(t *testing.T) {
 	}
 	defer st.Engine.Close()
 	s := New(cfg, st, db)
+	var budgetCycleEpoch atomic.Int64
+	if os.Getenv("E2E_BUDGET_CYCLES") == "1" {
+		initial, _ := browserBudgetCycleTime("initial")
+		budgetCycleEpoch.Store(initial.UnixNano())
+		// 专属测试时钟同时覆盖受理账单和额度周期；JWT/会话仍用真实时间，生产不读取此开关。
+		db.SetBudgetCycleClock(func() time.Time { return time.Unix(0, budgetCycleEpoch.Load()).UTC() })
+	}
 	var priceReferenceEpoch atomic.Int64
 	priceReferenceEpoch.Store(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC).Unix())
 	// 仅测试二进制冻结官网快照核验时钟，认证与真实账单时间继续实时；生产无法读取此测试开关。
@@ -313,7 +320,7 @@ func TestBrowserEnterpriseFixture(t *testing.T) {
 	defer closeSpoolControl()
 	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if browserOfficialPriceClockControl(w, r, &priceReferenceEpoch, os.Getenv("E2E_MARKET_PRICE_POLICY") == "1") || browserBillingPendingControl(w, r, s) || spoolControl(w, r) || browserQueueConflictControl(w, r, s, dir) {
+		if browserBudgetCycleControl(w, r, s, &budgetCycleEpoch, os.Getenv("E2E_BUDGET_CYCLES") == "1") || browserOfficialPriceClockControl(w, r, &priceReferenceEpoch, os.Getenv("E2E_MARKET_PRICE_POLICY") == "1") || browserBillingPendingControl(w, r, s) || spoolControl(w, r) || browserQueueConflictControl(w, r, s, dir) {
 			return
 		}
 		switch r.URL.Path {

@@ -15,6 +15,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import FormCycleReuse from "@/components/budget_cycles/FormCycleReuse";
 import { MonthlyErrorNotice } from "./MonthlyControls";
 import { formWriteScope, makeFormDraft, nextOptionID, utcISO, validateFormDraft, type FormDraft } from "./formState";
 import type { MonthlyForm, MonthlyOrganization } from "./types";
@@ -125,6 +126,13 @@ export default function MonthlyFormEditor({
               <Input value={draft.timezone} onChange={(event) => change("timezone", event.target.value)} />
             </label>
           </div>
+          <FormCycleReuse
+            organizationID={organization.id}
+            accessToken={accessToken}
+            onChange={setDraft}
+            onBusyChange={setBusy}
+            disabled={busy}
+          />
           <div className="rounded-xl border bg-muted/20 p-4">
             <div className="grid gap-4 sm:grid-cols-2">
               {(

@@ -129,6 +129,12 @@ func (db *DB) AdminBulkUserBudgets(ctx context.Context, by Actor, in BulkUserBud
 			if !in.AllUsers {
 				update = updates[u.ID]
 			}
+			// 任一托管成员冲突则整批回滚，不能批量入口绕开周期台账。
+			if !update.KeepBudget || update.BudgetResetDay != nil {
+				if err := budgetCycleManagedWrite(s, u.ID); err != nil {
+					return err
+				}
+			}
 			if !update.KeepBudget {
 				u.MaxBudget = update.MaxBudget
 				ids = append(ids, u.ID)

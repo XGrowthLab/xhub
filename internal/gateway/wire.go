@@ -223,6 +223,7 @@ func (s *Server) ReleaseCall(callID string) {
 	delete(s.exchanges, callID)
 	delete(s.capturePolicies, callID)
 	delete(s.guardrailNotes, callID)
+	delete(s.budgetCycleRequests, callID)
 }
 
 // 取出并删除这次调用的附注。

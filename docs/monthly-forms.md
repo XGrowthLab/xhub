@@ -50,3 +50,7 @@ Every new export saves an immutable data snapshot with a new version. Correction
 - Existing budgets, model/Key permissions and coverage thresholds remain unchanged.
 
 See the [developer notes](development/monthly-forms.md) for the HTTP contract and persistence boundaries.
+
+## Monthly allowances
+
+Organization allowance cycles can be configured independently from forms. See [Budget cycles](budget-cycles.md) for preview, monthly renewal, temporary adjustments and financial exports. A form choice does not automatically change an allowance.

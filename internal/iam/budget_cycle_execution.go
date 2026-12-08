@@ -1,0 +1,309 @@
+package iam
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"time"
+
+	"xorm.io/xorm"
+)
+
+// budgetCycleApplyPeriods 尝试原子安装同组织本周期全部个人投影；失败保留blocked台账，不保留部分额度。
+// 保存点仅包围投影和额度树校验，业务阻断提交明确原因；SQL故障仍回滚整个组织事务供后续重试。
+func budgetCycleApplyPeriods(s *xorm.Session, periods []BudgetCyclePeriod) error {
+	if len(periods) == 0 {
+		return nil
+	}
+	blocked := false
+	for i := range periods {
+		p := &periods[i]
+		p.Reason = ""
+		u, _, err := budgetCycleUserTeam(s, p.UserID, p.OrganizationID)
+		if err != nil {
+			var detail *MonthlyError
+			if !errors.As(err, &detail) {
+				return err
+			}
+			p.Reason = detail.Code
+			blocked = true
+			continue
+		}
+		if u.BudgetResetDay != 0 {
+			p.Reason = "budget_cycle_personal_reset"
+			blocked = true
+		}
+	}
+	if !blocked {
+		if err := budgetCycleUsage(s, periods); err != nil {
+			return err
+		}
+		if _, err := s.Exec("SAVEPOINT budget_cycle_projection"); err != nil {
+			return err
+		}
+		ids := make([]string, len(periods))
+		for i, p := range periods {
+			amount := p.BaseBudget + p.Adjustment
+			ids[i] = p.UserID
+			u := User{MaxBudget: &amount, Spend: p.Spend, BudgetPeriodStart: &p.StartAt}
+			if _, err := s.ID(p.UserID).Cols("max_budget", "spend", "budget_period_start", "budget_reset_day", "budget_reset_at").Update(&u); err != nil {
+				return err
+			}
+		}
+		nodes, err := quotaTree(s)
+		if err != nil {
+			return err
+		}
+		if err = applyBudgetHolds(s, nodes); err != nil {
+			return err
+		}
+		err = validateBulkUserBudgetTree(nodes, ids)
+		if err != nil {
+			if !errors.Is(err, ErrQuotaAllocation) && !errors.Is(err, ErrMultipleTeams) && !errors.Is(err, ErrInvalid) {
+				return err
+			}
+			if _, rollbackErr := s.Exec("ROLLBACK TO SAVEPOINT budget_cycle_projection"); rollbackErr != nil {
+				return rollbackErr
+			}
+			blocked = true
+			for i := range periods {
+				periods[i].Reason = "budget_cycle_allocation"
+			}
+		}
+		if _, err = s.Exec("RELEASE SAVEPOINT budget_cycle_projection"); err != nil {
+			return err
+		}
+	}
+	for i := range periods {
+		p := &periods[i]
+		previous := p.Status
+		p.Status = "active"
+		if blocked {
+			p.Status = "blocked"
+			if p.Reason == "" {
+				p.Reason = "budget_cycle_group_blocked"
+			}
+		}
+		if previous != p.Status {
+			p.Revision++
+		}
+		if _, err := s.ID(p.ID).Cols("status", "reason", "revision").Update(p); err != nil {
+			return err
+		}
+		if !blocked {
+			if _, err := s.ID(p.UserID).Cols("status").Update(&budgetCycleEnrollment{Status: "managed"}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// reconcileBudgetCycleOrganization 只执行指定组织，到期成员完整批次原子更新；混合父级不足记录blocked，不影响账单或其他组织。
+// 时钟由调用方传入；停机跨越多月只创建当前窗口，修改日期后的过渡窗口不重叠既有周期。
+func (db *DB) reconcileBudgetCycleOrganization(ctx context.Context, org string, now time.Time) error {
+	return db.tx(ctx, func(s *xorm.Session) error {
+		var policy BudgetCyclePolicy
+		found, err := s.ID(org).Get(&policy)
+		if err != nil || !found {
+			return err
+		}
+		var retry []BudgetCyclePeriod
+		if err = s.Where("organization_id=? AND start_at<=? AND end_at>? AND status='blocked'", org, now, now).Asc("user_id").Find(&retry); err != nil {
+			return err
+		}
+		// 同一全局事务内复核持久退避，跨网关并发也不会反复更新千人失败批次；新周期不受退避影响。
+		if len(retry) > 0 && budgetCycleRetryDeferred(&policy, now) {
+			return nil
+		}
+		// 过期台账仍明确关闭，不能让旧临时提额在本月失败时继续使用。
+		if _, err = s.Where("organization_id=? AND end_at<=? AND status IN ('active','blocked')", org, now).Cols("status").Update(&BudgetCyclePeriod{Status: "closed"}); err != nil {
+			return err
+		}
+		if len(retry) > 0 {
+			attempted := now.UTC()
+			policy.LastAttemptAt = &attempted
+			if _, err = s.ID(org).Cols("last_attempt_at").Update(&policy); err != nil {
+				return err
+			}
+			if err = budgetCycleApplyPeriods(s, retry); err != nil {
+				return err
+			}
+			// 失败周期恢复单独留痕；仍blocked的重复检查不制造无意义的成功审计。
+			if retry[0].Status == "active" {
+				if err = writeAudit(s, Actor{Kind: "system"}, Audit{Action: "budget_cycle.recovered", ObjectType: "organization", ObjectID: org, Detail: map[string]any{"period_start": retry[0].StartAt, "period_end": retry[0].EndAt, "member_count": len(retry)}}); err != nil {
+					return err
+				}
+			}
+		}
+		if now.Before(policy.NextRunAt) {
+			return nil
+		}
+		// 保存后的名单在下一次边界生效；名单外托管不删除，停止后只有显式新周期可恢复调用。
+		var enrollments []budgetCycleEnrollment
+		if err = s.Where("organization_id=?", org).Find(&enrollments); err != nil {
+			return err
+		}
+		for _, e := range enrollments {
+			if !policy.Enabled || !slices.Contains(policy.UserIDs, e.UserID) {
+				if _, err = s.ID(e.UserID).Cols("status").Update(&budgetCycleEnrollment{Status: "stopped"}); err != nil {
+					return err
+				}
+			}
+		}
+		if !policy.Enabled {
+			return nil
+		}
+		start, end, err := budgetCycleWindow(now, policy.Schedule)
+		if err != nil {
+			return err
+		}
+		if start.Before(policy.NextRunAt) {
+			start = policy.NextRunAt
+		}
+		if start.Before(policy.EffectiveAt) {
+			start = policy.EffectiveAt
+		}
+		if !end.After(start) {
+			return monthlyError("budget_cycle_conflict", "period")
+		}
+		periods := make([]BudgetCyclePeriod, 0, len(policy.UserIDs))
+		in := budgetCycleInput(&policy)
+		for _, id := range policy.UserIDs {
+			var existing BudgetCyclePeriod
+			ok, err := s.Where("organization_id=? AND user_id=? AND start_at=?", org, id, start).Get(&existing)
+			if err != nil {
+				return err
+			}
+			if ok {
+				periods = append(periods, existing)
+				continue
+			}
+			var u User
+			_, err = s.ID(id).Get(&u)
+			if err != nil {
+				return err
+			}
+			p := BudgetCyclePeriod{ID: newID(), OrganizationID: org, UserID: id, Name: u.Name, Email: u.Email, StartAt: start, EndAt: end, Timezone: policy.Schedule.Timezone, BaseBudget: budgetCycleBase(in, id), Status: "blocked", Reason: "budget_cycle_not_ready", Revision: 1, PolicyRevision: policy.Revision}
+			// 停用只影响是否发放，不抹掉已知部门；财务台账仍能定位离职成员的原组织内团队。
+			var snapshotTeams []Team
+			if err = s.SQL("SELECT t.* FROM teams t JOIN team_members m ON m.team_id=t.id WHERE m.user_id=? AND t.organization_id=?", id, org).Find(&snapshotTeams); err != nil {
+				return err
+			}
+			if len(snapshotTeams) == 1 {
+				p.TeamID = snapshotTeams[0].ID
+				p.TeamName = snapshotTeams[0].Name
+			}
+			if _, err = s.Insert(&p); err != nil {
+				return err
+			}
+			periods = append(periods, p)
+		}
+		if err = budgetCycleApplyPeriods(s, periods); err != nil {
+			return err
+		}
+		policy.NextRunAt = end
+		attempted := now.UTC()
+		policy.LastAttemptAt = &attempted
+		if _, err = s.ID(org).Cols("next_run_at", "last_attempt_at").Update(&policy); err != nil {
+			return err
+		}
+		return writeAudit(s, Actor{Kind: "system"}, Audit{Action: "budget_cycle.execute", ObjectType: "organization", ObjectID: org, Detail: map[string]any{"period_start": start, "period_end": end, "policy_revision": policy.Revision, "member_count": len(periods)}})
+	})
+}
+
+// ReconcileManagedBudgetCycles 补执行全部到期或可重试组织；业务blocked不返回全局错误，存储故障汇总且继续其他组织。
+// 后台独立调用，不能加入每个账单事务前置步骤；失败保留原账单和周期证据，下次幂等重试。
+func (db *DB) ReconcileManagedBudgetCycles(ctx context.Context, now time.Time) error {
+	s := db.session(ctx)
+	var ids []string
+	err := s.SQL(`SELECT p.organization_id FROM budget_cycle_policies p WHERE (p.next_run_at<=? AND (p.enabled OR EXISTS(SELECT 1 FROM budget_cycle_enrollments e WHERE e.organization_id=p.organization_id AND e.status='managed'))) OR ((p.last_attempt_at IS NULL OR p.last_attempt_at<=?) AND EXISTS(SELECT 1 FROM budget_cycle_periods r WHERE r.organization_id=p.organization_id AND r.status='blocked' AND r.start_at<=? AND r.end_at>?)) ORDER BY p.organization_id`, now, now.Add(-5*time.Second), now, now).Find(&ids)
+	s.Close()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, id := range ids {
+		if err = db.reconcileBudgetCycleOrganization(ctx, id, now); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// CheckBudgetCycleReady 在每个新请求受理时校验当前用户托管周期；未托管和首次生效前沿用既有软预算。
+// 只有指定组织到期才惰性执行，过期/停用/归属异常明确拒绝；已开始账单不调用这里并保留原TS结算。
+func (db *DB) CheckBudgetCycleReady(ctx context.Context, userID string, now time.Time) error {
+	if userID == "" {
+		return nil
+	}
+	s := db.session(ctx)
+	var e budgetCycleEnrollment
+	found, err := s.ID(userID).Get(&e)
+	if err != nil || !found {
+		s.Close()
+		return err
+	}
+	if _, _, err = budgetCycleUserTeam(s, userID, e.OrganizationID); err != nil {
+		s.Close()
+		return err
+	}
+	if now.Before(e.StartsAt) && e.Status == "managed" {
+		s.Close()
+		return nil
+	}
+	var p BudgetCyclePeriod
+	ok, err := s.Where("organization_id=? AND user_id=? AND start_at<=? AND end_at>?", e.OrganizationID, userID, now, now).Get(&p)
+	if err == nil && ok && p.Status == "blocked" {
+		var policy BudgetCyclePolicy
+		var exists bool
+		exists, err = s.ID(e.OrganizationID).Get(&policy)
+		if err == nil && exists && budgetCycleRetryDeferred(&policy, now) {
+			s.Close()
+			return budgetCyclePeriodError(p)
+		}
+	}
+	s.Close()
+	if err != nil {
+		return err
+	}
+	if ok && p.Status == "active" && e.Status == "managed" {
+		return nil
+	}
+	if err = db.reconcileBudgetCycleOrganization(ctx, e.OrganizationID, now); err != nil {
+		return err
+	}
+	s = db.session(ctx)
+	defer s.Close()
+	found, err = s.ID(userID).Get(&e)
+	if err != nil {
+		return err
+	}
+	if !found || e.Status != "managed" {
+		return monthlyError("budget_cycle_not_ready", "period")
+	}
+	p = BudgetCyclePeriod{}
+	ok, err = s.Where("organization_id=? AND user_id=? AND start_at<=? AND end_at>?", e.OrganizationID, userID, now, now).Get(&p)
+	if err != nil {
+		return err
+	}
+	if !ok || p.Status != "active" {
+		return budgetCyclePeriodError(p)
+	}
+	return nil
+}
+
+// budgetCycleRetryDeferred 判断同周期失败批次是否仍在固定5秒退避内；只减少重试写锁，不作为准入许可。
+// 调用者必须已确认当前存在blocked周期；next_run_at到期意味着新周期，立即绕过旧批次退避。
+func budgetCycleRetryDeferred(p *BudgetCyclePolicy, now time.Time) bool {
+	return now.Before(p.NextRunAt) && p.LastAttemptAt != nil && now.Before(p.LastAttemptAt.Add(5*time.Second))
+}
+
+// budgetCyclePeriodError 保留已持久的具体阻断原因；退避和实际执行失败使用一致响应，绝不以nil放行。
+func budgetCyclePeriodError(p BudgetCyclePeriod) error {
+	reason := p.Reason
+	if reason == "" {
+		reason = "budget_cycle_not_ready"
+	}
+	return monthlyError(reason, "period")
+}

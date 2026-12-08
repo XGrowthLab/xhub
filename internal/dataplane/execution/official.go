@@ -46,6 +46,9 @@ func ServeBypass(h dpcontract.Bypass, w http.ResponseWriter, r *http.Request, hi
 	if p == nil {
 		return
 	}
+	if !admitBudgetCycle(h, w, r, p, start) {
+		return
+	}
 	beginLogCapture(r.Context(), h, callID, p)
 	raw, err := io.ReadAll(io.LimitReader(r.Body, (64<<20)+1))
 	if err != nil || len(raw) > 64<<20 {

@@ -27,6 +27,11 @@ func validateMonthlyEntryExport(e MonthlyEntry) error {
 // validateMonthlyExport 在快照入库之前验证实际报表字段，防止坏数据每次重试都留下不可下载的新版本。
 // report 已通过导出授权；文本遵守与 Workbook 相同的长度限制，数值必须有限，失败返回可定位的成员/历史部门字段。
 func validateMonthlyExport(report *MonthlyExport) error {
+	if report.CycleReport != nil {
+		if err := validateBudgetCycleReport(report.CycleReport); err != nil {
+			return err
+		}
+	}
 	for _, value := range []struct{ field, text string }{
 		{"export_id", report.ID}, {"form_id", report.FormID}, {"form.month", report.Form.Month},
 		{"form.title", report.Form.Title}, {"form.timezone", report.Form.Timezone},

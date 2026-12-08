@@ -96,6 +96,8 @@ func monthlyFailure(w http.ResponseWriter, r *http.Request, err error) {
 		code, status = "monthly_conflict", http.StatusConflict
 	} else if errors.Is(err, iam.ErrInvalid) {
 		code, status = "monthly_invalid", http.StatusBadRequest
+	} else if errors.Is(err, iam.ErrQuotaAllocation) {
+		code, status = "budget_cycle_allocation", http.StatusConflict
 	}
 	util.WriteJSON(w, status, map[string]any{"error": map[string]any{"type": code, "code": code, "param": field, "message": monthlyText(monthlyLocale(r), code)}})
 }

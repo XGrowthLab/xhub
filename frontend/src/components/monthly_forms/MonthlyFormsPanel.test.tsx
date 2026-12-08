@@ -21,6 +21,8 @@ const api = vi.hoisted(() => ({
   roleMembers: vi.fn(),
   deleteRole: vi.fn(),
 }));
+const cycleAPI = vi.hoisted(() => ({ view: vi.fn(), preview: vi.fn() }));
+vi.mock("@/lib/http/budgetCycles", () => ({ budgetCycleAPI: cycleAPI }));
 const reports = vi.hoisted(() => ({ fetch: vi.fn(), save: vi.fn() }));
 vi.mock("@/lib/http/monthlyForms", () => ({ monthlyAPI: api, fetchMonthlyReport: reports.fetch }));
 vi.mock("./MonthlyControls", async (importOriginal) => ({
@@ -96,6 +98,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
   document.cookie = "xhub_locale=; max-age=0; path=/";
+  cycleAPI.view.mockResolvedValue({ policy: null, can_manage: false, periods: [], members: [], warnings: [] });
   api.context.mockResolvedValue({ organizations: [fixtureOrganization()] });
   api.forms.mockResolvedValue({ forms: [fixtureForm()] });
   api.detail.mockResolvedValue({
@@ -462,4 +465,73 @@ it("starts a delegated writer inside the allowed team scope", async () => {
   await waitFor(() =>
     expect(api.saveForm).toHaveBeenCalledWith("session", expect.objectContaining({ team_ids: ["team-a"] })),
   );
+});
+
+/** 验证没有任何表单的组织仍可访问额度周期；普通成员不获得配置权，切换额度页签不再查询收集列表。 */
+it("opens budget cycles independently without fetching collection forms", async () => {
+  api.forms.mockResolvedValue({ forms: [] });
+  show("en");
+  await userEvent.click(await screen.findByRole("tab", { name: "Budget cycles" }));
+  expect(await screen.findByText("You have no active budget period in this organization.")).toBeInTheDocument();
+  expect(cycleAPI.view).toHaveBeenCalledWith("session", "org-1");
+  expect(api.forms.mock.calls.every((call) => call[2] === true)).toBe(true);
+  expect(api.detail).not.toHaveBeenCalled();
+  expect(screen.queryByRole("tab", { name: "Cycle settings" })).not.toBeInTheDocument();
+});
+
+/** 验证表单编辑通过显式点击复用后台下一周期，而不是按浏览器时间重算；只保存表单，题目、名单保留原样。 */
+it("reuses the saved organization period inside the form editor", async () => {
+  api.context.mockResolvedValue({ organizations: [fixtureOrganization(true)] });
+  api.forms.mockResolvedValue({ forms: [] });
+  cycleAPI.view.mockResolvedValue({
+    can_manage: true,
+    policy: { enabled: true, schedule: { timezone: "Asia/Shanghai" } },
+  });
+  cycleAPI.preview.mockResolvedValue({ effective_at: "2099-03-14T16:00:00Z", next_end: "2099-04-14T16:00:00Z" });
+  show("en");
+  await userEvent.click(await screen.findByRole("tab", { name: "Collection" }));
+  await userEvent.click(screen.getByRole("button", { name: "Create form" }));
+  const dialog = screen.getByRole("dialog", { name: "Create form" });
+  fireEvent.change(within(dialog).getByLabelText("Question title"), { target: { value: "Original 原文" } });
+  expect(cycleAPI.view).not.toHaveBeenCalled();
+  await userEvent.click(within(dialog).getByRole("button", { name: "Use next organization period" }));
+  expect(await within(dialog).findByText(/Next period dates applied/)).toBeInTheDocument();
+  expect(within(dialog).getByLabelText("Question title")).toHaveValue("Original 原文");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Save draft" }));
+  await waitFor(() =>
+    expect(api.saveForm).toHaveBeenCalledWith(
+      "session",
+      expect.objectContaining({
+        title: "Original 原文",
+        month: "2099-03",
+        timezone: "Asia/Shanghai",
+        period_start: "2099-03-14T16:00:00.000Z",
+        period_end: "2099-04-14T16:00:00.000Z",
+      }),
+    ),
+  );
+});
+
+/** 复用日期的异步预览期间锁住父表单与保存，防止旧日期先被提交；完成后恢复编辑并保留原始题目。 */
+it("locks form writes while organization dates are being reused", async () => {
+  api.context.mockResolvedValue({ organizations: [fixtureOrganization(true)] });
+  api.forms.mockResolvedValue({ forms: [] });
+  cycleAPI.view.mockResolvedValue({ can_manage: true, policy: { enabled: true, schedule: { timezone: "UTC" } } });
+  let finish!: (result: { effective_at: string; next_end: string }) => void;
+  cycleAPI.preview.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  show("en");
+  await userEvent.click(await screen.findByRole("tab", { name: "Collection" }));
+  await userEvent.click(screen.getByRole("button", { name: "Create form" }));
+  const dialog = screen.getByRole("dialog", { name: "Create form" });
+  await userEvent.click(within(dialog).getByRole("button", { name: "Use next organization period" }));
+  expect(within(dialog).getByLabelText("Question title")).toBeDisabled();
+  expect(within(dialog).getByRole("button", { name: "Saving…" })).toBeDisabled();
+  expect(api.saveForm).not.toHaveBeenCalled();
+  finish({ effective_at: "2099-03-15T00:00:00Z", next_end: "2099-04-15T00:00:00Z" });
+  await waitFor(() => expect(within(dialog).getByRole("button", { name: "Save draft" })).toBeEnabled());
 });

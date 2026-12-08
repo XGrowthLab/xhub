@@ -1,0 +1,453 @@
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ApiError } from "@/lib/http/client";
+import { clients, period, policy, preview, show, view } from "../../../tests/budgetCycleFixtures";
+import BudgetCyclesPanel from "./BudgetCyclesPanel";
+import AdjustmentDialog from "./AdjustmentDialog";
+import ReleaseDialog from "./ReleaseDialog";
+import BudgetCycleSettings from "./Settings";
+import PeriodTable from "./PeriodTable";
+import { BudgetCycleError, BudgetCycleIssues } from "./Feedback";
+import FormCycleReuse from "./FormCycleReuse";
+import { makeFormDraft } from "@/components/monthly_forms/formState";
+
+const api = vi.hoisted(() => ({
+  view: vi.fn(),
+  preview: vi.fn(),
+  save: vi.fn(),
+  periods: vi.fn(),
+  adjust: vi.fn(),
+  release: vi.fn(),
+}));
+const reports = vi.hoisted(() => ({ fetch: vi.fn(), save: vi.fn() }));
+vi.mock("@/lib/http/budgetCycles", () => ({ budgetCycleAPI: api, fetchBudgetCycleReport: reports.fetch }));
+vi.mock("@/components/monthly_forms/MonthlyControls", async (original) => ({
+  ...(await original<typeof import("@/components/monthly_forms/MonthlyControls")>()),
+  saveMonthlyDownload: reports.save,
+}));
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  localStorage.clear();
+  document.cookie = "xhub_locale=; max-age=0; path=/";
+  api.view.mockResolvedValue(view());
+  api.preview.mockResolvedValue(preview());
+  api.save.mockResolvedValue(view({ policy: policy() }));
+  api.periods.mockResolvedValue({ periods: [period({ status: "closed", can_adjust: false })] });
+  api.adjust.mockResolvedValue({ period: period({ total_budget: 125 }) });
+  api.release.mockResolvedValue({ user_id: "u1", max_budget: 200, spend: 20 });
+  reports.fetch.mockResolvedValue({
+    blob: new Blob(["xlsx"]),
+    filename: "budget-cycles.xlsx",
+    id: "export-1",
+    version: "3",
+    createdAt: "2099-01-01T00:00:00Z",
+  });
+});
+afterEach(() => {
+  cleanup();
+  clients.splice(0).forEach((client) => client.clear());
+});
+
+/** 打开组织设置；真实组件和查询缓存参与，只模拟HTTP边界；afterEach清理DOM与缓存。 */
+async function settings() {
+  show(<BudgetCyclesPanel accessToken="session" organizationID="org" currentUserID="u1" />);
+  await userEvent.click(await screen.findByRole("tab", { name: "Cycle settings" }));
+}
+
+/** 配置首次无自动纳入/无即时清零，预览后可保存，任意编辑使预览失效；语言切换保留草稿。 */
+it("requires a fresh server preview and saves explicit zero overrides", async () => {
+  await settings();
+  expect(screen.getByText(/first allowance starts at a future complete period/i)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Save cycle settings" })).toBeDisabled();
+  await userEvent.click(screen.getByRole("button", { name: "Preview cycle" }));
+  expect(screen.getByRole("alert")).toHaveTextContent(/Select between 1 and 1,000/);
+  expect(api.preview).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("checkbox", { name: "Include 员工 Alpha" }));
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Personal allowance for 员工 Alpha (USD)" }), {
+    target: { value: "0" },
+  });
+  fireEvent.change(screen.getByLabelText("Monthly renewal day"), { target: { value: "0" } });
+  fireEvent.change(screen.getByLabelText("Renewal time"), { target: { value: "23:15" } });
+  fireEvent.change(screen.getByLabelText("IANA time zone"), { target: { value: "Asia/Shanghai" } });
+  await userEvent.click(screen.getByRole("button", { name: "Preview cycle" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save cycle settings" })).toBeEnabled());
+  expect(api.preview).toHaveBeenLastCalledWith(
+    "session",
+    "org",
+    expect.objectContaining({
+      schedule: { day: 0, hour: 23, minute: 15, timezone: "Asia/Shanghai" },
+      overrides: [{ user_id: "u1", budget: 0 }],
+    }),
+  );
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Default personal allowance (USD)" }), {
+    target: { value: "200" },
+  });
+  expect(screen.getByRole("button", { name: "Save cycle settings" })).toBeDisabled();
+  await userEvent.click(screen.getByRole("button", { name: "中文" }));
+  expect(screen.getByRole("spinbutton", { name: "默认个人额度（USD）" })).toHaveValue(200);
+  expect(screen.getByRole("checkbox", { name: "纳入 员工 Alpha" })).toBeChecked();
+  await userEvent.click(screen.getByRole("button", { name: "预览周期" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "保存周期设置" })).toBeEnabled());
+  await userEvent.click(screen.getByRole("button", { name: "保存周期设置" }));
+  expect(await screen.findByText("周期设置已保存。")).toBeInTheDocument();
+  expect(api.save).toHaveBeenCalledWith(
+    "session",
+    "org",
+    expect.objectContaining({ default_budget: 200, user_ids: ["u1"], revision: 0 }),
+  );
+});
+
+/** 预算API不授权管理时，即使独立导出权限存在也不显示设置或调整；空历史不误报成可用余额。 */
+it("keeps finance export separate from budget management", async () => {
+  api.view.mockResolvedValue(
+    view({ can_manage: false, policy: null, periods: [period({ status: "closed", can_adjust: false })], members: [] }),
+  );
+  show(<BudgetCyclesPanel accessToken="session" organizationID="org" currentUserID="u1" canExport />);
+  expect(await screen.findByText("You have no active budget period in this organization.")).toBeInTheDocument();
+  expect(screen.queryByRole("tab", { name: "Cycle settings" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Adjust this period" })).not.toBeInTheDocument();
+  expect(screen.getByText("Export period report")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Show period history" }));
+  expect(await screen.findByText("Closed")).toBeInTheDocument();
+  expect(api.periods).toHaveBeenCalledWith("session", "org");
+  await userEvent.click(screen.getByRole("button", { name: "Hide period history" }));
+  expect(screen.queryByRole("region", { name: "Period history" })).not.toBeInTheDocument();
+});
+
+/** 读接口错误不展示空态或授权操作；显式重试可恢复。预览失败同样保留具体字段。 */
+it("recovers view failures without showing success or empty balances", async () => {
+  api.view.mockRejectedValueOnce(new ApiError("unavailable", 503, { error: { message: "database offline" } }));
+  show(<BudgetCyclesPanel accessToken="session" organizationID="org" />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("unavailable");
+  expect(screen.queryByText(/no active budget period/i)).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("tab", { name: "Cycle settings" })).toBeInTheDocument();
+});
+
+/** 预览冲突列出具体员工和旧个人刷新原因，不能保存；关闭续期显示停止规则且不展示下一期金额。 */
+it("shows blocking member diagnostics and clear stop semantics", async () => {
+  api.view.mockResolvedValue(view({ policy: policy() }));
+  api.preview.mockResolvedValueOnce(
+    preview({ can_apply: false, issues: [{ code: "budget_cycle_personal_reset", user_id: "u1" }] }),
+  );
+  await settings();
+  await userEvent.click(screen.getByRole("button", { name: "Preview cycle" }));
+  expect(
+    await screen.findByText(/员工 Alpha: This member already has an individual reset schedule/),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Save cycle settings" })).toBeDisabled();
+  await userEvent.click(screen.getByRole("checkbox", { name: "Renew allowances every month" }));
+  expect(screen.getByText(/Turning renewal off keeps the current period/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Preview cycle" }));
+  expect(await screen.findByText("Review stopping future renewals")).toBeInTheDocument();
+  expect(screen.queryByRole("columnheader", { name: "Next base allowance" })).not.toBeInTheDocument();
+});
+
+/** 成员筛选/批选和失效成员移除保持显式名单；取消选择同时删除覆盖，缺失成员不会隐形锁死保存。 */
+it("lets administrators remove unavailable members and select filtered people", async () => {
+  api.view.mockResolvedValue(
+    view({ policy: policy({ user_ids: ["gone"], overrides: [{ user_id: "gone", budget: 10 }] }) }),
+  );
+  await settings();
+  expect(screen.getByText(/Selected member gone is no longer available/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Remove unavailable member gone" }));
+  await userEvent.type(screen.getByRole("textbox", { name: "Search by name, email or member ID" }), "Beta");
+  await userEvent.click(screen.getByRole("button", { name: "Select filtered members (1)" }));
+  expect(screen.getByRole("checkbox", { name: "Include Beta" })).toBeChecked();
+  await userEvent.click(screen.getByRole("button", { name: "Preview cycle" }));
+  await waitFor(() =>
+    expect(api.preview).toHaveBeenCalledWith(
+      "session",
+      "org",
+      expect.objectContaining({ user_ids: ["u2"], overrides: [] }),
+    ),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Clear selection" }));
+  expect(screen.getByRole("checkbox", { name: "Include Beta" })).not.toBeChecked();
+});
+
+/** 预览网络失败保留输入和诊断，不开放保存；保存并发冲突保留页面且说明刷新。 */
+it("preserves drafts on preview and save failures", async () => {
+  api.view.mockResolvedValue(view({ policy: policy() }));
+  api.preview.mockRejectedValueOnce(
+    new ApiError("bad", 400, { error: { code: "monthly_invalid", param: "schedule.timezone" } }),
+  );
+  await settings();
+  await userEvent.click(screen.getByRole("button", { name: "Preview cycle" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("schedule.timezone");
+  expect(screen.getByLabelText("IANA time zone")).toHaveValue("Asia/Shanghai");
+  await userEvent.click(screen.getByRole("button", { name: "Preview cycle" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save cycle settings" })).toBeEnabled());
+  api.save.mockRejectedValueOnce(
+    new ApiError("conflict", 409, { error: { code: "budget_cycle_conflict", param: "revision" } }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Save cycle settings" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(/policy or period changed/);
+});
+
+/** 个人余额仅来自active；历史失败不伪造空列表，重试/刷新会重新取真实快照，调整成功才显示完成。 */
+it("shows personal active balances and retries history", async () => {
+  api.view.mockResolvedValue(view({ periods: [period()] }));
+  api.periods.mockRejectedValueOnce(new Error("history offline"));
+  show(<BudgetCyclesPanel accessToken="session" organizationID="org" currentUserID="u1" />);
+  expect(await screen.findByText(/In-flight reservations/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Show period history" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("history offline");
+  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText("Closed")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Refresh balances" }));
+  await waitFor(() => expect(api.view).toHaveBeenCalledTimes(2));
+  await userEvent.click(screen.getByRole("button", { name: "Adjust this period" }));
+  fireEvent.change(screen.getByRole("spinbutton", { name: "New total allowance for this period (USD)" }), {
+    target: { value: "125" },
+  });
+  await userEvent.type(screen.getByRole("textbox", { name: "Reason for this adjustment" }), "Project work");
+  await userEvent.click(screen.getByRole("button", { name: "Save period adjustment" }));
+  expect(await screen.findByText("Period allowance updated.")).toBeInTheDocument();
+});
+
+/** 当期调整要求有效差额和原因；网络失败原样重试复用幂等键，更改草稿产生新键，原始原因语言不被翻译。 */
+it("retries exactly the same adjustment and regenerates keys for changed input", async () => {
+  api.adjust.mockRejectedValue(new Error("network interrupted"));
+  const saved = vi.fn();
+  show(<AdjustmentDialog period={period()} accessToken="session" onClose={vi.fn()} onSaved={saved} />);
+  await userEvent.click(screen.getByRole("button", { name: "Save period adjustment" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("Enter a different total allowance");
+  fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "125" } });
+  await userEvent.click(screen.getByRole("button", { name: "Save period adjustment" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("Enter a reason");
+  await userEvent.type(screen.getByRole("textbox", { name: "Reason for this adjustment" }), "中文 原因 unchanged");
+  await userEvent.click(screen.getByRole("button", { name: "Save period adjustment" }));
+  await screen.findByText("network interrupted");
+  const first = api.adjust.mock.calls[0][3];
+  expect(first).toMatchObject({ amount: 25, revision: 1, reason: "中文 原因 unchanged" });
+  await userEvent.click(screen.getByRole("button", { name: "Save period adjustment" }));
+  await waitFor(() => expect(api.adjust).toHaveBeenCalledTimes(2));
+  expect(api.adjust.mock.calls[1][3]).toEqual(first);
+  fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "150" } });
+  fireEvent.click(screen.getByRole("button", { name: "中文", hidden: true }));
+  expect(screen.getByRole("textbox", { name: "本次调整原因" })).toHaveValue("中文 原因 unchanged");
+  await userEvent.click(screen.getByRole("button", { name: "保存当期调整" }));
+  await waitFor(() => expect(api.adjust).toHaveBeenCalledTimes(3));
+  expect(api.adjust.mock.calls[2][3].idempotency_key).not.toBe(first.idempotency_key);
+  expect(saved).not.toHaveBeenCalled();
+});
+
+/** 已停止成员的累计预算不继承原值，必须明确输入上限及原因；成功保留调用方刷新，失败不关闭。 */
+it("requires explicit cumulative budget and preserves errors during release", async () => {
+  const saved = vi.fn();
+  api.release.mockRejectedValueOnce(new Error("parent cap"));
+  show(
+    <ReleaseDialog
+      accessToken="session"
+      period={period({ status: "stopped", can_adjust: false, can_release: true })}
+      onClose={vi.fn()}
+      onSaved={saved}
+    />,
+  );
+  expect(screen.getByRole("spinbutton")).toHaveValue(null);
+  await userEvent.click(screen.getByRole("button", { name: "Return to cumulative budget" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("finite USD amount");
+  fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "200" } });
+  await userEvent.click(screen.getByRole("button", { name: "Return to cumulative budget" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("Enter a reason");
+  await userEvent.type(screen.getByRole("textbox", { name: "Reason for this adjustment" }), "Stop monthly cycle");
+  await userEvent.click(screen.getByRole("button", { name: "Return to cumulative budget" }));
+  expect(await screen.findByText("parent cap")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Return to cumulative budget" }));
+  await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  expect(api.release).toHaveBeenLastCalledWith("session", "u1", "org", {
+    max_budget: 200,
+    reason: "Stop monthly cycle",
+  });
+});
+
+/** 授权导出可独立于表单使用；日期非法不调用，快照版本展示且重下仍经接口验权，失败不触发空文件。 */
+it("exports explicit UTC ranges and reauthorizes saved snapshots", async () => {
+  show(<BudgetCyclesPanel accessToken="session" organizationID="org" canExport />);
+  await userEvent.click(await screen.findByText("Export period report"));
+  fireEvent.change(screen.getByLabelText("Report start (UTC, inclusive)"), { target: { value: "2099-02-01" } });
+  fireEvent.change(screen.getByLabelText("Report end (UTC, exclusive)"), { target: { value: "2099-01-01" } });
+  await userEvent.click(screen.getByRole("button", { name: "Download Excel" }));
+  expect(screen.getByRole("alert")).toHaveTextContent(/start before the end/);
+  expect(reports.fetch).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("Report start (UTC, inclusive)"), { target: { value: "2098-12-01" } });
+  await userEvent.click(screen.getByRole("button", { name: "Download Excel" }));
+  expect(await screen.findByText(/Report version 3/)).toBeInTheDocument();
+  expect(reports.fetch).toHaveBeenCalledWith(
+    "session",
+    { organization_id: "org", start: "2098-12-01T00:00:00.000Z", end: "2099-01-01T00:00:00.000Z" },
+    "en",
+  );
+  expect(reports.save).toHaveBeenCalledOnce();
+  reports.fetch.mockRejectedValueOnce(new Error("permission revoked"));
+  await userEvent.click(screen.getByRole("button", { name: "Download this snapshot" }));
+  expect(await screen.findByText("permission revoked")).toBeInTheDocument();
+  expect(reports.save).toHaveBeenCalledOnce();
+  expect(reports.fetch).toHaveBeenLastCalledWith("session", { id: "export-1" }, "en");
+});
+
+/** 可见表格分页和检索不泄漏越权操作；已关闭周期即使can_adjust错误为true也不提供当期调整。 */
+it("paginates and filters periods while hiding non-active adjustments", async () => {
+  const rows = Array.from({ length: 21 }, (_, i) =>
+    period({ id: `p${i}`, user_id: `u${i}`, name: `Member ${i}`, status: "closed", can_adjust: true }),
+  );
+  show(<PeriodTable periods={rows} onAdjust={vi.fn()} />);
+  expect(screen.queryByRole("button", { name: "Adjust this period" })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Next" }));
+  expect(screen.getByText("Member 20")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Previous" }));
+  await userEvent.type(screen.getByRole("textbox", { name: "Search period members" }), "absent");
+  expect(screen.getByText(/No periods are available/)).toBeInTheDocument();
+});
+
+/** 未知服务器诊断仍可排障，已知预算/常规错误双语展示，员工编号不被猜成姓名；无实际请求。 */
+it("keeps unknown diagnostic fields and localizes known failures", async () => {
+  show(
+    <>
+      <BudgetCycleError
+        error={new ApiError("upstream detail", 418, { error: { code: "future_rule", param: "special" } })}
+      />
+      <BudgetCycleIssues issues={[{ code: "future_code", user_id: "u-unknown" }]} />
+      <BudgetCycleError
+        error={
+          new ApiError("scope conflict", 403, {
+            error: { code: "budget_cycle_report_scope_conflict", param: "organization_id" },
+          })
+        }
+      />
+    </>,
+  );
+  expect(screen.getAllByRole("alert")[0]).toHaveTextContent("upstream detail");
+  expect(screen.getByText("Field: special")).toBeInTheDocument();
+  expect(screen.getByText(/selected range includes usage after a department transfer/)).toBeInTheDocument();
+  expect(screen.getByText("u-unknown: Rule check: future_code")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "中文" }));
+  expect(screen.getByText("字段：special")).toBeInTheDocument();
+  expect(screen.getByText(/所选区间含跨部门调岗消费/)).toBeInTheDocument();
+});
+
+/** 表单复用只由显式按钮触发，后台管理权限/启用规则决定能否使用；失败不改草稿，成功只回填。 */
+it.each(["forbidden", "disabled", "failure", "success"])(
+  "reuses an organization period only explicitly: %s",
+  async (mode) => {
+    api.view.mockResolvedValue(
+      view({ can_manage: mode !== "forbidden", policy: policy({ enabled: mode !== "disabled" }) }),
+    );
+    if (mode === "failure") api.preview.mockRejectedValueOnce(new Error("preview unavailable"));
+    const changed = vi.fn();
+    const draft = makeFormDraft(new Date("2098-12-20"), {
+      title: "原文",
+      company: "Company",
+      reimbursement: "Reimburse",
+    });
+    show(
+      <FormCycleReuse
+        accessToken="session"
+        organizationID="org"
+        onBusyChange={vi.fn()}
+        onChange={changed}
+        disabled={false}
+      />,
+    );
+    expect(api.view).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Use next organization period" }));
+    if (mode === "success") {
+      await waitFor(() => expect(changed).toHaveBeenCalledOnce());
+      expect(changed.mock.calls[0][0]({ ...draft, title: "最新原文" })).toMatchObject({
+        title: "最新原文",
+        timezone: "Asia/Shanghai",
+        period_start: "2099-01-15T01:30:00",
+      });
+    } else {
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Working…" })).not.toBeInTheDocument());
+      expect(changed).not.toHaveBeenCalled();
+      if (mode === "failure") expect(screen.getByRole("alert")).toHaveTextContent("preview unavailable");
+      else
+        expect(screen.getByRole("status")).toHaveTextContent(
+          mode === "forbidden" ? /Only an organization budget administrator/ : /No enabled organization cycle/,
+        );
+    }
+  },
+);
+
+/** 独立设置组件也防御未授权调用，普通成员即使人为挂载也不能提交预览；无后台请求。 */
+it("does not submit when management permission is absent", async () => {
+  show(
+    <BudgetCycleSettings
+      view={view({ can_manage: false, policy: policy() })}
+      organizationID="org"
+      accessToken="session"
+      onSaved={vi.fn()}
+    />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Preview cycle" }));
+  expect(api.preview).not.toHaveBeenCalled();
+});
+
+/** 全流程退出周期托管：只在服务端授权后出现按钮，明确填写后刷新显示成功，未默默恢复旧临时额度。 */
+it("releases a stopped member through the overview and refreshes", async () => {
+  api.view.mockResolvedValue(
+    view({
+      periods: [
+        period({ status: "stopped", can_adjust: false, can_release: true, reason: "budget_cycle_scope_removed" }),
+      ],
+    }),
+  );
+  show(<BudgetCyclesPanel accessToken="session" organizationID="org" currentUserID="u1" />);
+  await userEvent.click(await screen.findByRole("button", { name: "Return to cumulative budget" }));
+  fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "250" } });
+  await userEvent.type(screen.getByRole("textbox", { name: "Reason for this adjustment" }), "Permanent allowance");
+  await userEvent.click(screen.getByRole("button", { name: "Return to cumulative budget" }));
+  expect(await screen.findByText(/member now uses the specified cumulative budget/)).toBeInTheDocument();
+  expect(api.view).toHaveBeenCalledTimes(2);
+});
+
+/** 大名单按页显示，跨页选择后取消会清除单独覆盖；搜索不到人给出空态，不自动扩大纳入范围。 */
+it("paginates member selection and removes deselected overrides", async () => {
+  const members = Array.from({ length: 21 }, (_, i) => ({
+    id: `u${i}`,
+    name: `Member ${i}`,
+    email: `${i}@example.com`,
+  }));
+  api.view.mockResolvedValue(view({ members }));
+  await settings();
+  await userEvent.click(screen.getByRole("button", { name: "Next" }));
+  await userEvent.click(screen.getByRole("checkbox", { name: "Include Member 20" }));
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Personal allowance for Member 20 (USD)" }), {
+    target: { value: "50" },
+  });
+  await userEvent.click(screen.getByRole("checkbox", { name: "Include Member 20" }));
+  await userEvent.click(screen.getByRole("checkbox", { name: "Include Member 20" }));
+  expect(screen.getByRole("spinbutton", { name: "Personal allowance for Member 20 (USD)" })).toHaveValue(null);
+  await userEvent.click(screen.getByRole("button", { name: "Previous" }));
+  await userEvent.type(screen.getByRole("textbox", { name: "Search by name, email or member ID" }), "absent");
+  expect(screen.getByText("No eligible members match this search.")).toBeInTheDocument();
+});
+
+/** 请求期间禁用字段并防重入，取消不会提交；无效金额不落库，后台等待由本例可控Promise解除。 */
+it("locks adjustment submission and lets users cancel invalid drafts", async () => {
+  const closed = vi.fn();
+  show(<AdjustmentDialog period={period()} accessToken="session" onClose={closed} onSaved={vi.fn()} />);
+  fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "" } });
+  await userEvent.click(screen.getByRole("button", { name: "Save period adjustment" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("finite USD amount");
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(closed).toHaveBeenCalledOnce();
+  fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "101" } });
+  await userEvent.type(screen.getByRole("textbox", { name: "Reason for this adjustment" }), "reason");
+  let resolve!: (value: { period: ReturnType<typeof period> }) => void;
+  api.adjust.mockImplementationOnce(
+    () =>
+      new Promise((result) => {
+        resolve = result;
+      }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Save period adjustment" }));
+  expect(screen.getByRole("spinbutton")).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Working…" })).toBeDisabled();
+  resolve({ period: period() });
+  await waitFor(() => expect(screen.getByRole("spinbutton")).toBeEnabled());
+});

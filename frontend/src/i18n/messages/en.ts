@@ -1,4 +1,5 @@
 import { monthlyFormsEn } from "./monthlyForms.en";
+import { budgetCyclesEn } from "./budgetCycles.en";
 import { reconciliation } from "./reconciliation.en";
 import { consoleDetailsEn } from "./consoleDetailsMessages";
 import { usagePolishEn } from "./usagePolish";
@@ -18,6 +19,7 @@ import { cacheAdminEn } from "./cacheAdmin.en";
 
 export const en = {
   monthlyForms: monthlyFormsEn,
+  budgetCycles: budgetCyclesEn,
   reconciliation,
   versionUpdates: {
     "title": "Version updates",

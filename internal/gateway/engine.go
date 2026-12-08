@@ -63,7 +63,7 @@ func newEngine() *gin.Engine {
 	return e
 }
 
-// setCORS 为浏览器请求设置跨域响应头，包括脚本可读取的网关及供应商请求 ID。
+// setCORS 为浏览器请求设置跨域响应头，包括脚本可读取的请求 ID 和已授权报表的版本元数据。
 // 参数 w 提供可写响应头，r 提供 Origin 和预检请求头；无返回值，由网关入口调用，不写状态或正文。
 // 无 Origin 时不添加跨域头；预检声明的请求头优先，实际供应商响应头仍由执行器选择。
 func setCORS(w http.ResponseWriter, r *http.Request) {
@@ -82,7 +82,8 @@ func setCORS(w http.ResponseWriter, r *http.Request) {
 	}
 	h.Set("Access-Control-Allow-Headers", allow)
 	h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-	h.Set("Access-Control-Expose-Headers", "X-XHub-Max-Output-Tokens, X-XHub-Budget-Input-Bound, X-XHub-Budget-Reserved, X-XHub-Budget-Reservation-Id, X-XHub-Budget-State, X-XHub-Dropped-Capabilities, X-Session-Id, x-litellm-call-id, x-litellm-response-cost, x-litellm-model-name, Retry-After, x-litellm-cache-key, cache_hit, x-litellm-cache-hit, x-litellm-version, x-litellm-response-duration-ms, Request-Id, X-Request-Id, X-Oneapi-Request-Id, X-Amzn-RequestId, X-Client-Request-Id, X-Amz-Cf-Id")
+	// 导出内容仍由对应接口鉴权；前后端分开部署时需显式暴露元数据，才能显示版本及再次下载快照。
+	h.Set("Access-Control-Expose-Headers", "X-XHub-Max-Output-Tokens, X-XHub-Budget-Input-Bound, X-XHub-Budget-Reserved, X-XHub-Budget-Reservation-Id, X-XHub-Budget-State, X-XHub-Dropped-Capabilities, X-Session-Id, x-litellm-call-id, x-litellm-response-cost, x-litellm-model-name, Retry-After, x-litellm-cache-key, cache_hit, x-litellm-cache-hit, x-litellm-version, x-litellm-response-duration-ms, Request-Id, X-Request-Id, X-Oneapi-Request-Id, X-Amzn-RequestId, X-Client-Request-Id, X-Amz-Cf-Id, Content-Disposition, X-Export-ID, X-Export-Version, X-Export-Created-At")
 	h.Set("Access-Control-Max-Age", "600")
 	// 127.0.0.1:3000 calling localhost:4000 is a private-network request in Chrome.
 	h.Set("Access-Control-Allow-Private-Network", "true")

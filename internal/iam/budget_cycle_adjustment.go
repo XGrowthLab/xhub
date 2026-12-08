@@ -1,0 +1,93 @@
+package iam
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"time"
+
+	"xorm.io/xorm"
+)
+
+// AdjustBudgetCycle 以既有个人额度权限调整指定当前周期；幂等键、版本、额度树和流水同事务提交。
+// 参数amount为差额而非新总额；不清消费、不改父级，不让已到期临时提额延长到下一周期；失败全部回滚。
+func (db *DB) AdjustBudgetCycle(ctx context.Context, by Actor, org, periodID string, in BudgetCycleAdjustmentInput, now time.Time) (*BudgetCyclePeriod, error) {
+	if err := validateBudgetCycleAdjustment(in); err != nil {
+		return nil, err
+	}
+	var out BudgetCyclePeriod
+	err := db.tx(ctx, func(s *xorm.Session) error {
+		a, teams, err := budgetCycleAccess(s, by, org)
+		if err != nil {
+			return err
+		}
+		ok, err := s.ID(periodID).Get(&out)
+		if err != nil {
+			return err
+		}
+		if !ok || out.OrganizationID != org {
+			return monthlyError("monthly_not_found", "period_id")
+		}
+		_, team, err := budgetCycleUserTeam(s, out.UserID, org)
+		if err != nil {
+			return err
+		}
+		// 写入必须同时能读旧周期快照和管理当前团队，防止提交后才因历史范围返回拒绝。
+		if !a.Admin && (!slices.Contains(teams, team.ID) || !slices.Contains(teams, out.TeamID)) {
+			return monthlyError("monthly_forbidden", "budget_cycle_adjustment")
+		}
+		var previous budgetCycleAdjustment
+		exists, err := s.Where("organization_id=? AND idempotency_key=?", org, in.IdempotencyKey).Get(&previous)
+		if err != nil {
+			return err
+		}
+		if exists {
+			if previous.PeriodID != periodID || previous.Amount != in.Amount || previous.Reason != in.Reason || previous.ActorID != by.ID || previous.ExpectedRevision != in.Revision {
+				return monthlyError("budget_cycle_conflict", "idempotency_key")
+			}
+			return nil
+		}
+		if out.Status != "active" || now.Before(out.StartAt) || !now.Before(out.EndAt) {
+			return monthlyError("budget_cycle_not_ready", "period_id")
+		}
+		if out.Revision != in.Revision {
+			return monthlyError("budget_cycle_conflict", "revision")
+		}
+		total := out.BaseBudget + out.Adjustment + in.Amount
+		if !budgetCycleAmount(total) {
+			return monthlyError("monthly_invalid", "amount")
+		}
+		if _, err = s.ID(out.UserID).Cols("max_budget").Update(&User{MaxBudget: &total}); err != nil {
+			return err
+		}
+		if err = validateQuota(s, "user", out.UserID); err != nil {
+			if errors.Is(err, ErrQuotaAllocation) {
+				return monthlyError("budget_cycle_allocation", "amount")
+			}
+			return err
+		}
+		out.Adjustment += in.Amount
+		out.Revision++
+		if _, err = s.ID(out.ID).Cols("adjustment", "revision").Update(&out); err != nil {
+			return err
+		}
+		row := budgetCycleAdjustment{ID: newID(), OrganizationID: org, PeriodID: out.ID, IdempotencyKey: in.IdempotencyKey, Amount: in.Amount, Reason: in.Reason, ActorID: by.ID, ExpectedRevision: in.Revision, CreatedAt: now.UTC()}
+		if _, err = s.Insert(&row); err != nil {
+			return err
+		}
+		return writeAudit(s, by, Audit{Action: "budget_cycle.adjust", ObjectType: "budget_cycle_period", ObjectID: out.ID, TeamID: team.ID, Detail: map[string]any{"organization_id": org, "user_id": out.UserID, "amount": in.Amount, "total_budget": total, "reason": in.Reason, "adjustment_id": row.ID, "period_end": out.EndAt}})
+	})
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.ListBudgetCyclePeriods(ctx, by, org, now)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range rows {
+		if p.ID == out.ID {
+			return &p, nil
+		}
+	}
+	return nil, monthlyError("monthly_forbidden", "period_id")
+}
