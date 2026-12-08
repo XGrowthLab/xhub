@@ -18,6 +18,7 @@ const APP_PAGES = new Set([
   "/guardrails",
   "/usage",
   "/message-center",
+  "/monthly-forms",
   "/model-monitor",
   "/logs",
   "/audit-logs",

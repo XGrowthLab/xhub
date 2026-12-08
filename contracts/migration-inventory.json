@@ -130,6 +130,14 @@
       "status": "peripheral-unmigrated"
     },
     {
+      "route": "DELETE /monthly-roles/{role_id}",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
       "route": "DELETE /openai/v1/responses/{response_id}",
       "sources": [
         "catalog"
@@ -1883,6 +1891,62 @@
       "route": "GET /models/monitor",
       "sources": [
         "internal/gateway/usage/mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "GET /monthly-exports/{export_id}",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "GET /monthly-forms",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "GET /monthly-forms/{form_id}",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "GET /monthly-forms/{form_id}/entries",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "GET /monthly-forms/{form_id}/export",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "GET /monthly-forms/context",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "GET /monthly-roles",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
       ],
       "contract": null,
       "status": "peripheral-unmigrated"
@@ -5028,6 +5092,30 @@
       "status": "peripheral-unmigrated"
     },
     {
+      "route": "POST /monthly-forms",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "POST /monthly-forms/{form_id}/publish",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "POST /monthly-roles",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
       "route": "POST /notifications/read",
       "sources": [
         "internal/gateway/identity/mount.go"
@@ -6959,6 +7047,46 @@
       "route": "PUT /model/fallback",
       "sources": [
         "internal/gateway/models/mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "PUT /monthly-forms/{form_id}",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "PUT /monthly-forms/{form_id}/entries/{user_id}",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "PUT /monthly-forms/{form_id}/response",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "PUT /monthly-roles/{role_id}",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "PUT /monthly-roles/{role_id}/members",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
       ],
       "contract": null,
       "status": "peripheral-unmigrated"

@@ -11,6 +11,7 @@
 | 排查调用失败 | [故障排查](user-guide.zh-CN.md#10-常见问题排查) |
 | 接入应用 | [应用调用](user-guide.zh-CN.md#6-从应用发起调用) |
 | 核对用量与费用 | [用量与费用](user-guide.zh-CN.md#8-查看用量费用和日志) |
+| 收集员工月度选择、授权补录和导出 | [月度填报与报表](monthly-forms.zh-CN.md) |
 | 核对供应商账单 | [NewAPI 与 Sub2API 对账](reconciliation.zh-CN.md) |
 
 ## 调用 API

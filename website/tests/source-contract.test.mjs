@@ -23,6 +23,24 @@ test("双语性能说明匹配刷写批次与查询路径", () => {
 /** 用途：读取仓库源码契约；参数为仓库相对路径，返回 UTF-8 正文；测试调用，缺失文件直接失败，无写入或清理。 */
 function source(file) { return readFileSync(path.join(root, file), "utf8"); }
 
+/** 用途：从直接注册表达式取得处理器名；参数为 Handle 的第二个参数源码，返回名称或空值。
+ * 索引契约测试使用；允许宿主注入变量使用不同名称，但不跳过无法识别的包装器或改变真实路由范围，无副作用。 */
+function directHandler(expression) {
+  const match = expression.match(/\{\s*([A-Za-z_]\w*)\([A-Za-z_]\w*,\s*w,\s*r\)/) || expression.match(/s\.(\w+)/) || expression.trim().match(/^(\w+)\s*\)/);
+  return match?.[1] ?? null;
+}
+
+/** 目的：闭包中的宿主变量重命名不能导致文档误报；前置纯源码样例，验证直接函数、实例方法及不支持形态，结束无数据清理。 */
+test("注册处理器识别不依赖宿主参数名称且拒绝未知形态", () => {
+  for (const gate of ["h", "g", "hostGate"]) {
+    assert.equal(directHandler(`func(w http.ResponseWriter, r *http.Request) { MonthlyContext(${gate}, w, r) })`), "MonthlyContext", `合法注入变量 ${gate} 应可识别`);
+  }
+  assert.equal(directHandler("s.monthlyContext)"), "monthlyContext");
+  assert.equal(directHandler("MonthlyContext)"), "MonthlyContext");
+  assert.equal(directHandler("middleware(MonthlyContext))"), null, "未知包装器仍须明确失败，不能绕过索引检查");
+  assert.equal(directHandler("func(w http.ResponseWriter, r *http.Request) { MonthlyContext(g, w, r, extra) })"), null, "不支持的调用契约不能被误认成标准处理器");
+});
+
 /** 目的：路由新增、删除或处理器变化必须同步索引；前置真实注册源码，逐项验证文档集合完全相等，纯读取无需清理。 */
 test("直接注册的 HTTP 入口与处理器索引完整一致", () => {
   const expected = [];
@@ -32,9 +50,9 @@ test("直接注册的 HTTP 入口与处理器索引完整一致", () => {
       for (const line of source(directory + "/" + file).split("\n")) {
         const route = line.match(/reg\.Handle\("([A-Z]+ \/[^"]*)",(.*)/);
         if (!route) continue;
-        const handler = route[2].match(/\{\s*(\w+)\(h, w, r\)/) || route[2].match(/s\.(\w+)/) || route[2].trim().match(/^(\w+)\s*\)/);
+        const handler = directHandler(route[2]);
         assert.ok(handler, "无法识别注册处理器：" + line);
-        expected.push([route[1], handler[1], directory + "/" + file].join("|"));
+        expected.push([route[1], handler, directory + "/" + file].join("|"));
       }
     }
   }
@@ -43,6 +61,10 @@ test("直接注册的 HTTP 入口与处理器索引完整一致", () => {
   assert.deepEqual(actual.sort(), expected.sort(), "索引缺少、增加或错误描述了真实注册入口");
   assert.ok(source("docs/development/en/handler-index.md").includes("`GET /spend/logs/ui/filter-options` | `LogFilterOptions`"), "英文索引缺少日志筛选候选入口");
   assert.ok(source("docs/development/en/handler-index.md").includes("`GET /reconciliation/sources/{id}/period` | `reconciliationHTTP`"), "英文索引缺少自然账期核对入口");
+  for (const entry of expected.filter((entry) => entry.endsWith("internal/gateway/identity/monthly_mount.go"))) {
+    const [route, handler] = entry.split("|");
+    assert.ok(source("docs/development/en/handler-index.md").includes(`| \`${route}\` | \`${handler}\` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |`), "英文索引缺少月度入口：" + route);
+  }
 });
 
 /** 目的：模型列表和价格源常量变化时提醒同步双语文档；前置当前源码及翻译，验证数值、匿名参数边界与默认源，无副作用无需清理。 */

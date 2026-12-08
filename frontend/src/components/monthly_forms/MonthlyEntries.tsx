@@ -1,0 +1,263 @@
+"use client";
+
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Download } from "lucide-react";
+import { useI18n } from "@/i18n";
+import { monthlyAPI, fetchMonthlyReport } from "@/lib/http/monthlyForms";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { MonthlyErrorNotice, MonthlySelect, saveMonthlyDownload } from "./MonthlyControls";
+import { formatMonthlyDate } from "./formState";
+import type { MonthlyAction, MonthlyEntry, MonthlyForm } from "./types";
+
+/** 授权范围内的名册、补录与报表；接收已发布表单和当前资源权限，接口逐次验证范围。
+ * 补录携带修订号与原因，导出只在后台成功后下载；不从浏览器行数推断导出人数。 */
+export default function MonthlyEntries({
+  form,
+  permissions,
+  accessToken,
+}: {
+  form: MonthlyForm;
+  permissions: MonthlyAction[];
+  accessToken: string;
+}) {
+  const { t, locale } = useI18n();
+  const readable = permissions.includes("entry.read");
+  const entries = useQuery({
+    queryKey: ["monthly-entries", accessToken, form.id],
+    queryFn: () => monthlyAPI.entries(accessToken, form.id),
+    enabled: readable,
+    retry: false,
+  });
+  const [editing, setEditing] = useState<MonthlyEntry | null>(null);
+  const [option, setOption] = useState("");
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [invalid, setInvalid] = useState("");
+  const [notice, setNotice] = useState("");
+  const [page, setPage] = useState(0);
+  const rows = entries.data?.entries ?? [];
+  const pages = Math.max(1, Math.ceil(rows.length / 25));
+  const pageIndex = Math.min(page, pages - 1);
+
+  /** 提交一条补录；无参数，空原因不发请求，保存成功刷新名册，冲突保留输入与旧修订号供排查。 */
+  const save = async () => {
+    let problem = "";
+    if (!reason.trim()) problem = "reason";
+    if (!option) problem = "choice";
+    setInvalid(problem);
+    if (!editing || !option || !reason.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await monthlyAPI.supplement(accessToken, form.id, editing.user_id, {
+        option_id: option,
+        revision: editing.revision,
+        reason: reason.trim(),
+      });
+      setEditing(null);
+      setNotice("corrected");
+      await entries.refetch();
+    } catch (failure) {
+      setError(failure);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** 导出指定报表；参数为选择/用量类型，成功保存后给出提示，失败展示错误且不产生下载。 */
+  const exportReport = async (kind: "choices" | "usage") => {
+    setBusy(true);
+    setError(null);
+    setNotice("");
+    try {
+      saveMonthlyDownload(await fetchMonthlyReport(accessToken, form.id, kind, locale));
+      setNotice("exported");
+    } catch (failure) {
+      setError(failure);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** 打开目标成员补录草稿；参数为服务端答卷，返回无值，清除上次错误但保留后台版本信息。 */
+  const editEntry = (entry: MonthlyEntry) => {
+    setEditing(entry);
+    setOption(entry.effective_option_id);
+    setReason("");
+    setError(null);
+    setInvalid("");
+  };
+
+  return (
+    <section className="space-y-4" aria-label={t("monthlyForms.entries")}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h3 className="font-semibold">{t("monthlyForms.entries")}</h3>
+        <div className="flex flex-wrap gap-2">
+          {permissions.includes("entry.export") && (
+            <Button variant="outline" disabled={busy} onClick={() => exportReport("choices")}>
+              <Download aria-hidden className="size-4" />
+              {t("monthlyForms.exportChoices")}
+            </Button>
+          )}
+          {permissions.includes("usage.export") && (
+            <Button variant="outline" disabled={busy} onClick={() => exportReport("usage")}>
+              <Download aria-hidden className="size-4" />
+              {t("monthlyForms.exportUsage")}
+            </Button>
+          )}
+        </div>
+      </div>
+      <p className="text-sm text-muted-foreground">{t("monthlyForms.exportHint")}</p>
+      <MonthlyErrorNotice error={entries.error || (!editing ? error : null)} />
+      {notice && (
+        <p role="status" className="text-sm text-emerald-700 dark:text-emerald-400">
+          {t(`monthlyForms.${notice}`)}
+        </p>
+      )}
+      {readable &&
+        !entries.isError &&
+        (entries.isPending ? (
+          <p role="status">{t("monthlyForms.loading")}</p>
+        ) : (
+          <div className="rounded-xl border">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  {["employee", "team", "choice", "submissionStatus", "lastUpdated", "actions"].map((key) => (
+                    <TableHead key={key}>{t(`monthlyForms.${key}`)}</TableHead>
+                  ))}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.slice(pageIndex * 25, pageIndex * 25 + 25).map((entry) => (
+                  <TableRow key={entry.user_id}>
+                    <TableCell>
+                      <span className="block font-medium">{entry.name || entry.email}</span>
+                      <span className="block text-xs text-muted-foreground">{entry.email}</span>
+                    </TableCell>
+                    <TableCell>{entry.team_name || "—"}</TableCell>
+                    <TableCell>
+                      {form.options.find((item) => item.id === entry.effective_option_id)?.label || "—"}
+                    </TableCell>
+                    <TableCell>
+                      <span
+                        className={
+                          entry.source === "unfilled"
+                            ? "text-amber-700 dark:text-amber-400"
+                            : "text-emerald-700 dark:text-emerald-400"
+                        }
+                      >
+                        {t(`monthlyForms.source.${entry.source}`)}
+                      </span>
+                      {entry.reason && (
+                        <p className="mt-1 max-w-xs whitespace-pre-wrap text-xs text-muted-foreground">
+                          {entry.reason}
+                        </p>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-xs text-muted-foreground">
+                      {formatMonthlyDate(entry.updated_at, locale, form.timezone)}
+                    </TableCell>
+                    <TableCell>
+                      {entry.can_supplement && permissions.includes("entry.supplement") && (
+                        <Button size="sm" variant="outline" onClick={() => editEntry(entry)}>
+                          {t("monthlyForms.supplement")}
+                        </Button>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+                {!rows.length && (
+                  <TableRow>
+                    <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
+                      {t("monthlyForms.noEntries")}
+                    </TableCell>
+                  </TableRow>
+                )}
+              </TableBody>
+            </Table>
+            {pages > 1 && (
+              <div className="flex items-center justify-end gap-3 border-t p-3 text-sm">
+                <span>
+                  {pageIndex + 1} / {pages}
+                </span>
+                <Button size="sm" variant="outline" disabled={pageIndex === 0} onClick={() => setPage(pageIndex - 1)}>
+                  {t("monthlyForms.previous")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={pageIndex + 1 >= pages}
+                  onClick={() => setPage(pageIndex + 1)}
+                >
+                  {t("monthlyForms.next")}
+                </Button>
+              </div>
+            )}
+          </div>
+        ))}
+      {editing && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !busy) setEditing(null);
+          }}
+        >
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{t("monthlyForms.supplementTitle", { name: editing.name || editing.email })}</DialogTitle>
+              <DialogDescription>{t("monthlyForms.reasonHint")}</DialogDescription>
+            </DialogHeader>
+            <MonthlyErrorNotice error={error} />
+            {invalid && (
+              <p role="alert" className="text-sm text-destructive">
+                {t(`monthlyForms.validation.${invalid}`)}
+              </p>
+            )}
+            <fieldset disabled={busy} className="space-y-4">
+              <label className="grid gap-2 text-sm font-medium">
+                {t("monthlyForms.choice")}
+                <MonthlySelect value={option} onChange={(event) => setOption(event.target.value)}>
+                  {form.options.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.label}
+                    </option>
+                  ))}
+                </MonthlySelect>
+              </label>
+              <label className="grid gap-2 text-sm font-medium">
+                {t("monthlyForms.reason")}
+                <Textarea
+                  rows={3}
+                  maxLength={2000}
+                  value={reason}
+                  onChange={(event) => setReason(event.target.value)}
+                />
+              </label>
+            </fieldset>
+            <DialogFooter>
+              <Button variant="outline" disabled={busy} onClick={() => setEditing(null)}>
+                {t("monthlyForms.cancel")}
+              </Button>
+              <Button disabled={busy} onClick={save}>
+                {t(busy ? "monthlyForms.pending" : "monthlyForms.saveCorrection")}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+    </section>
+  );
+}

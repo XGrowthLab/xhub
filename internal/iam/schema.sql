@@ -383,3 +383,44 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS budget_reset_day INTEGER NOT NULL DEF
 ALTER TABLE users ADD COLUMN IF NOT EXISTS budget_reset_at TIMESTAMPTZ;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS budget_period_start TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS users_budget_reset_due ON users(budget_reset_at) WHERE budget_reset_day > 0;
+
+-- 月度填报与角色独立于预算：升级不改任何用户、模型、限额或历史消费。
+CREATE TABLE IF NOT EXISTS monthly_forms (
+ id TEXT PRIMARY KEY, organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+ title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', month TEXT NOT NULL, timezone TEXT NOT NULL,
+ opens_at TIMESTAMPTZ NOT NULL, closes_at TIMESTAMPTZ NOT NULL,
+ period_start TIMESTAMPTZ NOT NULL, period_end TIMESTAMPTZ NOT NULL,
+ options JSONB NOT NULL, default_option_id TEXT NOT NULL, team_ids JSONB NOT NULL DEFAULT '[]', user_ids JSONB NOT NULL DEFAULT '[]',
+ status TEXT NOT NULL CHECK(status IN ('draft','published')), revision BIGINT NOT NULL DEFAULT 1,
+ published_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ CHECK(opens_at < closes_at AND closes_at <= period_start AND period_start < period_end)
+);
+CREATE INDEX IF NOT EXISTS monthly_forms_org_period ON monthly_forms(organization_id,period_start DESC);
+-- 用户、团队身份是发布时快照，删号或调岗不重写历史填报。
+CREATE TABLE IF NOT EXISTS monthly_entries (
+ form_id TEXT NOT NULL REFERENCES monthly_forms(id) ON DELETE CASCADE, user_id TEXT NOT NULL,
+ name TEXT NOT NULL DEFAULT '', email TEXT NOT NULL, team_id TEXT NOT NULL DEFAULT '', team_name TEXT NOT NULL DEFAULT '',
+ option_id TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT 'unfilled' CHECK(source IN ('unfilled','self','supplement')),
+ reason TEXT NOT NULL DEFAULT '', revision BIGINT NOT NULL DEFAULT 0, updated_by TEXT NOT NULL DEFAULT '', updated_at TIMESTAMPTZ,
+ PRIMARY KEY(form_id,user_id)
+);
+CREATE INDEX IF NOT EXISTS monthly_entries_user ON monthly_entries(user_id,form_id);
+CREATE INDEX IF NOT EXISTS monthly_entries_team ON monthly_entries(form_id,team_id);
+CREATE TABLE IF NOT EXISTS monthly_roles (
+ id TEXT PRIMARY KEY, organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+ name TEXT NOT NULL, grants JSONB NOT NULL, revision BIGINT NOT NULL DEFAULT 1,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), UNIQUE(organization_id,name)
+);
+CREATE TABLE IF NOT EXISTS monthly_role_assignments (
+ role_id TEXT NOT NULL REFERENCES monthly_roles(id) ON DELETE CASCADE,
+ user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(role_id,user_id)
+);
+CREATE INDEX IF NOT EXISTS monthly_role_assignments_user ON monthly_role_assignments(user_id);
+-- 保存不可变导出数据而非 XLSX；读取和下载仍需重验当前动作及原导出范围。
+CREATE TABLE IF NOT EXISTS monthly_exports (
+ id TEXT PRIMARY KEY, form_id TEXT NOT NULL REFERENCES monthly_forms(id) ON DELETE CASCADE,
+ organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+ kind TEXT NOT NULL CHECK(kind IN ('choices','usage')), version BIGINT NOT NULL,
+ actor_id TEXT NOT NULL, snapshot JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ UNIQUE(form_id,version)
+);

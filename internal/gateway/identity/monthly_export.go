@@ -1,0 +1,107 @@
+package identity
+
+import (
+	"fmt"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/sunqirui1987/xhub/internal/exportxlsx"
+	"github.com/sunqirui1987/xhub/internal/iam"
+)
+
+// MonthlyExport 在当前权限范围内生成不可变报表快照并下载；kind 只允许 choices/usage。
+// 新版本由领域事务保存，失败不能返回空文件；不调整额度或消费。
+func MonthlyExport(g Gate, w http.ResponseWriter, r *http.Request) {
+	p, ok := monthlySession(g, w, r)
+	if !ok {
+		return
+	}
+	report, err := g.Identity().CreateMonthlyExport(r.Context(), actorOf(p), r.PathValue("form_id"), r.URL.Query().Get("kind"))
+	if err != nil {
+		monthlyFailure(w, r, err)
+		return
+	}
+	writeMonthlyWorkbook(w, r, report)
+}
+
+// MonthlyExportDownload 重新验证当前权限后下载指定历史快照；撤权后不能凭旧导出编号访问员工信息。
+// 导出内容不随当前答卷变化；不同 locale 只改变列标题，不改变快照或费用。
+func MonthlyExportDownload(g Gate, w http.ResponseWriter, r *http.Request) {
+	p, ok := monthlySession(g, w, r)
+	if !ok {
+		return
+	}
+	report, err := g.Identity().GetMonthlyExport(r.Context(), actorOf(p), r.PathValue("export_id"))
+	if err != nil {
+		monthlyFailure(w, r, err)
+		return
+	}
+	writeMonthlyWorkbook(w, r, report)
+}
+
+// writeMonthlyWorkbook 将已授权快照写成私有下载响应；编号和版本通过响应头公开给同源控制台。
+// 编码完全成功后才发送 HTTP 200；没有临时磁盘文件，浏览器和代理不得缓存敏感报表。
+func writeMonthlyWorkbook(w http.ResponseWriter, r *http.Request, report *iam.MonthlyExport) {
+	data, err := monthlyWorkbook(report, monthlyLocale(r))
+	if err != nil {
+		monthlyFailure(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="monthly-%s-v%d.xlsx"`, report.Kind, report.Version))
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Export-ID", report.ID)
+	w.Header().Set("X-Export-Version", strconv.FormatInt(report.Version, 10))
+	w.Header().Set("X-Export-Created-At", report.CreatedAt.UTC().Format(time.RFC3339Nano))
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+// monthlyWorkbook 将快照身份、选择和用量编码成双语 XLSX；金额以数值保存，题目、姓名等原样写文本。
+// 参数必须已授权；返回完整文件或编码错误，用量中的历史部门与发布时部门分别列出。
+func monthlyWorkbook(report *iam.MonthlyExport, locale string) ([]byte, error) {
+	t := func(key string) string { return monthlyText(locale, key) }
+	text := exportxlsx.Text
+	number := exportxlsx.Number
+	meta := [][]exportxlsx.Cell{{text(t("field")), text(t("value"))},
+		{text(t("export_id")), text(report.ID)},
+		{text(t("export_version")), number(float64(report.Version))},
+		{text(t("generated_at")), text(report.CreatedAt.UTC().Format(time.RFC3339))},
+		{text(t("form_id")), text(report.FormID)},
+		{text(t("period_start")), text(report.PeriodStart.UTC().Format(time.RFC3339))},
+		{text(t("period_end")), text(report.PeriodEnd.UTC().Format(time.RFC3339))},
+		{text(t("note")), text(t("usage_note"))},
+	}
+	meta = append(meta, []exportxlsx.Cell{text(t("month")), text(report.Form.Month)},
+		[]exportxlsx.Cell{text(t("title")), text(report.Form.Title)},
+		[]exportxlsx.Cell{text(t("timezone")), text(report.Form.Timezone)},
+		[]exportxlsx.Cell{text(t("deadline")), text(report.Form.ClosesAt.UTC().Format(time.RFC3339))})
+	keys := []string{"user_id", "name", "email", "team", "choice", "amount", "status", "updated_at", "reason"}
+	if report.Kind == "usage" {
+		keys = append(keys, "usage_team", "requests", "prompt_tokens", "completion_tokens", "cost")
+	}
+	header := make([]exportxlsx.Cell, 0, len(keys))
+	for _, key := range keys {
+		header = append(header, text(t(key)))
+	}
+	rows := [][]exportxlsx.Cell{header}
+	for _, entry := range report.Rows {
+		amount := text("")
+		if entry.AmountUSD != nil {
+			amount = number(*entry.AmountUSD)
+		}
+		updated := ""
+		if entry.UpdatedAt != nil {
+			updated = entry.UpdatedAt.UTC().Format(time.RFC3339)
+		}
+		row := []exportxlsx.Cell{text(entry.UserID), text(entry.Name), text(entry.Email), text(entry.TeamName), text(entry.OptionLabel), amount, text(t(entry.Source)), text(updated), text(entry.Reason)}
+		if report.Kind == "usage" {
+			row = append(row, text(entry.UsageTeamName), number(float64(entry.Requests)), number(float64(entry.PromptTokens)), number(float64(entry.CompletionTokens)), number(entry.CostUSD))
+		}
+		rows = append(rows, row)
+	}
+	return exportxlsx.Workbook([]exportxlsx.Sheet{{Name: t("metadata"), Rows: meta}, {Name: t(report.Kind), Rows: rows}})
+}

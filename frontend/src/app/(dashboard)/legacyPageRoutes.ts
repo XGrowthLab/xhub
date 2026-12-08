@@ -7,6 +7,7 @@ const LEGACY_PAGE_ROUTES: ReadonlyMap<string, string> = new Map(
     models: "models-and-endpoints",
     "price-data": "price-data",
     reconciliation: "reconciliation",
+    "monthly-forms": "monthly-forms",
     "llm-playground": "playground",
     projects: "projects",
     chat: "playground",

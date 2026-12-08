@@ -1,0 +1,281 @@
+package iam
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sort"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"xorm.io/xorm"
+)
+
+// monthlyExportRecord 保存只读报表快照；Snapshot 是 JSON 文本，读取时校验其组织、表单及动作归属。
+type monthlyExportRecord struct {
+	ID             string `xorm:"pk 'id'"`
+	FormID         string `xorm:"'form_id'"`
+	OrganizationID string `xorm:"'organization_id'"`
+	Kind           string
+	Version        int64
+	ActorID        string `xorm:"'actor_id'"`
+	Snapshot       string
+	CreatedAt      time.Time `xorm:"'created_at'"`
+}
+
+// TableName 返回导出快照表名；由 xorm 调用，无副作用。
+func (monthlyExportRecord) TableName() string { return "monthly_exports" }
+
+// monthlyExportAction 把已知报表种类映射到独立权限；未知值拒绝，不能默认降级为选择表。
+func monthlyExportAction(kind string) (string, error) {
+	switch kind {
+	case "choices":
+		return "entry.export", nil
+	case "usage":
+		return "usage.export", nil
+	default:
+		return "", monthlyError("monthly_invalid", "kind")
+	}
+}
+
+// CreateMonthlyExport 按实时权限产生完整且不可变的报表快照；选择表和用量表使用各自动作，不沿用查看权限。
+// 返回版本化 JSON 数据供 HTTP 编码为 XLSX；包含未填与零用量员工，记录审计但不修改任何预算。
+func (db *DB) CreateMonthlyExport(ctx context.Context, by Actor, formID, kind string) (*MonthlyExport, error) {
+	action, err := monthlyExportAction(kind)
+	if err != nil {
+		return nil, err
+	}
+	var out MonthlyExport
+	err = db.monthlyExportTx(ctx, formID, func(s *xorm.Session) error {
+		f, a, err := monthlyReadForm(s, by, formID)
+		if err != nil {
+			return err
+		}
+		if f.Status != "published" {
+			return monthlyError("monthly_not_open", "status")
+		}
+		entries, err := monthlyEntriesFor(s, f, a, action, false)
+		if err != nil {
+			return err
+		}
+		rows := make([]MonthlyExportRow, 0, len(entries))
+		for _, e := range entries {
+			e.CanSubmit = false
+			e.CanSupplement = false
+			rows = append(rows, MonthlyExportRow{MonthlyEntry: e})
+		}
+		if kind == "usage" {
+			rows, err = monthlyUsageRows(s, f, a, entries)
+			if err != nil {
+				return err
+			}
+		}
+		var version int64
+		if _, err = s.SQL(`SELECT coalesce(max(version),0)+1 FROM monthly_exports WHERE form_id=?`, formID).Get(&version); err != nil {
+			return err
+		}
+		snapshotForm := *f
+		snapshotForm.AudienceLimited = !a.covers(action, f)
+		monthlyExportFormScope(&snapshotForm, rows)
+		out = MonthlyExport{ID: newID(), FormID: f.ID, OrganizationID: f.OrganizationID, Kind: kind, Version: version, CreatedAt: time.Now(), PeriodStart: f.PeriodStart, PeriodEnd: f.PeriodEnd, Form: snapshotForm, Rows: rows}
+		if err = validateMonthlyExport(&out); err != nil {
+			return err
+		}
+		data, err := json.Marshal(out)
+		if err != nil {
+			return err
+		}
+		row := monthlyExportRecord{ID: out.ID, FormID: f.ID, OrganizationID: f.OrganizationID, Kind: kind, Version: version, ActorID: by.ID, Snapshot: string(data), CreatedAt: out.CreatedAt}
+		if _, err = s.Insert(&row); err != nil {
+			return err
+		}
+		return writeAudit(s, by, Audit{Action: "monthly.export.create", ObjectType: "monthly_export", ObjectID: out.ID, Detail: map[string]any{"organization_id": f.OrganizationID, "form_id": f.ID, "kind": kind, "version": version, "row_count": len(rows)}})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// monthlyExportFormScope 将导出表单的名单和计数限制到实际返回行；创建和下载快照均调用，避免元数据泄露其他部门成员。
+// 参数 f 是导出副本而非数据库配置，rows 已通过独立导出动作授权；去重人员并排序，保留零用量行且不修改原表单范围。
+func monthlyExportFormScope(f *MonthlyForm, rows []MonthlyExportRow) {
+	f.MyEntry = nil
+	f.Permissions = []string{}
+	users, teams := map[string]struct{}{}, map[string]struct{}{}
+	for _, row := range rows {
+		users[row.UserID] = struct{}{}
+		if row.TeamID != "" {
+			teams[row.TeamID] = struct{}{}
+		}
+	}
+	f.UserIDs = make([]string, 0, len(users))
+	for id := range users {
+		f.UserIDs = append(f.UserIDs, id)
+	}
+	f.TeamIDs = make([]string, 0, len(teams))
+	for id := range teams {
+		f.TeamIDs = append(f.TeamIDs, id)
+	}
+	sort.Strings(f.UserIDs)
+	sort.Strings(f.TeamIDs)
+	f.ParticipantCount = len(users)
+}
+
+// monthlyUsageRows 汇总参与者在所选周期内的实际账单；同时限制发布时参与者范围和调用时组织/团队范围。
+// 已调岗用户按账单的 team_id 分行，不把旧部门消费重归当前部门；无调用参与者仍返回零行。
+func monthlyUsageRows(s *xorm.Session, f *MonthlyForm, a *monthlyAccess, entries []MonthlyEntry) ([]MonthlyExportRow, error) {
+	out := []MonthlyExportRow{}
+	if len(entries) == 0 {
+		return out, nil
+	}
+	ids := make([]string, 0, len(entries))
+	for _, e := range entries {
+		ids = append(ids, e.UserID)
+	}
+	var totals []struct {
+		UserID           string `xorm:"'user_id'"`
+		TeamID           string `xorm:"'team_id'"`
+		TeamName         string `xorm:"'team_name'"`
+		Requests         int64
+		PromptTokens     int64   `xorm:"'prompt_tokens'"`
+		CompletionTokens int64   `xorm:"'completion_tokens'"`
+		CostUSD          float64 `xorm:"'cost_usd'"`
+	}
+	query := s.Table("usage_events").Select("user_id,team_id,max(team_alias) AS team_name,count(*) AS requests,coalesce(sum(prompt_tokens),0) AS prompt_tokens,coalesce(sum(completion_tokens),0) AS completion_tokens,coalesce(sum(cost),0) AS cost_usd").Where("organization_id=? AND ts>=? AND ts<?", f.OrganizationID, f.PeriodStart, f.PeriodEnd).In("user_id", ids)
+	all, teams := a.scope("usage.export")
+	if !all {
+		if len(teams) == 0 {
+			return nil, monthlyError("monthly_forbidden", "usage.export")
+		}
+		query.In("team_id", teams)
+	}
+	if err := query.GroupBy("user_id,team_id").Asc("user_id", "team_id").Limit(10001).Find(&totals); err != nil {
+		return nil, err
+	}
+	if len(totals) > 10000 {
+		return nil, monthlyError("monthly_participant_limit", "usage_rows")
+	}
+	// 先按用户索引账单分组，避免一万名成员与一万条汇总的平方级扫描。
+	byUser := make(map[string][]int, len(entries))
+	for i, total := range totals {
+		byUser[total.UserID] = append(byUser[total.UserID], i)
+	}
+	for _, e := range entries {
+		e.CanSubmit = false
+		e.CanSupplement = false
+		found := false
+		for _, index := range byUser[e.UserID] {
+			total := totals[index]
+			found = true
+			name := total.TeamName
+			if name == "" && total.TeamID == e.TeamID {
+				name = e.TeamName
+			}
+			out = append(out, MonthlyExportRow{MonthlyEntry: e, UsageTeamID: total.TeamID, UsageTeamName: name, Requests: total.Requests, PromptTokens: total.PromptTokens, CompletionTokens: total.CompletionTokens, CostUSD: total.CostUSD})
+		}
+		if !found {
+			out = append(out, MonthlyExportRow{MonthlyEntry: e, UsageTeamID: e.TeamID, UsageTeamName: e.TeamName})
+		}
+	}
+	if len(out) > 10000 {
+		return nil, monthlyError("monthly_participant_limit", "usage_rows")
+	}
+	return out, nil
+}
+
+// GetMonthlyExport 读取原始不可变快照并重新校验整份数据的当前授权；范围缩水时拒绝整份下载，不改写历史文件。
+// 返回与原版本相同的业务数据，权限按钮恒为 false；不存在、跨组织、角色撤销或坏快照返回错误。
+func (db *DB) GetMonthlyExport(ctx context.Context, by Actor, id string) (*MonthlyExport, error) {
+	s := db.session(ctx)
+	defer s.Close()
+	var record monthlyExportRecord
+	found, err := s.ID(id).Get(&record)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, monthlyError("monthly_not_found", "export_id")
+	}
+	a, err := monthlyAccessFor(s, by, record.OrganizationID)
+	if err != nil {
+		return nil, err
+	}
+	action, err := monthlyExportAction(record.Kind)
+	if err != nil {
+		return nil, err
+	}
+	all, ids := a.scope(action)
+	if !all && len(ids) == 0 {
+		return nil, monthlyError("monthly_forbidden", action)
+	}
+	var out MonthlyExport
+	if err = json.Unmarshal([]byte(record.Snapshot), &out); err != nil {
+		return nil, monthlyError("monthly_invalid", "snapshot")
+	}
+	if out.ID != id || out.FormID != record.FormID || out.OrganizationID != record.OrganizationID || out.Kind != record.Kind {
+		return nil, monthlyError("monthly_invalid", "snapshot")
+	}
+	for i := range out.Rows {
+		r := &out.Rows[i]
+		if !a.allows(action, r.TeamID) || (record.Kind == "usage" && !a.allows(action, r.UsageTeamID)) {
+			return nil, monthlyError("monthly_forbidden", action)
+		}
+		r.CanSubmit = false
+		r.CanSupplement = false
+	}
+	monthlyExportFormScope(&out.Form, out.Rows)
+	if err = validateMonthlyExport(&out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// monthlyExportTx 为报表建立可重复读事务并仅锁当前表单，避免全月汇总阻挡全局账务写入或触发预算刷新。
+// fn 读取一致授权与账单快照并写导出/审计；并发快照版本竞争有限重试三次，其他错误立即返回并回滚。
+func (db *DB) monthlyExportTx(ctx context.Context, formID string, fn func(*xorm.Session) error) error {
+	var last error
+	for attempt := 0; attempt < 3; attempt++ {
+		s := db.session(ctx)
+		last = func() error {
+			defer s.Close()
+			if err := s.Begin(); err != nil {
+				return err
+			}
+			defer s.Rollback()
+			if _, err := s.Exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"); err != nil {
+				return err
+			}
+			if _, err := s.Exec("SET LOCAL statement_timeout = '15s'"); err != nil {
+				return err
+			}
+			if _, err := s.Exec("SET LOCAL lock_timeout = '5s'"); err != nil {
+				return err
+			}
+			var locked string
+			ok, err := s.SQL("SELECT id FROM monthly_forms WHERE id=? FOR UPDATE", formID).Get(&locked)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return monthlyError("monthly_not_found", "form_id")
+			}
+			if err = fn(s); err != nil {
+				return err
+			}
+			return s.Commit()
+		}()
+		if last == nil {
+			return nil
+		}
+		var pg *pgconn.PgError
+		retry := errors.As(last, &pg) && (pg.Code == "40001" || pg.Code == "40P01" || (pg.Code == "23505" && pg.ConstraintName == "monthly_exports_form_id_version_key"))
+		if !retry {
+			return mapErr(last)
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+	return monthlyError("monthly_conflict", "export_version")
+}

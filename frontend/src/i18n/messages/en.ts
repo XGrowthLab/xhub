@@ -1,3 +1,4 @@
+import { monthlyFormsEn } from "./monthlyForms.en";
 import { reconciliation } from "./reconciliation.en";
 import { consoleDetailsEn } from "./consoleDetailsMessages";
 import { usagePolishEn } from "./usagePolish";
@@ -16,6 +17,7 @@ import { routeTemplatesEn } from "./routeTemplates.en";
 import { cacheAdminEn } from "./cacheAdmin.en";
 
 export const en = {
+  monthlyForms: monthlyFormsEn,
   reconciliation,
   versionUpdates: {
     "title": "Version updates",
