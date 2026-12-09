@@ -284,7 +284,12 @@ func TestUsageSpoolUnavailableAdmission(t *testing.T) {
 	for _, credential := range []struct{ name, value string }{{"key", scope.key}, {"session", scope.session}} {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/stream=%t", credential.name, stream), func(t *testing.T) {
-				body := chatRequest("spool-admission", "Verify durable admission.")
+				// 大正文覆盖提前探针，身份与存储拒绝仍由真实网关执行；普通请求保持短正文。
+				prompt := "Verify durable admission."
+				if stream {
+					prompt = strings.Repeat("A", 512<<10)
+				}
+				body := chatRequest("spool-admission", prompt)
 				body["stream"] = stream
 				r := h.do(http.MethodPost, "/v1/chat/completions", credential.value, body)
 				if r.status != 503 || !strings.Contains(string(r.body), "billing_storage_unavailable") {
