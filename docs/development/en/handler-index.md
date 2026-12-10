@@ -16,6 +16,8 @@ rg 'GET|POST|DELETE|PATCH' internal/gateway/*/mount.go
 
 | Method and path | Handler | Registration source |
 | --- | --- | --- |
+| `GET /admin/runtime-settings` | `runtimeSettingsHTTP` | [runtime_settings.go](../../../internal/gateway/runtime_settings.go) |
+| `PUT /admin/runtime-settings` | `runtimeSettingsHTTP` | [runtime_settings.go](../../../internal/gateway/runtime_settings.go) |
 | `GET /account/log-capture` | `LogCaptureSettings` | [mount.go](../../../internal/gateway/identity/mount.go) |
 | `PUT /account/log-capture` | `LogCaptureSettings` | [mount.go](../../../internal/gateway/identity/mount.go) |
 | `GET /notifications` | `NotificationsList` | [mount.go](../../../internal/gateway/identity/mount.go) |
