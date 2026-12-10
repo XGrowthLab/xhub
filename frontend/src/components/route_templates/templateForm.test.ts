@@ -22,7 +22,6 @@ describe("路由模板文档", () => {
         context_window_fallbacks: [],
         content_policy_fallbacks: [],
         model_routes: [],
-        retry_policy: { max_attempts: 1, timeout_seconds: 60, failure_threshold: 3, cooldown_seconds: 60 },
       },
     });
   });
@@ -44,7 +43,7 @@ describe("路由模板文档", () => {
 
   /** 验证尝试次数的数值边界，失败时拒绝保存。 */
   it.each(["", "-1", "NaN", "Infinity", "1.5"])("拒绝非法尝试次数 %s", (value) => {
-    expect(bodyFromForm({ ...emptyForm(), max_attempts: value }).ok).toBe(false);
+    expect(bodyFromForm({ ...emptyForm(), inherit_system: false, max_attempts: value }).ok).toBe(false);
   });
 
   /** 验证同一公开模型只能出现一次，策略必须来自注册表。 */
@@ -80,7 +79,7 @@ describe("路由模板文档", () => {
 
   /** 验证顶层策略一律拒绝、模型默认继承和数值边界；内存对象无需清理。 */
   it("拒绝顶层策略且保留模型默认继承", () => {
-    const body = bodyFromForm(emptyForm());
+    const body = bodyFromForm({ ...emptyForm(), inherit_system: false });
     expect(body.ok && parseDocument(JSON.stringify(body.body))).toMatchObject({ ok: true });
     if (!body.ok) throw new Error("新建模板应合法");
     for (const strategy of ["", "invalid", "simple-shuffle", "traffic-split", null, 1])
@@ -149,4 +148,20 @@ it("模板模型权重完整往返并拒绝无效配置", () => {
   expect(
     bodyFromForm({ ...emptyForm(), model_routes: [{ model: "m", strategy: "least-busy", allocations: [] }] }).ok,
   ).toBe(false);
+});
+
+/** 验证继承/覆盖切换的 JSON 契约；包括非法显式策略，纯内存无外部资源。 */
+it("系统继承不会固化默认值，已有显式策略往返不变", () => {
+  const body = { model_routes: [] };
+  expect(parseDocument(JSON.stringify(body))).toEqual({ ok: true, body });
+  const inherited = formFromBody(body);
+  expect(inherited.inherit_system).toBe(true);
+  expect(bodyFromForm({ ...inherited, timeout_seconds: "not-a-number" })).toEqual({ ok: true, body });
+  const explicit = { ...inherited, inherit_system: false, timeout_seconds: "900" };
+  const encoded = bodyFromForm(explicit);
+  expect(encoded).toMatchObject({ ok: true, body: { retry_policy: { timeout_seconds: 900 } } });
+  if (!encoded.ok) throw new Error("显式覆盖应有效");
+  expect(formFromBody(encoded.body).inherit_system).toBe(false);
+  expect(bodyFromForm({ ...explicit, inherit_system: true })).toEqual({ ok: true, body });
+  expect(parseDocument(JSON.stringify({ ...body, retry_policy: null })).ok).toBe(false);
 });

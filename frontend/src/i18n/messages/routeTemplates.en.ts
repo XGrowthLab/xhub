@@ -173,7 +173,7 @@ export const routeTemplatesEn = {
   allowedFails: "Allowed fails",
   allowedFailsHint: "How many failures put a deployment into cooldown.",
   cooldown: "Cooldown (seconds)",
-  cooldownHint: "How long a cooled deployment stays out. 0 means one minute.",
+  cooldownHint: "Passive cooldown duration. 0 disables cooldown; a sole deployment is not blocked by cooldown.",
   retryAfter: "Retry after (seconds)",
   retryAfterHint: "This compatibility field is rejected; attempts start according to the gateway retry flow.",
   maxFallbacks: "Max model switches",

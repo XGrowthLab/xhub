@@ -62,7 +62,7 @@ func TestStrictRouteTemplateDocument(t *testing.T) {
 		return map[string]any{"model_routes": routes, "retry_policy": validRetry()}
 	}
 	cases := []map[string]any{
-		{}, {"model_routes": []any{}}, {"retry_policy": validRetry()},
+		{}, {"retry_policy": validRetry()},
 		{"model_routes": []any{}, "retry_policy": map[string]any{"max_attempts": 1}},
 		{"model_routes": []any{}, "retry_policy": map[string]any{"max_attempts": 1, "timeout_seconds": 60, "failure_threshold": 3, "cooldown_seconds": 0, "extra": true}},
 		{"model_routes": []any{}, "retry_policy": validRetry(), "num_retries": 1},

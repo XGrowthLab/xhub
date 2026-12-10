@@ -1,3 +1,4 @@
+import { runtimeSettings } from "./runtimeSettings.zh-CN";
 import { quotaApprovals } from "./quotaApprovals.zh-CN";
 import { monthlyFormsZhCN } from "./monthlyForms.zh-CN";
 import { budgetCyclesZhCN } from "./budgetCycles.zh-CN";
@@ -22,6 +23,7 @@ import { cacheAdminZhCN } from "./cacheAdmin.zh-CN";
 export const zhCN = {
   monthlyForms: monthlyFormsZhCN,
   quotaApprovals,
+  runtimeSettings,
   budgetCycles: budgetCyclesZhCN,
   reconciliation,
   versionUpdates: {

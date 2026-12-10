@@ -111,9 +111,7 @@ const TemplateEditor: React.FC<{
   return (
     <div className="space-y-4">
       <label className="block max-w-xl space-y-1">
-        <span className="text-sm font-medium text-foreground">
-          {t("pages.routeTemplates.name")}
-        </span>
+        <span className="text-sm font-medium text-foreground">{t("pages.routeTemplates.name")}</span>
         <Input
           aria-label={t("pages.routeTemplates.name")}
           value={name}
@@ -140,9 +138,7 @@ const TemplateEditor: React.FC<{
             <TabsTrigger value="fallbacks" disabled={!!jsonError}>
               {t("pages.routeTemplates.editor.fallbacks")}
             </TabsTrigger>
-            <TabsTrigger value="json">
-              {t("pages.routeTemplates.jsonTab")}
-            </TabsTrigger>
+            <TabsTrigger value="json">{t("pages.routeTemplates.jsonTab")}</TabsTrigger>
           </TabsList>
 
           <div className="min-w-0">
@@ -156,40 +152,49 @@ const TemplateEditor: React.FC<{
                 deployments={deployments}
                 onChange={(model_routes) => patch({ model_routes })}
               />
-              <p className="text-sm leading-6 text-muted-foreground">
-                {t("pages.routeTemplates.editor.catalogHint")}
-              </p>
+              <p className="text-sm leading-6 text-muted-foreground">{t("pages.routeTemplates.editor.catalogHint")}</p>
 
               <div>
                 <h3 className="font-semibold">{t("pages.routeTemplates.editor.reliability")}</h3>
                 <p className="mt-2 text-sm text-muted-foreground">{t("pages.routeTemplates.editor.retryHint")}</p>
               </div>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <NumberField
-                  label={t("pages.routeTemplates.retries")}
-                  hint={t("pages.routeTemplates.retriesHint")}
-                  value={form.max_attempts}
-                  onChange={(max_attempts) => patch({ max_attempts })}
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={form.inherit_system}
+                  onChange={(e) => patch({ inherit_system: e.target.checked })}
                 />
-                <NumberField
-                  label={t("pages.routeTemplates.timeout")}
-                  hint={t("pages.routeTemplates.timeoutHint")}
-                  value={form.timeout_seconds}
-                  onChange={(timeout_seconds) => patch({ timeout_seconds })}
-                />
-                <NumberField
-                  label={t("pages.routeTemplates.allowedFails")}
-                  hint={t("pages.routeTemplates.allowedFailsHint")}
-                  value={form.failure_threshold}
-                  onChange={(failure_threshold) => patch({ failure_threshold })}
-                />
-                <NumberField
-                  label={t("pages.routeTemplates.cooldown")}
-                  hint={t("pages.routeTemplates.cooldownHint")}
-                  value={form.cooldown_seconds}
-                  onChange={(cooldown_seconds) => patch({ cooldown_seconds })}
-                />
-              </div>
+                {t("runtimeSettings.inherit")}
+              </label>
+              <p className="text-sm text-muted-foreground">{t("runtimeSettings.templateHint")}</p>
+              {!form.inherit_system && (
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <NumberField
+                    label={t("pages.routeTemplates.retries")}
+                    hint={t("pages.routeTemplates.retriesHint")}
+                    value={form.max_attempts}
+                    onChange={(max_attempts) => patch({ max_attempts })}
+                  />
+                  <NumberField
+                    label={t("pages.routeTemplates.timeout")}
+                    hint={t("pages.routeTemplates.timeoutHint")}
+                    value={form.timeout_seconds}
+                    onChange={(timeout_seconds) => patch({ timeout_seconds })}
+                  />
+                  <NumberField
+                    label={t("pages.routeTemplates.allowedFails")}
+                    hint={t("pages.routeTemplates.allowedFailsHint")}
+                    value={form.failure_threshold}
+                    onChange={(failure_threshold) => patch({ failure_threshold })}
+                  />
+                  <NumberField
+                    label={t("pages.routeTemplates.cooldown")}
+                    hint={t("pages.routeTemplates.cooldownHint")}
+                    value={form.cooldown_seconds}
+                    onChange={(cooldown_seconds) => patch({ cooldown_seconds })}
+                  />
+                </div>
+              )}
             </TabsContent>
             <TabsContent value="groups" className="pt-4">
               <TemplateGroups form={form} deployments={deployments} onChange={patch} />

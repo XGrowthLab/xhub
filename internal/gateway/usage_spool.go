@@ -11,6 +11,7 @@ import (
 
 	"github.com/sunqirui1987/xhub/internal/gateway/usagespool"
 	"github.com/sunqirui1987/xhub/internal/iam"
+	"github.com/sunqirui1987/xhub/internal/runtimeconfig"
 	"github.com/sunqirui1987/xhub/internal/util"
 )
 
@@ -90,7 +91,20 @@ func (s *Server) admitUsageSpool(w http.ResponseWriter, r *http.Request, callID 
 		err = usagespool.ErrUnavailable
 	}
 	if err == nil {
-		pending, err = s.usageSpool.ReserveForAttemptWithBacklog(callID)
+		var settings runtimeconfig.Settings
+		var readErr error
+		if s.Store != nil {
+			settings, _, readErr = runtimeconfig.Load(s.Store)
+		}
+		if readErr != nil {
+			err = readErr
+		} else {
+			limit, _, _ := s.usageSpool.Limits()
+			if settings.UsageSpoolMaxBytes != nil {
+				limit = *settings.UsageSpoolMaxBytes
+			}
+			pending, err = s.usageSpool.ReserveWithLimit(callID, limit)
+		}
 	}
 	if err == nil {
 		return pending, true

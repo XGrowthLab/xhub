@@ -46,7 +46,8 @@ var (
 	ErrPending     = errors.New("usage spool batch still has unsettled records")
 )
 
-// Config 为启动时固定的磁盘目录、容量及合并策略；目录必须专属于一个网关实例，多个实例应挂不同持久卷。
+// Config 为启动时的磁盘目录、容量及合并策略；目录必须专属于一个网关实例。
+// ReserveWithLimit 可调整每次准入容量，启动值保留供重置使用，其他限制仍固定。
 type Config struct {
 	// GroupSize 为每批操作上限；0 使用默认值，1 逐笔执行，Open 拒绝其他超出 1–64 的值。
 	GroupSize      int
@@ -107,6 +108,7 @@ type Spool struct {
 	probedThrough   uint64
 	root            *os.Root
 	lock            *flock.Flock
+	initialMaxBytes int64
 	config          Config
 	reserved        map[string]bool
 	activeDelivery  map[string]bool
@@ -191,7 +193,7 @@ func Open(config Config) (*Spool, error) {
 		return nil, fmt.Errorf("%w: directory already in use", ErrUnavailable)
 	}
 	s := &Spool{
-		root: root, lock: lock, config: config,
+		root: root, lock: lock, config: config, initialMaxBytes: config.MaxBytes,
 		reserved: make(map[string]bool), activeDelivery: make(map[string]bool),
 		retry: make(map[string]replayFailure),
 	}
@@ -539,7 +541,7 @@ func (s *Spool) ReserveForAttemptWithBacklog(callID string) (int, error) {
 // reserve 为 callID 申请空间；renew 为真时替换普通尝试的预留，允许实写探针与其他账单的发布或确认并行。
 // probe 接收探针文件名，空名表示在目录锁内生成独占临时文件。返回错误时不占用旧尝试的普通槽。
 // pending 非空时带回已发布的待结账单数。每个请求先取票，随后逐个检查权限与容量；只有在其取票后才开始并已成功的探针可以共享。
-func (s *Spool) reserve(callID string, renew bool, probe func(string) error, pending *int) (err error) {
+func (s *Spool) reserve(callID string, renew bool, probe func(string) error, pending *int, limits ...int64) (err error) {
 	if callID == "" {
 		return ErrUnavailable
 	}
@@ -551,6 +553,15 @@ func (s *Spool) reserve(callID string, renew bool, probe func(string) error, pen
 		s.mu.Lock()
 	}
 	defer s.finishLocked(&err)
+	// 管理设置只限制本次新准入；写盘上限只增不减，保护调小前已经预留的在途账单。
+	limit := s.config.MaxBytes
+	if len(limits) > 0 {
+		limit = limits[0]
+		if limit < s.config.MaxRecordBytes {
+			return ErrFull
+		}
+		s.config.MaxBytes = max(s.config.MaxBytes, limit)
+	}
 	preparedOutside := false
 	for {
 		if s.closed {
@@ -581,7 +592,7 @@ func (s *Spool) reserve(callID string, renew bool, probe func(string) error, pen
 		if status.Quarantined > 0 {
 			return ErrCorrupt
 		}
-		if status.Pending+status.Reserved >= s.config.MaxEntries || status.Bytes+status.ReservedBytes+s.config.MaxRecordBytes > s.config.MaxBytes {
+		if status.Pending+status.Reserved >= s.config.MaxEntries || status.Bytes+status.ReservedBytes+s.config.MaxRecordBytes > limit {
 			return ErrFull
 		}
 		info, err := s.root.Stat(".")
@@ -1259,4 +1270,20 @@ func (s *Spool) replayLocked(ctx context.Context, limit int, commit func(context
 		s.mu.Unlock()
 	}
 	return count, errors.Join(failures...)
+}
+
+// ReserveWithLimit 以本次运行配置快照申请空间并返回待结数，供网关出站准入使用。
+// limit 是每实例的新请求准入字节上限；调小不撤销旧槽、不删除记录，所有磁盘和条数检查仍生效。
+func (s *Spool) ReserveWithLimit(callID string, limit int64) (int, error) {
+	var pending int
+	err := s.reserve(callID, true, s.probeFile, &pending, limit)
+	return pending, err
+}
+
+// Limits 返回实例的启动总容量、单条预留容量与条数上限；无参数，不暴露本机路径。
+// 管理页与准入读取这些固定值，恢复默认不受曾经扩容产生的写盘上限影响。
+func (s *Spool) Limits() (int64, int64, int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.initialMaxBytes, s.config.MaxRecordBytes, s.config.MaxEntries
 }

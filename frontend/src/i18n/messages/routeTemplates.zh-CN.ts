@@ -161,7 +161,7 @@ export const routeTemplatesZhCN = {
   allowedFails: "允许失败次数",
   allowedFailsHint: "部署失败达到阈值后进入被动冷却；0 禁用冷却，状态依赖 Redis。",
   cooldown: "冷却期（秒）",
-  cooldownHint: "进入冷却后，多久之内不再选择这条部署。0 表示一分钟。",
+  cooldownHint: "被动冷却时长。0 表示关闭冷却；只有一个兼容部署时不会因冷却拦截。",
   retryAfter: "重试等待（秒）",
   retryAfterHint: "该兼容字段会被拒绝；尝试按网关重试流程启动。",
   maxFallbacks: "最多换几次模型",

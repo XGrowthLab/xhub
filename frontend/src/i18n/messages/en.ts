@@ -1,3 +1,4 @@
+import { runtimeSettings } from "./runtimeSettings.en";
 import { quotaApprovals } from "./quotaApprovals.en";
 import { monthlyFormsEn } from "./monthlyForms.en";
 import { budgetCyclesEn } from "./budgetCycles.en";
@@ -21,6 +22,7 @@ import { cacheAdminEn } from "./cacheAdmin.en";
 export const en = {
   monthlyForms: monthlyFormsEn,
   quotaApprovals,
+  runtimeSettings,
   budgetCycles: budgetCyclesEn,
   reconciliation,
   versionUpdates: {

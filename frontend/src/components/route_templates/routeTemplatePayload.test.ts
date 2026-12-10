@@ -69,7 +69,7 @@ describe("toTemplateRows", () => {
 describe("summarizeTemplate", () => {
   /** 验证模型规则数量和失败策略摘要，输入为新文档，无外部清理。 */
   it("describes model rules and retry policy", () => {
-    expect(summarizeTemplate({}, labels)).toBe("defaults · 1 retries · 60s");
+    expect(summarizeTemplate({}, labels)).toBe("defaults · Inherit system execution defaults");
     expect(
       summarizeTemplate(
         {
@@ -95,7 +95,7 @@ describe("summarizeTemplate", () => {
       context_window_fallbacks: [{ g: ["backup"] }],
       content_policy_fallbacks: null,
     };
-    expect(summarizeTemplate(body, labels)).toBe("0 models · 1 groups · 2 fallbacks · 1 retries · 60s");
+    expect(summarizeTemplate(body, labels)).toBe("0 models · 1 groups · 2 fallbacks · Inherit system execution defaults");
   });
 });
 
