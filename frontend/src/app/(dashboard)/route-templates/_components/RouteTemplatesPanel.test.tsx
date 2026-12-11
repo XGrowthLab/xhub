@@ -58,14 +58,20 @@ describe("route template workflow", () => {
     ]);
   });
 
-  /** 验证新模板使用固定新骨架，名称去空格，保存内容不来自平台配置。 */
-  it("creates from the builtin document", async () => {
+  /** 前置新模板和模拟接口；验证默认继承省略策略、显式覆盖提交完整策略且名称去空格，保存反馈可见，卸载清理缓存和 mock。 */
+  it.each([true, false])("creates a template with system inheritance %s", async (inherit) => {
     const user = setup();
     const editor = await openCreate(user);
     await user.click(within(editor).getByRole("tab", { name: "Load balancing" }));
-    expect(within(editor).getByLabelText("Timeout (seconds)")).toHaveValue(60);
+    const inheritCheckbox = within(editor).getByRole("checkbox", { name: "Inherit system execution defaults" });
+    expect(inheritCheckbox).toBeChecked();
+    expect(within(editor).queryByLabelText("Timeout (seconds)")).not.toBeInTheDocument();
     await user.type(within(editor).getByLabelText("Name"), "  Custom  ");
-    fireEvent.change(within(editor).getByLabelText("Timeout (seconds)"), { target: { value: "30" } });
+    if (!inherit) {
+      await user.click(inheritCheckbox);
+      expect(within(editor).getByLabelText("Timeout (seconds)")).toHaveValue(600);
+      fireEvent.change(within(editor).getByLabelText("Timeout (seconds)"), { target: { value: "30" } });
+    }
     await user.click(within(editor).getByRole("button", { name: translate("en", "pages.routeTemplates.save") }));
     await waitFor(() =>
       expect(createRouteTemplateCall).toHaveBeenCalledWith(
@@ -78,7 +84,9 @@ describe("route template workflow", () => {
             context_window_fallbacks: [],
             content_policy_fallbacks: [],
             model_routes: [],
-            retry_policy: { max_attempts: 1, timeout_seconds: 30, failure_threshold: 3, cooldown_seconds: 60 },
+            ...(!inherit
+              ? { retry_policy: { max_attempts: 1, timeout_seconds: 30, failure_threshold: 3, cooldown_seconds: 0 } }
+              : {}),
           },
         }),
       ),
@@ -124,18 +132,30 @@ describe("route template workflow", () => {
     expect(updateRouteTemplateCall).not.toHaveBeenCalled();
   });
 
-  /** 前置新模板；验证所有编辑来自表单、JSON只读且反映最新值，保存同一文档；RTL卸载清理。 */
+  /** 前置默认继承的新模板；验证表单显式覆盖与可编辑 JSON 同步，恢复继承会从 JSON 删除策略，保存完整覆盖文档，RTL 卸载清理。 */
   it("synchronizes editable JSON with forms and saves the document", async () => {
     const user = setup();
     const editor = await openCreate(user);
     await user.type(within(editor).getByLabelText("Name"), "Form template");
     await user.click(within(editor).getByRole("tab", { name: "Load balancing" }));
+    await user.click(within(editor).getByRole("checkbox", { name: "Inherit system execution defaults" }));
     fireEvent.change(within(editor).getByLabelText("Timeout (seconds)"), { target: { value: "90" } });
     await user.click(within(editor).getByRole("tab", { name: "JSON" }));
     const json = within(editor).getByRole("textbox", { name: "JSON" });
     expect(json).not.toHaveAttribute("readonly");
     const next = JSON.parse((json as HTMLTextAreaElement).value);
-    expect(next.retry_policy.timeout_seconds).toBe(90);
+    const expectedPolicy = { max_attempts: 1, timeout_seconds: 90, failure_threshold: 3, cooldown_seconds: 0 };
+    expect(next.retry_policy).toEqual(expectedPolicy);
+    await user.click(within(editor).getByRole("tab", { name: "Load balancing" }));
+    await user.click(within(editor).getByRole("checkbox", { name: "Inherit system execution defaults" }));
+    await user.click(within(editor).getByRole("tab", { name: "JSON" }));
+    expect(
+      JSON.parse((within(editor).getByRole("textbox", { name: "JSON" }) as HTMLTextAreaElement).value),
+    ).not.toHaveProperty("retry_policy");
+    fireEvent.change(within(editor).getByRole("textbox", { name: "JSON" }), { target: { value: JSON.stringify(next) } });
+    await user.click(within(editor).getByRole("tab", { name: "Load balancing" }));
+    expect(within(editor).getByRole("checkbox", { name: "Inherit system execution defaults" })).not.toBeChecked();
+    expect(within(editor).getByLabelText("Timeout (seconds)")).toHaveValue(90);
     await user.click(within(editor).getByRole("button", { name: translate("en", "pages.routeTemplates.save") }));
     await waitFor(() =>
       expect(createRouteTemplateCall).toHaveBeenCalledWith("fixture", expect.objectContaining({ body: next })),

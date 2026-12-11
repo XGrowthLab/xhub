@@ -45,6 +45,9 @@ func MergedGeneral(s Host) map[string]any {
 // 调用：仅在 settings.go 内使用
 // 测试：无直接单测
 func saveNamespacePatch(s Host, namespace string, patch map[string]any) error {
+	if namespace == "runtime_settings" {
+		return invalidPreferenceError{message: "runtimeSettings.useDedicatedEndpoint"}
+	}
 	if namespace == "router_settings" {
 		return invalidPreferenceError{message: "global router settings are not supported; use route templates"}
 	}
@@ -247,6 +250,10 @@ func FieldDelete(s Host, w http.ResponseWriter, r *http.Request) {
 	ns := str(body["config_type"])
 	if ns == "" {
 		ns = "general_settings"
+	}
+	if ns == "runtime_settings" {
+		util.WriteError(w, 400, "invalid_request", "runtimeSettings.useDedicatedEndpoint")
+		return
 	}
 	if err := s.RecordStore().DeleteConfig(ns, name); err != nil {
 		util.WriteError(w, 500, "internal", err.Error())

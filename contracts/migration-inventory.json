@@ -673,6 +673,14 @@
       "status": "peripheral-unmigrated"
     },
     {
+      "route": "GET /admin/runtime-settings",
+      "sources": [
+        "internal/gateway/runtime_settings.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
       "route": "GET /agent/daily/activity",
       "sources": [
         "catalog"
@@ -7143,6 +7151,14 @@
       "route": "PUT /admin/enterprise/sso/{connection_id}/refresh",
       "sources": [
         "internal/gateway/directory.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "PUT /admin/runtime-settings",
+      "sources": [
+        "internal/gateway/runtime_settings.go"
       ],
       "contract": null,
       "status": "peripheral-unmigrated"

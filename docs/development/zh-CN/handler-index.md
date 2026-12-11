@@ -16,6 +16,8 @@ x-litellm-call-id 关联调用与日志，x-litellm-response-cost 表示这次�
 
 | 方法与路径 | 处理器 | 注册源码 |
 | --- | --- | --- |
+| `GET /admin/runtime-settings` | `runtimeSettingsHTTP` | [runtime_settings.go](../../../internal/gateway/runtime_settings.go) |
+| `PUT /admin/runtime-settings` | `runtimeSettingsHTTP` | [runtime_settings.go](../../../internal/gateway/runtime_settings.go) |
 | `GET /admin/archive/kodo` | `archiveAdmin` | [directory.go](../../../internal/gateway/directory.go) |
 | `PUT /admin/archive/kodo` | `archiveAdmin` | [directory.go](../../../internal/gateway/directory.go) |
 | `POST /admin/archive/kodo/test` | `archiveAdmin` | [directory.go](../../../internal/gateway/directory.go) |

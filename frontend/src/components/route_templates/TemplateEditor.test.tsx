@@ -80,3 +80,17 @@ it("switches editor labels and active errors without changing user input", () =>
   localStorage.clear();
   document.cookie = "xhub_locale=; max-age=0; path=/";
 });
+
+/** 验证继承时不展示伪默认数值，编辑覆盖再恢复继承只改变策略存在性；纯表单无后台，卸载清理。 */
+it("hides guessed policy values while inheriting and preserves the override draft", () => {
+  render(<Harness />);
+  const inherit = screen.getByLabelText(translate("zh-CN", "runtimeSettings.inherit"));
+  expect(inherit).toBeChecked();
+  expect(screen.queryByLabelText("超时（秒）")).toBeNull();
+  fireEvent.click(inherit);
+  fireEvent.change(screen.getByLabelText("超时（秒）"), { target: { value: "900" } });
+  fireEvent.click(inherit);
+  expect(screen.queryByLabelText("超时（秒）")).toBeNull();
+  fireEvent.click(inherit);
+  expect(screen.getByLabelText("超时（秒）")).toHaveValue(900);
+});

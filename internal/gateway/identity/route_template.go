@@ -135,13 +135,7 @@ func RouteTemplateCreate(g Gate, w http.ResponseWriter, r *http.Request) {
 		util.WriteError(w, 400, "invalid_request", "name required")
 		return
 	}
-	// A new template starts as a complete document seeded from the platform
-	// default, not as an empty one.
-	//
-	// Resolution replaces rather than merges, so a template that omits a key
-	// means that key's zero value - one attempt, a zero timeout. Seeding makes every
-	// template in the table a working configuration, and an operator who wants
-	// one attempt can still delete the line.
+	// 只补模型规则骨架；省略执行策略表示动态继承系统默认，不能在创建时固化当前默认值。
 	encoded, err := encodeTemplateBody(seedFromBuiltin(body["body"]))
 	if err != nil {
 		util.WriteError(w, 400, "invalid_request", err.Error())
@@ -559,14 +553,11 @@ func parentScope(db *iam.DB, r *http.Request, scope, scopeID string) (string, st
 	}
 }
 
-// seedFromBuiltin 为新模板提供完整的新格式骨架，避免表单和 JSON 依赖任何全局路由配置。
-// 调用方提供正文时按新格式字段覆盖骨架；后续严格校验要求 model_routes 与 retry_policy 完整有效。
-// 参数 supplied（any）：调用方提交的正文，可能缺失。
-// 返回 map[string]any（map[string]any）：要存进库的完整文档。
-// 调用：RouteTemplateCreate。
-// 测试：route_template_test.go
+// seedFromBuiltin 为新模板提供模型规则骨架，保留省略 retry_policy 的继承语义。
+// supplied 为已提交对象或缺失正文，返回独立顶层映射；显式策略由后续严格校验处理。
+// RouteTemplateCreate 调用，不写库、不修改输入；非法字段仍留给校验器拒绝。
 func seedFromBuiltin(supplied any) map[string]any {
-	seed := router.BuiltinDocument()
+	seed := map[string]any{"model_routes": []any{}}
 	override, ok := supplied.(map[string]any)
 	if !ok {
 		// An empty or absent body keeps the seed as it stands. RouteTemplateUpdate

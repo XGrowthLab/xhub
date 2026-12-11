@@ -1,6 +1,10 @@
 package router
 
-import "github.com/sunqirui1987/xhub/internal/config"
+import (
+	"github.com/sunqirui1987/xhub/internal/config"
+	"github.com/sunqirui1987/xhub/internal/runtimeconfig"
+	"maps"
+)
 
 // ConfigReader 是路由配置的只读存储边界，网关传入持久化仓库；解析器不负责HTTP和身份鉴权。
 type ConfigReader interface {
@@ -17,6 +21,18 @@ func Compile(selected RouteSettings, store ConfigReader, models []config.ModelEn
 	}
 	// fail 将解析或存储错误附加到本次快照，调用方据此拒绝请求，不修改共享配置。
 	fail := func(err error) RouteSettings { selected.Err = err; return selected }
+	// 系统默认只补未绑定或明确继承的模板；已有显式策略整体保留，编译不改写模板正文。
+	settings, _, err := runtimeconfig.Load(store)
+	if err != nil {
+		return fail(err)
+	}
+	if _, explicit := selected.Settings["retry_policy"]; !explicit || (selected.Source == BuiltinSource && selected.TemplateID == "") {
+		selected.Settings = maps.Clone(selected.Settings)
+		if selected.Settings == nil {
+			selected.Settings = map[string]any{}
+		}
+		selected.Settings["retry_policy"] = settings.EffectivePolicy().Document()
+	}
 	defaults, err := store.ListConfig("model_defaults")
 	if err != nil {
 		return fail(err)

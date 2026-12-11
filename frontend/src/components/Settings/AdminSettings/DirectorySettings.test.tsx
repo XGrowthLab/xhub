@@ -1,9 +1,10 @@
 import React from "react";
 import { fireEvent, render, screen, waitFor, cleanup, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { I18nProvider } from "@/i18n";
+import { I18nProvider, translate } from "@/i18n";
 import * as directory from "@/lib/http/directory";
 import { versionUpdateStatus } from "@/lib/http/versionUpdates";
+import { getRuntimeSettings, saveRuntimeSettings } from "@/lib/http/runtimeSettings";
 import DirectorySettings from "./DirectorySettings";
 import * as enterprise from "@/lib/http/enterprise";
 import userEvent from "@testing-library/user-event";
@@ -11,6 +12,7 @@ import userEvent from "@testing-library/user-event";
 vi.mock("@/lib/http/directory");
 vi.mock("@/lib/http/enterprise");
 vi.mock("@/lib/http/versionUpdates");
+vi.mock("@/lib/http/runtimeSettings");
 vi.mock("./LoggingSettings/LoggingSettings", () => ({ default: () => null }));
 
 describe("DirectorySettings", () => {
@@ -99,9 +101,8 @@ describe("DirectorySettings", () => {
     expect(screen.queryByText("database failure")).not.toBeInTheDocument();
   });
 
-  // 前置为无目录连接、未启用更新的中文页面；验证配置隔离和新页签的键盘导航，卸载时清理轮询。
+  // 前置为无目录连接的中文页面；验证空态引导和配置按页签隔离，仅模拟接口，卸载清理组件。
   it("空态引导创建目录且配置按页签隔离", async () => {
-    vi.mocked(versionUpdateStatus).mockResolvedValue({ enabled: false });
     const user = userEvent.setup();
     render(<I18nProvider initialLocale="zh-CN"><DirectorySettings /></I18nProvider>);
     expect(screen.getByRole("tab", {name: "单点登录设置"})).toHaveAttribute("aria-selected", "true");
@@ -116,16 +117,52 @@ describe("DirectorySettings", () => {
     expect(screen.getByRole("tabpanel", { name: "日志设置" })).toBeVisible();
     expect(screen.getByRole("region", {name: "七牛 Kodo 计费日志归档"})).toBeVisible();
     expect(screen.queryByLabelText("XHub 公开访问地址")).not.toBeInTheDocument();
+  });
+
+  /** 前置双语管理页与只读配置快照；验证日志→运行→版本的键盘顺序、首尾跳转及按需读取，导航不写配置，卸载清理轮询和 mock。 */
+  it.each(["zh-CN", "en"] as const)("%s 键盘导航包含运行设置且不隐式保存", async (locale) => {
+    const t = (key: string) => translate(locale, key);
+    vi.mocked(versionUpdateStatus).mockResolvedValue({ enabled: false });
+    const runtimeState = {
+      settings: { retry_policy: null, usage_spool_max_bytes: null },
+      stored: false,
+      retry_policy: { max_attempts: 1, timeout_seconds: 600, failure_threshold: 3, cooldown_seconds: 0 },
+      spool: {
+        enabled: true,
+        available: true,
+        max_bytes: 2 ** 30,
+        record_bytes: 16 * 2 ** 20,
+        max_entries: 8192,
+        empty_capacity: 64,
+        source: "startup" as const,
+        status: null,
+      },
+    };
+    vi.mocked(getRuntimeSettings).mockResolvedValue(runtimeState);
+    const user = userEvent.setup();
+    render(<I18nProvider initialLocale={locale}><DirectorySettings /></I18nProvider>);
+    await user.click(screen.getByRole("tab", { name: t("enterprise.tabs.logs") }));
+    expect(getRuntimeSettings).not.toHaveBeenCalled();
     await user.keyboard("{ArrowRight}");
-    expect(screen.getByRole("tab", { name: "版本更新" })).toHaveFocus();
-    expect(screen.getByRole("tabpanel", { name: "版本更新" })).toBeVisible();
-    expect(await screen.findByText("此实例尚未启用主机更新执行器。")).toBeVisible();
+    const runtimeTab = screen.getByRole("tab", { name: t("runtimeSettings.title") });
+    expect(runtimeTab).toHaveFocus();
+    expect(runtimeTab).toHaveAttribute("aria-selected", "true");
+    const runtimePanel = screen.getByRole("tabpanel", { name: t("runtimeSettings.title") });
+    expect(await within(runtimePanel).findByLabelText(t("runtimeSettings.useStartup"))).toBeChecked();
+    expect(getRuntimeSettings).toHaveBeenCalledTimes(1);
     await user.keyboard("{ArrowRight}");
-    expect(screen.getByRole("tab", {name: "单点登录设置"})).toHaveFocus();
+    expect(screen.getByRole("tab", { name: t("versionUpdates.title") })).toHaveFocus();
+    expect(screen.getByRole("tabpanel", { name: t("versionUpdates.title") })).toBeVisible();
+    expect(screen.queryByRole("tabpanel", { name: t("runtimeSettings.title") })).not.toBeInTheDocument();
+    await waitFor(() => expect(versionUpdateStatus).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(t("versionUpdates.disabled"))).toBeVisible();
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("tab", { name: t("enterprise.tabs.sso") })).toHaveFocus();
     await user.keyboard("{End}");
-    expect(screen.getByRole("tab", { name: "版本更新" })).toHaveFocus();
+    expect(screen.getByRole("tab", { name: t("versionUpdates.title") })).toHaveFocus();
     await user.keyboard("{Home}");
-    expect(screen.getByRole("tab", {name: "单点登录设置"})).toHaveFocus();
+    expect(screen.getByRole("tab", { name: t("enterprise.tabs.sso") })).toHaveFocus();
+    expect(saveRuntimeSettings).not.toHaveBeenCalled();
   });
 
   // 前置已存在目录及可控剪贴板；验证完整 URL 复制成功与失败降级，不暴露凭据，清理组件及 mock。

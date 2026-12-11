@@ -7,6 +7,7 @@ import DirectoryManagement from "./DirectoryManagement";
 import IntegrationOverview from "./IntegrationOverview";
 import LoggingSettings from "./LoggingSettings/LoggingSettings";
 import VersionUpdates from "./VersionUpdates";
+import RuntimeSettings from "./RuntimeSettings";
 import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -118,6 +119,7 @@ export default function DirectorySettings() {
       <div role="group" aria-label={t("enterprise.storageSection")} className="flex flex-wrap gap-1">
         <TabsTrigger value="logs" className="min-h-9 flex-none px-3"><Archive aria-hidden="true" />{t("enterprise.tabs.logs")}</TabsTrigger>
       </div>
+      <TabsTrigger value="runtime" className="min-h-9 flex-none px-3">{t("runtimeSettings.title")}</TabsTrigger>
       <TabsTrigger value="versions" className="min-h-9 flex-none px-3"><Package aria-hidden="true" />{t("versionUpdates.title")}</TabsTrigger>
     </TabsList>
     {/* 保留页签实例与归属快照；一次性凭据仅存在 SCIM 弹窗内存，关闭即清除。 */}
@@ -172,6 +174,7 @@ export default function DirectorySettings() {
     </li>)}</ul>
     </TabsContent>
     <TabsContent value="logs" keepMounted className="space-y-6"><IntegrationOverview /><LoggingSettings /></TabsContent>
+    <TabsContent value="runtime"><RuntimeSettings /></TabsContent>
     <TabsContent value="versions"><VersionUpdates /></TabsContent>
     </Tabs>
     <Dialog open={ssoSetup} onOpenChange={setSSOSetup}>

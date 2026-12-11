@@ -175,6 +175,9 @@ func New(cfg *config.Config, st *store.Store, db *iam.DB) *Server {
 	if err := s.Use(reconciliationJobsModule(s)); err != nil {
 		panic(err)
 	}
+	if err := s.Use(runtimeSettingsModule(s)); err != nil {
+		panic(err)
+	}
 	s.mountModules()
 	// mountCatalog registers each catalog route on Gin by itself. Unregistered paths are not swallowed by a "/" handler that would hide 404s.
 	s.mountCatalog()

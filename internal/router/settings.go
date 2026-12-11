@@ -264,7 +264,7 @@ func modelRouteRules(settings map[string]any) ([]map[string]any, error) {
 func retryPolicy(settings map[string]any) (map[string]any, error) {
 	raw, exists := settings["retry_policy"]
 	if !exists {
-		return nil, fmt.Errorf("retry_policy is required")
+		return BuiltinDocument()["retry_policy"].(map[string]any), nil
 	}
 	policy, ok := raw.(map[string]any)
 	if !ok {

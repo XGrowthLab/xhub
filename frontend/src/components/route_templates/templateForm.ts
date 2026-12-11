@@ -35,6 +35,8 @@ export type ModelRoutingRule = {
 
 /** 路由模板的受控编辑草稿；数值暂存字符串，允许用户输入中间态，保存时严格校验。 */
 export type TemplateFormState = TemplateSections & {
+  /** 省略执行策略以动态继承系统默认；不把展示草稿固化进 JSON。 */
+  inherit_system: boolean;
   /** 每条部署的总尝试次数，包含首次；可重放失败耗尽后才切换部署。 */
   max_attempts: string;
   /** 单次上游尝试超时秒数，必须大于 0，不是整条回退链的总时长。 */
@@ -52,10 +54,11 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 /** emptyForm 为创建页返回模型负载均衡、组、回退和可靠性骨架；无参数和外部副作用。 */
 export const emptyForm = (): TemplateFormState => ({
+  inherit_system: true,
   max_attempts: "1",
-  timeout_seconds: "60",
+  timeout_seconds: "600",
   failure_threshold: "3",
-  cooldown_seconds: "60",
+  cooldown_seconds: "0",
   model_routes: [],
   routing_groups: [],
   fallbacks: [],
@@ -69,6 +72,7 @@ export const formFromBody = (body: Record<string, unknown> = {}): TemplateFormSt
   const retry = isRecord(body.retry_policy) ? body.retry_policy : {};
   return {
     ...emptyForm(),
+    inherit_system: !Object.hasOwn(body, "retry_policy"),
     ...Object.fromEntries(
       ["routing_groups", "fallbacks", "context_window_fallbacks", "content_policy_fallbacks"].map((key) => [
         key,
@@ -90,7 +94,9 @@ export const bodyFromForm = (
 ): { ok: true; body: Record<string, unknown> } | { ok: false; field: string } => {
   const body: Record<string, unknown> = {};
   const retryPolicy: Record<string, number> = {};
-  for (const key of ["max_attempts", "timeout_seconds", "failure_threshold", "cooldown_seconds"] as const) {
+  for (const key of form.inherit_system
+    ? []
+    : (["max_attempts", "timeout_seconds", "failure_threshold", "cooldown_seconds"] as const)) {
     const value = Number(form[key]);
     if (
       !form[key].trim() ||
@@ -120,7 +126,7 @@ export const bodyFromForm = (
     strategy: rule.strategy,
     ...(Object.hasOwn(rule, "allocations") ? { allocations: structuredClone(rule.allocations) } : {}),
   }));
-  body.retry_policy = retryPolicy;
+  if (!form.inherit_system) body.retry_policy = retryPolicy;
   for (const key of ["routing_groups", "fallbacks", "context_window_fallbacks", "content_policy_fallbacks"] as const) {
     if (form[key] !== undefined) body[key] = structuredClone(form[key]);
   }
@@ -144,9 +150,10 @@ export const parseDocument = (text: string): { ok: true; body: Record<string, un
     if (!isRecord(body) || Object.keys(body).some((key) => !allowed.includes(key))) return { ok: false };
     const retryFields = ["max_attempts", "timeout_seconds", "failure_threshold", "cooldown_seconds"];
     if (
-      !isRecord(body.retry_policy) ||
-      Object.keys(body.retry_policy).some((key) => !retryFields.includes(key)) ||
-      retryFields.some((key) => typeof (body.retry_policy as Record<string, unknown>)[key] !== "number")
+      Object.hasOwn(body, "retry_policy") &&
+      (!isRecord(body.retry_policy) ||
+        Object.keys(body.retry_policy).some((key) => !retryFields.includes(key)) ||
+        retryFields.some((key) => typeof (body.retry_policy as Record<string, unknown>)[key] !== "number"))
     )
       return { ok: false };
     if (

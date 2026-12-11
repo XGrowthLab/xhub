@@ -38,7 +38,7 @@ export const toTemplateRows = (templates: RouteTemplate[]): RouteTemplateRow[] =
 
 /**
  * summarizeTemplate 为模板库生成执行摘要；参数为正文和本地化标签函数，返回规则数量和可靠性说明。
- * 回退数量包含显式禁用的规则，可靠性缺失时仅使用展示默认值。
+ * 回退数量包含显式禁用的规则，可靠性缺失时显示继承系统设置，不伪造超时数字。
  * 仅转换展示数据，不补写配置或调用后台。
  */
 export const summarizeTemplate = (
@@ -64,8 +64,9 @@ export const summarizeTemplate = (
     ...(count || groups || fallbacks
       ? [labels.models(count), labels.groups(groups), labels.fallbacks(fallbacks)]
       : [labels.none]),
-    labels.retries(typeof retry.max_attempts === "number" ? retry.max_attempts : 1),
-    labels.timeout(typeof retry.timeout_seconds === "number" ? retry.timeout_seconds : 60),
+    ...(body.retry_policy
+      ? [labels.retries(Number(retry.max_attempts)), labels.timeout(Number(retry.timeout_seconds))]
+      : [t("runtimeSettings.inherit")]),
   ].join(" · ");
 };
 

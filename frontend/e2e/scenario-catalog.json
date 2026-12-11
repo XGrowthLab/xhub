@@ -3602,5 +3602,19 @@
     "title": "quota approvals configure delegate apply bill and expire zh-CN",
     "kind": "implemented",
     "environment": "default offline; E2E_BUDGET_CYCLES=1; real PostgreSQL and local supplier; approval clock and dispatch control are test-only"
+  },
+  {
+    "id": "REG-runtime-settings-en",
+    "file": "e2e/scenarios/regression/runtime-settings-en.test.ts",
+    "title": "system runtime settings and template inheritance en",
+    "kind": "implemented",
+    "environment": "default offline; real PostgreSQL and local slow upstream; restores runtime settings and deletes fixtures"
+  },
+  {
+    "id": "REG-runtime-settings-zh-CN",
+    "file": "e2e/scenarios/regression/runtime-settings-zh-CN.test.ts",
+    "title": "system runtime settings and template inheritance zh-CN",
+    "kind": "implemented",
+    "environment": "default offline; real PostgreSQL and local slow upstream; restores runtime settings and deletes fixtures"
   }
 ]
