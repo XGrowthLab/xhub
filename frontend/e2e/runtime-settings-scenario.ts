@@ -92,10 +92,14 @@ export function registerRuntimeSettings(locale: Locale) {
       expect(minted.status(), await minted.text()).toBe(200);
       key = (await minted.json()).key;
 
-      /** 打开实际管理页，返回通过当前语言定位的设置区域；不修改数据库。 */
+      /** 打开实际管理页并从日志页签用键盘切到运行设置，返回当前语言定位的区域；验证焦点与选中状态，不修改数据库。 */
       const openSettings = async () => {
         await stableGoto(page, "/admin-panel");
-        await page.getByRole("tab", { name: tr("runtimeSettings.title"), exact: true }).click();
+        await page.getByRole("tab", { name: tr("enterprise.tabs.logs"), exact: true }).click();
+        await page.keyboard.press("ArrowRight");
+        const runtimeTab = page.getByRole("tab", { name: tr("runtimeSettings.title"), exact: true });
+        await expect(runtimeTab).toBeFocused();
+        await expect(runtimeTab).toHaveAttribute("aria-selected", "true");
         const region = page.getByRole("region", { name: tr("runtimeSettings.title"), exact: true });
         await expect(region.getByLabel(tr("runtimeSettings.useStartup"))).toBeVisible();
         return region;
