@@ -66,6 +66,16 @@ traffic-split 的权重作用于没有合法偏好的请求，并用于其余候
 
 回退成功后可以在原请求模型/组及端点范围优先复用实际目标；撤销路径或设置 `disable_fallbacks: true` 后该跨模型偏好失效。日志继续使用原请求模型/组及会话 ID，实际执行目标单独记录。
 
+## 核对密钥当前路由
+
+在路由模板库打开模板的操作菜单，选择“应用模板”，选中一把密钥后展开“核对密钥当前路由”。此处预览当前生效规则。要查看尚未应用的修改，请用编辑器中的草稿预览。
+
+1. 选择公开模型或生效模板里的路由组以及请求入口。Chat、Messages 和 Responses 可选流式或函数调用样例，Responses 还可选联网搜索。样例只在网关内解析，不发给供应商，不占用额度或限流窗口。
+2. 核对候选、排除原因、分配比例和回退顺序。实际调用还会检查预算、限流和当时的健康状态。
+3. 用同一把密钥发起真实请求后，将响应头 `x-litellm-call-id` 的值粘贴到“核对真实请求”，点击“查看日志”。日志页按当前会话重新验权。请勿粘贴密钥。
+
+调用 `POST /route_template/preview` 时，以用户会话提交 `key_id`、`model_name`、`endpoint_id` 和可选的 `request`。调用者须有该密钥的查看和路由选择权限，密钥本身必须有效并可访问所选模型。禁止同时传入 `body`、`template_id`、`organization_id` 或 `team_id` 覆盖绑定。
+
 ## 策略与源码
 
 策略：simple-shuffle/random 均匀随机；traffic-split 相对权重；least-busy 并发；latency-based-routing 延迟；cost-based-routing 输入单价；usage-based-routing token 用量。
