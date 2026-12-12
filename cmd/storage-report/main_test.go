@@ -91,3 +91,30 @@ func TestStorageReportRejectsUnsafeInput(t *testing.T) {
 		t.Fatal("取消后返回了部分报告")
 	}
 }
+
+// TestRetentionCommand 在 t 的私有库验证独立正文期限命令。错误参数、缺表和重复调用均不得创建或修改表。
+// 使用真实 IAM 建表后核对计数差异不会被自动修复；连接和 schema 由测试夹具回收。
+func TestRetentionCommand(t *testing.T) {
+	ctx := t.Context()
+	dsn := testsupport.Postgres(t, "retention_cli")
+	for _, args := range [][]string{{"retention", "--execute"}, {"retention", "--days=30"}, {"retention"}} {
+		if b, err := run(ctx, args, dsn); err == nil || b != nil || strings.Contains(err.Error(), dsn) {
+			t.Fatalf("参数或空库应安全失败：%v，错误 %v", args, err)
+		}
+	}
+	db, err := iam.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if _, err = db.Engine.Exec("INSERT INTO request_log_capture_quotas(scope,size_bytes) VALUES ('global',123) ON CONFLICT (scope) DO UPDATE SET size_bytes=123"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		b, err := run(ctx, []string{"retention"}, dsn)
+		var r storageaudit.RetentionReport
+		if err != nil || json.Unmarshal(b, &r) != nil || r.Personal.Records+r.Global.Records != 0 || r.AllSourcesCounter == nil || *r.AllSourcesCounter != 123 {
+			t.Fatalf("重复预览应保留真实计数差异：%+v，错误 %v", r, err)
+		}
+	}
+}

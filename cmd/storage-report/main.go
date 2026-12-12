@@ -1,4 +1,4 @@
-// storage-report 输出数据库、协议及指定运行目录的容量快照，或只读试算一批旧会话。
+// storage-report 输出数据库、协议及指定运行目录的容量快照、独立正文期限，或只读试算一批旧会话。
 package main
 
 import (
@@ -71,8 +71,8 @@ func readBaseline(path string) (*storageaudit.Snapshot, error) {
 
 // run 解析单次运维操作并返回 JSON。连接串只从环境传入，不调用建表代码；错误只包含受控阶段或 SQLSTATE。
 func run(ctx context.Context, args []string, dsn string) ([]byte, error) {
-	if len(args) == 0 || (args[0] != "snapshot" && args[0] != "plan") {
-		return nil, errors.New("expected snapshot or plan")
+	if len(args) == 0 || (args[0] != "snapshot" && args[0] != "plan" && args[0] != "retention") {
+		return nil, errors.New("expected snapshot, retention or plan")
 	}
 	if dsn == "" {
 		return nil, errors.New("XHUB_DATABASE_URL is required")
@@ -85,7 +85,13 @@ func run(ctx context.Context, args []string, dsn string) ([]byte, error) {
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var result any
-	if args[0] == "snapshot" {
+	if args[0] == "retention" {
+		// 全表聚合单独按需运行，常规快照不承担额外扫描，也不接受任何执行或期限覆盖参数。
+		if len(args) != 1 {
+			return nil, errors.New("retention accepts no arguments")
+		}
+		result, err = storageaudit.CaptureRetention(ctx, db)
+	} else if args[0] == "snapshot" {
 		deployment := fs.String("deployment", "", "stable unique installation label")
 		days := fs.Int("days", 7, "UTC calendar days including today (1-31)")
 		baseline := fs.String("baseline", "", "earlier snapshot from this installation")

@@ -6,6 +6,26 @@ Older gateway versions could store the request body, response body, and proxy re
 
 Use PostgreSQL's `pg_total_relation_size` to measure large relations, including their indexes and TOAST storage. Check WAL, the durable billing spool, container logs, object storage and backup retention separately. Continuation history can live in the legacy `kv` table or the newer history tables. Deleting legacy request bodies leaves continuation history intact. An ordinary vacuum makes space reusable within PostgreSQL. Preallocated files may retain their size, and backup copies follow the existing rotation policy.
 
+## Check the expiry of captured bodies
+
+Set `XHUB_DATABASE_URL` to the PostgreSQL schema to inspect. Run this read-only check off peak.
+
+```sh
+go run ./cmd/storage-report retention
+```
+
+The command scans metadata in `request_log_captures` and the global counter in one snapshot. It groups personal opt-ins (`personal`) separately from administrator captures (`global`). It returns no user, request ID or body. This scan runs independently of the regular `snapshot`. It creates no tables and changes no limits or expiry dates. Each SQL statement has a 15-second timeout with up to 750 ms of lock wait. A timeout or read error leaves the backlog unknown.
+
+| Question | Fields to check |
+| --- | --- |
+| How much is stored? | Check `records` and `logical_bytes`. Compare the sum of the two byte totals with `all_sources_counter_bytes`. A missing counter appears as `null`. Investigate writes and cleanup if totals disagree. |
+| What has expired but awaits removal? | `expired` and `expired_logical_bytes` include rows expiring exactly at the observation time. Check again after the gateway clears a batch. |
+| What has been stored for more than 30 days? | `stored_over_30_days` counts rows older than 720 hours. A 31-day-old row with a 45-day term can still be valid. |
+| Which rows have a longer term? | `term_over_30_days` counts rows whose expiry is more than 720 hours after creation. This includes fresh rows with a 45-day term. |
+| Do any timestamps need investigation? | `invalid_times` counts future creation times and expiries at or before creation. |
+
+Categories can overlap. Logical bytes use recorded capture sizes. Check `snapshot` for physical table sizes. Legacy embedded copies, continuation history, archives and backups have separate lifecycles and are outside this report.
+
 ## Preview and run in batches
 
 Set `XHUB_DATABASE_URL` to a read-only connection for an existing, upgraded PostgreSQL database. Set `RETENTION_CUTOFF` to a fixed RFC 3339 timestamp at least 30 days in the past. Test against an isolated instance or a restored backup. The command runs independently of the gateway and creates no tables or indexes.
