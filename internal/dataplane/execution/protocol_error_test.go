@@ -48,6 +48,21 @@ func TestProtocolValidationEnvelope(t *testing.T) {
 	}
 }
 
+// TestRecordProtocolRejection 使用参数 t 验证共享记录步骤只设置响应头，保留总体原因和唯一字段。
+// 前置两个不同目标拒绝同一字段；无返回值，若提前写正文、隐藏原因或泄露路由快照则失败。内存记录器无需清理。
+func TestRecordProtocolRejection(t *testing.T) {
+	w := httptest.NewRecorder()
+	problems := []dpdiagnostics.ProtocolProblem{
+		dpdiagnostics.NewProtocolProblem("tools[0].type", "openai-chat", "unsupported tool"),
+		dpdiagnostics.NewProtocolProblem("tools[0].type", "anthropic-messages", "unsupported tool"),
+	}
+	text, param := recordProtocolRejection(w, "request_validation", "openai-chat", "response deployment unavailable", problems, map[string]any{"deployment_id": "private-id"})
+	if param != "tools[0].type" || !strings.Contains(text, "response deployment unavailable") || strings.Contains(text, "private-id") ||
+		w.Header().Get("X-XHub-Error-Stage") != "request_validation" || w.Body.Len() != 0 {
+		t.Fatalf("失败记录与错误写回职责不清: param=%q message=%q body=%q", param, text, w.Body)
+	}
+}
+
 // TestProtocolRejectionMultipleFields 验证多个目标的字段全部显示，内部部署 ID 只留日志；内存记录器无需清理。
 func TestProtocolRejectionMultipleFields(t *testing.T) {
 	w := httptest.NewRecorder()

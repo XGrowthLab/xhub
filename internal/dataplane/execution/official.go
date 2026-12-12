@@ -86,6 +86,7 @@ func ServeBypass(h dpcontract.Bypass, w http.ResponseWriter, r *http.Request, hi
 // Responses 创建入口兼容 Codex 独立文本上下文，保留原始入站正文供日志使用。
 // 同步对话且非 background 才允许安全重放；异步创建遭遇网络中断、超时或 5xx 时可能已创建付费任务，因此不能盲目再创建。
 // disable_fallbacks 只禁止跨目标回退；Required 父响应归属同时禁止普通重放。流写出后发生错误也立即终止。
+// 透传在出站前因能力被拒时，响应和日志共享定位信息；不改写工具、不尝试其他父响应，也不进入生成结算。
 // 原生对话遇到明确的历史验签 400 时，可保留正在执行的工具轮次，用同一部署补一次兼容请求。
 // 成功时按调用方与传输隔离任务 ID，保存部署和创建时计费事实，改写队列查询 URL，并提交成功会话目标。
 // 每次执行记录协议实测用量与出站诊断；资源清理由尝试上下文和响应正文关闭完成，远程任务生命周期由调用方管理。
@@ -184,20 +185,37 @@ func serveBypassCreate(h dpcontract.Bypass, w http.ResponseWriter, r *http.Reque
 	fallbacks := dprouting.NewFallbackQueue(baseSettings, alias, plan.Required || disableFallbacks || !dialogueFallback)
 	pool, settings := fallbacks.Initial(list, alias, settings, state, runtimePin)
 	pool, settings = fallbacks.SelectAffinity(&plan, pool, alias, list, state, settings)
-	if plan.Required && len(pool) == 0 {
-		diagnosis := dprouting.DiagnoseRoute(h.Models(), list, alias, hit.Transport.EndpointID, settings, state, nil, false, policyBody)
-		dpdiagnostics.RecordEarlyFailure(w, &dpdiagnostics.UpstreamDiagnostics{Routing: diagnosis.Snapshot(settings, plan.Target.DeploymentID)})
-		util.WriteTypedError(w, r.URL.Path, 409, "unavailable", "response deployment unavailable")
-		return
-	}
-	if settings.Err != nil {
+	// 固定父响应不可用时保持既有 409 优先级，不允许借回退配置错误切换部署。
+	if settings.Err != nil && !(plan.Required && len(pool) == 0) {
 		util.WriteTypedError(w, r.URL.Path, 503, "unavailable", "fallback route unavailable")
 		return
 	}
 	if len(pool) == 0 {
-		diagnosis := dprouting.DiagnoseRoute(h.Models(), list, alias, hit.Transport.EndpointID, settings, state, nil, false, policyBody)
-		dpdiagnostics.RecordEarlyFailure(w, &dpdiagnostics.UpstreamDiagnostics{Routing: diagnosis.Snapshot(settings, "")})
-		if status, code, message, reason := diagnosis.Failure(alias); code == "unsupported_capability" || status == http.StatusServiceUnavailable {
+		// 使用刚参与选路的同一目录，避免并发配置更新把另一批候选的拒绝原因带入响应。
+		diagnosis := dprouting.DiagnoseRoute(directory, list, alias, hit.Transport.EndpointID, settings, state, nil, false, policyBody)
+		status, code, message, reason := diagnosis.Failure(alias)
+		pinned := ""
+		if plan.Required {
+			pinned = plan.Target.DeploymentID
+			status, code, message, reason = http.StatusConflict, "unavailable", "response deployment unavailable", ""
+		}
+		snapshot := diagnosis.Snapshot(settings, pinned)
+		if !countOnly && isBypassDialogueEndpoint(hit.Transport.EndpointID) && (!plan.Required || pinned != "") {
+			if problems := diagnosis.ProtocolProblems(pinned); len(problems) > 0 {
+				if code == "unsupported_capability" {
+					// 原生透传不会删除请求字段，不能套用普通入口建议启用搜索降级的提示。
+					message = ""
+				} else if !plan.Required {
+					// 混合拒绝保留旧错误类型和总体路由说明，不能只因一个候选不支持就误报模型不存在。
+					code, reason = "invalid_request", ""
+				}
+				text, param := recordProtocolRejection(w, "request_validation", hit.Transport.Protocol, message, problems, snapshot)
+				util.WriteTypedReasonError(w, r.URL.Path, status, code, text, param, reason)
+				return
+			}
+		}
+		dpdiagnostics.RecordEarlyFailure(w, &dpdiagnostics.UpstreamDiagnostics{Routing: snapshot})
+		if plan.Required || code == "unsupported_capability" || status == http.StatusServiceUnavailable {
 			util.WriteTypedReasonError(w, r.URL.Path, status, code, message, "", reason)
 			return
 		}
