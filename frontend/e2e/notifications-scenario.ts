@@ -5,7 +5,7 @@ import { translate } from "../src/i18n/translate";
 import { GATEWAY, UPSTREAM, login, loginAdmin, sessionBearer, stableGoto } from "./helpers";
 
 /** 注册个人预算消息真实闭环；locale 为界面语言。隔离数据库中创建两个账号及密钥，
- * 使用真实推理、持久化与扫描验证提醒、跨账号隔离和已读，结束删除资源，外层回收 schema。 */
+ * 使用真实推理、持久化与扫描验证分类、空态恢复、跨账号隔离和已读，结束删除资源，外层回收 schema。 */
 export function registerNotificationsScenario(locale: "en" | "zh-CN") {
   test("personal budget notifications are private " + locale, async ({ page }) => {
     test.setTimeout(120_000);
@@ -53,6 +53,15 @@ export function registerNotificationsScenario(locale: "en" | "zh-CN") {
       const tr = (key: string) => translate(locale, key);
       await expect(page.getByRole("heading", { name: tr("notifications.budgetTitle") })).toBeVisible();
       await expect(page.getByText(translate(locale, "notifications.budgetMessage", { threshold: 80 }))).toBeVisible();
+      const filters = page.getByRole("group", { name: tr("notifications.category") });
+      await expect(filters.getByRole("button", { name: tr("notifications.categoryMarket") })).toHaveCount(0);
+      const budgetResponse = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.pathname.endsWith("/notifications") && url.searchParams.get("type") === "budget_threshold";
+      });
+      await filters.getByRole("button", { name: tr("notifications.categoryBudget"), exact: true }).click();
+      expect(await (await budgetResponse).json()).toMatchObject({ total: 1, items: [{ type: "budget_threshold", read: false }] });
+      await expect(page.getByRole("heading", { name: tr("notifications.budgetTitle") })).toBeVisible();
       // 真实预算提醒在双语桌面/窄屏均可读，截图只包含本测试用户的夹具数据。
       const screenshots = join(process.env.E2E_RUN_DIR!, "screenshots");
       mkdirSync(screenshots, { recursive: true });
@@ -69,6 +78,11 @@ export function registerNotificationsScenario(locale: "en" | "zh-CN") {
       expect(list.status(), await list.text()).toBe(200); const result = await list.json();
       expect(result.total).toBe(1); const notification = result.items[0];
       expect(notification.data.threshold).toBe(80); expect(notification.data.spent).toBeCloseTo(spent, 9);
+      await filters.getByRole("button", { name: tr("notifications.categoryApproval"), exact: true }).click();
+      await expect(page.getByText(translate(locale, "notifications.emptyCategory", { category: tr("notifications.categoryApproval") }))).toBeVisible();
+      await expect(page.getByRole("heading", { name: tr("notifications.budgetTitle") })).toHaveCount(0);
+      await page.getByRole("button", { name: tr("notifications.showAll"), exact: true }).click();
+      await expect(filters.getByRole("button", { name: tr("notifications.categoryAll"), exact: true })).toHaveAttribute("aria-pressed", "true");
       await page.getByRole("button", { name: tr("notifications.markRead"), exact: true }).click();
       await expect(page.getByText(tr("notifications.read"), { exact: true })).toBeVisible();
       const read = await page.request.get(GATEWAY + "/notifications/unread", { headers: { Authorization: "Bearer " + firstToken } });

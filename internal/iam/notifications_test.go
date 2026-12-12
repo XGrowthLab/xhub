@@ -333,3 +333,37 @@ func TestBudgetNotificationNewPeriod(t *testing.T) {
 		t.Fatalf("扫描不应重置消费: %v %v", spend, err)
 	}
 }
+
+// TestNotificationTypePagination 在 testDB 隔离库混排本人与他人的消息，验证先筛选再分页、总数、未读数和错误路径。
+// 测试不访问真实账户，testDB 结束时删除所有夹具及 schema。
+func TestNotificationTypePagination(t *testing.T) {
+	db := testDB(t)
+	for _, q := range []string{
+		`INSERT INTO users(id,email,status,role) VALUES ('na','na@test.example','active','user'),('nb','nb@test.example','active','user')`,
+		`INSERT INTO user_notifications(id,user_id,type,event_key,data,created_at) VALUES
+		('a','na','budget_threshold','a','{}',now()),('b','na','quota_approval','b','{}',now()),
+		('c','na','budget_threshold','c','{}',now()),('d','nb','budget_threshold','d','{}',now()),
+		('e','na','future','e','{}',now()),('f','na','market_update','f','{}',now())`,
+	} {
+		if _, err := db.Engine.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		kind   string
+		offset int
+		total  int64
+		id     string
+	}{{"", 0, 4, "e"}, {"budget_threshold", 0, 2, "c"}, {"budget_threshold", 1, 2, "a"}, {"budget_threshold", 2, 2, ""}, {"quota_approval", 0, 1, "b"}, {"market_update", 0, 0, ""}} {
+		rows, total, err := db.ListNotificationsByType(t.Context(), "na", tc.kind, 1, tc.offset)
+		if err != nil || total != tc.total || (tc.id == "" && len(rows) != 0) || (tc.id != "" && (len(rows) != 1 || rows[0].ID != tc.id)) {
+			t.Fatalf("消息筛选 %+v，实际 rows=%v total=%d err=%v", tc, rows, total, err)
+		}
+	}
+	if n, err := db.UnreadNotifications(t.Context(), "na"); err != nil || n != 4 {
+		t.Fatalf("筛选后顶栏仍应显示所有可见类别的未读总数，得到 %d %v", n, err)
+	}
+	if _, _, err := db.ListNotificationsByType(t.Context(), "na", "future", 1, 0); err != ErrInvalid {
+		t.Fatalf("未知类别必须拒绝，得到 %v", err)
+	}
+}

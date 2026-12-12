@@ -15,7 +15,7 @@ async function assertOpenMarketRange(page: Page, locale: "en" | "zh-CN") {
   await expect(pricing).toContainText(translate(locale, "marketSync.detail.outputRange", { range }));
 }
 
-/** 注册双语市场消息浏览器闭环；通过本地来源、真实同步和生产扫描器产生数据，隔离 schema 自动清理。 */
+/** 注册双语市场分类及详情浏览器闭环；通过本地来源、真实同步和生产扫描器产生数据，隔离 schema 自动清理。 */
 export function registerMarketNotificationsScenario(locale: "en" | "zh-CN") {
   test("market notifications are admin only " + locale, async ({ page }) => {
     await loginAdmin(page);
@@ -52,6 +52,11 @@ export function registerMarketNotificationsScenario(locale: "en" | "zh-CN") {
       await assertOpenMarketRange(page, locale);
       await stableGoto(page, "/message-center");
       const tr = (key: string) => translate(locale, key);
+      const category = page.getByRole("group", { name: tr("notifications.category") })
+        .getByRole("button", { name: tr("notifications.categoryMarket"), exact: true });
+      await category.click();
+      await expect(category).toHaveAttribute("aria-pressed", "true");
+      await expect(page.getByRole("list", { name: tr("notifications.categoryMarket"), exact: true })).toBeVisible();
       await expect(page.getByRole("heading", { name: tr("notifications.marketTitle") }).first()).toBeVisible();
       await expect(page.getByText(`${tr("notifications.marketKind.added")}: ${newModel}`).first()).toBeVisible();
       await expect(page.getByText(`${tr("notifications.marketKind.price_changed")}: e2e-market-chat`).first()).toBeVisible();

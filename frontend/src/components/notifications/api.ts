@@ -27,16 +27,20 @@ export async function getMarketNotificationDetail(
   return response;
 }
 
-/** 获取当前会话的一页消息；token 为会话凭据，offset/limit 为分页参数，异常或畸形响应会抛错。 */
+/** 收件箱允许筛选的类别；空字符串表示不传 type，同时保留尚未识别的新事件。 */
+export type NotificationCategory = "" | "budget_threshold" | "quota_approval" | "market_update";
+
+/** 获取当前会话的一页消息；token 为会话凭据，offset/limit 为类别内分页，signal 用于切换时取消旧请求。
+ * category 为空时保留原查询；网络异常、畸形响应或服务端返回其他类别时抛错。 */
 export async function listNotifications(
   token: string,
   offset: number,
   limit: number,
-  signal?: AbortSignal,
+  { signal, category = "" }: { signal?: AbortSignal; category?: NotificationCategory } = {},
 ): Promise<NotificationPage> {
   const response = await apiClient.get<NotificationPage>("/notifications", {
     accessToken: token,
-    query: { offset, limit },
+    query: category ? { offset, limit, type: category } : { offset, limit },
     signal,
   });
   if (
@@ -50,6 +54,7 @@ export async function listNotifications(
         typeof item.id !== "string" ||
         !item.id ||
         typeof item.type !== "string" ||
+        (category !== "" && item.type !== category) ||
         typeof item.read !== "boolean" ||
         typeof item.created_at !== "string" ||
         !item.data ||

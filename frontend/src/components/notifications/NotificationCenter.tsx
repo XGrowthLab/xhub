@@ -13,7 +13,7 @@ import {
   ClipboardCheck,
 } from "lucide-react";
 import { ConsolePageHeader, BudgetOverview, HelpDisclosure } from "@/components/console/ConsolePrimitives";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/i18n";
 import { uiHref } from "@/utils/uiHref";
@@ -21,12 +21,19 @@ import {
   getMarketNotificationDetail,
   listNotifications,
   markNotificationRead,
+  type NotificationCategory,
   type NotificationEntry,
   type NotificationPage,
 } from "./api";
 import { useNotificationSession } from "./session";
 import { quotaNotification } from "@/components/quota_approvals/state";
 
+const categories = [
+  { type: "", label: "notifications.categoryAll" },
+  { type: "budget_threshold", label: "notifications.categoryBudget" },
+  { type: "quota_approval", label: "notifications.categoryApproval" },
+  { type: "market_update", label: "notifications.categoryMarket" },
+] as const;
 const PAGE_SIZE = 20;
 const MAX_OFFSET = 10000;
 const MARKET_ITEMS_LIMIT = 8;
@@ -360,7 +367,7 @@ function NotificationRow({
 }
 
 /** 消息中心读取当前会话的消息并标记已读；后端限定本人范围，前端不读取管理员全局列表。
- * 分页、重试和已读由真实接口完成；换账号立即隐藏旧数据，旧请求响应不能覆盖新会话。 */
+ * 类别筛选、分页、重试和已读由真实接口完成；换账号或类别立即隐藏旧数据，旧响应不可覆盖新查询。 */
 export function NotificationCenter() {
   const { t, locale } = useI18n();
   const session = useNotificationSession();
@@ -372,33 +379,47 @@ export function NotificationCenter() {
     };
   }, [session]);
   const [selection, setSelection] = useState<{ scope: symbol; id: string } | null>(null);
-  const [pagination, setPagination] = useState<{ scope: symbol; offset: number } | null>(null);
-  const offset = pagination?.scope === session?.scope ? pagination?.offset ?? 0 : 0;
-  const setOffset = (value: number) => {
-    if (session) setPagination({ scope: session.scope, offset: value });
-  };
+  const [pagination, setPagination] = useState<{
+    scope: symbol;
+    category: NotificationCategory;
+    offset: number;
+  } | null>(null);
+  const active = pagination && pagination.scope === session?.scope ? pagination : null;
+  const { category = "", offset = 0 } = active ?? {};
+  const categoryLabel = categories.find((entry) => entry.type === category)?.label ?? "notifications.categoryAll";
+  // 每次切换查询都生成新标识，防止快速切回同一页时复用过期数据，手动重试与已读刷新仍保留当前页。
+  const query = useMemo(() => ({ scope: session?.scope, category, offset }), [session, category, offset]);
   const [revision, setRevision] = useState(0);
   const [state, setState] = useState<{
-    scope: symbol;
-    offset: number;
+    query: typeof query;
     page: NotificationPage | null;
     failed: boolean;
   } | null>(null);
   const [pending, setPending] = useState<{ scope: symbol; id: string } | null>(null);
   const [markFailed, setMarkFailed] = useState<symbol | null>(null);
+  /** 点击类别或翻页时切换到 next 和指定偏移，默认回首页并清空旧选中项；重复选择当前页不触发请求。 */
+  const selectPage = (next: NotificationCategory, nextOffset = 0) => {
+    if (!session || (next === category && nextOffset === offset)) return;
+    setSelection(null);
+    setMarkFailed(null);
+    setPagination({ scope: session.scope, category: next, offset: nextOffset });
+  };
   useEffect(() => {
     if (!session) return;
     const controller = new AbortController();
-    void listNotifications(session.accessToken, offset, PAGE_SIZE, controller.signal)
+    void listNotifications(session.accessToken, query.offset, PAGE_SIZE, {
+      signal: controller.signal,
+      category: query.category,
+    })
       .then((page) => {
-        if (!controller.signal.aborted) setState({ scope: session.scope, offset, page, failed: false });
+        if (!controller.signal.aborted) setState({ query, page, failed: false });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setState({ scope: session.scope, offset, page: null, failed: true });
+        if (!controller.signal.aborted) setState({ query, page: null, failed: true });
       });
     return () => controller.abort();
-  }, [session, offset, revision]);
-  const current = state && session && state.scope === session.scope && state.offset === offset ? state : null;
+  }, [session, query, revision]);
+  const current = state?.query === query ? state : null;
   /** 标记已读后刷新当前列表与顶栏；失败保持未读，旧会话响应无副作用。 */
   const read = async (id: string) => {
     if (!session || pending?.scope === session.scope) return;
@@ -421,17 +442,44 @@ export function NotificationCenter() {
     current?.page?.items[0];
   return (
     <section className="mx-auto max-w-[1400px] space-y-5">
-      <ConsolePageHeader title={t("notifications.title")} description={t("consoleUi.inboxDescription")} />
+      <ConsolePageHeader
+        title={t("notifications.title")}
+        description={t(session?.showMarket ? "consoleUi.inboxDescription" : "notifications.personalDescription")}
+      />
       <div className="overflow-hidden rounded-xl border bg-card shadow-xs">
-        <div className="flex items-center justify-between gap-3 border-b px-5 py-4">
-          <h2 className="flex items-center gap-2 text-sm font-semibold">
-            <Inbox className="size-4 text-primary" aria-hidden />
-            {t("consoleUi.inbox")}
-          </h2>
-          {current?.page && (
-            <span className="text-xs text-muted-foreground">
-              {t("consoleUi.messageCount", { count: current.page.total })}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
+          <div className="flex items-center gap-2">
+            <h2 className="flex items-center gap-2 text-sm font-semibold">
+              <Inbox className="size-4 text-primary" aria-hidden />
+              {t("consoleUi.inbox")}
+            </h2>
+            <span role="status" className="text-xs tabular-nums text-muted-foreground">
+              {current?.page &&
+                t(current.page.total === 1 ? "notifications.oneMessage" : "consoleUi.messageCount", {
+                  count: current.page.total,
+                })}
             </span>
+          </div>
+          {session && (
+            <div
+              role="group"
+              aria-label={t("notifications.category")}
+              className="flex w-full flex-wrap gap-1 rounded-lg bg-muted p-1 sm:w-auto"
+            >
+              {categories
+                .filter(({ type }) => type !== "market_update" || session.showMarket)
+                .map(({ type, label }) => (
+                  <button
+                    key={label}
+                    type="button"
+                    aria-pressed={type === category}
+                    onClick={() => selectPage(type)}
+                    className="min-h-9 flex-1 whitespace-nowrap rounded-md px-2 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs sm:flex-none sm:px-3"
+                  >
+                    {t(label)}
+                  </button>
+                ))}
+            </div>
           )}
         </div>
         {(!session || !current) && (
@@ -459,13 +507,25 @@ export function NotificationCenter() {
                 <div className="rounded-2xl bg-muted p-4">
                   <Inbox className="size-8 text-muted-foreground" aria-hidden />
                 </div>
-                <p className="font-medium">{t("notifications.empty")}</p>
-                <p className="max-w-sm text-sm leading-6 text-muted-foreground">{t("consoleUi.emptyHint")}</p>
+                <p className="font-medium">
+                  {category
+                    ? t("notifications.emptyCategory", { category: t(categoryLabel) })
+                    : t("notifications.empty")}
+                </p>
+                {category ? (
+                  <Button variant="outline" size="sm" onClick={() => selectPage("")}>
+                    {t("notifications.showAll")}
+                  </Button>
+                ) : (
+                  <p className="max-w-sm text-sm leading-6 text-muted-foreground">
+                    {t(session?.showMarket ? "consoleUi.emptyHint" : "notifications.personalHint")}
+                  </p>
+                )}
               </div>
             ) : (
               <div className="grid md:grid-cols-[minmax(240px,0.8fr)_minmax(0,1.4fr)]">
                 <ul
-                  aria-label={t("consoleUi.allMessages")}
+                  aria-label={category ? t(categoryLabel) : t("consoleUi.allMessages")}
                   className="max-h-72 divide-y overflow-y-auto border-b md:max-h-[680px] md:border-r md:border-b-0"
                 >
                   {current.page.items.map((item) => {
@@ -484,7 +544,9 @@ export function NotificationCenter() {
                           <Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                           <span className="min-w-0 flex-1">
                             <span className={`block text-sm ${item.read ? "font-medium" : "font-semibold"}`}>
-                              {summary.snapshot || summary.market ? summary.title : t("consoleUi.unknownPreview")}
+                              {summary.snapshot || summary.market || summary.approval
+                                ? summary.title
+                                : t("consoleUi.unknownPreview")}
                             </span>
                             <span className="mt-1 block truncate text-xs leading-5 text-muted-foreground">
                               {summary.preview}
@@ -516,29 +578,31 @@ export function NotificationCenter() {
             {offset >= MAX_OFFSET && offset + PAGE_SIZE < current.page.total && (
               <p className="px-5 py-3 text-sm text-muted-foreground">{t("notifications.pageLimit")}</p>
             )}
-            <div className="flex items-center justify-end gap-3 border-t px-5 py-3 text-sm text-muted-foreground">
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={offset === 0}
-                onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
-              >
-                <ChevronLeft className="size-4" aria-hidden />
-                {t("notifications.previous")}
-              </Button>
-              <span className="tabular-nums">
-                {t("notifications.page", { page: Math.floor(offset / PAGE_SIZE) + 1 })}
-              </span>
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={!canLoadNextNotificationsPage(offset, current.page.total)}
-                onClick={() => setOffset(offset + PAGE_SIZE)}
-              >
-                {t("notifications.next")}
-                <ChevronRight className="size-4" aria-hidden />
-              </Button>
-            </div>
+            {(current.page.total > PAGE_SIZE || offset > 0) && (
+              <div className="flex flex-wrap items-center justify-end gap-2 border-t px-3 py-3 text-sm text-muted-foreground">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={offset === 0}
+                  onClick={() => selectPage(category, Math.max(0, offset - PAGE_SIZE))}
+                >
+                  <ChevronLeft className="size-4" aria-hidden />
+                  {t("notifications.previous")}
+                </Button>
+                <span className="tabular-nums">
+                  {t("notifications.page", { page: Math.floor(offset / PAGE_SIZE) + 1 })}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={!canLoadNextNotificationsPage(offset, current.page.total)}
+                  onClick={() => selectPage(category, offset + PAGE_SIZE)}
+                >
+                  {t("notifications.next")}
+                  <ChevronRight className="size-4" aria-hidden />
+                </Button>
+              </div>
+            )}
           </>
         )}
       </div>

@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// TestMarketEventHTTPRegression 验证管理员真实刷新路由与数据库事件原子提交，以及失败和无权调用不写事件。
+// TestMarketEventHTTPRegression 验证管理员真实刷新路由与数据库事件原子提交，以及失败、筛选与撤权后的可见性。
 // 使用本地价格源、专用数据库 schema；测试框架和服务器在结束时清理，不依赖外部供应商。
 func TestMarketEventHTTPRegression(t *testing.T) {
 	h := newHarness(t)
@@ -70,6 +70,9 @@ func TestMarketEventHTTPRegression(t *testing.T) {
 		t.Fatal(err)
 	}
 	list := h.ok("GET", "/notifications", tenant.session, nil).json()
+	if got := h.ok("GET", "/notifications?type=market_update", tenant.session, nil).json()["total"]; got != list["total"] {
+		t.Fatalf("管理员仅有市场消息，分类后总数不一致 %v / %v", got, list["total"])
+	}
 	items := list["items"].([]any)
 	if len(items) != 1 || items[0].(map[string]any)["type"] != "market_update" {
 		t.Fatalf("管理员未收到市场变化: %#v", list)
@@ -100,6 +103,9 @@ func TestMarketEventHTTPRegression(t *testing.T) {
 	}
 	if _, err := h.db.Engine.Exec(`UPDATE users SET role='user' WHERE id=?`, tenant.userID); err != nil {
 		t.Fatal(err)
+	}
+	if got := h.ok("GET", "/notifications?type=market_update", tenant.session, nil).json()["total"]; got != float64(0) {
+		t.Fatalf("撤权后市场筛选仍然泄露条数 %v", got)
 	}
 	if got := h.ok("GET", "/notifications", tenant.session, nil).json()["total"]; got != float64(0) {
 		t.Fatalf("撤销管理员后仍可读取市场消息: %v", got)
