@@ -33,7 +33,7 @@ export default function ModelRoutingFields({
       <div className="flex flex-wrap gap-2">
         <select
           aria-label={t("pages.routeTemplates.editor.publicModel")}
-          className="rounded border bg-background p-2"
+          className="h-9 min-w-0 max-w-full rounded-md border bg-background px-3 text-sm shadow-xs focus-visible:outline-2 focus-visible:outline-ring"
           value={model}
           onChange={(event) => setModel(event.target.value)}
         >
@@ -86,7 +86,7 @@ export default function ModelRoutingFields({
                 {t("pages.routeTemplates.editor.routingLogic")}
                 <select
                   aria-label={t("pages.routeTemplates.editor.logicFor", { model: rule.model })}
-                  className="rounded border bg-background p-2"
+                  className="h-9 min-w-0 max-w-full rounded-md border bg-background px-3 text-sm shadow-xs focus-visible:outline-2 focus-visible:outline-ring"
                   value={rule.strategy}
                   onChange={(event) =>
                     onChange(
@@ -111,7 +111,7 @@ export default function ModelRoutingFields({
                   {t("pages.routeTemplates.editor.weightSource")}
                   <select
                     aria-label={t("pages.routeTemplates.editor.sourceFor", { model: rule.model })}
-                    className="rounded border bg-background p-2"
+                    className="h-9 min-w-0 max-w-full rounded-md border bg-background px-3 text-sm shadow-xs focus-visible:outline-2 focus-visible:outline-ring"
                     value={rule.allocations === undefined ? "inherit" : "custom"}
                     onChange={(e) =>
                       onChange(
