@@ -5,8 +5,8 @@ import { translate } from "../../../src/i18n/translate";
 const PDF = "JVBERi0xLjQKc3ludGhldGljCiUlRU9G";
 
 for (const locale of ["zh-CN", "en"] as const) {
-  /** 浏览器上传 PDF，经真实网关转换到校验字节的隔离上游，并核对界面结果与账单。
-   * 前置独立数据库和临时模型、密钥；覆盖中英文、Chat 与 Responses，finally 删除密钥和模型，运行器回收 schema。 */
+  /** 浏览器上传 PDF，经真实网关转换到校验字节的隔离上游，并核对普通首轮与流式续聊的界面结果和账单。
+   * 前置独立数据库和临时模型、密钥；覆盖中英文、Chat、Responses 和 Messages，finally 删除密钥和模型，运行器回收 schema。 */
   test("PDF upload follows protocol " + locale, async ({ page }) => {
     test.setTimeout(120000);
     await loginAdmin(page);
@@ -100,18 +100,15 @@ for (const locale of ["zh-CN", "en"] as const) {
         await page.getByRole("button", { name: t("Send message"), exact: true }).click();
         const response = await pending;
         expect(response.status(), path).toBe(200);
+        expect(response.request().postDataJSON().stream ?? false).toBe(false);
         await expect(page.getByText("pdf-verified", { exact: true }).last()).toBeVisible();
-        const callID = response.headers()["x-litellm-call-id"];
-        await expect
-          .poll(async () => {
-            const detail = await page.request.get(GATEWAY + "/spend/logs/ui/" + callID, { headers });
-            if (!detail.ok()) return null;
-            const bill = await detail.json();
-            return { status: bill.status, spend: Number(bill.spend) };
-          })
-          .toEqual({ status: "success", spend: 0.000012 });
         // 续聊必须把同一份文件再次送到无状态上游，浏览器会话存储则不能保存文件字节。
         await expect(page.getByRole("button", { name: t("Send message"), exact: true })).toBeVisible();
+        const settings = page.getByRole("button", { name: t("Model Settings"), exact: true });
+        const streaming = page.getByRole("checkbox", { name: t("Stream responses"), exact: true });
+        await settings.click();
+        await streaming.check();
+        await page.keyboard.press("Escape");
         await page
           .getByPlaceholder(t("Type your message... (Shift+Enter for new line)"), { exact: true })
           .fill("Continue reading the same document.");
@@ -128,8 +125,27 @@ for (const locale of ["zh-CN", "en"] as const) {
           (r) => new URL(r.url()).pathname.endsWith(path.replace(/^\/v1/, "")) && r.request().method() === "POST",
         );
         await page.getByRole("button", { name: t("Send message"), exact: true }).click();
-        expect((await followup).status(), "PDF 续聊必须保留附件").toBe(200);
+        const streamed = await followup;
+        expect(streamed.status(), "PDF 续聊必须保留附件").toBe(200);
+        expect(streamed.request().postDataJSON().stream).toBe(true);
+        expect(streamed.headers()["content-type"]).toContain("text/event-stream");
         await expect(page.getByText("pdf-verified", { exact: true })).toHaveCount(2);
+        const calls = [response, streamed].map((reply) => reply.headers()["x-litellm-call-id"]);
+        expect(calls[1]).not.toBe(calls[0]);
+        for (const callID of calls) {
+          expect(callID).toBeTruthy();
+          await expect
+            .poll(async () => {
+              const detail = await page.request.get(GATEWAY + "/spend/logs/ui/" + callID, { headers });
+              if (!detail.ok()) return null;
+              const bill = await detail.json();
+              return { status: bill.status, spend: Number(bill.spend) };
+            })
+            .toEqual({ status: "success", spend: 0.000012 });
+        }
+        await settings.click();
+        await streaming.uncheck();
+        await page.keyboard.press("Escape");
         await expect.poll(() => page.evaluate(() => sessionStorage.getItem("chatHistory") ?? "")).not.toContain(PDF);
         if (path === "/v1/messages") {
           await expect
