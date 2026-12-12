@@ -11,7 +11,7 @@ import (
 )
 
 // TestCompactHistoryAccountCanary 通过真实 HTTP 和 PostgreSQL 验证灰度用户、未命中用户与回退后的续接。
-// 覆盖个人密钥、会话、JSON、SSE、跨账号拒绝及真实存储格式；夹具自动关闭服务并移除私有 schema。
+// 参数 t 提供上下文，验证多块压缩、个人密钥、JSON/SSE、跨账号拒绝和真实存储；夹具自动关闭服务并移除私有 schema。
 func TestCompactHistoryAccountCanary(t *testing.T) {
 	var mu sync.Mutex
 	var requests []map[string]any
@@ -64,12 +64,25 @@ func TestCompactHistoryAccountCanary(t *testing.T) {
 			t.Fatalf("历史格式行数错误，新=%d 旧=%d，预期新=%d 旧=%d: %v", compact, legacy, wantCompact, wantLegacy, err)
 		}
 	}
-	first := h.ok(http.MethodPost, path, listed.key, mkBody("Remember the canary fixture.", false))
+	// 首轮发送两条长消息，保证同一写事务编码多个独立帧。回退后仍逐条核验下一轮收到的内容。
+	firstText := strings.Repeat("Remember the canary fixture. ", 80)
+	secondText := strings.Repeat("Keep the second block distinct. ", 95)
+	body := mkBody("", false)
+	body["input"] = []any{
+		map[string]any{"role": "user", "content": firstText},
+		map[string]any{"role": "assistant", "content": secondText},
+		map[string]any{"role": "user", "content": "Continue."},
+	}
+	first := h.ok(http.MethodPost, path, listed.key, body)
 	parent := stringField(first.json(), "id")
 	if parent == "" {
 		t.Fatal("灰度用户未得到响应 ID")
 	}
 	counts(1, 0)
+	var compressed int
+	if err := h.store.DB.QueryRow("SELECT COUNT(*) FROM conversation_history_blocks WHERE compressed AND raw_size > octet_length(payload)").Scan(&compressed); err != nil || compressed < 2 {
+		t.Fatalf("首轮未实际写入多个压缩块，数量 %d，错误 %v", compressed, err)
+	}
 	// 真实 PostgreSQL 在唯一冲突判断之前触发 BEFORE INSERT。让本例的串行续聊拒绝重复候选，
 	// 确保 JSON 首轮到 SSE 续轮实际复用了已有块，同时让出站错误通过网关暴露。
 	if _, err := h.store.DB.ExecContext(t.Context(), `CREATE FUNCTION reject_repeated_candidate() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -144,7 +157,7 @@ func TestCompactHistoryAccountCanary(t *testing.T) {
 		turn   int
 		wanted string
 	}{
-		{1, "Remember the canary fixture."},
+		{1, firstText}, {1, secondText}, {4, firstText}, {4, secondText},
 		{4, "Continue during the canary."},
 	} {
 		payload, err := json.Marshal(seen[check.turn]["messages"])

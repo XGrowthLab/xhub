@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -88,22 +89,33 @@ func indexHistory(value string) ([]string, map[string]json.RawMessage, error) {
 	return ids, unique, nil
 }
 
-// encodeHistoryBlock 将已经确认缺失的一个原文及摘要编码为现有块格式。小块或压缩收益为负时保留原文。
-// 编码错误阻止当前事务发布清单；调用方按块作用域持久化返回值。
-func encodeHistoryBlock(digest string, item json.RawMessage) (historyBlock, error) {
+// historyEncoder 仅用于当前事务的一组缺失块。压缩器复用工作区，各块始终有独立输出和压缩字典。
+type historyEncoder struct {
+	writer *zlib.Writer
+}
+
+// encode 将缺失的原文 item 及摘要 digest 编码为现有块格式，供 missingHistoryBlocks 保存。
+// 小块或压缩收益为负时返回原文。失败时调用方终止本次事务，不会发布部分清单。
+func (e *historyEncoder) encode(digest string, item json.RawMessage) (historyBlock, error) {
 	block := historyBlock{Digest: digest, Payload: item, Size: len(item)}
 	if len(item) < 256 {
 		return block, nil
 	}
 	var out bytes.Buffer
-	zw, err := zlib.NewWriterLevel(&out, zlib.BestSpeed)
-	if err != nil {
+	if e.writer == nil {
+		zw, err := zlib.NewWriterLevel(&out, zlib.BestSpeed)
+		if err != nil {
+			return historyBlock{}, err
+		}
+		e.writer = zw
+	} else {
+		// 上一块可能仍被批量 INSERT 持有，只重置编码器，不能覆盖其输出切片。
+		e.writer.Reset(&out)
+	}
+	if _, err := e.writer.Write(item); err != nil {
 		return historyBlock{}, err
 	}
-	if _, err = zw.Write(item); err != nil {
-		return historyBlock{}, err
-	}
-	if err = zw.Close(); err != nil {
+	if err := e.writer.Close(); err != nil {
 		return historyBlock{}, err
 	}
 	if out.Len() < len(item) {
@@ -130,13 +142,14 @@ func missingHistoryBlocks(ctx context.Context, tx *sql.Tx, scope string, unique 
 		return nil, err
 	}
 	defer rows.Close()
+	var encoder historyEncoder
 	var blocks []historyBlock
 	for rows.Next() {
 		var id string
 		if err = rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		block, err := encodeHistoryBlock(id, unique[id])
+		block, err := encoder.encode(id, unique[id])
 		if err != nil {
 			return nil, err
 		}
@@ -145,26 +158,41 @@ func missingHistoryBlocks(ctx context.Context, tx *sql.Tx, scope string, unique 
 	return blocks, rows.Err()
 }
 
-// decodeHistoryBlock 验证并解压单个内容块；参数为存储行和预期摘要，供读取时还原历史。
-// 大小、压缩流或摘要错误均返回失败；解压受声明长度约束，避免损坏数据造成无限展开。
-func decodeHistoryBlock(b historyBlock) ([]byte, error) {
+// historyDecoder 与单次续聊读取同生命周期。每块独立解码，不能把解码状态留给其他请求。
+type historyDecoder struct {
+	reader io.ReadCloser
+}
+
+// decode 为 reconstructHistoryTx 读取存储行 b，返回校验过的原始 JSON 字节。
+// 解压受声明长度约束，版本损坏、长度、摘要或结构不符时整个读取失败，不退回缺失历史。
+func (d *historyDecoder) decode(b historyBlock) ([]byte, error) {
 	if b.Size < 0 || int64(b.Size) == int64(^uint64(0)>>1) {
 		return nil, errors.New("invalid history block size")
 	}
 	data := b.Payload
 	if b.Compressed {
-		r, err := zlib.NewReader(bytes.NewReader(b.Payload))
-		if err != nil {
+		src := bytes.NewReader(b.Payload)
+		if d.reader == nil {
+			r, err := zlib.NewReader(src)
+			if err != nil {
+				return nil, fmt.Errorf("invalid history compression: %w", err)
+			}
+			d.reader = r
+		} else if err := d.reader.(zlib.Resetter).Reset(src, nil); err != nil {
 			return nil, fmt.Errorf("invalid history compression: %w", err)
 		}
-		data, err = io.ReadAll(io.LimitReader(r, int64(b.Size)+1))
-		closeErr := r.Close()
+		// 声明长度可能损坏，预分配至多 1 MiB。额外读取一个字节以区分恰好读完和超长。
+		var out bytes.Buffer
+		out.Grow(min(b.Size, 1<<20) + bytes.MinRead)
+		_, err := out.ReadFrom(io.LimitReader(d.reader, int64(b.Size)+1))
+		closeErr := d.reader.Close()
 		if err != nil {
 			return nil, err
 		}
 		if closeErr != nil {
 			return nil, closeErr
 		}
+		data = out.Bytes()
 	}
 	if len(data) != b.Size {
 		return nil, errors.New("history block length mismatch")
@@ -309,6 +337,8 @@ func (s *Store) ReadHistory(ctx context.Context, key, scope string) (string, err
 // scope 和 ids 指向一个响应的有序内容；任一块缺失或校验失败时返回错误。
 func reconstructHistoryTx(ctx context.Context, tx *sql.Tx, scope string, ids []string) (string, error) {
 	decoded := make(map[string][]byte, len(ids))
+	var decoder historyDecoder
+	capacity := 2 + max(0, len(ids)-1)
 	if len(ids) > 0 {
 		rows, err := tx.QueryContext(ctx, `SELECT digest,payload,raw_size,compressed FROM conversation_history_blocks WHERE scope=$1 AND digest=ANY($2::text[])`, scope, ids)
 		if err != nil {
@@ -320,17 +350,20 @@ func reconstructHistoryTx(ctx context.Context, tx *sql.Tx, scope string, ids []s
 			if err = rows.Scan(&b.Digest, &b.Payload, &b.Size, &b.Compressed); err != nil {
 				return "", err
 			}
-			data, e := decodeHistoryBlock(b)
+			data, e := decoder.decode(b)
 			if e != nil {
 				return "", e
 			}
 			decoded[b.Digest] = data
+			capacity += len(data)
 		}
 		if err = rows.Err(); err != nil {
 			return "", err
 		}
 	}
-	var out bytes.Buffer
+	// 只按已验证的唯一块预分配，避免损坏的重复引用把首次分配放大。重复项仍按原顺序追加。
+	var out strings.Builder
+	out.Grow(capacity)
 	out.WriteByte('[')
 	for i, id := range ids {
 		b, ok := decoded[id]
