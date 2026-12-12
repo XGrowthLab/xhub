@@ -1,5 +1,31 @@
 # 第五阶段执行链基线与首批验收
 
+## 2026-12-12 组合复核
+
+以 `main@d0e42bd8` 为基线。下文 11 月和 10 月的状态是历史记录。此次只补测试和审计证据，保留现有入口、权限、计价、历史和任务格式。撤回本批测试无需回滚数据库。
+
+| 工作包 | 代码归属与验证 | 尚未证明或仍待整理 |
+| --- | --- | --- |
+| P0 入口 | `execution.Serve` 处理适配请求，`ServeBypass` 处理原生请求。两者都在返回时释放调用。通过 Go overlay 临时跳过 `gateway/engine.go` 的持久化幂等判断，第二个网关返回 200 且上游收到两次调用，新增断言按预期失败。撤去 overlay 后返回 409，只有一次调用。 | IAM、管理 API 和控制台共享组件的全仓审计仍需单独跟进。 |
+| P1 解析 | #242 在 `execution/official.go` 复用 `ParseBypassBody` 结果。`TestBypassBodyHTTPContract`、`TestBypassMultipartHTTPContract` 检查大整数、扩展字段、文件、模型改写和错误。 | 出站流式测量读取的是改写后的数据，仍需保留。 |
+| P2 配置 | #242–#244 的 `TestModelViewHTTPContract`、`TestModelViewPricingConnection`、`TestModelViewRetryChecks` 覆盖目录变动、凭据轮换、旧请求价格和重试前撤权或耗尽预算。 | 多存储读取不具备统一事务。尚未验证两次读取之间修改计价维度及多实例配置传播。 |
+| P3 尝试结果 | #270–#276、#296 分离流式、缓冲、透传失败和客户端写入结果。`TestStreamMissingSemanticTerminal`、`TestBypassEmptyResponseAccounting`、`TestSyncClientWriteFailureProtocols` 覆盖 HTTP 成功但协议未完成、空响应和写失败。 | 本机协议上游可重复制造这些状态，付费渠道的实际终态需独立验收。 |
+| P4 资源 | `TestClientCancellationDoesNotCoolDeployment`、`TestNativeResponsesFailureNoReplay`、`TestStreamFailureAfterOutputDoesNotRetryOrPin` 检查取消、固定目标和已输出后的重试边界。 | `execution/serve.go` 仍在多个退出点分别调用 `cancelAttempt` 和 `DecBusy`。统一释放前需验证成功、失败、取消和回退的调用顺序及次数。 |
+| P5 历史与计费 | #277–#279、#301 覆盖报价、幂等、确认和重放。`commitResponsesHistory`、`finishSyncDelivery`、`SettleConfirmedDelivery` 分别负责历史、交付和入账。新增同库双网关 HTTP 用例验证同键拒绝、正文不泄露、独立零费日志和新键五层结算。 | 故障恢复覆盖进程退出和存储异常。未据此删除既有历史或结算路径，替代路径清单仍需复核。 |
+| P6 验收 | 主分支该提交的 Code Quality 和 Docker and Release 已通过，Codecov patch 为 81.29%，门槛 70%。本地 `oasdiff v1.11.7` 对照 `7ae60bfa` 检查 5 份契约、54 个操作，无破坏性变更。 | 新提交须独立通过 CI。本轮不含生产灰度、持续负载或线上供应商。 |
+
+本轮定向结果按批次列出，重复运行不累加。
+
+- 数据面、供应商、计费等包的 race 测试通过 2,304 个叶子用例，所选包语句覆盖 86.2%。IAM 和网关另通过 87 个。后台回归四批分别通过 191、19、113、119 个叶子用例。未启用 Seedance、Fal 和幂等测试中的付费上游分支。
+- 浏览器三批分别通过 17、26、22 个用例，清理退出码均为 0。末批选择 26 个用例，其中 4 个账户级历史用例需要 canary 模式，按前置条件跳过。首轮选择 21 个，通过 15 个、跳过 4 个、超时 2 个。已按当前语言和管理员身份定位账户菜单，预算保存兼容直连及 `/gw` 代理路径。重跑覆盖中英文退出、旧令牌被拒、五层预算耗尽与恢复、续聊及错误日志。
+- 工作流和契约工具测试通过 185 个。独立扩展检查发现 `translate.test.ts` 的全仓英文扫描仍有既存失败。该文件已在基线的已知失败列表中，本批未修改排除规则。
+
+复核使用隔离 PostgreSQL、专用 Redis、本地协议上游和真实网关。故障注入仅作用于临时编译。测试在独立 schema 中运行，按用例显式关闭 Redis 或启动专用进程。验收前将 `XHUB_TEST_DATABASE_URL` 指向专用测试库，并安装 `redis-server`。以下命令可重跑新增断言。
+
+```sh
+XHUB_REGRESSION_STRICT=1 XHUB_REGRESSION_LIVE= go test -race -count=1 ./cmd/regression -run '^Test(IdempotencyFenceAcrossInstances|IdempotencyReplaysWithoutASecondCharge|ParallelToolResultsToResponses|MessagesRefusalAndDisplayAccounting)$'
+```
+
 ## 进度核对（2026-11-05）
 
 #242 已合入 main，包含 P1 的 Bypass 解析去重和 P2 的模型配置视图；#243、#244 的模型隔离及价格/连接组合验证也已通过依赖分支进入 main。下面的“未合入”等表述保留为当时的历史记录。P0 首轮基线和 P1 已完成，P2 的已实现部分已合入，但跨存储原子更新、多实例传播仍未证明。P3–P6 不因部分独立缺陷修复而自动完成。 P3 的本次首批只整理标准入口的流式单次尝试事实及既有失败分支；原生 Bypass 已明确转发错误的处置分类，区分入站取消、已输出、可重试对话和不可重放任务；标准入口非流式响应的状态、正文与读取错误已集中；流式和非流式普通 4xx 都会先预读正文判断回退；读取中客户端连接取消时按来源未知的取消记录。正文传输截断不根据片段触发回退，流式空正文截断也不重试；诊断保留读取错误，其他不完整正文沿现有状态返回。仍需完整协议终态事实及 P3 组合验收。代码合入不等于部署，线上实际版本须另查。

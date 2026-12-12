@@ -34,11 +34,17 @@ export function registerSessionExpiry(title: string) {
 async function count(page:Page) {
  const response=await page.request.get(UPSTREAM+"/e2e/request-count");expect(response.status()).toBe(200);return response.json();
 }
-/** 注册退出凭据重放；前置真实管理员登录，验证旧 bearer/JWT 均 401 且无上游调用，重新登录恢复；上下文/会话随 schema 回收。 */
+/** 注册退出凭据重放。参数 title 为场景名，无返回值。管理员按默认中文登录，退出后旧 bearer/JWT 均须返回 401，
+ * 不触发上游，重新登录可恢复。失败由 Playwright 报告，浏览器上下文、会话随隔离 schema 回收。 */
 export function registerLogoutReplay(title:string) {
  test(title, async({page})=>{
   await loginAdmin(page);const bearer=await sessionBearer(page);const jwt=(await page.context().cookies()).find(c=>c.name==="token")!.value;
-  await page.getByRole("button",{name:/^Account menu/}).click();const logout=page.waitForResponse(r=>/\/(?:auth\/)?logout$/.test(new URL(r.url()).pathname));await page.getByRole("button",{name:t("Logout"),exact:true}).click();expect((await logout).status()).toBe(200);await expect(page).toHaveURL(/\/login/);
+  const account = translate("zh-CN", "consoleUi.accountMenu", { identity: "admin" });
+  await page.getByRole("button", { name: account, exact: true }).click();
+  const logout = page.waitForResponse(r => /\/(?:auth\/)?logout$/.test(new URL(r.url()).pathname));
+  await page.getByRole("button", { name: t("Logout"), exact: true }).click();
+  expect((await logout).status()).toBe(200);
+  await expect(page).toHaveURL(/\/login/);
   const before=await count(page);
   for(const token of [bearer,jwt]) {
    const refused=await page.request.get(GATEWAY+"/auth/me",{headers:{Authorization:"Bearer "+token}});requireAuthorizationError(refused.status(),await refused.json(),401);

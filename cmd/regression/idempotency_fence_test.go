@@ -12,30 +12,41 @@ import (
 	"github.com/sunqirui1987/xhub/internal/gateway"
 )
 
-// TestIdempotencyFenceAcrossInstances 验证新网关实例遇到同一幂等键时安全拒绝，不返回未保存的正文，也不重复调用或扣费。
-// 使用私有 PostgreSQL、本机上游及两次真实网关 handler；隔离资源由 harness 回收，测试不连接生产。
+// TestIdempotencyFenceAcrossInstances 在不接入 Redis 时验证跨实例重试也受数据库保护。
+// 参数 t 为测试上下文；用独立 PostgreSQL、两个 HTTP 网关和本机上游验证只扣一次，夹具自动回收资源。
 func TestIdempotencyFenceAcrossInstances(t *testing.T) {
+	testIdempotencyFenceAcrossInstances(t, false)
+}
+
+// testIdempotencyFenceAcrossInstances 供 PostgreSQL 单库和 Redis 联用两条回归复用。
+// 参数 t 注册资源清理，withRedis 决定是否启动专用 Redis；无返回值。两台网关只共享存储，不共享响应缓存。
+// 通过真实 HTTP 验证首次计费、同键重放与冲突均不二次调用、不同键可重新计费；失败终止本例。
+func testIdempotencyFenceAcrossInstances(t *testing.T, withRedis bool) {
+	t.Helper()
 	t.Setenv("XHUB_USAGE_SPOOL_DIR", "")
-	t.Setenv("XHUB_REGRESSION_REDIS_URL", "")
-	dep := chatDeployment("restart-idempotent")
-	h := newHarness(t, dep)
-	admin := h.adminSession()
-	scope := h.openScope(t, admin, "restart-idempotent")
-	body := `{"model":"restart-idempotent","messages":[{"role":"user","content":"Test idempotent retry."}],"stream":false}`
-	request := func() *http.Request {
-		r := httptest.NewRequest("POST", "/chat/completions", strings.NewReader(body))
-		r.Header.Set("Authorization", "Bearer "+scope.key)
-		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set("Idempotency-Key", "restart-fixture")
-		return r
+	if withRedis {
+		isolatedSpendRedis(t)
+	} else {
+		t.Setenv("XHUB_REGRESSION_REDIS_URL", "")
 	}
-	first := httptest.NewRecorder()
-	h.gw.Handler().ServeHTTP(first, request())
-	if first.Code != 200 || len(h.upstreamCalls()) != 1 {
-		t.Fatalf("第一次请求未完成: status=%d calls=%v", first.Code, h.upstreamCalls())
+	const model = "restart-idempotent"
+	h := newHarness(t, chatDeployment(model))
+	admin := h.adminSession()
+	scope := h.openScope(t, admin, model)
+	initial := h.moneyOf(t, scope)
+	body := chatRequest(model, "Test idempotent retry.")
+	body["stream"] = false
+	headers := map[string]string{"Idempotency-Key": "restart-fixture"}
+	first := h.doHeaders(http.MethodPost, "/chat/completions", scope.key, body, headers)
+	if first.status != http.StatusOK || len(h.upstreamCalls()) != 1 {
+		t.Fatalf("第一次请求未完成: status=%d calls=%d", first.status, len(h.upstreamCalls()))
 	}
 	h.flushSpend()
 	before := h.moneyOf(t, scope)
+	cost := expectedCost()
+	if cost <= 0 || !before.grewBy(initial, cost) || !nearlyEqual(parseFloatOrZero(first.header("x-litellm-response-cost")), cost) {
+		t.Fatalf("首次费用头或五层结算错误: 初始=%+v 当前=%+v 预期=%v 费用头=%q", initial, before, cost, first.header("x-litellm-response-cost"))
+	}
 	fresh := gateway.New(h.gw.Cfg, h.store, h.db)
 	t.Cleanup(func() {
 		_ = fresh.CloseUsageSpool()
@@ -43,35 +54,41 @@ func TestIdempotencyFenceAcrossInstances(t *testing.T) {
 			_ = fresh.Live.Close()
 		}
 	})
-	replay := httptest.NewRecorder()
-	fresh.Handler().ServeHTTP(replay, request())
+	if withRedis && (h.gw.Live == nil || fresh.Live == nil) {
+		t.Fatal("两台网关都必须连接专用 Redis，不能静默回退单库路径")
+	}
+	peer := &harness{t: t, server: httptest.NewServer(fresh.Handler())}
+	t.Cleanup(peer.server.Close)
+	replay := peer.doHeaders(http.MethodPost, "/chat/completions", scope.key, body, headers)
 	fresh.FlushSpend()
 	after := h.moneyOf(t, scope)
-	if replay.Code != 409 || !strings.Contains(replay.Body.String(), "idempotency_result_unavailable") || strings.Contains(replay.Body.String(), "regression-ok") || len(h.upstreamCalls()) != 1 || after.key != before.key {
-		t.Fatalf("新实例同一幂等键重复调用或扣费: status=%d calls=%d key_before=%v key_after=%v", replay.Code, len(h.upstreamCalls()), before.key, after.key)
+	if replay.status != http.StatusConflict || !strings.Contains(replay.text(), "idempotency_result_unavailable") || strings.Contains(replay.text(), "regression-ok") || len(h.upstreamCalls()) != 1 || !after.same(before) {
+		t.Fatalf("新实例同一幂等键重放结果错误: status=%d calls=%d before=%+v after=%+v", replay.status, len(h.upstreamCalls()), before, after)
 	}
 	// 幂等拒绝也必须产生本次独立的零费用失败日志，不能只检查余额未变化。
-	if id := replay.Header().Get("x-litellm-call-id"); id == "" {
-		t.Fatal("跨实例拒绝缺少调用 ID")
-	} else {
-		entry := logDetail(t, h, admin, id)
-		if entry["status"] != "error" || parseFloatOrZero(fmt.Sprint(entry["spend"])) != 0 || fmt.Sprint(entry["metadata"].(map[string]any)["http_status"]) != "409" {
-			t.Fatalf("跨实例拒绝日志或费用错误: %v", entry)
+	id := replay.header("x-litellm-call-id")
+	if id == "" || id == first.header("x-litellm-call-id") {
+		t.Fatal("跨实例拒绝缺少独立调用 ID")
+	}
+	entry := logDetail(t, h, admin, id)
+	metadata, _ := entry["metadata"].(map[string]any)
+	spend, ok := entry["spend"].(float64)
+	if entry["status"] != "error" || !ok || spend != 0 || fmt.Sprint(metadata["http_status"]) != "409" {
+		t.Fatalf("跨实例拒绝日志或费用错误: %v", entry)
+	}
+	// 既覆盖空正文边界，也要验证合法的新提示词不会被误认成原请求或绕开持久化保护。
+	for _, changed := range []any{nil, chatRequest(model, "A different prompt.")} {
+		conflict := peer.doHeaders(http.MethodPost, "/chat/completions", scope.key, changed, headers)
+		fresh.FlushSpend()
+		if conflict.status != http.StatusConflict || !strings.Contains(conflict.text(), "idempotency_conflict") || len(h.upstreamCalls()) != 1 || !h.moneyOf(t, scope).same(before) {
+			t.Fatalf("同键不同正文未零费用拒绝: status=%d body=%s calls=%d", conflict.status, conflict.text(), len(h.upstreamCalls()))
 		}
 	}
-	conflicting := request()
-	conflicting.Body = http.NoBody
-	conflict := httptest.NewRecorder()
-	fresh.Handler().ServeHTTP(conflict, conflicting)
-	if conflict.Code != 409 || !strings.Contains(conflict.Body.String(), "idempotency_conflict") || len(h.upstreamCalls()) != 1 {
-		t.Fatalf("同键不同正文未拒绝: status=%d body=%s calls=%d", conflict.Code, conflict.Body.String(), len(h.upstreamCalls()))
-	}
-	newRequest := request()
-	newRequest.Header.Set("Idempotency-Key", "another-fixture")
-	newResult := httptest.NewRecorder()
-	fresh.Handler().ServeHTTP(newResult, newRequest)
-	if newResult.Code != 200 || len(h.upstreamCalls()) != 2 {
-		t.Fatalf("新幂等键被错误阻止: status=%d calls=%d", newResult.Code, len(h.upstreamCalls()))
+	headers["Idempotency-Key"] = "another-fixture"
+	newResult := peer.doHeaders(http.MethodPost, "/chat/completions", scope.key, body, headers)
+	fresh.FlushSpend()
+	if newResult.status != http.StatusOK || len(h.upstreamCalls()) != 2 || !h.moneyOf(t, scope).grewBy(before, cost) || len(h.successRows(t, admin, model)) != 2 {
+		t.Fatalf("新幂等键未独立结算一次: status=%d calls=%d", newResult.status, len(h.upstreamCalls()))
 	}
 }
 

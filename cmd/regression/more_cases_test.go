@@ -15,9 +15,10 @@ import (
 // 可调用真实供应商的场景提供 live 子测试；脚本故障仅走本地模拟边界。
 
 // TestIdempotencyReplaysWithoutASecondCharge 验证真实请求、费用头、日志和幂等重放不重复扣费。
-// 隔离网关及数据库；本地或明确启用的外部上游执行，harness 清理创建的数据。
+// 参数 t 管理临时资源；同实例使用本地或显式启用的供应商，跨实例只用隔离 PostgreSQL、Redis 及本地上游。
 func TestIdempotencyReplaysWithoutASecondCharge(t *testing.T) {
 	runBoth(t, func(t *testing.T) { idempotencyChain(t, false) }, func(t *testing.T) { idempotencyChain(t, true) })
+	t.Run("redis-second-instance", func(t *testing.T) { testIdempotencyFenceAcrossInstances(t, true) })
 }
 
 func idempotencyChain(t *testing.T, live bool) {
