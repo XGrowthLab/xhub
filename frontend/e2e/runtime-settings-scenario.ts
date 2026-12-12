@@ -5,7 +5,7 @@ import { translate, type Locale } from "../src/i18n/translate";
 import { GATEWAY, loginAdmin, sessionBearer, stableGoto } from "./helpers";
 
 /** 注册运行默认值的完整双语流程；locale 选择语言，无返回值。
- * 真实浏览器保存系统容量/超时、创建并编辑模板，真实网关向本地慢上游请求并持久化错误日志。
+ * 真实浏览器保存并恢复启动容量/超时、创建并编辑模板，真实网关向本地慢上游请求并持久化错误日志。
  * 不伪造后台响应；finally 恢复原设置、删除密钥/模板/模型并关闭上游，运行器删除私有 schema。
  */
 export function registerRuntimeSettings(locale: Locale) {
@@ -52,7 +52,8 @@ export function registerRuntimeSettings(locale: Locale) {
       headers = { Authorization: "Bearer " + (await sessionBearer(page)) };
       const initial = await page.request.get(GATEWAY + "/admin/runtime-settings", { headers });
       expect(initial.status()).toBe(200);
-      original = (await initial.json()).settings;
+      const baseline = await initial.json();
+      original = baseline.settings;
       const created = await page.request.post(GATEWAY + "/model/new", {
         headers,
         data: {
@@ -203,7 +204,16 @@ export function registerRuntimeSettings(locale: Locale) {
         (r) => r.url().endsWith("/admin/runtime-settings") && r.request().method() === "PUT",
       );
       await region.getByRole("button", { name: tr("runtimeSettings.reset"), exact: true }).click();
-      expect((await reset).status()).toBe(200);
+      const resetResponse = await reset;
+      expect(resetResponse.status()).toBe(200);
+      // 实际请求已使用过 2 GiB 上限，恢复后管理页和下一次准入都应回到启动配置。
+      expect((await resetResponse.json()).spool).toMatchObject({
+        source: "startup",
+        max_bytes: baseline.spool.max_bytes,
+        record_bytes: baseline.spool.record_bytes,
+        empty_capacity: baseline.spool.empty_capacity,
+      });
+      await expect(region.getByLabel(tr("runtimeSettings.useStartup"))).toBeChecked();
       await expect(region.getByLabel(tr("runtimeSettings.timeout_seconds"), { exact: true })).toHaveValue("600");
       const restored = await infer("Check restored built-in timeout.");
       expect(restored.status, restored.body).toBe(200);
