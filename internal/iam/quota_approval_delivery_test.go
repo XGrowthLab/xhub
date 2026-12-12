@@ -181,3 +181,91 @@ func TestQuotaApprovalNotificationRetryFairness(t *testing.T) {
 		t.Fatal("未解决的失败证据被误删", retained, err)
 	}
 }
+
+// TestQuotaApprovalNotificationRevocation 在隔离库投递真实消息，核对退出团队、跨组织、团队或组织停用及授权恢复。
+// 参数 t 提供夹具与清理。撤权期间列表、总数和未读数须同步隐藏，旧 ID 不能标记已读；恢复后仍是同一条未读记录。
+func TestQuotaApprovalNotificationRevocation(t *testing.T) {
+	f := newMonthlyFixture(t)
+	db, ctx := f.db, t.Context()
+	quotaDeliveryFixture(t, f, "notify-member", f.alice.ID, "")
+	quotaDeliveryFixture(t, f, "notify-admin", f.admin.ID, "")
+	if err := db.ScanQuotaApprovalNotifications(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// notice 只读取本次隔离的合法收件人消息，返回 ID 供后续越权更新检查，其他资源由夹具清理。
+	notice := func(user string) string {
+		t.Helper()
+		rows, total, err := db.ListNotificationsByType(ctx, user, "quota_approval", 5, 0)
+		if err != nil || total != 1 || len(rows) != 1 || rows[0].Read {
+			t.Fatalf("合法收件人的原始未读消息不可见：%d，%v，%v", total, rows, err)
+		}
+		return rows[0].ID
+	}
+	aliceID, adminID := notice(f.alice.ID), notice(f.admin.ID)
+	// hidden 验证指定账号对失效消息不再有读写能力。参数为收件人和已知 ID，不删除消息。
+	hidden := func(user, id string) {
+		t.Helper()
+		for _, kind := range []string{"", "quota_approval"} {
+			if rows, n, err := db.ListNotificationsByType(ctx, user, kind, 10, 0); err != nil || len(rows) != 0 || n != 0 {
+				t.Fatalf("已失效审批消息仍可见，类型 %q，数量 %d，错误 %v", kind, n, err)
+			}
+		}
+		if n, err := db.UnreadNotifications(ctx, user); err != nil || n != 0 {
+			t.Fatalf("撤权后仍有未读数 %d，错误 %v", n, err)
+		}
+		if err := db.ReadNotification(ctx, user, id); err != ErrNotFound {
+			t.Fatalf("撤权后凭旧 ID 仍能修改已读状态，返回 %v", err)
+		}
+	}
+	if err := db.RemoveMember(ctx, f.admin, f.team.ID, f.alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	hidden(f.alice.ID, aliceID)
+	if _, err := db.AddMember(ctx, f.admin, f.foreign.ID, f.alice.Email, TeamMember); err != nil {
+		t.Fatal(err)
+	}
+	hidden(f.alice.ID, aliceID)
+	if err := db.RemoveMember(ctx, f.admin, f.foreign.ID, f.alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.AddMember(ctx, f.admin, f.team.ID, f.alice.Email, TeamMember); err != nil {
+		t.Fatal(err)
+	}
+	if got := notice(f.alice.ID); got != aliceID {
+		t.Fatal("重新加入后旧消息被复制或替代")
+	}
+	if _, err := db.Engine.Exec("UPDATE teams SET status='blocked' WHERE id=?", f.team.ID); err != nil {
+		t.Fatal(err)
+	}
+	hidden(f.alice.ID, aliceID)
+	if got := notice(f.admin.ID); got != adminID {
+		t.Fatal("停用团队不应隐藏组织中平台管理员自己的消息")
+	}
+	if _, err := db.Engine.Exec("UPDATE teams SET status='active' WHERE id=?", f.team.ID); err != nil {
+		t.Fatal(err)
+	}
+	status := StatusBlocked
+	if _, err := db.UpdateOrg(ctx, f.admin, f.org.ID, OrgUpdate{Status: &status}); err != nil {
+		t.Fatal(err)
+	}
+	hidden(f.alice.ID, aliceID)
+	hidden(f.admin.ID, adminID)
+	status = StatusActive
+	if _, err := db.UpdateOrg(ctx, f.admin, f.org.ID, OrgUpdate{Status: &status}); err != nil {
+		t.Fatal(err)
+	}
+	if notice(f.alice.ID) != aliceID || notice(f.admin.ID) != adminID {
+		t.Fatal("组织恢复后未保留原消息")
+	}
+	for range 2 {
+		if err := db.ReadNotification(ctx, f.alice.ID, aliceID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := db.UnreadNotifications(ctx, f.alice.ID); err != nil || n != 0 {
+		t.Fatalf("授权恢复后标记已读结果异常 %d %v", n, err)
+	}
+	if n, err := db.UnreadNotifications(ctx, f.admin.ID); err != nil || n != 1 {
+		t.Fatalf("其他合法收件人状态被改变 %d %v", n, err)
+	}
+}

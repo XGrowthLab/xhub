@@ -54,7 +54,7 @@ Reassignment requires its own permission and a reason. It replaces only the pend
 | Inbox delivery temporarily unavailable | Preserve the business result and retry delivery in the background every minute |
 | Old notification opened after access is revoked | Recheck current permissions and deny the details |
 
-Notifications store only the organization/request identifiers, event and status. They contain no names, amounts, reasons or arbitrary URLs. A delayed notification may describe an older event; the current request detail is authoritative.
+Notifications store only the organization/request identifiers, event and status. They contain no names, amounts, reasons or arbitrary URLs. If you lose access to an organization or the organization is disabled, its reminders disappear from your inbox and unread count. You cannot mark them as read using an old ID. Restoring access within the retention period brings back the original messages and their read status. Viewing or acting on a request still requires current permissions. Check the request details for the latest status.
 
 ## Compatibility and scope
 

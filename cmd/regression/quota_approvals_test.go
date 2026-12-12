@@ -416,3 +416,66 @@ func TestQuotaApprovalsPaginationIsolation(t *testing.T) {
 		}
 	}
 }
+
+// TestQuotaApprovalsNotificationVisibility 在真实 HTTP 和 PostgreSQL 夹具中为在岗审批人生成一条未读待办。
+// t 所属独立 schema 会在用例结束清理。离开和停用时历史 ID 不得读写，恢复后可读原消息并正常审批。
+func TestQuotaApprovalsNotificationVisibility(t *testing.T) {
+	f := newApprovalFixture(t)
+	f.enablePolicy(false)
+	req := f.createRequest(125, "scope")
+	if err := f.h.db.ScanQuotaApprovalNotifications(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	reviewer := f.finance.session
+	const inbox = "/notifications?type=quota_approval"
+	items := listField(f.h.ok(http.MethodGet, inbox, reviewer, nil).json(), "items")
+	if len(items) != 1 || strField(items[0], "id") == "" || items[0]["read"] != false {
+		t.Fatalf("审批人未收到初始未读提醒：%#v", items)
+	}
+	id := strField(items[0], "id")
+	mark := map[string]any{"id": id}
+	// revoked 检查失去组织资格后所有列表与角标均不可见，且原消息 ID 无法越权修改。申请详情由独立权限检查拒绝。
+	revoked := func() {
+		t.Helper()
+		for _, route := range []string{"/notifications", inbox} {
+			result := f.h.ok(http.MethodGet, route, reviewer, nil).json()
+			if len(listField(result, "items")) != 0 || result["total"] != float64(0) {
+				t.Fatalf("%s 撤权后仍暴露审批提醒：%#v", route, result)
+			}
+		}
+		if got := f.h.ok(http.MethodGet, "/notifications/unread", reviewer, nil).json()["count"]; got != float64(0) {
+			t.Fatalf("撤权后角标仍泄露审批提醒：%v", got)
+		}
+		if r := f.h.do(http.MethodPost, "/notifications/read", reviewer, mark); r.status != http.StatusNotFound {
+			t.Fatalf("撤权后旧消息仍能操作，HTTP %d", r.status)
+		}
+		monthlyAssertError(t, f.h.do(http.MethodGet, approvalRequestPath(req)+"?organization_id="+f.org, reviewer, nil), http.StatusForbidden, "monthly_forbidden")
+	}
+	// restored 确认授权恢复后能读取原始未读消息。既不额外投递，也不被撤权期间的越权写入影响。
+	restored := func() {
+		t.Helper()
+		page := f.h.ok(http.MethodGet, inbox, reviewer, nil).json()
+		rows := listField(page, "items")
+		if page["total"] != float64(1) || len(rows) != 1 || strField(rows[0], "id") != id || rows[0]["read"] != false {
+			t.Fatalf("恢复后未保留同一条未读提醒：%#v", page)
+		}
+		if got := f.h.ok(http.MethodGet, "/notifications/unread", reviewer, nil).json()["count"]; got != float64(1) {
+			t.Fatalf("恢复后角标错误：%v", got)
+		}
+	}
+	f.h.ok(http.MethodPost, "/team/member_delete", f.admin, map[string]any{"team_id": f.peerTeam, "user_id": f.finance.id})
+	revoked()
+	f.h.ok(http.MethodPost, "/team/member_add", f.admin, map[string]any{"team_id": f.peerTeam, "member": map[string]any{"user_email": f.finance.email, "role": "member"}})
+	restored()
+	f.h.ok(http.MethodPatch, "/organization/update", f.admin, map[string]any{"organization_id": f.org, "status": "blocked"})
+	revoked()
+	f.h.ok(http.MethodPatch, "/organization/update", f.admin, map[string]any{"organization_id": f.org, "status": "active"})
+	restored()
+	for range 2 {
+		f.h.ok(http.MethodPost, "/notifications/read", reviewer, mark)
+	}
+	if got := f.h.ok(http.MethodGet, "/notifications/unread", reviewer, nil).json()["count"]; got != float64(0) {
+		t.Fatalf("恢复后重复标记未清除角标：%v", got)
+	}
+	approvalState(t, f.decide(req, reviewer, "approve", "rejoin"), "applied")
+}

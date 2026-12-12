@@ -102,7 +102,7 @@ func (db *DB) scanQuotaApprovalNotifications(ctx context.Context, org, requestID
 }
 
 // deliverQuotaApprovalNotification 将一条待投递事实与个人消息原子提交，成功才删除 outbox。
-// id 来自内部扫描；重启/重复调用由消息唯一键去重，停用或离开组织的收件人不再收到新提醒。
+// id 来自内部扫描；重启/重复调用由消息唯一键去重，复用收件箱的组织资格检查，停用或离开的收件人不再收到新提醒。
 func (db *DB) deliverQuotaApprovalNotification(ctx context.Context, id string, now time.Time) error {
 	s := db.Engine.NewSession().Context(ctx)
 	defer s.Close()
@@ -125,12 +125,12 @@ func (db *DB) deliverQuotaApprovalNotification(ctx context.Context, id string, n
 	if err != nil {
 		return err
 	}
+	// 只投递重新校验过的最小数据；参数表 n 与收件箱采用相同的 user_id/data 列，避免两处资格判断漂移。
 	_, err = s.Exec(`INSERT INTO user_notifications(id,user_id,type,event_key,data,created_at)
-		SELECT ?,u.id,'quota_approval',?,?::jsonb,? FROM users u
-		WHERE u.id=? AND u.status='active' AND EXISTS (SELECT 1 FROM organizations o WHERE o.id=? AND o.status='active')
-		AND (u.role='admin' OR EXISTS (SELECT 1 FROM organization_members m WHERE m.organization_id=? AND m.user_id=u.id)
-		OR EXISTS (SELECT 1 FROM team_members m JOIN teams t ON t.id=m.team_id WHERE m.user_id=u.id AND t.organization_id=? AND t.status='active'))
-		ON CONFLICT(user_id,event_key) DO NOTHING`, newID(), "quota_approval:"+row.EventKey, string(data), row.CreatedAt, row.RecipientID, row.OrganizationID, row.OrganizationID, row.OrganizationID)
+		SELECT ?,n.user_id,'quota_approval',?,n.data,?
+		FROM (VALUES (?::text, ?::jsonb)) AS n(user_id,data)
+		WHERE `+quotaNotificationRecipient+`
+		ON CONFLICT(user_id,event_key) DO NOTHING`, newID(), "quota_approval:"+row.EventKey, row.CreatedAt, row.RecipientID, string(data))
 	if err != nil {
 		return err
 	}
