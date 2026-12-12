@@ -96,3 +96,20 @@ func TestRedactSecretTextHandlesEmbeddedKeys(t *testing.T) {
 		t.Fatalf("密钥或普通标识处理错误: %s", got)
 	}
 }
+
+// TestEncodeStreamFiles 用 t 在内存中验证多附件终态与无法组装的原生 SSE 都不会保留文件原件。
+// 同时检查正常文本和客户端原始字节不变，无外部服务和持久化资源。
+func TestEncodeStreamFiles(t *testing.T) {
+	for _, tc := range []struct{ frame, want string }{
+		{`{"type":"response.completed","response":{"output":[{"file_data":"private-pdf-1"},{"file_data":"private-pdf-2"},{"text":"Safe text"}]}}`, "Safe text"},
+		{`{"type":"content_block_start","content_block":{"source":{"media_type":"application/pdf","type":"base64","data":"private-pdf-3"}}}`, "file content omitted"},
+		{`{"type":"content_block_delta","delta":{"text":"Safe text"}}`, "Safe text"},
+	} {
+		wire := "data: " + tc.frame + "\r\n\r\n"
+		raw := []byte(wire)
+		_, response, _ := Encode(nil, nil, raw)
+		if strings.Contains(response, "private-pdf") || !strings.Contains(response, tc.want) || string(raw) != wire {
+			t.Fatalf("流式日志的文件处理影响了原文或遗漏了附件，期望保留 %q", tc.want)
+		}
+	}
+}

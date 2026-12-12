@@ -161,3 +161,19 @@ func TestCaptureConfig(t *testing.T) {
 		t.Fatal("无效留存不能变成无限期")
 	}
 }
+
+// TestBypassStreamCaptureEnabled 在 t 的内存上下文内验证原生流只接受同一次调用的可信策略。
+// 覆盖个人、全局、读取失败和其他调用的快照；未开启时不读库、不分配记录，无需外部清理。
+func TestBypassStreamCaptureEnabled(t *testing.T) {
+	s := &Server{}
+	if s.BypassStreamCaptureEnabled(t.Context(), "id") {
+		t.Fatal("缺少快照时不允许缓存原生流")
+	}
+	for _, source := range []string{"global", "personal", "", "unknown"} {
+		ctx := context.WithValue(t.Context(), captureSnapshotKey{}, &captureSnapshot{callID: "id", policy: capturePolicy{source: source}})
+		if s.BypassStreamCaptureEnabled(ctx, "id") != (source == "personal" || source == "global") ||
+			s.BypassStreamCaptureEnabled(ctx, "other") || s.BypassStreamCaptureEnabled(ctx, "") {
+			t.Fatalf("快照来源或归属判断错误：%q", source)
+		}
+	}
+}

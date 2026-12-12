@@ -197,3 +197,10 @@ func (s *Server) logCaptureCleanupLoop(ctx context.Context) {
 		}
 	}
 }
+
+// BypassStreamCaptureEnabled 查询 ctx 中当前 callID 的策略快照，供原生对话出站前决定是否旁路复制 SSE。
+// 仅信任入口冻结的来源。缺失、标识不符和读取失败都返回 false，不再查库，也不使用可伪造的请求头。
+func (s *Server) BypassStreamCaptureEnabled(ctx context.Context, callID string) bool {
+	snapshot, _ := ctx.Value(captureSnapshotKey{}).(*captureSnapshot)
+	return snapshot != nil && callID != "" && snapshot.callID == callID && (snapshot.policy.source == "personal" || snapshot.policy.source == "global")
+}

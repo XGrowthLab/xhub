@@ -60,25 +60,30 @@ func Encode(r *http.Request, reqBody, respBody []byte) (messages, response, prox
 
 // redactInlineFiles 原地移除日志文档中的内联文件数据；v 为已独立解析的 JSON，不引用实际请求。
 // Encode 在持久化日志前调用；保留文件名称、媒体类型、普通文本与 JSON 结构，不访问或解析文件。
-func redactInlineFiles(v any) {
+// 返回是否移除了内联文件，以便无法组装成单一文档的流避免回写未经处理的原始事件。
+func redactInlineFiles(v any) bool {
+	removed := false
 	switch value := v.(type) {
 	case map[string]any:
 		if _, exists := value["file_data"]; exists {
 			value["file_data"] = "[file content omitted]"
+			removed = true
 		}
 		if value["media_type"] == "application/pdf" && value["type"] == "base64" {
 			if _, exists := value["data"]; exists {
 				value["data"] = "[file content omitted]"
+				removed = true
 			}
 		}
 		for _, child := range value {
-			redactInlineFiles(child)
+			removed = redactInlineFiles(child) || removed
 		}
 	case []any:
 		for _, child := range value {
-			redactInlineFiles(child)
+			removed = redactInlineFiles(child) || removed
 		}
 	}
+	return removed
 }
 
 // assembleLoggedResponse turns a stored event stream into the final response document the log drawer can read. A chat or Responses stream is not one JSON value, so it used to be kept as a raw body and the output panel stayed empty.
@@ -101,6 +106,7 @@ func assembleLoggedResponse(raw []byte, parsed any) any {
 		return nil
 	}
 	var completed map[string]any
+	omitted := false
 	var outputText strings.Builder
 	var chat strings.Builder
 	var reasoning strings.Builder
@@ -116,6 +122,9 @@ func assembleLoggedResponse(raw []byte, parsed any) any {
 		if json.Unmarshal([]byte(line), &doc) != nil {
 			continue
 		}
+		// SSE 的事件是单独解析的文档，不经过 Encode 最初的 JSON 文件脱敏。
+		// 源字节保持不变，所有事件都需处理，不能因前面已匹配一个文件而短路。
+		omitted = redactInlineFiles(doc) || omitted
 		if doc["type"] == "response.completed" {
 			if resp, ok := doc["response"].(map[string]any); ok {
 				completed = resp
@@ -165,6 +174,10 @@ func assembleLoggedResponse(raw []byte, parsed any) any {
 			msg["tool_calls"] = calls
 		}
 		return map[string]any{"choices": []any{map[string]any{"message": msg}}}
+	}
+	if omitted {
+		// 未识别的事件布局会退回原始 SSE。含附件时不能通过这个兜底保存原件。
+		return map[string]any{"body": "[file content omitted]"}
 	}
 	return nil
 }
