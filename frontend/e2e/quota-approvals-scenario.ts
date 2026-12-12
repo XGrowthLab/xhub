@@ -197,6 +197,11 @@ export function registerQuotaApprovalsScenario(locale: Locale) {
       await scan("quota-approvals/dispatch");
       await signIn(reviewer);
       await stableGoto(page, "/message-center");
+      // 从分类列表打开真实审批消息，列表标题与详情一致，进入审批页仍需当前组织权限。
+      const category = translate(locale, "notifications.categoryApproval");
+      await page.getByRole("group", { name: translate(locale, "notifications.category") })
+        .getByRole("button", { name: category, exact: true }).click();
+      await expect(page.getByRole("list", { name: category, exact: true })).toContainText(tr("notificationTitle"));
       await page.getByRole("link", { name: tr("notificationLink"), exact: true }).click();
       await expect(page.getByRole("dialog", { name: tr("detailTitle"), exact: true })).toBeVisible();
       request = await command(request, "approve", "Department approved 原始意见.");

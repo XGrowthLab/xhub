@@ -10,7 +10,7 @@ const { auth, get, post } = vi.hoisted(() => ({ auth: { token: "a" as string | n
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => auth }));
 vi.mock("@/utils/jwtUtils", () => ({
   checkTokenValidity: (token: string | null) => !!token,
-  decodeToken: (token: string) => ({ user_id: token, key: `session-${token}` }),
+  decodeToken: (token: string) => ({ user_id: token, user_role: token === "admin" ? "proxy_admin" : "internal_user", key: `session-${token}` }),
 }));
 vi.mock("@/components/networking", () => ({ apiClient: { get, post } }));
 const budget = {
@@ -253,6 +253,54 @@ describe("personal notifications", () => {
     expect(canLoadNextNotificationsPage(10000, 10021)).toBe(false);
     expect(canLoadNextNotificationsPage(10000, 10020)).toBe(false);
   });
+  /** 在第二页切类别必须回首页，迟到的预算请求不能覆盖审批空态；框架回收页面与请求替身。 */
+  it("filters before pagination and ignores previous category responses", async () => {
+    let resolveBudget!: (value: unknown) => void;
+    const delayed = new Promise((resolve) => { resolveBudget = resolve; });
+    get.mockImplementation((_path: string, options: { query: { type?: string } }) => {
+      if (options.query.type === "budget_threshold") return delayed;
+      if (options.query.type === "quota_approval") return Promise.resolve({ items: [], total: 0 });
+      return Promise.resolve({ items: [budget], total: 21 });
+    });
+    view("en", <NotificationCenter />);
+    const filters = within(screen.getByRole("group", { name: "Message category" }));
+    expect(filters.queryByRole("button", { name: "Marketplace" })).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Next" }));
+    await screen.findByText("Page 2");
+    fireEvent.click(filters.getByRole("button", { name: "Budget" }));
+    expect(get).toHaveBeenLastCalledWith("/notifications", expect.objectContaining({
+      query: { offset: 0, limit: 20, type: "budget_threshold" },
+    }));
+    const previous = get.mock.lastCall?.[1].signal;
+    fireEvent.click(filters.getByRole("button", { name: "Approvals" }));
+    expect(previous.aborted).toBe(true);
+    expect(await screen.findByText("No messages in Approvals yet")).toBeVisible();
+    resolveBudget({ items: [budget], total: 1 });
+    await delayed;
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "View all messages" }));
+    expect(await screen.findByText("Page 1")).toBeVisible();
+    expect(filters.getByRole("button", { name: "All", pressed: true })).toBeVisible();
+    expect(get).toHaveBeenLastCalledWith("/notifications", expect.objectContaining({ query: { offset: 0, limit: 20 } }));
+  });
+
+  /** 管理员切换到普通账号时不继承市场筛选，意外返回的其他类别不展示；DOM 与会话替身由框架重置。 */
+  it("resets the admin category for a new account and rejects mixed lists", async () => {
+    auth.token = "admin";
+    get.mockResolvedValue({ items: [budget], total: 1 });
+    const rendered = view("zh-CN", <NotificationCenter />);
+    fireEvent.click(screen.getByRole("button", { name: "模型广场" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("消息加载失败");
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+    auth.token = "a";
+    rendered.rerender(<I18nProvider initialLocale="zh-CN"><NotificationCenter /></I18nProvider>);
+    expect(await screen.findByRole("heading", { name: "个人预算使用提醒" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "模型广场" })).not.toBeInTheDocument();
+    expect(get).toHaveBeenLastCalledWith("/notifications", expect.objectContaining({
+      accessToken: "session-a", query: { offset: 0, limit: 20 },
+    }));
+  });
+
   /** 分页按钮应使用实际服务端的分页结果，并在最后一页禁用下一页；由测试框架清理。 */
   it("loads the next page and stops at the end", async () => {
     get.mockImplementation((_path: string, options: { query: { offset: number } }) =>
@@ -267,7 +315,7 @@ describe("personal notifications", () => {
   });
 });
 
-/** 双语审批消息只显示最小事件并生成固定站内深链；不渲染注入的正文、预算或外部URL，结束清理DOM。 */
+/** 双语审批消息列表与详情标题一致，只显示最小事件并生成固定站内深链；不渲染注入的正文、预算或外部URL，结束清理DOM。 */
 it.each([
   ["en", "Allowance approval update", "View request progress"],
   ["zh-CN", "额度审批进度", "查看申请进度"],
@@ -275,6 +323,8 @@ it.each([
   get.mockResolvedValue({ items: [{ id: "approval", type: "quota_approval", created_at: "2026-12-08T00:00:00Z", read: false, data: { organization_id: "org/a", request_id: "request?x", event: "pending", status: "pending", url: "https://evil.test", reason: "PRIVATE_DO_NOT_RENDER", target_budget: 123456 } }], total: 1 });
   view(locale, <NotificationCenter />);
   expect(await screen.findByRole("heading", { name: title })).toBeVisible();
+  expect(screen.getByRole("list")).toHaveTextContent(title);
+  expect(screen.getByText(locale === "en" ? "1 message" : "共 1 条消息")).toBeVisible();
   expect(screen.getByRole("link", { name: link })).toHaveAttribute("href", "/ui/monthly-forms?view=approvals&organization_id=org%2Fa&request_id=request%3Fx");
   expect(screen.queryByText("PRIVATE_DO_NOT_RENDER")).not.toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "https://evil.test" })).not.toBeInTheDocument();

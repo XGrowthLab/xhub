@@ -12,7 +12,7 @@ import (
 )
 
 // TestNotificationsPersonalBudgetHTTP 通过真实 HTTP、PostgreSQL 账单与两个用户验证个人提醒和已读隔离。
-// 覆盖会话/密钥鉴权、80/95%、分页错误、越权、通知写失败不影响记账及恢复；harness 自动回收 schema。
+// 覆盖会话/密钥鉴权、80/95%、筛选与分页错误、越权、通知写失败不影响记账及恢复；harness 自动回收 schema。
 func TestNotificationsPersonalBudgetHTTP(t *testing.T) {
 	h := newHarness(t)
 	admin := h.adminSession()
@@ -37,6 +37,22 @@ func TestNotificationsPersonalBudgetHTTP(t *testing.T) {
 		t.Fatalf("消息不完整: %v", result)
 	}
 	id := firstString(rows[0], "id")
+	// 用同一个真实账单事件核对过滤后的条目和总数，避免空页仍泄露其他类别或账户的数量。
+	for _, tc := range []struct {
+		kind, token string
+		want        int
+	}{{"budget_threshold", a.session, 1}, {"budget_threshold", b.session, 0}, {"quota_approval", a.session, 0}, {"market_update", a.session, 0}} {
+		page := h.ok("GET", "/notifications?type="+tc.kind+"&limit=1", tc.token, nil)
+		items := rowsOf(page, "items")
+		if len(items) != tc.want || firstFloat(page.json(), "total") != float64(tc.want) || (tc.want == 1 && firstString(items[0], "id") != id) {
+			t.Fatalf("类别 %s 预期 %d 条本人消息，得到 %v", tc.kind, tc.want, page)
+		}
+	}
+	for _, query := range []string{"type=", "type=unknown", "type=market_update&type=budget_threshold", "type=quota_approval;limit=1"} {
+		if got := h.do("GET", "/notifications?"+query, a.session, nil); got.status != 400 {
+			t.Fatalf("非法消息筛选 %q 应返回 400，实际 %d", query, got.status)
+		}
+	}
 	data, ok := rows[0]["data"].(map[string]any)
 	if !ok || rows[0]["type"] != "budget_threshold" || firstFloat(data, "threshold") != 80 || firstFloat(data, "spent") != 81 || firstFloat(data, "limit") != 100 || firstFloat(data, "remaining") != 19 || rows[0]["read"] != false {
 		t.Fatalf("消息内容不符: %v", rows[0])

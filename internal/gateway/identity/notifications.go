@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/sunqirui1987/xhub/internal/auth"
@@ -31,10 +32,17 @@ func notificationUser(g Gate, w http.ResponseWriter, r *http.Request) (*auth.Pri
 }
 
 // NotificationsList 返回当前用户的分页消息；limit 为 1–100，offset 为 0–10000，默认 50/0。
-// 身份只从会话解析，任何参数错误返回 400，存储失败返回 500；消息和总数不泄露其他用户。
+// 身份只从会话解析，type 可选且只能指定一种类别；参数错误返回 400，存储失败返回 500。
 func NotificationsList(g Gate, w http.ResponseWriter, r *http.Request) {
 	p, ok := notificationUser(g, w, r)
 	if !ok {
+		return
+	}
+	// 解析失败不能静默丢弃筛选条件，否则错误请求会意外显示全部消息。
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	kinds := query["type"]
+	if err != nil || len(kinds) > 1 || (len(kinds) == 1 && kinds[0] == "") {
+		util.WriteError(w, 400, "invalid_request", "invalid notification query")
 		return
 	}
 	limit, offset := 50, 0
@@ -43,7 +51,7 @@ func NotificationsList(g Gate, w http.ResponseWriter, r *http.Request) {
 		value    *int
 		min, max int
 	}{{"limit", &limit, 1, 100}, {"offset", &offset, 0, 10000}} {
-		if raw, exists := r.URL.Query()[field.name]; exists {
+		if raw, exists := query[field.name]; exists {
 			if len(raw) != 1 {
 				util.WriteError(w, 400, "invalid_request", "invalid pagination")
 				return
@@ -56,7 +64,11 @@ func NotificationsList(g Gate, w http.ResponseWriter, r *http.Request) {
 			*field.value = n
 		}
 	}
-	rows, total, err := g.Identity().ListNotifications(r.Context(), p.UserID, limit, offset)
+	rows, total, err := g.Identity().ListNotificationsByType(r.Context(), p.UserID, query.Get("type"), limit, offset)
+	if err == iam.ErrInvalid {
+		util.WriteError(w, 400, "invalid_request", "invalid notification type")
+		return
+	}
 	if err != nil {
 		util.WriteError(w, 500, "internal", "notification list unavailable")
 		return

@@ -206,11 +206,33 @@ func (db *DB) scanBudgetNotification(ctx context.Context, userID string) error {
 // 所有过滤在 SQL 中执行；市场消息还实时检查当前平台管理员身份，撤权后立即不可见。
 // 存储或非法 JSON 出错时返回错误，不返回其他用户数据。
 func (db *DB) ListNotifications(ctx context.Context, userID string, limit, offset int) ([]Notification, int64, error) {
+	return db.ListNotificationsByType(ctx, userID, "", limit, offset)
+}
+
+// ListNotificationsByType 按会话用户 userID 和消息类别 kind 分页，空类别保留所有可见消息（含新版未知类型）。
+// 消息中心传入 limit、offset，返回当前页及筛选后总数；非法参数、查询或解析失败均不返回部分结果。
+func (db *DB) ListNotificationsByType(ctx context.Context, userID, kind string, limit, offset int) ([]Notification, int64, error) {
 	if userID == "" || limit < 1 || limit > 100 || offset < 0 || offset > 10000 {
 		return nil, 0, ErrInvalid
 	}
+	// 列表和总数共用相同的权限条件，避免用户撤权后仍可从条数反推出市场事件。
+	where := ` WHERE n.user_id=? AND (n.type <> 'market_update' OR EXISTS (
+		SELECT 1 FROM users u WHERE u.id=n.user_id AND u.status='active' AND u.role='admin'))`
+	args := []any{userID}
+	switch kind {
+	case "":
+	case "budget_threshold", "quota_approval", "market_update":
+		where += " AND n.type=?"
+		args = append(args, kind)
+	default:
+		return nil, 0, ErrInvalid
+	}
 	var rows []Notification
-	if err := db.Engine.Context(ctx).SQL(`SELECT n.id,n.type,n.created_at,(n.read_at IS NOT NULL) AS is_read,(CASE WHEN n.type='market_update' THEN m.summary ELSE n.data END)::text AS data_raw FROM user_notifications n LEFT JOIN notification_market_events m ON n.type='market_update' AND m.id=n.data->>'event_id' WHERE n.user_id=? AND (n.type <> 'market_update' OR EXISTS (SELECT 1 FROM users u WHERE u.id=n.user_id AND u.status='active' AND u.role='admin')) ORDER BY n.created_at DESC,n.id DESC LIMIT ? OFFSET ?`, userID, limit, offset).Find(&rows); err != nil {
+	query := `SELECT n.id,n.type,n.created_at,(n.read_at IS NOT NULL) AS is_read,
+		(CASE WHEN n.type='market_update' THEN m.summary ELSE n.data END)::text AS data_raw
+		FROM user_notifications n LEFT JOIN notification_market_events m
+		ON n.type='market_update' AND m.id=n.data->>'event_id'` + where + ` ORDER BY n.created_at DESC,n.id DESC LIMIT ? OFFSET ?`
+	if err := db.Engine.Context(ctx).SQL(query, append(args, limit, offset)...).Find(&rows); err != nil {
 		return nil, 0, err
 	}
 	for i := range rows {
@@ -220,7 +242,7 @@ func (db *DB) ListNotifications(ctx context.Context, userID string, limit, offse
 		rows[i].Data = json.RawMessage(rows[i].DataRaw)
 	}
 	var count int64
-	_, err := db.Engine.Context(ctx).SQL(`SELECT count(*) FROM user_notifications n WHERE n.user_id=? AND (n.type <> 'market_update' OR EXISTS (SELECT 1 FROM users u WHERE u.id=n.user_id AND u.status='active' AND u.role='admin'))`, userID).Get(&count)
+	_, err := db.Engine.Context(ctx).SQL("SELECT count(*) FROM user_notifications n"+where, args...).Get(&count)
 	if err != nil {
 		return nil, 0, err
 	}
