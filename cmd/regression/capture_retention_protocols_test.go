@@ -23,6 +23,7 @@ func TestCaptureRetentionProtocols(t *testing.T) {
 			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var in struct {
 					Stream bool `json:"stream"`
+					Input  any  `json:"input"`
 				}
 				if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 					t.Errorf("无法解析真实出站正文：%v", err)
@@ -34,7 +35,12 @@ func TestCaptureRetentionProtocols(t *testing.T) {
 				} else {
 					w.Header().Set("Content-Type", "application/json")
 				}
-				_, _ = io.WriteString(w, hardBudgetCacheReply(tc.source, "equal", in.Stream))
+				wire := hardBudgetCacheReply(tc.source, "equal", in.Stream)
+				// 第四次调用是透传 SSE。拆分完成事件并附加模拟文件，对照真实客户端原件与脱敏后的数据库记录。
+				if tc.source == "responses" && in.Stream && in.Input == "Retention sample 4." {
+					wire = strings.Replace(wire, "\"response\":{\"id\":\"resp_terminal\",\"object\"", "\r\ndata: \"response\":{\"file_data\":\"INLINE_MARKER\",\"id\":\"resp_terminal\",\"object\"", 1)
+				}
+				_, _ = io.WriteString(w, wire)
 			}))
 			t.Cleanup(up.Close)
 			dep := hardBudgetDeployment("retention-" + tc.source)
@@ -69,6 +75,10 @@ func TestCaptureRetentionProtocols(t *testing.T) {
 							t.Fatalf("入口 %s 流式 %v 未存入正文，错误 %v", path, stream, err)
 						}
 						t.Fatalf("入口 %s 流式 %v 请求匹配 %v 响应长 %d 输出匹配 %v 客户端完整 %v", path, stream, strings.Contains(c.Request, marker), len(c.Response), strings.Contains(c.Response, "TERMINAL_OK"), strings.Contains(reply.text(), "TERMINAL_OK"))
+					}
+					if tc.source == "responses" && path == tc.bypass && stream &&
+						(!strings.Contains(reply.text(), "INLINE_MARKER") || strings.Contains(c.Response, "INLINE_MARKER") || !strings.Contains(c.Response, "file content omitted")) {
+						t.Fatalf("跨行终态应保留客户端原件并仅在采集表省略附件，客户端原件 %v，已脱敏 %v", strings.Contains(reply.text(), "INLINE_MARKER"), strings.Contains(c.Response, "file content omitted"))
 					}
 					ids = append(ids, id)
 				}

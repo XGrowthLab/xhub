@@ -113,3 +113,23 @@ func TestEncodeStreamFiles(t *testing.T) {
 		}
 	}
 }
+
+// TestEncodeMultilineStreamFiles 在 t 内存中组合真实多行 SSE 终态、附件和坏帧。
+// 验证 CRLF、注释、缺失尾空行及损坏事件的日志降级，既不改客户端字节也不落附件，无需外部清理。
+func TestEncodeMultilineStreamFiles(t *testing.T) {
+	for _, tc := range []struct{ wire, want string }{
+		{"event: response.completed\r\ndata: {\"type\":\"response.completed\",\r\n: ping\r\ndata: \"response\":{\"id\":\"resp_safe\",\"output\":[{\"file_data\":\"private-pdf\"}]}}\r\n\r\n", "resp_safe"},
+		{"event: content_block_start\ndata: {\"type\":\"content_block_start\",\ndata: \"content_block\":{\"source\":{\"type\":\"base64\",\"media_type\":\"application/pdf\",\"data\":\"private-pdf\"}}}\n\ndata: {\"type\":\"message_stop\"}\n\n", "file content omitted"},
+		{"data: {\"choices\": [\ndata: {\"delta\":{\"content\":\"Keep text\",\"file_data\":\"private-pdf\"}}]}", "Keep text"},
+		{"data: {\"file_data\":\"private-pdf", "omitted"},
+		{"data: [{\"file_data\":\"private-pdf\"}]\n\n", "omitted"},
+		{"data: {\"type\":\"content_block_delta\",\ndata: \"delta\":{\"text\":\"Keep text\"}}\n\n", "Keep text"},
+		{"data: {\"delta\":{\"text\":\"Explain file_data and application/pdf\"}}\n\n", "Explain file_data and application/pdf"},
+	} {
+		raw := []byte(tc.wire)
+		_, got, _ := Encode(nil, nil, raw)
+		if strings.Contains(got, "private-pdf") || !strings.Contains(got, tc.want) || string(raw) != tc.wire {
+			t.Errorf("多行响应日志应保留 %q、去除附件且不修改输入，实际附件泄露 %v", tc.want, strings.Contains(got, "private-pdf"))
+		}
+	}
+}

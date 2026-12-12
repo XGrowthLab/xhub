@@ -2,6 +2,7 @@ package requestlog
 
 import (
 	"encoding/json"
+	"iter"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -86,11 +87,40 @@ func redactInlineFiles(v any) bool {
 	return removed
 }
 
-// assembleLoggedResponse turns a stored event stream into the final response document the log drawer can read. A chat or Responses stream is not one JSON value, so it used to be kept as a raw body and the output panel stayed empty.
-// 参数 raw（[]byte）：原始文本或 JSON 字节；parsed（any）：assembleLogged响应接到的动态值。类型在函数体内收窄。
-// 返回 any（any）：assembleLogged响应。没有合格值时为 nil。
-// 调用：仅在 spend.go 内使用
-// 测试：prompt_response_test.go
+// loggedPayloads 将日志副本 text 按 SSE 空行切成事件，返回各事件拼接后的数据迭代器。
+// 仅供 assembleLoggedResponse 使用，不改转发字节。兼容旧日志中未用空行分隔的完整 JSON 行，
+// 以及末尾缺空行的事件。未完成的 JSON 在当前事件内拼接，不能逐行丢弃后回退存储附件原文。
+func loggedPayloads(text string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		text = strings.ReplaceAll(text, "\r\n", "\n")
+		for event := range strings.SplitSeq(strings.ReplaceAll(text, "\r", "\n"), "\n\n") {
+			var data []string
+			for line := range strings.SplitSeq(event, "\n") {
+				line = strings.TrimSpace(line)
+				value, field := strings.CutPrefix(line, "data:")
+				if !field && !strings.HasPrefix(line, "{") {
+					continue
+				}
+				// 旧格式在换行处直接开始下一条增量。仅首行自身已完整时提前提交，
+				// 避免多行大对象每追加一行就重新校验之前的全部内容。
+				if len(data) == 1 && json.Valid([]byte(data[0])) {
+					if !yield(data[0]) {
+						return
+					}
+					data = data[:0]
+				}
+				data = append(data, strings.TrimSpace(value))
+			}
+			if len(data) > 0 && !yield(strings.Join(data, "\n")) {
+				return
+			}
+		}
+	}
+}
+
+// assembleLoggedResponse 供 Encode 将原始响应 raw 或已解析文档 parsed 中的 SSE 组装为日志详情。
+// 返回脱敏后的完成对象、聚合的文本和工具结果或附件省略提示。返回 nil 时才允许沿用原文档。
+// 只处理独立的日志副本，不改变客户端响应、用量或路由状态。
 func assembleLoggedResponse(raw []byte, parsed any) any {
 	text := ""
 	switch doc := parsed.(type) {
@@ -111,15 +141,14 @@ func assembleLoggedResponse(raw []byte, parsed any) any {
 	var chat strings.Builder
 	var reasoning strings.Builder
 	tools := map[int]*streamTool{}
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		line = strings.TrimPrefix(line, "data:")
-		line = strings.TrimSpace(line)
+	for line := range loggedPayloads(text) {
 		if line == "" || line == "[DONE]" {
 			continue
 		}
 		var doc map[string]any
 		if json.Unmarshal([]byte(line), &doc) != nil {
+			// 损坏、截断或非对象的 JSON 没有可靠的字段边界，不允许原样写回可能含文件的事件。
+			omitted = omitted || strings.HasPrefix(line, "{") || strings.HasPrefix(line, "[")
 			continue
 		}
 		// SSE 的事件是单独解析的文档，不经过 Encode 最初的 JSON 文件脱敏。
@@ -175,7 +204,7 @@ func assembleLoggedResponse(raw []byte, parsed any) any {
 		}
 		return map[string]any{"choices": []any{map[string]any{"message": msg}}}
 	}
-	if omitted {
+	if omitted || strings.Contains(text, "\"file_data\"") || strings.Contains(text, "\"application/pdf\"") {
 		// 未识别的事件布局会退回原始 SSE。含附件时不能通过这个兜底保存原件。
 		return map[string]any{"body": "[file content omitted]"}
 	}

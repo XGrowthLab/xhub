@@ -980,6 +980,10 @@ class Handler(BaseHTTPRequestHandler):
                 b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":2}}\n\n'
                 b"data: [DONE]\n\n"
             )
+            # 仅采集用例拆分首事件，模拟供应商分多条 data 行发送同一个 JSON。
+            # 客户端应看到全部原件，日志只能显示已组装的文字，不能把模拟附件随原始 SSE 保存。
+            if str(model).startswith("stream-recording-"):
+                body = body.replace(b'"choices":[{"delta":', b'\r\ndata: "file_data":"INLINE_MARKER","choices":[{"delta":', 1)
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Content-Length", str(len(body)))

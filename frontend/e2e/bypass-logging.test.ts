@@ -3,7 +3,7 @@ import { GATEWAY, UPSTREAM, loginAdmin, sessionBearer, stableGoto } from "./help
 import { waitForLog } from "./product-fixes-scenario";
 import { translate } from "../src/i18n/translate";
 
-// 在隔离控制台为每种语言注册一个透传模型，开关前后比较 SSE 客户端输出、请求日志和费用。
+// 在隔离控制台为每种语言注册一个透传模型，开关前后比较跨行 SSE 客户端原件、日志脱敏结果和费用。
 // 通过当前账号的真实会话操作；finally 恢复原设置并删除部署，日志和费用由测试 schema 回收。
 for (const locale of ["en", "zh-CN"] as const) test("Bypass chat stream capture " + locale, async ({ page }) => {
   await loginAdmin(page);
@@ -37,9 +37,11 @@ for (const locale of ["en", "zh-CN"] as const) test("Bypass chat stream capture 
       expect(result.status()).toBe(200);
       expect(await result.text()).toContain("e2e-ok");
       expect(await result.text()).toContain("data: [DONE]");
+      expect(await result.text()).toContain('data: "file_data":"INLINE_MARKER"');
       const call = result.headers()["x-litellm-call-id"];
       const detail = await waitForLog(page.request, headers, call);
       expect(detail.spend).toBeCloseTo(0.000012, 10);
+      expect(JSON.stringify(detail)).not.toContain("INLINE_MARKER");
       if (!enabled) {
         expect(detail.body_capture_status).toBe("disabled");
         expect(JSON.stringify(detail)).not.toContain(prompt);
