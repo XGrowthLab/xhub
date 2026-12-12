@@ -249,6 +249,18 @@ class ArkUpstreamTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             vision_answer(messages, "/v1/messages")
 
+    def test_stream_recording_multiline(self):
+        """用 self 的本机上游核对专用模型多行事件和普通模型单行事件，终帧不变，退出关闭请求并由 tearDown 清理。"""
+        for model, multiline in (("stream-recording-en", True), ("ordinary-chat", False)):
+            raw = json.dumps({"model": model, "stream": True, "messages": [{"role": "user", "content": "Hello"}]}).encode()
+            with urlopen(Request(self.base + "/v1/chat/completions", data=raw, headers={"Content-Type": "application/json"}), timeout=2) as response:
+                wire = response.read()
+            self.assertEqual(b"\r\ndata:" in wire, multiline)
+            first = json.loads(b"\n".join(line.removeprefix(b"data: ") for line in wire.split(b"\n\n")[0].splitlines()))
+            self.assertEqual(first.get("file_data"), "INLINE_MARKER" if multiline else None)
+            self.assertEqual(first["choices"][0]["delta"]["content"], "e2e-ok")
+            self.assertTrue(wire.endswith(b"data: [DONE]\n\n"))
+
     def test_generic_messages_stream_lifecycle(self):
         """前置真实本地HTTP服务；验证通用Messages同步结果及SSE身份、完整块生命周期和用量，tearDown关闭服务。"""
         body = {"model": "e2e-native-real-claude", "messages": [{"role": "user", "content": "Say hello."}], "max_tokens": 32}

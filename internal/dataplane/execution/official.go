@@ -93,6 +93,13 @@ func ServeBypass(h dpcontract.Bypass, w http.ResponseWriter, r *http.Request, hi
 func serveBypassCreate(h dpcontract.Bypass, w http.ResponseWriter, r *http.Request, hit providercontract.Hit, principal *auth.Principal, requestBody dptransport.BypassBody, callID string, start time.Time) {
 	// 计数是原厂只读辅助操作，不预留生成预算、不提交响应归属、不提取计费用量。
 	countOnly := hit.Action.Name == "count_tokens"
+	// 只有原生对话在允许记录时复制直写的流。已开始的 SSE 不重试，故不同尝试不会拼接。
+	streamWriter := w
+	var streamLog *bypassStreamLog
+	if !countOnly && isBypassDialogueEndpoint(hit.Transport.EndpointID) {
+		streamWriter, streamLog = bypassLogWriter(r.Context(), h, callID, w)
+	}
+
 	// 复用入口已验证的载体，避免再次解码 JSON 或复制 multipart 文件；候选改写不修改原载体。
 	body, raw := requestBody.Fields, requestBody.Raw
 	if hit.Transport.Protocol == "openai-responses" && hit.Action.Name == "create" {
@@ -336,7 +343,7 @@ func serveBypassCreate(h dpcontract.Bypass, w http.ResponseWriter, r *http.Reque
 				if candidateHit.Transport.Billing == nil {
 					beforeSend = attemptSubmission(h, callID, candidate, candidateHit.Transport.Protocol)
 				}
-				response, err = dptransport.ForwardOfficial(h.HTTPClient(), r.WithContext(ctx), candidateHit.Action.Method, url, key, callID, payload, r.Header, candidateHit.Transport, w, beforeSend)
+				response, err = dptransport.ForwardOfficial(h.HTTPClient(), r.WithContext(ctx), candidateHit.Action.Method, url, key, callID, payload, r.Header, candidateHit.Transport, streamWriter, beforeSend)
 				respBody, status = response.Body, response.StatusCode
 				cancel()
 				if errors.Is(err, dptransport.ErrAttemptTracking) {
@@ -516,7 +523,12 @@ forwarded:
 		}
 		h.CommitRoute(plan, router.DeploymentID(dep), responseID)
 	}
-	h.RememberExchange(callID, r, raw, respBody)
+	// SSE 日志副本不能作为同步响应回写，也不能进入任何路由解析或费用推断。
+	logBody := respBody
+	if response.Streamed && streamLog != nil {
+		logBody = streamLog.body
+	}
+	h.RememberExchange(callID, r, raw, logBody)
 	note := dataplaneNote(hit, dep, plan.SessionID, time.Since(start))
 	if taskRequestID != "" {
 		note.TaskRequestID, note.TaskInitial = taskRequestID, true
