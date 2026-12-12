@@ -1283,7 +1283,7 @@ func (s *Spool) ReserveWithLimit(callID string, limit int64) (int, error) {
 // Limits 返回实例的启动总容量、单条预留容量与条数上限；无参数，不暴露本机路径。
 // 管理页与准入读取这些固定值，恢复默认不受曾经扩容产生的写盘上限影响。
 func (s *Spool) Limits() (int64, int64, int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	// 这三个字段只在 Open 时写入。在线扩容会改写 config.MaxBytes，不能在此读取它。
+	// 准入取票前若先等待目录锁，探针写盘就无法与正在持锁的账单结算并行。
 	return s.initialMaxBytes, s.config.MaxRecordBytes, s.config.MaxEntries
 }

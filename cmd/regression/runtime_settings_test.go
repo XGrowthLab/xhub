@@ -107,7 +107,7 @@ func TestRuntimeSettingsTimeout(t *testing.T) {
 	h.flushSpend()
 }
 
-// TestRuntimeSettingsCapacity 通过真实出站与文件持久化验证扩容、缩容及旧请求结算。
+// TestRuntimeSettingsCapacity 通过真实出站与文件持久化验证扩容、缩容、在途恢复启动容量及旧请求结算。
 // 一笔请求占16MiB，私有队列从16MiB扩至48MiB（包含失败日志余量）；finally释放上游、关闭队列并删除临时目录/schema。
 func TestRuntimeSettingsCapacity(t *testing.T) {
 	t.Setenv("XHUB_USAGE_SPOOL_DIR", t.TempDir())
@@ -150,6 +150,14 @@ func TestRuntimeSettingsCapacity(t *testing.T) {
 	h.ok("PUT", "/admin/runtime-settings", admin, map[string]any{"usage_spool_max_bytes": 16 << 20})
 	if r := h.do("POST", "/v1/chat/completions", owner.key, chatRequest("runtime-capacity", "Check reduced capacity.")); r.status != 503 {
 		t.Fatalf("缩容未限制新请求: %s", r.describe())
+	}
+	// 写盘容量曾扩到 48 MiB 以保护在途请求，撤销在线设置时仍应按启动的一个槽准入。
+	reset := h.ok("PUT", "/admin/runtime-settings", admin, map[string]any{}).json()["spool"].(map[string]any)
+	if reset["source"] != "startup" || reset["max_bytes"] != float64(16<<20) || reset["empty_capacity"] != float64(1) {
+		t.Fatalf("恢复启动容量时误用了扩容后的写盘上限: %v", reset)
+	}
+	if r := h.do("POST", "/v1/chat/completions", owner.key, chatRequest("runtime-capacity", "Check restored startup capacity.")); r.status != 503 {
+		t.Fatalf("恢复启动上限后仍有两笔在途，应拒绝新请求: %s", r.describe())
 	}
 	release <- struct{}{}
 	release <- struct{}{}
