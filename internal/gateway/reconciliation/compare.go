@@ -123,7 +123,8 @@ func numericEvidence(v any) map[string]any {
 	return out
 }
 
-// evidence 仅持久化账单字段与原文哈希；未知字段可能包含正文/秘密，不能任意回显。
+// evidence 对导入和采集的原始行 row 提取可持久化账单字段与原文哈希，不改变原始数据。
+// 未知字段可能包含正文或秘密。损坏的用量语义只记 null，导出后重新试算也不能误判为合法省略。
 func evidence(row map[string]any) map[string]any {
 	out := map[string]any{}
 	for _, k := range strings.Fields("id request_id upstream_request_id user_id token_id api_key_id created_at model model_name type quota total_cost actual_cost input_tokens output_tokens prompt_tokens completion_tokens cache_read_tokens cache_creation_tokens cache_creation_5m_tokens cache_creation_1h_tokens cache_creation_30m_tokens cache_creation_12h_tokens input_cost output_cost cache_creation_cost cache_read_cost image_input_cost image_output_cost image_count image_input_tokens image_output_tokens image_tokens audio_tokens audio_input_tokens audio_output_tokens image_size media_type long_context_billing_applied cache_ttl_overridden rate_multiplier service_tier billing_type billing_mode response_model currency") {
@@ -133,12 +134,19 @@ func evidence(row map[string]any) map[string]any {
 	}
 	other, otherValid := pricing.DecodeUsageObject(row["other"])
 	clean := map[string]any{}
-	for _, k := range strings.Fields("model_ratio group_ratio completion_ratio cache_tokens cache_ratio cache_creation_tokens cache_creation_tokens_5m cache_creation_tokens_1h cache_creation_tokens_30m cache_creation_tokens_12h cache_creation_ratio_5m cache_creation_ratio_1h cache_creation_ratio_30m cache_creation_ratio_12h cache_creation_ratio usage_semantic model_price user_group_ratio billing_mode billing_source matched_tier billing_unit fixed_price expr_b64 image_count image_input_tokens image_output_tokens image_tokens audio_tokens audio_input_tokens audio_output_tokens") {
+	for _, k := range strings.Fields("model_ratio group_ratio completion_ratio cache_tokens cache_ratio cache_creation_tokens cache_creation_tokens_5m cache_creation_tokens_1h cache_creation_tokens_30m cache_creation_tokens_12h cache_creation_ratio_5m cache_creation_ratio_1h cache_creation_ratio_30m cache_creation_ratio_12h cache_creation_ratio model_price user_group_ratio billing_mode billing_source matched_tier billing_unit fixed_price expr_b64 image_count image_input_tokens image_output_tokens image_tokens audio_tokens audio_input_tokens audio_output_tokens") {
 		if v, ok := other[k]; ok {
 			switch v.(type) {
 			case string, json.Number, float64, int, bool:
 				clean[k] = scalarEvidence(v)
 			}
+		}
+	}
+	if value, present := other["usage_semantic"]; present {
+		// 保留字段存在性，不存储可能夹带正文的对象，也不把数字转换成字符串。
+		clean["usage_semantic"] = nil
+		if semantic, valid := value.(string); valid {
+			clean["usage_semantic"] = semantic
 		}
 	}
 	for _, key := range []string{"billing_tokens", "prompt_tokens_details", "completion_tokens_details", "cache_write_tokens_details"} {
@@ -346,7 +354,7 @@ func (s *Service) PrepareRun(ctx context.Context, key string, input RunInput, ex
 		From, To, Unit string
 		Events         []string
 		Local          []LocalRecord
-	}{src, pricing.Version, run.From, run.To, unit, eventFingerprints(src, records), local}
+	}{src, pricing.AnalysisVersion, run.From, run.To, unit, eventFingerprints(src, records), local}
 	b, e := json.Marshal(hashInput)
 	if e != nil {
 		return Run{}, failure("invalid", 400)

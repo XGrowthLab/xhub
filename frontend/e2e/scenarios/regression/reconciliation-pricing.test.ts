@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { GATEWAY, loginAdmin, sessionBearer, stableGoto } from "../../helpers";
 
 /** 对真实Messages缓存账单执行页面导入和双语证据导出，验证参考逐桶价格和实际价差；不mock XHub接口。
- * 仅本地上游/隔离PG，finally删除来源、部署、凭据并关闭服务；同时覆盖金额差异独立分类、坏other不补零缓存、独立30m桶、双语原因和本地执行上下文。
+ * 仅本地上游/隔离PG，finally删除来源、部署、凭据并关闭服务；同时覆盖金额差异独立分类、坏 other 和非法语义不套价、独立30m桶、双语原因和本地执行上下文。
  */
 test("reconciliation exports exact cache pricing reference and snapshot differences", async ({ page }) => {
   const model = "claude-haiku-4-5-20251001";
@@ -259,6 +259,18 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
         user_id: 7,
         token_id: 3,
         type: 2,
+        request_id: "bad-usage-semantic",
+        created_at: Math.floor(now.getTime() / 1000),
+        model_name: "gpt-6.2-sol",
+        quota: 100000,
+        prompt_tokens: 110,
+        completion_tokens: 0,
+        other: { usage_semantic: { private: "must-not-export-semantic" } },
+      },
+      {
+        user_id: 7,
+        token_id: 3,
+        type: 2,
         request_id: "explicit-30m-evidence",
         created_at: Math.floor(now.getTime() / 1000),
         model_name: "gpt-6.2-sol",
@@ -313,12 +325,18 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
       (finding: { request_id: string }) => finding.request_id === "broken-cache-evidence",
     ).pricing_analysis;
     expect(brokenAnalysis.normalization.status).toBe("unknown");
+    const malformed = run.findings.find(
+      (finding: { request_id: string }) => finding.request_id === "bad-usage-semantic",
+    ).pricing_analysis;
+    expect(malformed.normalization.status).toBe("unknown");
+    expect(malformed.estimate.reference_usd).toBeUndefined();
+    expect(malformed.observed_usd).toBe("0.1");
     expect(brokenAnalysis.estimate.reference_usd).toBeUndefined();
     expect(
       run.findings.find((finding: { request_id: string }) => finding.request_id === "explicit-30m-evidence")
         .pricing_analysis.estimate.reference_usd,
     ).toBe("0.00027");
-    await expect(page.getByText("供应商记录 5 条，已关联 2 条。")).toBeVisible();
+    await expect(page.getByText("供应商记录 6 条，已关联 2 条。")).toBeVisible();
     await page.getByLabel("金额状态", { exact: true }).selectOption("differences");
     await expect(page.getByLabel("差异原因", { exact: true })).toHaveCount(0);
     await expect(page.getByRole("table", { name: /^(Comparison records|对账记录)$/ })).toContainText(
@@ -344,6 +362,8 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
     await expect(
       brokenRow.getByText("NewAPI 缓存证据（other）缺失或损坏，请获取完整日志", { exact: true }).first(),
     ).toBeVisible();
+    const malformedRow = await openFinding(page, "bad-usage-semantic", "zh-CN", true);
+    await expect(malformedRow.getByText("用量语义或版本契约未知", { exact: true }).first()).toBeVisible();
     const shortTTLRow = await openFinding(page, "explicit-30m-evidence", "zh-CN", true);
     await expect(shortTTLRow.getByRole("table", { name: "参考费用分项", exact: true })).toContainText(
       "缓存写入（30 分钟）",
@@ -352,10 +372,11 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
     await expect(audioRow.getByText("存在未支持的独立多模态计费量", { exact: true }).first()).toBeVisible();
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "English", exact: true }).click();
-    await expect(page.getByText("5 supplier records; 2 linked.")).toBeVisible();
+    await expect(page.getByText("6 supplier records; 2 linked.")).toBeVisible();
     for (const [id, message] of [
       ["unpriced-e2e-reference", "XHub did not price this request; a zero recorded amount does not mean free usage"],
       ["audio-evidence", "Unsupported independent multimodal usage is present"],
+      ["bad-usage-semantic", "Usage semantics or version contract is unknown"],
       ["broken-cache-evidence", "NewAPI cache evidence (other) is missing or invalid; obtain the complete log"],
     ]) {
       const drawer = await openFinding(page, id, "en", true);
@@ -391,6 +412,11 @@ test("reconciliation exports exact cache pricing reference and snapshot differen
     const chunks: Buffer[] = [];
     for await (const chunk of stream!) chunks.push(Buffer.from(chunk));
     const exported = Buffer.concat(chunks).toString();
+    const invalidEvidence = JSON.parse(exported).findings.find(
+      (finding: { request_id: string }) => finding.request_id === "bad-usage-semantic",
+    );
+    expect(invalidEvidence.supplier_record.other.usage_semantic).toBeNull();
+    expect(invalidEvidence.pricing_analysis.estimate.reference_usd).toBeUndefined();
     expect(exported).not.toContain("must-not-export");
     expect(
       JSON.parse(exported).findings.find(

@@ -69,7 +69,7 @@ func object(value any) map[string]any {
 	return result
 }
 
-// Normalize 按调用方明确声明的网关版本归一化互斥Token桶；空契约、未知Claude语义及未知TTL不猜测。
+// Normalize 按调用方明确声明的网关版本归一化互斥Token桶；空契约、损坏的语义标记、未知 Claude 语义及未知 TTL 不猜测。
 // other.billing_tokens只是表达式操作数（可能折倍率或并桶），绝不作为真实用量。返回记录哈希，不回显原始私密字段。
 func Normalize(platform, contract, model string, row map[string]any) Normalization {
 	result := Normalization{Status: "unknown", Contract: contract, Reasons: []string{}, EvidenceHash: hash(row)}
@@ -115,7 +115,13 @@ func Normalize(platform, contract, model string, row map[string]any) Normalizati
 				return fail(reason)
 			}
 		}
-		semantic, _ := other["usage_semantic"].(string)
+		// 04dfcbb7 的 GPT 和 DeepSeek 旧记录允许省略语义标记。显式 null、布尔、数字或容器是损坏证据，
+		// 不能让失败的类型断言把它们伪装成合法省略，再按 OpenAI 语义倒推输入并试算金额。
+		rawSemantic, present := other["usage_semantic"]
+		semantic, valid := rawSemantic.(string)
+		if present && !valid {
+			return fail("usage_semantics_unknown")
+		}
 		if semantic == "anthropic" {
 			u.OrdinaryInput = prompt
 			for _, field := range []struct {

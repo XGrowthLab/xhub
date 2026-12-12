@@ -33,13 +33,18 @@ func TestLocalPricingContextFrozenClock(t *testing.T) {
 }
 
 // TestEvidenceKeepsOtherValidity 验证导入脱敏不抹掉合法空对象，也不把坏JSON变成可试算的零缓存。
-// 使用含秘密的损坏文本和真实数字字段；只保存空值/白名单与哈希，纯内存无清理。
+// 使用含秘密的损坏文本和真实数字字段；语义类型损坏时保留异常标记，不保存对象原文，纯内存无清理。
 func TestEvidenceKeepsOtherValidity(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		other any
 		valid bool
 	}{
+		{"explicit", map[string]any{"usage_semantic": "openai"}, true},
+		{"invalid boolean", map[string]any{"usage_semantic": false}, false},
+		{"invalid number", `{"usage_semantic":123}`, false},
+		{"invalid object", `{"usage_semantic":{"private":"must-not-export"}}`, false},
+		{"invalid null", `{"usage_semantic":null}`, false},
 		{"empty", map[string]any{}, true}, {"zero omitted", `{"model_ratio":1}`, true}, {"broken", `{"secret":"must-not-export"`, false}, {"trailing", `{} {"secret":"must-not-export"}`, false}, {"missing", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

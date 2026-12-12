@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// TestReconciliationPricingHTTP 覆盖真实网关的价卡/能力/试算接口权限、错误和已入账AppliedRate的逐维度对账。
+// TestReconciliationPricingHTTP 覆盖真实网关的价卡、权限、语义类型错误、脱敏重放和已入账 AppliedRate 的逐维度对账。
 // 使用隔离PostgreSQL与本地Messages上游；harness回收schema，显式删除来源，绝不写客户生产系统。
 func TestReconciliationPricingHTTP(t *testing.T) {
 	const model = "claude-haiku-4-5-20251001"
@@ -73,6 +73,12 @@ func TestReconciliationPricingHTTP(t *testing.T) {
 			t.Fatalf("真实API GPT272K边界错误: %v", openAI)
 		}
 	}
+	// 同一历史型号允许省略标记，但类型异常的显式标记必须阻止试算，同时保留供应商实扣证据。
+	malformed := map[string]any{"prompt_tokens": 100, "completion_tokens": 10, "other": map[string]any{"usage_semantic": map[string]any{"detail": "private-semantic-payload"}}}
+	bad := h.ok("POST", "/reconciliation/pricing/analyze", admin, map[string]any{"platform": "newapi", "usage_contract": "newapi_04dfcbb7", "model": "gpt-6.2-sol", "record": malformed, "observed_usd": "0.1"})
+	if !strings.Contains(bad.text(), "usage_semantics_unknown") || strings.Contains(bad.text(), "private-semantic-payload") || strings.Contains(bad.text(), "reference_usd") || bad.json()["observed_usd"] != "0.1" {
+		t.Fatalf("错误语义被套价、泄露正文或丢失实扣：%s", bad.describe())
+	}
 	body["usage_contract"] = "unrecognized"
 	if r := h.do("POST", "/reconciliation/pricing/analyze", admin, body); r.status != 400 {
 		t.Fatal(r.describe())
@@ -106,6 +112,29 @@ func TestReconciliationPricingHTTP(t *testing.T) {
 	exported := h.ok("GET", "/reconciliation/runs/"+run["id"].(string)+"/export", admin, nil)
 	if !strings.Contains(exported.text(), "supplier_usage_minus_xhub_billed_reference") {
 		t.Fatal("导出丢失差额依据")
+	}
+	// 导入相同损坏证据两次只生成一个新批次，原批次不变。重新导出不可丢掉异常标记或暴露错误对象。
+	for key, value := range map[string]any{"request_id": "malformed-semantic", "user_id": 7, "type": 2, "token_id": 3, "created_at": now.Unix(), "model_name": "gpt-6.2-sol", "quota": 100000} {
+		malformed[key] = value
+	}
+	importBody := map[string]any{"from": now.Format("2006-01-02"), "to": now.Format("2006-01-02"), "quota_per_unit": "1000000", "records": []any{malformed}}
+	invalidRun := h.ok("POST", "/reconciliation/sources/"+id+"/runs", admin, importBody).json()
+	if invalidRun["id"] == run["id"] || h.ok("POST", "/reconciliation/sources/"+id+"/runs", admin, importBody).json()["id"] != invalidRun["id"] {
+		t.Fatal("损坏语义批次未独立幂等保存")
+	}
+	exportInvalid := h.ok("GET", "/reconciliation/runs/"+strField(invalidRun, "id")+"/export", admin, nil)
+	var marked bool
+	for _, entry := range listField(exportInvalid.json(), "findings") {
+		if entry["request_id"] != "malformed-semantic" {
+			continue
+		}
+		record, _ := entry["supplier_record"].(map[string]any)
+		other, _ := record["other"].(map[string]any)
+		semantic, exists := other["usage_semantic"]
+		marked = exists && semantic == nil
+	}
+	if strings.Contains(exportInvalid.text(), "private-semantic-payload") || !strings.Contains(exportInvalid.text(), "usage_semantics_unknown") || !marked {
+		t.Fatal("导出泄露语义原文或丢失异常标记")
 	}
 	after := h.moneyOf(t, owner)
 	b, _ := json.Marshal(before)
