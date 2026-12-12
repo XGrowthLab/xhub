@@ -228,10 +228,18 @@ export function registerSC123() {
       const guide = page.getByRole("dialog", { name: "JSON 配置指南" });
       await expect(guide.getByText("routing_groups", { exact: true })).toBeVisible();
       await guide.getByRole("tab", { name: "导入示例", exact: true }).click();
-      await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
-      await guide.getByRole("button", { name: "复制示例", exact: true }).click();
-      await expect(guide.getByRole("status")).toHaveText("已复制");
-      expect(JSON.parse(await page.evaluate(() => navigator.clipboard.readText())).routing_groups).toHaveLength(1);
+      // 普通内网 HTTP 无剪贴板 API，必须明确提示手动复制，并让用户取得同一份完整 JSON。
+      if (process.env.E2E_PORTABLE_CONSOLE === "1") {
+        expect(await page.evaluate(() => window.isSecureContext)).toBe(false);
+        await guide.getByRole("button", { name: "复制示例", exact: true }).click();
+        await expect(guide.getByRole("status")).toHaveText("复制失败，请手动选择代码复制。");
+        expect(JSON.parse(await guide.getByText(/"routing_groups":/).innerText()).routing_groups).toHaveLength(1);
+      } else {
+        await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+        await guide.getByRole("button", { name: "复制示例", exact: true }).click();
+        await expect(guide.getByRole("status")).toHaveText("已复制");
+        expect(JSON.parse(await page.evaluate(() => navigator.clipboard.readText())).routing_groups).toHaveLength(1);
+      }
       await page.evaluate(() => {
         Object.defineProperty(navigator, "clipboard", {
           configurable: true,

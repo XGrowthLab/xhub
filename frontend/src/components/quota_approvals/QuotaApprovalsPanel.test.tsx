@@ -41,6 +41,7 @@ beforeEach(() => {
   api.saveDelegation.mockResolvedValue(approvalDelegation());
 });
 afterEach(() => {
+  vi.unstubAllGlobals();
   cleanup();
   clients.splice(0).forEach((client) => client.clear());
 });
@@ -110,8 +111,9 @@ it("submits a bilingual request without rewriting input", async () => {
     expect.objectContaining({ target_budget: 250, period_id: "p1", period_revision: 1, reason: "项目说明 preserve" }),
   );
 });
-/** 未知网络结果保留相同幂等键，改草稿才换键；后端冲突字段可见，失败不关闭表单。 */
+/** 模拟普通 HTTP 仅能用随机字节，验证未知结果重试复用 UUID、草稿变更才换键及冲突字段；afterEach 恢复环境和缓存。 */
 it("preserves failed-command idempotency and exact error fields", async () => {
+  vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
   api.create.mockRejectedValue(
     new ApiError("conflict", 409, { error: { code: "quota_approval_conflict", param: "period_revision" } }),
   );
@@ -122,6 +124,7 @@ it("preserves failed-command idempotency and exact error fields", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Submit request" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("period_revision");
   const key = api.create.mock.calls[0][2].idempotency_key;
+  expect(key).toMatch(approvalUUID);
   await userEvent.click(screen.getByRole("button", { name: "Submit request" }));
   expect(api.create.mock.calls[1][2].idempotency_key).toBe(key);
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "changed" } });
@@ -130,8 +133,11 @@ it("preserves failed-command idempotency and exact error fields", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(close).toHaveBeenCalledOnce();
 });
-/** 配置完整节点、>=增额门槛和团队管理员；语言切换保留节点名，成功回写revision，失败不隐式放行。 */
+const approvalUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/** 普通 HTTP 下验证多个审批节点的标识独立、条件与双语名称保留，失败不放行；afterEach 恢复浏览器环境。 */
 it("edits sequential approval conditions and explicit approvers", async () => {
+  vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
   const saved = vi.fn();
   show(
     <QuotaPolicyEditor
@@ -158,6 +164,9 @@ it("edits sequential approval conditions and explicit approvers", async () => {
   expect(screen.getAllByLabelText("节点名称")[0]).toHaveValue("部门自定义");
   await userEvent.click(screen.getByRole("button", { name: "保存审批规则" }));
   expect(saved).toHaveBeenCalled();
+  const ids = api.policy.mock.calls[0][2].steps.map((step: { id: string }) => step.id);
+  expect(new Set(ids).size).toBe(2);
+  for (const id of ids) expect(id).toMatch(approvalUUID);
   expect(api.policy).toHaveBeenCalledWith(
     "s",
     "org",
@@ -185,10 +194,13 @@ it("keeps failed policy drafts and retains a mandatory first step", async () => 
   expect(await screen.findByRole("alert")).toHaveTextContent("exact backend problem");
   expect(screen.getByLabelText("Step name")).toHaveValue("Second");
 });
-/** 所有已授权命令显式确认，拒绝/撤回/重试需原因，改派选人；完成后重新读取而不是自行乐观加额。 */
+/** 普通 HTTP 下审批和改派验证幂等键，其他命令覆盖原生生成器。验证授权与原因要求，afterEach 恢复环境。 */
 it.each(["approve", "reject", "withdraw", "retry", "reassign"] as const)(
   "executes only the authorized %s command",
   async (command) => {
+    if (command === "approve" || command === "reassign") {
+      vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+    }
     const labels = {
       approve: "Approve",
       reject: "Reject",
@@ -224,6 +236,7 @@ it.each(["approve", "reject", "withdraw", "retry", "reassign"] as const)(
       "request1",
       expect.objectContaining({
         command,
+        idempotency_key: expect.stringMatching(approvalUUID),
         revision: 1,
         reason: "decision original",
         approver_id: command === "reassign" ? "delegate" : "",

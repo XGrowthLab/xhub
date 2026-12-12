@@ -17,11 +17,17 @@ async function approvalRequest(api: APIRequestContext, headers: Record<string, s
   return response.json();
 }
 
-/** 等待页面触发的真实写入，按稳定路径和方法匹配；不替代页面动作，不拦截或伪造后台响应。 */
+/** 对 page 执行 action 并按 route 和 method 等待真实写入，核对申请和审批命令的幂等键后返回服务端结果。
+ * 不拦截或改写请求；后端失败或浏览器不支持生成有效 UUID 时直接报告对应的操作。 */
 async function approvalSave(page: Page, route: string, method: string, action: () => Promise<void>) {
   const pending = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith(route) && response.request().method() === method);
   await action();
   const response = await pending;
+  if (method === "POST" && route.startsWith("/quota-approvals/requests")) {
+    expect(response.request().postDataJSON().idempotency_key, route).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+  }
   expect(response.status(), await response.text()).toBe(200);
   return response.json();
 }
@@ -157,6 +163,7 @@ export function registerQuotaApprovalsScenario(locale: Locale) {
       await finalStep.getByRole("combobox", { name: tr("condition"), exact: true }).selectOption("always");
       const unconditional = await approvalSave(page, "/quota-approvals/policy", "PUT", () => page.getByRole("button", { name: tr("saveRules"), exact: true }).click());
       expect(unconditional.steps[1]).toMatchObject({ when: "always", threshold: 0 });
+      expect(new Set(unconditional.steps.map((step: { id: string }) => step.id)).size).toBe(2);
       await expect(page.getByText(tr("rulesSaved"), { exact: true })).toBeVisible();
       // 恢复本例条件门槛，后续等于150与大于150必须走不同的真实审批路径。
       await finalStep.getByRole("combobox", { name: tr("condition"), exact: true }).selectOption("gt");

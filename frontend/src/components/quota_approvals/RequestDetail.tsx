@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { CheckCircle2, Clock } from "lucide-react";
 import { useI18n } from "@/i18n";
+import { randomId } from "@/utils/randomId";
 import { quotaApprovalAPI } from "@/lib/http/quotaApprovals";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -17,7 +18,7 @@ import {
 import { QuotaError, QuotaPersonSelect, QuotaStatusBadge, quotaText, quotaTime } from "./Shared";
 import type { QuotaCommand, QuotaContext, QuotaRequest } from "./types";
 
-/** 申请详情重新向后台验权读取；参数为组织/申请编号及候选人，旧消息或列表不能直接授予办理权限。
+/** 返回经后台重新验权的申请详情，普通 HTTP 与 HTTPS 均按本次确认操作生成幂等键；参数为组织/申请编号及候选人，旧消息或列表不能直接授予办理权限。
  * 每项操作使用打开确认窗时的修订号和幂等键；失败保留命令，成功重新获取可执行动作。 */
 export default function QuotaRequestDetail({
   accessToken,
@@ -52,7 +53,7 @@ export default function QuotaRequestDetail({
   /** 准备操作确认草稿；仅响应服务端给出的动作，冻结当前修订号，不自动批准或重试。 */
   const choose = (command: QuotaCommand) => {
     if (!request) return;
-    setAction({ command, request, key: crypto.randomUUID() });
+    setAction({ command, request, key: randomId() });
     setReason("");
     setApprover("");
     setError(null);
@@ -233,7 +234,7 @@ export default function QuotaRequestDetail({
                     value={approver}
                     onChange={(value) => {
                       setApprover(value);
-                      setAction({ ...action, key: crypto.randomUUID() });
+                      setAction({ ...action, key: randomId() });
                     }}
                   />
                 )}
@@ -245,7 +246,7 @@ export default function QuotaRequestDetail({
                     value={reason}
                     onChange={(e) => {
                       setReason(e.target.value);
-                      setAction({ ...action, key: crypto.randomUUID() });
+                      setAction({ ...action, key: randomId() });
                     }}
                   />
                 </label>

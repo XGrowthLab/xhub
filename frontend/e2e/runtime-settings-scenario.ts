@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { expect, test } from "@playwright/test";
 import { translate, type Locale } from "../src/i18n/translate";
-import { GATEWAY, loginAdmin, sessionBearer, stableGoto } from "./helpers";
+import { CONSOLE_HTTP, GATEWAY, loginAdmin, sessionBearer, stableGoto } from "./helpers";
 
 /** 注册运行默认值的完整双语流程；locale 选择语言，无返回值。
  * 真实浏览器保存系统容量/超时、创建并编辑模板，真实网关向本地慢上游请求并持久化错误日志。
@@ -118,7 +118,8 @@ export function registerRuntimeSettings(locale: Locale) {
       /** 通过同一浏览器上下文的 /gw 代理向真实网关发送推理，返回状态、正文和日志 ID。
        * prompt 为英文原文，每次不同以避免命中缓存；失败响应也读取日志 ID 以便核对超时原因。 */
       const infer = async (prompt: string) => {
-        const response = await page.request.post("/gw/v1/chat/completions", {
+        // 便携测试域名仅由浏览器解析。Node 请求沿用同一控制台的真实 /gw 代理与端口。
+        const response = await page.request.post(CONSOLE_HTTP + "/gw/v1/chat/completions", {
           headers: { Authorization: "Bearer " + key },
           data: { model, messages: [{ role: "user", content: prompt }], stream: false },
         });

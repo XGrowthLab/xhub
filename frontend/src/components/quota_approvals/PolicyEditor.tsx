@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { Plus, ArrowDown } from "lucide-react";
 import { useT } from "@/i18n";
+import { randomId } from "@/utils/randomId";
 import { quotaApprovalAPI } from "@/lib/http/quotaApprovals";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,7 +11,7 @@ import { QuotaError, QuotaPersonSelect } from "./Shared";
 import { validQuotaPolicy } from "./state";
 import type { QuotaContext, QuotaPolicyInput, QuotaStepRule } from "./types";
 
-/** 审批规则编辑器；按已读策略初始化，节点顺序即审批顺序，成功刷新版本而失败保留草稿；不隐式授予审批权限。 */
+/** 根据组织与当前权限上下文返回审批规则编辑器。普通 HTTP 下用兼容 UUID 区分节点；按已读策略初始化，节点顺序即审批顺序，成功刷新版本而失败保留草稿；不隐式授予审批权限。 */
 export default function QuotaPolicyEditor({
   context,
   accessToken,
@@ -182,7 +183,7 @@ export default function QuotaPolicyEditor({
               steps: [
                 ...input.steps,
                 {
-                  id: crypto.randomUUID(),
+                  id: randomId(),
                   name: "",
                   metric: "total",
                   when: input.steps.length ? "gt" : "always",
