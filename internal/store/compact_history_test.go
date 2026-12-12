@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -164,30 +165,32 @@ func TestCompactHistoryEncodingBoundaries(t *testing.T) {
 	if err != nil || len(ids) != 3 || ids[1] != ids[2] || len(items) != 2 {
 		t.Fatal("摘要顺序和重复引用不正确", err)
 	}
-	small, err := encodeHistoryBlock(ids[1], items[ids[1]])
+	var encoder historyEncoder
+	var decoder historyDecoder
+	small, err := encoder.encode(ids[1], items[ids[1]])
 	if err != nil || small.Compressed || string(small.Payload) != "42" {
 		t.Fatal("小块未保留原文", err)
 	}
-	block, err := encodeHistoryBlock(ids[0], items[ids[0]])
+	block, err := encoder.encode(ids[0], items[ids[0]])
 	if err != nil || !block.Compressed {
 		t.Fatal("大块未压缩", err)
 	}
 	b := block
-	if _, err = decodeHistoryBlock(b); err != nil {
+	if _, err = decoder.decode(b); err != nil {
 		t.Fatal(err)
 	}
 	b.Payload = []byte("corrupt")
-	if _, err = decodeHistoryBlock(b); err == nil {
+	if _, err = decoder.decode(b); err == nil {
 		t.Fatal("损坏压缩内容被接受")
 	}
 	b = block
 	b.Digest = strings.Repeat("0", 64)
-	if _, err = decodeHistoryBlock(b); err == nil {
+	if _, err = decoder.decode(b); err == nil {
 		t.Fatal("错误摘要被接受")
 	}
 	b = block
 	b.Size--
-	if _, err = decodeHistoryBlock(b); err == nil {
+	if _, err = decoder.decode(b); err == nil {
 		t.Fatal("错误长度被接受")
 	}
 }
@@ -335,5 +338,50 @@ func TestPackedHistoryDDLContention(t *testing.T) {
 	}
 	if err = initPackedHistoryColumns(ctx, s.DB); err != nil {
 		t.Fatal("已有字段的重启仍需要排他锁", err)
+	}
+}
+
+// TestCompactIndependentFrames 在内存复用本次读写的编解码器，验证每个块独立可读且字节与单独编码相同。
+// 参数 t 控制断言。覆盖小块、不同长块、反向解码、损坏尾部和超大声明，全部合成数据随本例释放。
+func TestCompactIndependentFrames(t *testing.T) {
+	var encoder historyEncoder
+	var blocks []historyBlock
+	for i, text := range []string{strings.Repeat("test alpha ", 512), "small", strings.Repeat("test beta ", 1024), strings.Repeat("test gamma ", 22_000)} {
+		id, items, err := indexHistory(`["` + text + `"]`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		item := items[id[0]]
+		block, err := encoder.encode(id[0], item)
+		if err != nil || block.Compressed != (len(text) > 256) {
+			t.Fatalf("第 %d 块编码错误 %v", i, err)
+		}
+		blocks = append(blocks, block)
+	}
+	var decoder historyDecoder
+	for i := len(blocks) - 1; i >= 0; i-- {
+		block := blocks[i]
+		raw, err := decoder.decode(block)
+		if err != nil {
+			t.Fatalf("第 %d 块未能逆序独立还原 %v", i, err)
+		}
+		var separate historyEncoder
+		want, err := separate.encode(block.Digest, raw)
+		if err != nil || !bytes.Equal(want.Payload, block.Payload) {
+			t.Fatalf("第 %d 块依赖上一个字典 %v", i, err)
+		}
+	}
+	damaged := blocks[0]
+	damaged.Payload = damaged.Payload[:len(damaged.Payload)-1]
+	if _, err := decoder.decode(damaged); err == nil {
+		t.Fatal("损坏的压缩帧尾部被接受")
+	}
+	wrongSize := blocks[0]
+	wrongSize.Size = 1 << 30
+	if _, err := decoder.decode(wrongSize); err == nil {
+		t.Fatal("超大声明与原文不一致仍被接受")
+	}
+	if _, err := decoder.decode(blocks[2]); err != nil {
+		t.Fatal("失败污染了后续独立帧", err)
 	}
 }

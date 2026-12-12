@@ -47,8 +47,11 @@ test("Responses incremental continuation SSE", async ({ page }) => {
       else expect(body.previous_response_id).toBeUndefined();
       await expect(page.getByText("history-ok-" + turn, { exact: true })).toBeVisible();
       const prior = previous;
-      await expect.poll(() => page.evaluate(() => sessionStorage.getItem("responsesSessionId")))
-        .toMatch(/^chatcmpl-/);
+      // SSE 的正文早于完成帧绘制。等新 ID 写入后再续聊，避免读到仍符合格式的上一轮 ID。
+      await expect.poll(async () => {
+        const id = await page.evaluate(() => sessionStorage.getItem("responsesSessionId"));
+        return id !== prior ? id : null;
+      }).toMatch(/^chatcmpl-/);
       previous = (await page.evaluate(() => sessionStorage.getItem("responsesSessionId"))) || "";
       expect(previous).not.toBe(prior);
       const call = response.headers()["x-litellm-call-id"];
@@ -80,6 +83,8 @@ test("Responses incremental continuation SSE", async ({ page }) => {
     await row.click();
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByRole("region", { name: /上游响应|Upstream Response/, exact: true })).toBeVisible();
+    // 上游详情默认折叠，按用户实际操作展开后再核对脱敏内容。
+    await dialog.getByRole("button", { name: t("Upstream Response"), exact: true }).click();
     await expect(dialog).toContainText("X-Upstream-Trace");
     await expect(dialog).toContainText("trace-second");
     await expect(dialog).toContainText(t("Prompt Cache Read Tokens"));
@@ -133,8 +138,11 @@ test("Responses incremental continuation JSON", async ({ page }) => {
       else expect(body.previous_response_id).toBeUndefined();
       await expect(page.getByText("history-ok-" + turn, { exact: true })).toBeVisible();
       const prior = previous;
-      await expect.poll(() => page.evaluate(() => sessionStorage.getItem("responsesSessionId")))
-        .toMatch(/^chatcmpl-/);
+      // SSE 的正文早于完成帧绘制。等新 ID 写入后再续聊，避免读到仍符合格式的上一轮 ID。
+      await expect.poll(async () => {
+        const id = await page.evaluate(() => sessionStorage.getItem("responsesSessionId"));
+        return id !== prior ? id : null;
+      }).toMatch(/^chatcmpl-/);
       previous = (await page.evaluate(() => sessionStorage.getItem("responsesSessionId"))) || "";
       expect(previous).not.toBe(prior);
       const call = response.headers()["x-litellm-call-id"];
@@ -166,6 +174,8 @@ test("Responses incremental continuation JSON", async ({ page }) => {
     await row.click();
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByRole("region", { name: /上游响应|Upstream Response/, exact: true })).toBeVisible();
+    // 上游详情默认折叠，按用户实际操作展开后再核对脱敏内容。
+    await dialog.getByRole("button", { name: t("Upstream Response"), exact: true }).click();
     await expect(dialog).toContainText("X-Upstream-Trace");
     await expect(dialog).toContainText("trace-second");
     await expect(dialog).toContainText(t("Prompt Cache Read Tokens"));
