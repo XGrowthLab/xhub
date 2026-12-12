@@ -1,12 +1,77 @@
 package dialogue
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
 )
+
+// TestPDFBlockValidation 对照既有标准库严格解码，验证块边界、跨块换行、提前填充和尾部损坏。
+// 参数 t 为单测上下文；使用内存数据，校验器不得为大附件分配等长的解码副本，测试结束由 GC 回收。
+func TestPDFBlockValidation(t *testing.T) {
+	encoding := base64.StdEncoding.Strict()
+	for _, size := range []int{5, 6, 3070, 3071, 3072, 3073, 6144, 6145} {
+		payload := encoding.EncodeToString([]byte("%PDF-" + strings.Repeat("a", size-5)))
+		split := min(len(payload)-1, 4095)
+		for _, value := range []string{
+			payload, payload + "\r\n", payload[:split] + "\r\n" + payload[split:],
+			payload + "QUJD", payload + "=", payload[:len(payload)-1], payload + "???",
+			payload[:split] + "?" + payload[split:], "JVBERi1=", "", "\r\n",
+		} {
+			decoded, err := encoding.DecodeString(value)
+			want := err == nil && bytes.HasPrefix(decoded, []byte("%PDF-"))
+			if validPDFBytes(value) != want {
+				t.Fatalf("分块校验偏离严格解码: 文件字节=%d, 编码长度=%d, 预期有效=%v, 解码错误=%v", size, len(value), want, err)
+			}
+		}
+	}
+}
+
+// TestPDFDecodedLimit 验证 20 MiB 文件与多一字节文件可能有相同编码长度，不能仅按 Base64 长度放行。
+// 参数 t 为单测上下文，纯内存合成文件无需外部清理。
+func TestPDFDecodedLimit(t *testing.T) {
+	header := base64.StdEncoding.EncodeToString([]byte("%PDF-1"))
+	body := header + strings.Repeat("A", base64.StdEncoding.EncodedLen(maxInlinePDFBytes)-len(header)-1)
+	if !validPDFBytes(body+"=") || validPDFBytes(body+"A") {
+		t.Fatal("相同编码长度的 PDF 未按实际字节数限制在 20 MiB")
+	}
+}
+
+// BenchmarkPDFValidation 对比协议投影与严格预算准入处理同一份 4 MiB PDF 的耗时和临时内存。
+// 参数 b 为 Go 基准上下文；只在计时前构造合成文件，异常立即失败，内存夹具由测试进程回收。
+func BenchmarkPDFValidation(b *testing.B) {
+	const size = 4 << 20
+	raw := bytes.Repeat([]byte("x"), size)
+	copy(raw, "%PDF-1.4\n")
+	encoded := base64.StdEncoding.EncodeToString(raw)
+	for _, protocol := range []string{"openai-chat", "anthropic-messages"} {
+		part, err := encodePDFPart(ContentPart{Type: "file", Filename: "sample.pdf", URL: "data:application/pdf;base64," + encoded}, protocol)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.Run(protocol+"/project", func(b *testing.B) {
+			b.ReportAllocs()
+			b.SetBytes(size)
+			for b.Loop() {
+				if _, err := parsePDFPart(part, protocol, "user"); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+		b.Run(protocol+"/budget", func(b *testing.B) {
+			b.ReportAllocs()
+			b.SetBytes(size)
+			for b.Loop() {
+				if err := ValidateBudgetInputPDF(part, protocol); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
 
 // pdfBody 构造带有前后文本的协议内联 PDF；protocol 为入口协议，返回独立请求与原始文件数据。
 // 供纯内存跨协议测试使用，不访问外部服务或写入用户文件，测试结束由 GC 回收。
