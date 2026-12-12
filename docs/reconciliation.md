@@ -101,6 +101,8 @@ A contract describes log fields, not every model supported by a gateway. Missing
 
 NewAPI `other` must be a valid JSON object (including an empty object). Missing, malformed or `null` evidence cannot mean “zero cache”; normalized usage and reference cost remain unknown. Under a confirmed OpenAI usage contract, total cache creation plus one explicit `30m` or `12h` bucket can determine the other bucket by conservation. Missing both buckets or inconsistent totals do not establish a TTL. This derivation applies only to the OpenAI two-bucket contract above; provided Anthropic 5m/1h buckets must still sum to total creation. Sub2API cache counters follow that version’s optional-zero semantics and are not required on every row.
 
+Under `newapi_04dfcbb7`, older logs for recognized GPT and DeepSeek model IDs may omit `other.usage_semantic`. An explicit null, boolean, number, array or object shows “Usage semantics or version contract is unknown”. The supplier charge stays visible. No reference amount or price difference is calculated for that row. Exports mark the invalid field as null and omit the original object.
+
 ## Collect or import a period
 
 Dates include both selected days in the source timezone. For example, `2026-12-01` to `2026-12-01` means that local calendar day. API callers may use RFC3339 timestamps with a half-open interval: start included, end excluded. The limit is 31 source-calendar days and 10,000 supplier records; exceeding it fails instead of silently truncating a successful result.

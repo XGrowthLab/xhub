@@ -182,10 +182,11 @@ func deepSeekPeak(ctx Context) (bool, string) {
 	return !*ctx.Holiday, ""
 }
 
-// Analyze 将归一化、参考试算与已声明金额合为可保存证据；不解析执行任意expr_b64。
+// Analyze 供单次试算与账单导入调用，把 input 的归一化、参考试算与已声明金额合为带规则版本的证据。
+// 不解析执行任意 expr_b64，语义不明时不产生参考金额或差额，不修改已记账费用。
 // 金额不明/维度不足时保留unknown，已知的基础价与实扣差额单列，剩余残差不擅称舍入或倍率错误。
 func Analyze(input Input) Analysis {
-	a := Analysis{Version: Version, Differences: []Difference{}}
+	a := Analysis{Version: AnalysisVersion, Differences: []Difference{}}
 	a.Normalization = Normalize(input.Platform, input.UsageContract, input.Model, input.Record)
 	a.Estimate = Estimate{Status: "unknown", Components: []Component{}, Reasons: append([]string(nil), a.Normalization.Reasons...)}
 	if a.Normalization.Usage != nil {

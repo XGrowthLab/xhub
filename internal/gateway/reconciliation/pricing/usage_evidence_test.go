@@ -80,3 +80,41 @@ func TestNewAPICacheWriteEitherTTL(t *testing.T) {
 		})
 	}
 }
+
+// TestNewAPIUsageSemanticType 在固定版本的 NewAPI 文本日志上区分合法省略与损坏的语义标记。
+// 参数 t 负责子例。试算时保留供应商实扣，损坏证据不得产生参考金额或差额。全部为内存数据，无外部清理。
+func TestNewAPIUsageSemanticType(t *testing.T) {
+	for _, model := range []string{"gpt-6.2-sol", "deepseek-flash"} {
+		for _, tc := range []struct {
+			name  string
+			other any
+			valid bool
+		}{
+			{"omitted", map[string]any{}, true},
+			{"explicit", map[string]any{"usage_semantic": "openai"}, true},
+			{"unknown", map[string]any{"usage_semantic": "other"}, false},
+			{"null", map[string]any{"usage_semantic": nil}, false},
+			{"boolean", map[string]any{"usage_semantic": false}, false},
+			{"number", map[string]any{"usage_semantic": 0}, false},
+			{"array", map[string]any{"usage_semantic": []string{"openai"}}, false},
+			{"object", map[string]any{"usage_semantic": map[string]any{}}, false},
+			{"encoded", `{"usage_semantic":42}`, false},
+		} {
+			t.Run(model+"/"+tc.name, func(t *testing.T) {
+				a := Analyze(Input{Platform: "newapi", UsageContract: "newapi_04dfcbb7", Model: model, ObservedUSD: "0.1", Record: map[string]any{"prompt_tokens": 100, "completion_tokens": 10, "other": tc.other}})
+				if a.Version != AnalysisVersion || a.ObservedUSD != "0.1" {
+					t.Fatalf("遗漏规则版本或改变了观察金额：%+v", a)
+				}
+				if tc.valid {
+					if a.Normalization.Usage == nil || a.Normalization.Usage.OrdinaryInput != 100 || (model == "gpt-6.2-sol" && a.Estimate.ReferenceUSD == "") {
+						t.Fatalf("合法历史行未按契约归一化：%+v", a)
+					}
+					return
+				}
+				if a.Normalization.Status != "unknown" || len(a.Normalization.Reasons) != 1 || a.Normalization.Reasons[0] != "usage_semantics_unknown" || a.Normalization.Usage != nil || a.Estimate.Status != "unknown" || a.Estimate.ReferenceUSD != "" || a.DifferenceUSD != "" || len(a.Differences) > 0 {
+					t.Fatalf("损坏语义仍参与参考试算：%+v", a)
+				}
+			})
+		}
+	}
+}

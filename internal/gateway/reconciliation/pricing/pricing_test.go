@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// TestGatewayOfficialFixtures 将独立Decimal样本送入产品规则，覆盖三条实机日志和26条源码合成/负向样本。
+// TestGatewayOfficialFixtures 将独立Decimal样本送入产品规则，覆盖三条实机日志和 27 条源码合成/负向样本，包括异常语义。
 // 原始数据来源种类保留；测试不访问公网或修改资金。期望金额由独立样例提供，不能由产品函数生成。
 func TestGatewayOfficialFixtures(t *testing.T) {
 	raw, err := os.ReadFile("testdata/gateway-fixtures.json")

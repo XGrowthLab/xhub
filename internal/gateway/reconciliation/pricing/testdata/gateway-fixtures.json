@@ -1340,6 +1340,35 @@
       }
     },
     {
+      "id": "newapi_invalid_semantic_type",
+      "platform": "newapi",
+      "provenance": {
+        "kind": "source_derived_synthetic_negative",
+        "revision": "04dfcbb7128982d78b63a2ecb15f6d20c7305f44",
+        "not_live_inference": true
+      },
+      "contract": "newapi_openai_inclusive",
+      "raw": {
+        "id": 1,
+        "request_id": "fixture-invalid-semantic",
+        "user_id": 1,
+        "token_id": 1,
+        "type": 2,
+        "model_name": "gpt-6.2-sol",
+        "prompt_tokens": 1000,
+        "completion_tokens": 100,
+        "quota": 500,
+        "other": {
+          "usage_semantic": null,
+          "cache_tokens": 100
+        }
+      },
+      "profile": "gpt62sol",
+      "expected": {
+        "status": "usage_semantics_unknown"
+      }
+    },
+    {
       "id": "newapi_openai_overlapping_counts_invalid",
       "platform": "newapi",
       "provenance": {

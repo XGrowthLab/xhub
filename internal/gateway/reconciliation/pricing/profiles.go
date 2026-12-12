@@ -9,6 +9,10 @@ import (
 
 const Version = "official-reference-2026-12-01-v2"
 
+// AnalysisVersion 将用量解释规则纳入对账批次和逐笔试算版本。修复语义校验后重新采集会生成新分析，
+// 保留旧批次，同时不改变参考价卡核验时间、部署报价或管理员已预览的价格指纹。
+const AnalysisVersion = Version + "-usage-v2"
+
 var dimensions = []string{"ordinary_input", "cache_read", "cache_write_5m", "cache_write_1h", "cache_write_30m", "cache_write_12h", "output_total"}
 
 // Profiles 返回经2026-12-01官方资料核对的独立价卡副本；没有历史时间线的快照只用于带限制的参考计算。
