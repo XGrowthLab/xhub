@@ -1,4 +1,4 @@
-// history-pack 对旧会话执行一个有界的转换或反向还原批次，试算由 storage-report plan 提供。
+// history-pack 对旧会话执行一个有界的压缩、重压缩或还原批次，试算由 storage-report plan 提供。
 package main
 
 import (
@@ -23,8 +23,8 @@ func run(ctx context.Context, args []string, dsn string) ([]byte, error) {
 	if len(args) > 0 && args[0] == "recover" {
 		return recoverFromBackup(ctx, args[1:], dsn, os.Stdin)
 	}
-	if len(args) < 1 || (args[0] != "pack" && args[0] != "restore") {
-		return nil, errors.New("expected pack or restore")
+	if len(args) < 1 || (args[0] != "pack" && args[0] != "repack" && args[0] != "restore") {
+		return nil, errors.New("expected pack, repack or restore")
 	}
 	f := flag.NewFlagSet("history-pack", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
@@ -46,8 +46,11 @@ func run(ctx context.Context, args []string, dsn string) ([]byte, error) {
 	if o.Before, err = time.Parse(time.RFC3339, *before); err != nil {
 		return nil, errors.New("invalid cutoff")
 	}
+	if args[0] == "repack" && *manifest == "" {
+		return nil, errors.New("repack requires --backup-manifest")
+	}
 	if *manifest != "" {
-		if args[0] != "pack" {
+		if args[0] == "restore" {
 			return nil, errors.New("backup manifest is only valid for packing")
 		}
 		file, err := os.Open(*manifest)

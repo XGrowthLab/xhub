@@ -38,6 +38,18 @@ func TestHistoryPackCLI(t *testing.T) {
 	if e != nil || json.Unmarshal(raw, &p) != nil || p.Selected != 1 || p.Scanned != 1 {
 		t.Fatal("单条试点失败", string(raw), e)
 	}
+	repack := []string{"repack", "--execute", cutoff, "--reserve-bytes=64", "--key-digest=" + key}
+	if out, err := run(ctx, repack, dsn); err == nil || out != nil {
+		t.Fatal("缺清单仍能执行重压缩")
+	}
+	manifest := filepath.Join(t.TempDir(), "verified")
+	if err := os.WriteFile(manifest, []byte(fmt.Sprintf("%s %x\n", key, sha256.Sum256([]byte(value)))), 0600); err != nil {
+		t.Fatal(err)
+	}
+	raw, e = run(ctx, append(repack, "--backup-manifest="+manifest), dsn)
+	if e != nil || json.Unmarshal(raw, &p) != nil || p.Mode != "repack" || p.Kept != 1 || p.Selected != 0 {
+		t.Fatal("已足够小的帧被改写", e, string(raw))
+	}
 	args[0] = "restore"
 	raw, e = run(ctx, args, dsn)
 	if e != nil || json.Unmarshal(raw, &p) != nil || p.Restored != 1 {

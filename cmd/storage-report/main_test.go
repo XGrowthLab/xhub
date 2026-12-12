@@ -53,6 +53,10 @@ func TestStorageReportCLI(t *testing.T) {
 	if err != nil || json.Unmarshal(p, &plan) != nil || plan.More || plan.Scanned != 0 {
 		t.Fatalf("空批次的 CLI 契约错误: %v", err)
 	}
+	p, err = run(ctx, []string{"plan", "--repack", "--before=" + time.Now().UTC().Format(time.RFC3339)}, dsn)
+	if err != nil || json.Unmarshal(p, &plan) != nil || plan.Mode != "repack-plan" || plan.Scanned != 0 {
+		t.Fatalf("重压缩试算未返回独立只读进度 %v", err)
+	}
 	if _, err = run(ctx, append([]string{"snapshot", "--deployment=other"}, "--baseline="+path), dsn); err == nil {
 		t.Fatal("跨部署基线被接受")
 	}

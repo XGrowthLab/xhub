@@ -39,7 +39,7 @@ type PlanOptions struct {
 	ReserveBytes int64
 }
 
-// Plan 返回一个已完成的试算、转换或还原批次。Selected 是有收益的候选，在 pack 模式下是已提交的新帧。
+// Plan 返回一个已完成的试算、转换或还原批次。Selected 是有收益的候选，在 pack 和 repack 模式下是已提交的新帧。
 // Deferred 表示超大行，Covered 表示同键已有新格式；二者均未读取旧正文。AlreadyPacked、Malformed、Unbacked 与 Changed 说明跳过原因（含已被网关改写的行），Restored 是已还原数。
 type Plan struct {
 	Unbacked       int       `json:"not_backed_up_or_changed"`
@@ -117,14 +117,23 @@ func Estimate(ctx context.Context, db *sql.DB, o PlanOptions) (*Plan, error) {
 	return processBatch(ctx, db, o, "plan")
 }
 
-// Convert 在单个事务中执行选定的 pack 或 restore 批次。只有备份检查及所有节点兼容读取后，操作员才从独立命令调用。
+// EstimateRepack 在 ctx 指定的期限内按 o 的预算试算已压缩旧历史，不更改 db。
+// 返回与 repack 相同的收益口径和独立只读游标。调用方不能把试算进度当成已提交进度。
+func EstimateRepack(ctx context.Context, db *sql.DB, o PlanOptions) (*Plan, error) {
+	return processBatch(ctx, db, o, "repack-plan")
+}
+
+// Convert 在单个事务中执行选定的 pack、repack 或 restore 批次。只有备份检查及所有节点兼容读取后，操作员才从独立命令调用。
 // 以与网关相同的响应键锁串行化，提交之前从数据库逐条读回核验，失败回滚整批。
 func Convert(ctx context.Context, db *sql.DB, o PlanOptions, mode string) (*Plan, error) {
 	if mode == "restore" && o.Preimages != nil {
 		return nil, OperatorError("preimage verification applies only to packing")
 	}
-	if mode != "pack" && mode != "restore" {
-		return nil, OperatorError("expected pack or restore")
+	if mode == "repack" && o.Preimages == nil {
+		return nil, OperatorError("repack requires a verified backup manifest")
+	}
+	if mode != "pack" && mode != "restore" && mode != "repack" {
+		return nil, OperatorError("expected pack, repack or restore")
 	}
 	return processBatch(ctx, db, o, mode)
 }
@@ -146,7 +155,8 @@ func processBatch(ctx context.Context, db *sql.DB, o PlanOptions, mode string) (
 	if err != nil {
 		return nil, err
 	}
-	opts := sql.TxOptions{ReadOnly: mode == "plan", Isolation: sql.LevelReadCommitted}
+	repack := mode == "repack" || mode == "repack-plan"
+	opts := sql.TxOptions{ReadOnly: mode == "plan" || mode == "repack-plan", Isolation: sql.LevelReadCommitted}
 	if opts.ReadOnly {
 		opts.Isolation = sql.LevelRepeatableRead
 	}
@@ -186,7 +196,7 @@ func processBatch(ctx context.Context, db *sql.DB, o PlanOptions, mode string) (
 	}
 	selectRow := candidateSelect(cols)
 	condition := ""
-	if mode == "restore" {
+	if mode == "restore" || repack {
 		condition = " AND k.history_frame IS NOT NULL "
 	}
 	params := []any{after, legacyKeyPattern, cutoff, o.Rows + 1}
@@ -219,6 +229,10 @@ func processBatch(ctx context.Context, db *sql.DB, o PlanOptions, mode string) (
 		return nil, err
 	}
 	p := &Plan{Before: o.Before.UTC(), Codec: "zstd", Reserve: o.ReserveBytes, Next: cursor, Mode: mode}
+	var pending []repackFrame
+	if repack {
+		p.Codec = "zstd-better"
+	}
 	for _, c := range batch {
 		if p.Scanned == o.Rows {
 			break
@@ -231,7 +245,7 @@ func processBatch(ctx context.Context, db *sql.DB, o PlanOptions, mode string) (
 		}
 		unbacked := o.Preimages != nil && expected == nil
 		changed := false
-		if !unbacked && mode != "plan" && !c.covered && c.packed == (mode == "restore") {
+		if !unbacked && !repack && mode != "plan" && !c.covered && c.packed == (mode == "restore") {
 			if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", c.key); err != nil {
 				return nil, err
 			}
@@ -246,10 +260,12 @@ func processBatch(ctx context.Context, db *sql.DB, o PlanOptions, mode string) (
 			p.Changed++
 		case c.covered:
 			p.Covered++
-		case c.packed && mode != "restore":
+		case c.packed && mode != "restore" && !repack:
 			p.AlreadyPacked++
 		case unbacked:
 			p.Unbacked++
+		case repack && (c.raw < 1 || c.stored < 1):
+			return nil, errors.New("invalid packed history metadata")
 		case c.raw > o.RecordBytes:
 			p.Deferred++
 			p.DeferredRaw += c.raw
@@ -260,7 +276,15 @@ func processBatch(ctx context.Context, db *sql.DB, o PlanOptions, mode string) (
 			if c.raw > o.BatchBytes-p.Read {
 				p.More = true
 			}
-			if !p.More {
+			if !p.More && repack {
+				next, e := prepareRepack(ctx, tx, c, p, expected)
+				if e != nil {
+					return nil, e
+				}
+				if next != nil && !opts.ReadOnly {
+					pending = append(pending, *next)
+				}
+			} else if !p.More {
 				if err = processRecord(ctx, tx, c, p, mode, expected); err != nil {
 					return nil, err
 				}
@@ -275,6 +299,12 @@ func processBatch(ctx context.Context, db *sql.DB, o PlanOptions, mode string) (
 		p.Next = cutoff + "/" + strings.TrimPrefix(c.key, historyPrefix)
 		if mode != "plan" {
 			p.Next = resumePrefix + p.Next
+		}
+	}
+	// 强压缩先全部完成，再按主键顺序短时取锁。待写帧总量低于本批原文预算，网关无需等待编码。
+	for _, next := range pending {
+		if err = applyRepack(ctx, tx, next, p); err != nil {
+			return nil, err
 		}
 	}
 	p.More = len(batch) > p.Scanned
