@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/sunqirui1987/xhub/internal/config"
 	dpdiagnostics "github.com/sunqirui1987/xhub/internal/dataplane/diagnostics"
@@ -15,6 +16,9 @@ import (
 	"github.com/sunqirui1987/xhub/internal/util"
 )
 
+// 透传不会删除客户端工具，公开错误与候选日志都不能建议为透传打开普通接口的可选降级。
+const nativeSearchDisabledMessage = "web_search is disabled for this native endpoint. Remove the hosted search request or choose a model that supports it."
+
 // routeDiagnosis 保存目录匹配、停用、兼容、权重分配和冷却各阶段的只读统计。
 // 由 DiagnoseRoute 创建，Failure 映射错误类别，Log 输出关联 callID 的诊断。
 // 统计不推进随机或轮询调度、不证明权限，也不能替代 Schedule 返回的真实执行候选。
@@ -23,6 +27,8 @@ type routeDiagnosis struct {
 	loaded, matched, disabled, compatible, available, cooling, zeroWeight int
 	// 请求能力入口，用于诊断协议兼容，而非出站 URL。
 	endpoint string
+	// 透传禁用托管搜索时只留声明位置，不能把整个用户请求挂到诊断对象上。
+	nativeSearchField string
 	// 兼容性筛选的逐部署决定及排除理由，保留给日志解释。
 	decisions []providerdeployment.CandidateDecision
 	// 模板分配中已不对应当前部署的配置，用于提示陈旧 ID。
@@ -34,6 +40,7 @@ type routeDiagnosis struct {
 // DiagnoseRoute 只读分析候选消失在哪个路由阶段，供执行失败日志与错误响应使用。
 // 参数 directory 为完整目录，eligible 为能力候选；alias、endpoint 指定请求模型与入口；settings、state 是当前模板与运行快照；dialogue 为可选对话需求；adapted 区分适配与原生检查；nativeBody 是可选原生正文。
 // 返回 routeDiagnosis，含模型/组匹配、停用、能力、权重、冷却等统计与最终失败原因。
+// 透传请求仅从已确认的搜索拒绝补充公开字段，不用正文推测没有匹配候选时的原因。
 // 执行器没有候选时调用；复制必要目录元数据以匹配停用模型，不能改变真实目录或让诊断本身推进随机/轮询调度。
 // 只观察配置与状态，不发送探测、不扣费、不修复旧权重；管理员应根据诊断修正模板或部署。
 func DiagnoseRoute(directory, eligible []config.ModelEntry, alias, endpoint string, settings router.RouteSettings, state router.State, dialogue *llmdialogue.Dialogue, adapted bool, nativeBody ...map[string]any) routeDiagnosis {
@@ -50,6 +57,16 @@ func DiagnoseRoute(directory, eligible []config.ModelEntry, alias, endpoint stri
 	}
 	// 决定按启用候选在前、停用候选在后存放；响应映射只依据启用候选。
 	_, d.decisions = providerdeployment.Candidates(matched, endpoint, dialogue, nativeBody...)
+	if !adapted && len(nativeBody) > 0 {
+		for i, decision := range d.decisions {
+			if errors.Is(decision.CapabilityError, llmdialogue.ErrWebSearchUnsupported) {
+				if d.nativeSearchField == "" {
+					d.nativeSearchField = llmdialogue.NativeWebSearchField(strings.TrimPrefix(endpoint, "bypass:"), nativeBody[0])
+				}
+				d.decisions[i].Reason = nativeSearchDisabledMessage
+			}
+		}
+	}
 	// 单独匹配暂停目录，避免全局暂停计数把其他公开模型误判为已禁用；复制元数据不修改共享配置。
 	var paused []config.ModelEntry
 	for _, dep := range directory {
@@ -163,6 +180,7 @@ func (d routeDiagnosis) Failure(alias string) (int, string, string, string) {
 
 // ProtocolProblems 返回启用候选中的公开能力拒绝。pinned 非空时只查看必须续接的部署；
 // 普通请求只在兼容候选为零时返回。多连接的同一错误按协议及字段去重，不公开部署或凭据信息。
+// 透传使用实际入口协议，不建议调用者使用只适用于协议转换的可选搜索降级；无匹配时返回空切片。
 func (d routeDiagnosis) ProtocolProblems(pinned string) []dpdiagnostics.ProtocolProblem {
 	if pinned == "" && d.compatible > 0 {
 		return nil
@@ -187,7 +205,14 @@ func (d routeDiagnosis) ProtocolProblems(pinned string) []dpdiagnostics.Protocol
 			continue
 		}
 		profile, _ := providerdeployment.Execution(decision.Deployment)
-		problem := dpdiagnostics.NewProtocolProblem(field, profile.Protocol, detail)
+		target := profile.Protocol
+		if d.nativeSearchField != "" && errors.Is(err, llmdialogue.ErrWebSearchUnsupported) {
+			// 同一连接可能还验证了主协议以外的透传入口。此处没有转换，目标就是本次请求的协议。
+			target = strings.TrimPrefix(d.endpoint, "bypass:")
+			field = d.nativeSearchField
+			detail = nativeSearchDisabledMessage
+		}
+		problem := dpdiagnostics.NewProtocolProblem(field, target, detail)
 		if !seen[problem] {
 			problems = append(problems, problem)
 			seen[problem] = true

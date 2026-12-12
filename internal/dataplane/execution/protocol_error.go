@@ -23,9 +23,18 @@ func writeProtocolValidation(w http.ResponseWriter, path, source string, err err
 	writeProtocolRejection(w, path, http.StatusBadRequest, "unsupported_capability", "request_validation", source, "", problems, nil)
 }
 
-// writeProtocolRejection 记录并返回外发前的兼容拒绝。problems 至少含一项，来自校验或匹配候选。
-// routing 为已有内部快照，只用于日志。状态码及原生错误包络沿用调用方选择。
+// writeProtocolRejection 为普通入口记录并写回外发前的兼容拒绝；path、status、kind 选择错误包络。
+// stage、source、reason、problems、routing 为公开诊断和仅供日志的快照，约束见 recordProtocolRejection。
+// 无返回值，直接写入响应；透传还需原有稳定原因码，因此只复用下方的记录和格式化步骤。
 func writeProtocolRejection(w http.ResponseWriter, path string, status int, kind, stage, source, reason string, problems []dpdiagnostics.ProtocolProblem, routing map[string]any) {
+	message, field := recordProtocolRejection(w, stage, source, reason, problems, routing)
+	util.WriteTypedFieldError(w, path, status, kind, message, field)
+}
+
+// recordProtocolRejection 为普通和透传入口登记失败阶段 stage、入口协议 source 与已确认的问题 problems。
+// w 接收阶段响应头和失败日志，routing 是只供日志的路由快照。reason 可提供受控的总体说明；
+// problems 至少含一条可公开的诊断。返回公开错误消息和唯一可定位字段（否则为空），不写状态或正文。
+func recordProtocolRejection(w http.ResponseWriter, stage, source, reason string, problems []dpdiagnostics.ProtocolProblem, routing map[string]any) (string, string) {
 	diagnostic := &dpdiagnostics.ProtocolRejection{Stage: stage, Source: source, Problems: problems}
 	dpdiagnostics.RecordEarlyFailure(w, &dpdiagnostics.UpstreamDiagnostics{Protocol: diagnostic, Routing: routing})
 	var message strings.Builder
@@ -49,5 +58,5 @@ func writeProtocolRejection(w http.ResponseWriter, path string, status int, kind
 		}
 	}
 	w.Header().Set("X-XHub-Error-Stage", stage)
-	util.WriteTypedFieldError(w, path, status, kind, message.String(), field)
+	return message.String(), field
 }

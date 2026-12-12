@@ -42,6 +42,41 @@ func TestProtocolProblemsOnlyKnownErrors(t *testing.T) {
 	}
 }
 
+// TestNativeSearchProtocolProblem 用参数 t 检查已探测的额外 Chat 入口不会误报为主协议 Responses。
+// 前置同名的禁用搜索、支持搜索和停用部署。普通请求有可用目标时不诊断，硬续接只解释其原目标。
+// 无返回值，失败时报告公开问题。探测记录与正文均为内存夹具，无外部连接或持久化清理。
+func TestNativeSearchProtocolProblem(t *testing.T) {
+	const alias, endpoint = "search", "bypass:openai-chat"
+	blocked := DiagnosticDeployment(alias, "blocked", "bypass_openai_responses", false)
+	blocked.ModelInfo["endpoint_types"] = []string{"bypass:openai-responses"}
+	blocked.ModelInfo["web_search_support"] = "unsupported"
+	sig := providerdeployment.ProbeSignature(blocked)
+	blocked.ModelInfo["protocol_probe"] = map[string]any{
+		"config_signature": sig, "connection_signature": sig, "verified": map[string]any{"openai-chat": true},
+	}
+	enabled := DiagnosticDeployment(alias, "enabled", "bypass_openai_chat", false)
+	enabled.ModelInfo["endpoint_types"] = []string{endpoint}
+	disabled := DiagnosticDeployment(alias, "disabled", "bypass_openai_chat", true)
+	disabled.ModelInfo["web_search_support"] = "unsupported"
+	body := map[string]any{"web_search_options": map[string]any{"private": "not for logs"}}
+	dir := []config.ModelEntry{blocked, enabled, disabled}
+	d := DiagnoseRoute(dir, []config.ModelEntry{enabled}, alias, endpoint, router.BuiltinSettings().ForModel(alias), router.State{}, nil, false, body)
+	for _, pin := range []string{"", "enabled", "disabled", "unknown"} {
+		if got := d.ProtocolProblems(pin); len(got) != 0 {
+			t.Fatalf("目标 %q 不得继承其他部署的拒绝: %+v", pin, got)
+		}
+	}
+	got := d.ProtocolProblems("blocked")
+	if len(got) != 1 || got[0].Field != "web_search_options" || got[0].Target != "openai-chat" ||
+		!strings.Contains(got[0].Details, "web_search") || strings.Contains(got[0].Details, "not for logs") {
+		t.Fatalf("原生诊断没有指向实际活跃的透传入口及受控字段: %+v", got)
+	}
+	snapshot, err := json.Marshal(d.Snapshot(router.BuiltinSettings().ForModel(alias), "blocked"))
+	if err != nil || !strings.Contains(string(snapshot), got[0].Details) || strings.Contains(string(snapshot), "optional-search fallback") {
+		t.Fatalf("候选日志和公开错误不应给出矛盾的降级建议: %s err=%v", snapshot, err)
+	}
+}
+
 // DiagnosticDeployment 构造路由诊断测试的隔离部署。
 // 参数 name/id/transport/disabled 为公开别名、稳定 ID、协议及停用标志；返回新配置。
 // 故意使用带假密码及查询参数的地址检验日志投影，纯内存，不拨号或持久化。

@@ -3,6 +3,7 @@
 package execution
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +24,57 @@ import (
 	"github.com/sunqirui1987/xhub/internal/router"
 	"github.com/sunqirui1987/xhub/internal/util"
 )
+
+// TestNativeSearchRejectionScope 验证透传拒绝只说明当前公开模型上可见的能力问题，不能泄露其他部署。
+// 参数 t 控制内存宿主和本地 HTTP 陷阱；覆盖同一能力、混合拒绝、未知模型及仅端点不符四种结果。
+// 无返回值，失败时报告公开响应及分类差异；所有请求应在发往上游前结束，本地服务由 t.Cleanup 回收。
+func TestNativeSearchRejectionScope(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("原生能力或端点不匹配的请求不应出站")
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	t.Cleanup(upstream.Close)
+	chat := Deployment("search", "private-chat", "sk-fixture", upstream.URL, "bypass_openai_chat", nil)
+	chat.ModelInfo["id"] = "private-chat-id"
+	chat.ModelInfo["web_search_support"] = "unsupported"
+	responses := Deployment("search", "private-responses", "sk-fixture", upstream.URL, "bypass_openai_responses", nil)
+	responses.ModelInfo["id"] = "private-responses-id"
+	for _, tc := range []struct {
+		name, alias, kind, reason string
+		deployments               []config.ModelEntry
+		diagnostic                bool
+	}{
+		{"search disabled", "search", "unsupported_capability", "protocol_unsupported", []config.ModelEntry{chat}, true},
+		{"mixed exclusions", "search", "invalid_request", "", []config.ModelEntry{responses, chat}, true},
+		{"unknown model", "absent", "invalid_request", "", []config.ModelEntry{chat}, false},
+		{"endpoint mismatch", "search", "invalid_request", "", []config.ModelEntry{responses}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := &logicHost{client: upstream.Client(), models: tc.deployments}
+			body := `{"model":"` + tc.alias + `","messages":[{"role":"user","content":"private-prompt"}],"web_search_options":{}}`
+			rec := host.call(t, http.MethodPost, "/bypass/openai/v1/chat/completions", body)
+			var doc struct {
+				Error struct{ Type, Reason, Param, Message string }
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil || rec.Code != 400 || doc.Error.Type != tc.kind || doc.Error.Reason != tc.reason {
+				t.Fatalf("原有状态或错误分类改变: status=%d body=%s err=%v", rec.Code, rec.Body, err)
+			}
+			for _, secret := range []string{"private-", "sk-fixture", upstream.URL} {
+				if strings.Contains(rec.Body.String(), secret) {
+					t.Fatalf("原生错误泄露非公开字段: %s", rec.Body)
+				}
+			}
+			stage := rec.Header().Get("X-XHub-Error-Stage")
+			if tc.diagnostic {
+				if stage != "request_validation" || doc.Error.Param != "web_search_options" || strings.Contains(doc.Error.Message, "model not found") || strings.Contains(doc.Error.Message, "optional-search fallback") {
+					t.Fatalf("透传不能转成可选搜索降级或误报模型不存在: stage=%q body=%s", stage, rec.Body)
+				}
+			} else if stage != "" || doc.Error.Param != "" || !strings.Contains(doc.Error.Message, "model not found") {
+				t.Fatalf("不能把其他模型或端点的搜索策略误报给调用方: stage=%q body=%s", stage, rec.Body)
+			}
+		})
+	}
+}
 
 // TestEndpointAndModelLogic 验证按显式端点选择 Chat、Ark、七牛及自定义部署，模型替换、鉴权、任务归属及缺失/歧义配置的完整请求结果。
 // 参数 t 为 Go 测试上下文；返回值无，断言失败定位具体协议、路由或日志行为。
