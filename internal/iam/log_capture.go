@@ -209,47 +209,49 @@ func reconcileCaptureQuota(s *xorm.Session, scope string) error {
 	return err
 }
 
-// PurgeExpiredLogCaptures 最多清理 limit 条到期正文，now 为清理边界。
-// 容量计数在同一独立事务中回收；异常时重算剩余占用，重算失败整体回滚；不删除账单、诊断摘要或续聊历史。
+// PurgeExpiredLogCaptures 供网关定时任务在 ctx 有效期内清理截至 now 到期的正文，limit 限定本批条数。
+// 返回实际提交的删除数和错误。只回收正文及其占用，修复失败或事务取消时整体回滚，保留账单、诊断摘要和续聊历史。
 func (db *DB) PurgeExpiredLogCaptures(ctx context.Context, now time.Time, limit int) (int, error) {
 	if limit < 1 || limit > 10000 {
 		return 0, ErrInvalid
 	}
 	count := 0
 	err := db.captureTransaction(ctx, func(s *xorm.Session) error {
-		type expired struct {
-			UserID    string `xorm:"'user_id'"`
-			SizeBytes int64  `xorm:"'size_bytes'"`
+		var rows []struct {
+			Deleted int    `xorm:"'deleted'"`
+			Repair  string `xorm:"'repair'"`
 		}
-		var rows []expired
-		// 先限定批量再删除，减少持锁期间往返；失败由整个事务回滚。
-		if err := s.SQL(`WITH expired AS (SELECT request_id FROM request_log_captures WHERE expires_at <= ? ORDER BY expires_at, request_id LIMIT ?) DELETE FROM request_log_captures WHERE request_id IN (SELECT request_id FROM expired) RETURNING user_id, size_bytes`, now, limit).Find(&rows); err != nil {
+		// 写入也需要全局容量锁。直接按实际删除的字节聚合并批量扣减，避免在锁内逐用户往返数据库。
+		// 无归属的全局记录仅计入总量。左连接保证没有异常计数时仍返回一行（包括空批次）。
+		if err := s.SQL(`WITH expired AS (
+			SELECT request_id FROM request_log_captures
+			WHERE expires_at <= ? ORDER BY expires_at, request_id LIMIT ?
+		), removed AS (
+			DELETE FROM request_log_captures WHERE request_id IN (SELECT request_id FROM expired)
+			RETURNING user_id, size_bytes
+		), deltas AS (
+			SELECT 'global' AS scope, SUM(size_bytes)::bigint AS released FROM removed HAVING COUNT(*) > 0
+			UNION ALL
+			SELECT 'user:' || user_id, SUM(size_bytes)::bigint FROM removed WHERE user_id <> '' GROUP BY user_id
+		), adjusted AS (
+			UPDATE request_log_capture_quotas q SET size_bytes = q.size_bytes - d.released
+			FROM deltas d WHERE q.scope = d.scope AND q.size_bytes >= d.released
+			RETURNING q.scope
+		)
+		SELECT n.deleted, COALESCE(m.scope, '') AS repair
+		FROM (SELECT COUNT(*) AS deleted FROM removed) n
+		LEFT JOIN (SELECT scope FROM deltas EXCEPT SELECT scope FROM adjusted) m ON TRUE`, now, limit).Find(&rows); err != nil {
 			return err
 		}
-		deltas := map[string]int64{}
+		// 同一条 SQL 的其他子查询仍使用删除前的快照，必须在下一条语句中重算缺失或不足的计数。
 		for _, row := range rows {
-			deltas["global"] += row.SizeBytes
-			if row.UserID != "" {
-				deltas["user:"+row.UserID] += row.SizeBytes
-			}
-		}
-		for scope, size := range deltas {
-			result, err := s.Exec(`UPDATE request_log_capture_quotas SET size_bytes = size_bytes - ? WHERE scope = ? AND size_bytes >= ?`, size, scope, size)
-			if err != nil {
-				return err
-			}
-			n, err := result.RowsAffected()
-			if err != nil {
-				return err
-			}
-			if n != 1 {
-				// 单个损坏的计数不能让到期正文永久阻塞；全局锁确保重算不会与写入交叉。
-				if err := reconcileCaptureQuota(s, scope); err != nil {
-					return fmt.Errorf("reconcile capture quota %s: %w", scope, err)
+			count = row.Deleted
+			if row.Repair != "" {
+				if err := reconcileCaptureQuota(s, row.Repair); err != nil {
+					return fmt.Errorf("reconcile capture quota %s: %w", row.Repair, err)
 				}
 			}
 		}
-		count = len(rows)
 		return nil
 	})
 	if err != nil {

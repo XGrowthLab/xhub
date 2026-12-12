@@ -14,7 +14,7 @@ import (
 )
 
 // TestUserContractPersonalLogCapture 使用真实网关、本地上游和独立 PostgreSQL 验证个人开关、接口契约与正文生命周期。
-// 覆盖本人及其他用户、关闭、全局优先、唯一正文存储、到期和账单保留；夹具自动回收测试资源。
+// 参数 t 提供测试上下文。检查越权、开关、全局优先、正文过期和重试后的容量与账单，夹具自动回收测试资源。
 func TestUserContractPersonalLogCapture(t *testing.T) {
 	t.Setenv("XHUB_LOG_BODY_GLOBAL_RETENTION_DAYS", "45")
 	h := openHarness(t, false)
@@ -92,6 +92,10 @@ func TestUserContractPersonalLogCapture(t *testing.T) {
 	if ok, err := h.db.Engine.Table("request_logs").Where("request_id = ?", id).Get(&stored); err != nil || !ok || stored.RequestBody != "" || stored.ProxyRequest != "" || stored.ResponseBody != "" {
 		t.Fatalf("账单日志重复保存正文: %+v err=%v", stored, err)
 	}
+	used, ok := settingsCall(http.MethodGet, member.session, nil, true).json()["used_bytes"].(float64)
+	if !ok || used <= 0 {
+		t.Fatalf("记录成功后应返回非零正文占用，实际 %v", used)
+	}
 	before := detail["spend"]
 	if _, err := h.db.Engine.Exec(`UPDATE request_log_captures SET expires_at = ? WHERE request_id = ?`, time.Now().Add(-time.Minute), id); err != nil {
 		t.Fatal(err)
@@ -105,6 +109,21 @@ func TestUserContractPersonalLogCapture(t *testing.T) {
 	}
 	if n, err := h.db.PurgeExpiredLogCaptures(t.Context(), time.Now(), 100); err != nil || n != 1 {
 		t.Fatalf("到期清理失败: %d %v", n, err)
+	}
+	if n, err := h.db.PurgeExpiredLogCaptures(t.Context(), time.Now(), 100); err != nil || n != 0 {
+		t.Fatalf("同一批次重试应当无操作，实际删除 %d，错误 %v", n, err)
+	}
+	if got := settingsCall(http.MethodGet, member.session, nil, true).json()["used_bytes"]; got != float64(0) {
+		t.Fatalf("清理后个人正文容量没有归零，原占用 %v，剩余 %v", used, got)
+	}
+	after := logDetail(t, h, member.session, id)
+	for _, field := range []string{"spend", "total_tokens", "prompt_tokens", "completion_tokens"} {
+		if detail[field] == nil || after[field] != detail[field] {
+			t.Fatalf("清理前后 %s 不一致或缺失，原值 %v，现值 %v", field, detail[field], after[field])
+		}
+	}
+	if n, err := h.db.Engine.Table("usage_events").Where("request_id = ?", id).Count(); err != nil || n != 1 {
+		t.Fatalf("清理重试后应保留唯一用量记录，实际 %d，错误 %v", n, err)
 	}
 	h.ok(http.MethodPut, "/account/log-capture", member.session, map[string]any{"enabled": false})
 	response = h.ok(http.MethodPost, "/v1/chat/completions", member.key, request)

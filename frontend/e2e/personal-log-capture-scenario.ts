@@ -51,7 +51,7 @@ export function registerPersonalLogCapture(locale: "zh-CN" | "en") {
   });
 }
 
-/** 验证运维命令在真实日志页上的效果。参数为登录页面、鉴权头、语言及旧/新日志标识，返回异步验证结果。
+/** 验证旧正文清理和独立正文到期后的真实日志页。参数为登录页面、鉴权头、语言及旧/新日志标识，返回异步验证结果。
  * 用当前 E2E 专属数据库模拟已过期的历史正文，运行器会清理库内夹具及进程。
  */
 async function verifyLegacyRetention(page: Page, headers: Record<string, string>, locale: "zh-CN" | "en", ids: { legacyID: string; currentID: string }) {
@@ -94,6 +94,26 @@ WHERE request_id = :'requestid';`,
   const recent = await waitForLog(page.request, headers, ids.currentID);
   expect(recent.body_capture_status).toBe("saved");
   expect(JSON.stringify(recent.messages)).toContain("Synthetic capture browser request.");
+  // 仅在已验证的隔离库中推进该条正文的到期时间。即使后台还没回收容量，详情页也不能再展示正文。
+  execFileSync("docker", ["exec", "-i", "xhub-postgres", "psql", "-X", "-U", "xhub", "-d", database, "-qAt",
+    "-v", "ON_ERROR_STOP=1", "-v", "requestid=" + ids.currentID], {
+    input: `SET search_path TO ${schema};
+WITH expired AS (
+  UPDATE request_log_captures SET expires_at = now() - interval '1 minute'
+  WHERE request_id = :'requestid' RETURNING request_id, expires_at
+)
+UPDATE request_logs SET body_capture_expires_at = to_char(expired.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+FROM expired WHERE request_logs.request_id = expired.request_id;`,
+  });
+  await stableGoto(page, "/logs/?log_id=" + ids.currentID);
+  await expect(page.getByRole("note").filter({ hasText: translate(locale, "logsUX.captureExpired") })).toBeVisible();
+  await expect(page.getByText("Synthetic capture browser request.")).toHaveCount(0);
+  const expired = await waitForLog(page.request, headers, ids.currentID);
+  expect(expired.body_capture_status).toBe("expired");
+  expect(expired.spend).toBe(recent.spend);
+  expect(expired.total_tokens).toBeGreaterThan(0);
+  expect(expired.total_tokens).toBe(recent.total_tokens);
+  expect(JSON.stringify(expired)).not.toContain("Synthetic capture browser request.");
 }
 
 /** 验证已开启记录后的参数拒绝和异步失败；参数是已登录页面、会话头及语言，返回流程完成的 Promise。

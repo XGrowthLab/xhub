@@ -222,3 +222,93 @@ func TestCaptureCleanupRollsBackWhenRepairFails(t *testing.T) {
 		t.Fatalf("修复失败未回滚正文删除: %+v %v", got, err)
 	}
 }
+
+// TestCaptureCleanupBatchScopes 使用 t 的独立 PostgreSQL 验证同一批内的重复用户、匿名正文、缺失计数和分页边界。
+// 检查释放字节、空批重试和非法上限，确保未到期正文仍占用容量。testDB 在退出时回收 schema。
+func TestCaptureCleanupBatchScopes(t *testing.T) {
+	db := testDB(t)
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Second)
+	limits := CaptureLimits{PerRequest: 64, PerUser: 128, Global: 256}
+	for _, item := range []struct {
+		id, owner, body string
+		ttl             time.Duration
+	}{
+		{"a", "owner", "abc", time.Hour},
+		{"b", "owner", "defgh", time.Hour},
+		{"c", "", "abc", time.Hour},
+		{"d", "other", "de", time.Hour},
+		{"e", "owner", "f", time.Hour},
+		{"f", "other", "active", 2 * time.Hour},
+	} {
+		state, err := db.SaveLogCapture(ctx, LogCapture{RequestID: item.id, UserID: item.owner, Source: "global", CreatedAt: now, ExpiresAt: now.Add(item.ttl), Request: item.body}, limits, now)
+		if err != nil || state != "saved" {
+			t.Fatalf("准备正文 %s 失败，状态 %s，错误 %v", item.id, state, err)
+		}
+	}
+	if _, err := db.Engine.Exec("DELETE FROM request_log_capture_quotas WHERE scope = 'user:other'"); err != nil {
+		t.Fatal(err)
+	}
+	for _, limit := range []int{0, 10001} {
+		if n, err := db.PurgeExpiredLogCaptures(ctx, now.Add(time.Hour), limit); err != ErrInvalid || n != 0 {
+			t.Fatalf("非法批次 %d 未被拒绝，已删 %d，错误 %v", limit, n, err)
+		}
+	}
+	s := db.Engine.NewSession()
+	defer s.Close()
+	for _, step := range []struct {
+		deleted   int
+		remaining int64
+	}{{4, 1}, {1, 0}, {0, 0}} {
+		n, err := db.PurgeExpiredLogCaptures(ctx, now.Add(time.Hour), 4)
+		if err != nil || n != step.deleted {
+			t.Fatalf("批次预期删除 %d，实际 %d，错误 %v", step.deleted, n, err)
+		}
+		for scope, want := range map[string]int64{"global": 6 + step.remaining, "user:owner": step.remaining, "user:other": 6} {
+			if got, err := captureQuota(s, scope); err != nil || got != want {
+				t.Fatalf("批次删除 %d 后 %s 占用错误，预期 %d，实际 %d，错误 %v", n, scope, want, got, err)
+			}
+		}
+	}
+	if found, err := s.SQL("SELECT scope FROM request_log_capture_quotas WHERE scope = 'user:'").Exist(); err != nil || found {
+		t.Fatalf("匿名正文不应生成个人计数，存在 %t，错误 %v", found, err)
+	}
+}
+
+// TestCaptureCleanupConcurrentWriters 使用独立 PostgreSQL 同时发起两次清理和一次新写入。
+// 参数 t 提供上下文及自动回收的 schema。总删除数须为一，新写入的个人及全局容量须与正文相符。
+func TestCaptureCleanupConcurrentWriters(t *testing.T) {
+	db := testDB(t)
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Second)
+	limits := CaptureLimits{PerRequest: 64, PerUser: 128, Global: 256}
+	old := LogCapture{RequestID: "old", UserID: "owner", Source: "personal", CreatedAt: now, ExpiresAt: now.Add(time.Hour), Request: "old"}
+	if state, err := db.SaveLogCapture(ctx, old, limits, now); err != nil || state != "saved" {
+		t.Fatalf("前置正文写入失败 %s %v", state, err)
+	}
+	var wg sync.WaitGroup
+	var counts [2]int
+	for i := range counts {
+		wg.Go(func() {
+			n, err := db.PurgeExpiredLogCaptures(ctx, now.Add(time.Hour), 500)
+			if err != nil {
+				t.Errorf("并发清理失败 %v", err)
+			}
+			counts[i] = n
+		})
+	}
+	fresh := old
+	fresh.RequestID, fresh.ExpiresAt, fresh.Request = "new", now.Add(2*time.Hour), "current"
+	state, err := db.SaveLogCapture(ctx, fresh, limits, now)
+	wg.Wait()
+	if state != "saved" || err != nil || counts[0]+counts[1] != 1 {
+		t.Fatalf("并发新写入或清理失败 %s %v，清理数 %v", state, err, counts)
+	}
+	s := db.Engine.NewSession()
+	defer s.Close()
+	for _, scope := range []string{"global", "user:owner"} {
+		if got, err := captureQuota(s, scope); err != nil || got != int64(len(fresh.Request)) {
+			t.Fatalf("并发清理后 %s 占用错误 %d %v", scope, got, err)
+		}
+	}
+}
