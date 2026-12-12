@@ -4,6 +4,7 @@ import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { GATEWAY, UPSTREAM, login, loginAdmin, sessionBearer, stableGoto } from "./helpers";
 import { waitForLog } from "./product-fixes-scenario";
+import { storageReport } from "./storage-maintenance";
 import { translate } from "../src/i18n/translate";
 
 /** 按 locale 注册个人记录场景，无返回值；真实浏览器连接隔离网关、PostgreSQL 和本地上游，finally 关闭开关，由运行器回收独立库。 */
@@ -21,6 +22,8 @@ export function registerPersonalLogCapture(locale: "zh-CN" | "en") {
       await toggle.click();
       expect((await saving).status()).toBe(200);
       await expect(toggle).toBeChecked();
+      // 只读盘点比较本次增量，不假设同一套件内的其他账号均无历史记录。
+      const before = storageReport(["retention"]);
       const call = await page.request.post(`${GATEWAY}/v1/chat/completions`, { headers, data: { model: "gpt-4o-mini", messages: [{ role: "user", content: "Synthetic capture browser request." }] } });
       expect(call.status(), await call.text()).toBe(200);
       const id = call.headers()["x-litellm-call-id"];
@@ -28,6 +31,13 @@ export function registerPersonalLogCapture(locale: "zh-CN" | "en") {
       expect(detail.body_capture_status).toBe("saved");
       expect(JSON.stringify(detail.messages)).toContain("Synthetic capture browser request.");
       expect(detail.response).toBeTruthy();
+      const after = storageReport(["retention"]);
+      expect(after.personal.records).toBe(before.personal.records + 1);
+      expect(after.personal.logical_bytes).toBeGreaterThan(before.personal.logical_bytes);
+      expect(after.personal.term_over_30_days).toBe(before.personal.term_over_30_days);
+      expect(after.all_sources_counter_bytes).toBe(after.personal.logical_bytes + after.global.logical_bytes);
+      expect(JSON.stringify(after)).not.toContain(id);
+      expect(JSON.stringify(after)).not.toContain("Synthetic capture browser request.");
       await page.getByPlaceholder(/按 ID 搜索日志|Search logs by ID/).filter({ visible: true }).fill(id);
       await page.getByRole("row").filter({ hasText: id }).click();
       await expect(page.getByText("Synthetic capture browser request.").first()).toBeVisible();
