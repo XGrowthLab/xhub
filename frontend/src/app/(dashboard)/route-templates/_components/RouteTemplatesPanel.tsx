@@ -19,8 +19,8 @@ import {
 } from "@/components/ui/dialog";
 import RouteTemplateLibrary from "./RouteTemplateLibrary";
 import RouteTemplateBindingDialog from "./RouteTemplateBindingDialog";
-import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
-import { modelInfoCall, type RouteTemplateUsage } from "@/components/networking";
+import useRouteTemplateCatalog from "./useRouteTemplateCatalog";
+import { type RouteTemplateUsage } from "@/components/networking";
 import {
   deleteRefusalText,
   loadRouteTemplates,
@@ -32,7 +32,6 @@ import {
 import TemplateEditor from "@/components/route_templates/TemplateEditor";
 import {
   bodyFromForm,
-  deploymentsFromInfo,
   emptyForm,
   formFromBody,
   nextCopyName,
@@ -73,14 +72,13 @@ const documentText = (row: JsonView | null) => (row ? prettyDocument(row.body) :
 type BindingTemplate = { id: string; name: string };
 
 /**
- * The route template library.
+ * 路由模板库。与按需展开的密钥预览共享授权目录，传入可见模板用于解析已生效路由组。
  *
  * 参数为令牌，返回模板库和独立编辑草稿；创建、复制和更新时保存整份文档。
  * 非法 JSON 禁止保存，绑定中的模板拒绝删除；未绑定模板不影响数据面。
  */
 const RouteTemplatesPanel: React.FC<{ accessToken: string | null }> = ({ accessToken }) => {
   const t = useT();
-  const { userId, userRole } = useAuthorized();
   const [jsonValid, setJsonValid] = useState(true);
   const [jsonView, setJsonView] = useState<JsonView | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -104,21 +102,7 @@ const RouteTemplatesPanel: React.FC<{ accessToken: string | null }> = ({ accessT
   const showLibrary = !draft && !library.isError && !loading;
   const editedRow = rows.find((row) => row.id === draft?.id);
 
-  const catalog = useQuery({
-    queryKey: ["route-template-deployments", accessToken, userId, userRole],
-    enabled: Boolean(draft && accessToken && userId && userRole),
-    retry: false,
-    staleTime: 30_000,
-    queryFn: async () => {
-      const deployments: unknown[] = [];
-      for (let page = 1; ; page++) {
-        // 按部署分页，取齐同名模型的所有部署才允许在完整目录中选权重。
-        const data = await modelInfoCall(accessToken!, userId!, userRole!, page, 200);
-        deployments.push(...(data?.data ?? []));
-        if (page >= (data?.total_pages ?? 1)) return deploymentsFromInfo(deployments);
-      }
-    },
-  });
+  const catalog = useRouteTemplateCatalog(accessToken, Boolean(draft));
 
   const summaryLabels = useMemo(
     () => ({
@@ -343,6 +327,7 @@ const RouteTemplatesPanel: React.FC<{ accessToken: string | null }> = ({ accessT
         <RouteTemplateBindingDialog
           accessToken={accessToken}
           template={bindingTemplate}
+          templates={rows}
           onClose={() => setBindingTemplate(null)}
           onApplied={() => {
             if (freshTemplate?.id === bindingTemplate.id) setFreshTemplate(null);

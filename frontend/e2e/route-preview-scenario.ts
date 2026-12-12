@@ -154,6 +154,72 @@ export function registerPreviewScenario(locale: Locale) {
           return log.status() === 200 ? Number((await log.json()).spend) : 0;
         })
         .toBeCloseTo(0.000012, 10);
+      // 通过已绑定密钥的管理入口模拟工具能力。只发送密钥 ID，已用尽的 RPM 不影响预览，预览不制造日志或费用。
+      await stableGoto(page, "/route-templates");
+      await row.getByRole("button", { name: translate(locale, "pages.routeTemplates.templateActions", { name: suffix }), exact: true }).click();
+      await page.getByRole("menuitem", { name: t("pages.routeTemplates.binding.open"), exact: true }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("textbox", { name: t("pages.routeTemplates.binding.searchTarget") }).fill(suffix);
+      await dialog.getByLabel(t("pages.routeTemplates.binding.target"), { exact: true }).click();
+      await page.getByRole("option", { name: new RegExp(suffix) }).click();
+      const inspect = dialog.getByRole("button", { name: t("pages.routeTemplates.preview.inspect"), exact: true });
+      await expect(inspect).toHaveAttribute("aria-expanded", "false");
+      await inspect.press("Enter");
+      await preview.getByLabel(t("pages.routeTemplates.preview.model"), { exact: true }).selectOption(suffix);
+      await preview.getByLabel(t("pages.routeTemplates.preview.sample"), { exact: true }).selectOption("tools");
+      const keyCalls = await read(UPSTREAM + "/e2e/request-count");
+      const keyLogs = await read(logsPath);
+      const keySpend = (await read(GATEWAY + "/key/info?key=" + keyID)).info.spend;
+      const waiting = page.waitForResponse(
+        (r) => new URL(r.url()).pathname.endsWith("/route_template/preview") && r.request().method() === "POST",
+      );
+      await preview.getByRole("button", { name: t("pages.routeTemplates.preview.runKey"), exact: true }).click();
+      const checked = await waiting;
+      expect(checked.status(), await checked.text()).toBe(200);
+      const sent = checked.request().postDataJSON();
+      expect(Object.keys(sent).sort()).toEqual(["endpoint_id", "key_id", "model_name", "request"]);
+      expect(sent.key_id).toBe(keyID);
+      expect(sent.request.messages[0].content).toBe("Hello");
+      expect(sent.request.tools[0].type).toBe("function");
+      expect(await checked.json()).toMatchObject({ source: "key", template_id: templateID, data: [{ deployment_id: suffix }] });
+      await expect(preview).toContainText(t("pages.routeTemplates.preview.candidate"));
+      // 标准 Embedding 默认开放但协议不兼容，Gemini 透传未启用。切换后清空旧结果，分别说明排除原因。
+      for (const [endpoint, reason] of [
+        ["embedding", "pages.routeTemplates.preview.incompatible"],
+        ["bypass:gemini", "pages.routeTemplates.preview.endpointDisabled"],
+      ]) {
+        await preview.getByLabel(t("pages.routeTemplates.preview.endpoint"), { exact: true }).selectOption(endpoint);
+        await expect(preview.getByLabel(t("pages.routeTemplates.preview.sample"), { exact: true })).toHaveCount(0);
+        await preview.getByRole("button", { name: t("pages.routeTemplates.preview.runKey"), exact: true }).click();
+        await expect(preview).toContainText(t(reason));
+        await expect(preview).not.toContainText(t("pages.routeTemplates.preview.candidate"));
+      }
+      expect(await read(UPSTREAM + "/e2e/request-count")).toEqual(keyCalls);
+      expect(await read(logsPath)).toEqual(keyLogs);
+      expect((await read(GATEWAY + "/key/info?key=" + keyID)).info.spend).toBe(keySpend);
+      // 错误值不得拼接为链接。真实计费日志由独立授权页面打开，原对话框保留当前选择。
+      const callInput = dialog.getByRole("textbox", { name: t("pages.routeTemplates.preview.callID"), exact: true });
+      await expect(dialog).toContainText("x-litellm-call-id");
+      await callInput.fill("sk-fake");
+      await expect(dialog.getByRole("alert")).toContainText(t("pages.routeTemplates.preview.invalidCallID"));
+      await expect(dialog.getByRole("link")).toHaveCount(0);
+      await callInput.fill(callID);
+      const viewport = page.viewportSize()!;
+      await page.setViewportSize({ width: 390, height: 900 });
+      await expect.poll(() => dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+      await dialog.screenshot({ path: process.env.E2E_RUN_DIR + "/screenshots/key-preview-" + locale + ".png" });
+      await page.setViewportSize(viewport);
+      const popup = page.waitForEvent("popup");
+      await dialog.getByRole("link", { name: t("pages.routeTemplates.preview.openLog") }).click();
+      const logs = await popup;
+      try {
+        await expect(logs.getByRole("dialog")).toContainText(suffix);
+        expect(new URL(logs.url()).searchParams.get("log_id")).toBe(callID);
+      } finally {
+        await logs.close();
+      }
+      await expect(inspect).toHaveAttribute("aria-expanded", "true");
+      await page.keyboard.press("Escape");
       if (process.env.E2E_REDIS === "1") {
         const coolingModel = suffix + "-cooling";
         for (const index of [1, 2]) {

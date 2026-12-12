@@ -42,6 +42,16 @@ Save a complete template, then bind it to a key, team or organization. Resolutio
 
 retry_policy is optional; omit it to inherit system runtime defaults. All four fields are required when overriding. Reject unknown fields, invalid references, duplicate models, negative/nonfinite weights and fallback cycles. Streaming output prevents switching providers. Ambiguous task creation must not be repeated.
 
+## Check the current key route
+
+In the route template library, open a template's actions menu, choose **Apply template**, select a key and expand **Check the current key route**. This shows the active binding. Use the editor's draft preview for pending changes.
+
+1. Choose a public model or an active routing group and an endpoint. Chat, Messages and Responses offer streaming and function call samples. Responses also offers web search. The gateway parses samples locally without provider calls, charges or rate limit usage.
+2. Review candidate deployments, exclusions, traffic shares and fallback order. Live requests also depend on the budget, rate limits and current health.
+3. After a real request with the same key, paste the value of the `x-litellm-call-id` response header into **Compare with a real request** and select **View log**. The log page rechecks session permissions. Never paste an API key.
+
+To call `POST /route_template/preview`, submit `key_id`, `model_name`, `endpoint_id` and an optional `request` using a user session. The caller must be able to read the key and select its route. The key must be active and allowed to use the model. Omit `body`, `template_id`, `organization_id` and `team_id` to avoid overriding the binding.
+
 ## Source and verification
 
 [internal/router/settings.go](../../../internal/router/settings.go)

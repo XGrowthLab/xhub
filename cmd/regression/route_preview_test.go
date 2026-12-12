@@ -1,6 +1,7 @@
 package regression
 
 import (
+	"bytes"
 	"net/http"
 	"testing"
 	"time"
@@ -174,5 +175,77 @@ func TestRoutePreviewFallbackVisibility(t *testing.T) {
 	}
 	if len(h.upstreamCalls()) != 0 || !h.moneyOf(t, scope).same(before) {
 		t.Fatal("回退预览不应调用上游或改变消费")
+	}
+}
+
+// TestRoutePreviewAuthorizedKeyID 验证管理员和持有人可用密钥 ID 预览生效路由，不能混入草稿、绕过停用状态或跨用户读取。
+// 参数 t 提供测试上下文，真实网关、数据库与本地上游由独立 harness 建立并清理；核对结果不含凭据、不计费且无出站。
+func TestRoutePreviewAuthorizedKeyID(t *testing.T) {
+	const model, path = "preview-key-model", "/route_template/preview"
+	dep := deployment(model, "openai/preview-a", nil)
+	dep.ModelInfo["endpoint_types"] = []string{"chat", "responses", "messages"}
+	h := newHarness(t, dep)
+	admin := h.adminSession()
+	c := h.openScope(t, admin, "preview-key-owner")
+	other := h.provision(t, admin, "unrelated-user")
+	id := routeTemplate(t, h, admin, "effective key template", routeTemplateBody([]any{}, 1, 60, 0, 0))
+	bindTemplate(t, h, admin, "team", c.teamID, id)
+	input := map[string]any{"key_id": c.keyID, "model_name": model, "endpoint_id": "chat", "request": chatRequest(model, "Hello")}
+	before, mark := h.moneyOf(t, c), len(h.upstreamCalls())
+	for _, source := range []string{"team", "key"} {
+		if source == "key" {
+			bindTemplate(t, h, admin, "key", c.keyID, id)
+		}
+		for _, caller := range []string{admin, c.session} {
+			response := h.ok(http.MethodPost, path, caller, input)
+			out := response.json()
+			if bytes.Contains(response.body, []byte(c.key)) || out["template_id"] != id || out["source"] != source || len(listField(out, "data")) != 1 {
+				t.Fatalf("按密钥预览泄露凭据或生效路由不匹配，期望 %s/%s", source, id)
+			}
+		}
+	}
+	// 核实界面的样例进入同一协议编译器。此部署只能把标准入口转为 Chat，托管搜索必须被排除。
+	for _, tc := range []struct {
+		endpoint string
+		request  map[string]any
+		excluded bool
+	}{
+		{"messages", map[string]any{"model": model, "messages": []any{map[string]string{"role": "user", "content": "Hello"}}, "stream": true, "max_tokens": 64}, false},
+		{"responses", map[string]any{"model": model, "input": "Hello", "tools": []any{map[string]any{"type": "function", "name": "lookup_status", "parameters": map[string]any{"type": "object", "properties": map[string]any{}}}}}, false},
+		{"responses", map[string]any{"model": model, "input": "Hello", "tools": []any{map[string]string{"type": "web_search"}}}, true},
+	} {
+		out := h.ok(http.MethodPost, path, admin, map[string]any{"key_id": c.keyID, "model_name": model, "endpoint_id": tc.endpoint, "request": tc.request}).json()
+		rows := listField(out, "data")
+		if len(rows) != 1 || (stringField(rows[0], "excluded_reason") != "") != tc.excluded {
+			t.Fatalf("%s 请求能力筛选与部署不符：%v", tc.endpoint, rows)
+		}
+	}
+	if r := h.do(http.MethodPost, path, admin, map[string]any{"key_id": c.key, "model_name": model, "endpoint_id": "chat"}); r.status != 400 || bytes.Contains(r.body, []byte(c.key)) {
+		t.Fatal("密钥预览应拒收明文且不得回显")
+	}
+	for name, field := range map[string]any{"body": map[string]any{}, "team_id": c.teamID, "organization_id": c.orgID, "template_id": id, "key_id": " "} {
+		invalid := map[string]any{"key_id": c.keyID, "model_name": model, "endpoint_id": "chat"}
+		invalid[name] = field
+		if r := h.do(http.MethodPost, path, admin, invalid); r.status != 400 {
+			t.Fatalf("非法覆盖 %s 返回 %d，预期 400", name, r.status)
+		}
+	}
+	if r := h.do(http.MethodPost, path, other.session, input); r.status != 404 {
+		t.Fatalf("跨组织读取返回 %d，预期 404", r.status)
+	}
+	if r := h.do(http.MethodPost, path, c.key, input); r.status != 403 {
+		t.Fatalf("密钥代替管理会话返回 %d，预期 403", r.status)
+	}
+	h.ok(http.MethodPost, "/key/update", admin, map[string]any{"key": c.keyID, "models": []string{"another-model"}})
+	if r := h.do(http.MethodPost, path, admin, input); r.status != 403 {
+		t.Fatalf("未应用密钥模型限制，返回 %d", r.status)
+	}
+	h.ok(http.MethodPost, "/key/update", admin, map[string]any{"key": c.keyID, "models": []string{model}})
+	h.ok(http.MethodPost, "/key/block", admin, map[string]any{"key": c.keyID})
+	if r := h.do(http.MethodPost, path, admin, input); r.status != 403 {
+		t.Fatalf("已停用密钥预览返回 %d，预期 403", r.status)
+	}
+	if len(h.upstreamCalls()) != mark || !h.moneyOf(t, c).same(before) {
+		t.Fatal("按密钥预览改变了账单或产生了上游请求")
 	}
 }

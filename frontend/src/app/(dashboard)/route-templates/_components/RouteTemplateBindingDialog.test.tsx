@@ -4,6 +4,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   getRouteTemplateBindingCall,
+  apiClient,
+  modelInfoCall,
   keyListCall,
   organizationListCall,
   setRouteTemplateBindingCall,
@@ -15,10 +17,16 @@ import RouteTemplateBindingDialog from "./RouteTemplateBindingDialog";
 
 vi.mock("@/components/networking", () => ({
   getRouteTemplateBindingCall: vi.fn(),
+  apiClient: { get: vi.fn(), post: vi.fn() },
+  modelInfoCall: vi.fn(),
   keyListCall: vi.fn(),
   organizationListCall: vi.fn(),
   setRouteTemplateBindingCall: vi.fn(),
   teamListCall: vi.fn(),
+}));
+
+vi.mock("@/app/(dashboard)/hooks/useAuthorized", () => ({
+  default: () => ({ userId: "tester", userRole: "Admin" }),
 }));
 
 const builtin = { scope_type: "builtin" as const };
@@ -38,7 +46,7 @@ beforeEach(() => {
   vi.mocked(getRouteTemplateBindingCall).mockResolvedValue(saved);
 });
 
-/** 用无重试查询缓存渲染模板应用弹窗，返回用户操作器和刷新监听，组件卸载时框架清理。 */
+/** 用无重试查询缓存及生效和待应用两套组渲染模板应用弹窗，返回用户操作器和刷新监听，组件卸载时框架清理。 */
 function setup() {
   const onApplied = vi.fn();
   render(
@@ -46,6 +54,10 @@ function setup() {
       <RouteTemplateBindingDialog
         accessToken="session"
         template={{ id: "target", name: "Example" }}
+        templates={[
+          { id: "parent", name: "Parent", body: { routing_groups: [{ group_name: "Group" }, null, {}, { group_name: "Group" }] } },
+          { id: "target", name: "Example", body: { routing_groups: [{ group_name: "Pending" }] } },
+        ]}
         onClose={vi.fn()}
         onApplied={onApplied}
       />
@@ -133,4 +145,51 @@ it("blocks writes when the current organization binding is unavailable", async (
   expect(await screen.findByRole("alert")).toHaveTextContent("Could not read the current binding");
   expect(screen.getByRole("button", { name: "Confirm application" })).toBeDisabled();
   expect(setRouteTemplateBindingCall).not.toHaveBeenCalled();
+});
+
+/** 仅选中密钥并主动展开后读取授权目录。分页合并只显示实际生效模板的路由组，重复项与不完整项不展示。
+ * 检查日志跳转只接受调用编号，关闭预览后卸载表单和临时输入。模拟接口与查询缓存由每例清理。 */
+it("loads effective groups on demand and links only a valid call ID", async () => {
+  vi.mocked(modelInfoCall)
+    .mockResolvedValueOnce({ data: [{ model_name: "First", model_info: { id: "a" } }], total_pages: 2 })
+    .mockResolvedValueOnce({ data: [{ model_name: "Second", model_info: { id: "b" } }], total_pages: 2 });
+  vi.mocked(apiClient.get).mockResolvedValue({ endpoint_types: [{ id: "chat", label: "Chat" }] });
+  const { user } = setup();
+  await choose(user, "Test key · sk-demo");
+  const inspect = await screen.findByRole("button", { name: "Check the current key route" });
+  expect(modelInfoCall).not.toHaveBeenCalled();
+  await user.click(inspect);
+  expect(await screen.findByRole("option", { name: "First" })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "Second" })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "Group (routing group)" })).toBeInTheDocument();
+  expect(screen.queryByRole("option", { name: /Pending/ })).not.toBeInTheDocument();
+  expect(modelInfoCall).toHaveBeenCalledTimes(2);
+  expect(screen.getByText(/Paste the x-litellm-call-id/)).toBeVisible();
+  const field = screen.getByLabelText("Compare with a real request");
+  await user.type(field, "sk-test");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Never paste an API key");
+  expect(screen.queryByRole("link")).not.toBeInTheDocument();
+  await user.clear(field);
+  const id = "a".repeat(32);
+  await user.type(field, " " + id + " ");
+  expect(screen.getByRole("link", { name: "View log" })).toHaveAttribute("href", "/ui/logs?log_id=" + id);
+  await user.click(inspect);
+  expect(screen.queryByRole("link")).not.toBeInTheDocument();
+  expect(setRouteTemplateBindingCall).not.toHaveBeenCalled();
+});
+
+/** 中文环境下目录失败后可独立重试，空目录不产生无效请求。模拟查询仅存于本次组件缓存，卸载即清理。 */
+it("recovers from a failed catalog and explains empty results", async () => {
+  setActiveLocale("zh-CN");
+  vi.mocked(getRouteTemplateBindingCall).mockResolvedValue({ route_template_id: "", effective: builtin });
+  vi.mocked(modelInfoCall).mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({ data: [], total_pages: 1 });
+  const { user } = setup();
+  const target = screen.getByLabelText("选择应用对象");
+  await waitFor(() => expect(target).toBeEnabled());
+  await user.click(target);
+  await user.click(await screen.findByRole("option", { name: "Test key · sk-demo" }));
+  await user.click(await screen.findByRole("button", { name: "核对密钥当前路由" }));
+  await user.click(within(await screen.findByRole("alert")).getByRole("button"));
+  expect(await screen.findByRole("status")).toHaveTextContent("暂无可预览的模型或路由组");
+  expect(apiClient.post).not.toHaveBeenCalled();
 });

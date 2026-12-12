@@ -7,7 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sunqirui1987/xhub/internal/auth"
+	"github.com/sunqirui1987/xhub/internal/authz"
 	"github.com/sunqirui1987/xhub/internal/config"
+	"github.com/sunqirui1987/xhub/internal/iam"
 	"github.com/sunqirui1987/xhub/internal/router"
 )
 
@@ -85,6 +88,38 @@ func TestRoutePreviewCooldownResponse(t *testing.T) {
 			} else if row.Reason != "deployment is cooling down" || row.CooldownBypassed {
 				t.Fatalf("健康回退优先时原部署应保持冷却: %s", raw)
 			}
+		}
+	}
+}
+
+// TestRoutePreviewKeyIdentity 验证只读身份不继承管理角色、不暴露调用凭据且拒绝非会话和缺失数据源。
+// 参数 t 供测试框架建立私有数据库与网关，只有本用例创建的无团队个人密钥，夹具在退出时清理。
+func TestRoutePreviewKeyIdentity(t *testing.T) {
+	cfg, store, db := testGatewayStores(t)
+	gw := New(cfg, store, db)
+	req := httptest.NewRequest(http.MethodPost, "/route_template/preview", nil)
+	u, err := db.CreateUser(req.Context(), iam.Actor{Kind: "system"}, iam.UserInput{Name: "Preview", Email: "key-preview@example.com", Password: "test-only-password", Role: iam.RoleAdmin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, _, err := db.CreateKey(req.Context(), iam.Actor{Kind: "system"}, iam.KeyInput{UserID: u.ID, OwnerType: iam.OwnerPersonal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := &auth.Principal{Kind: authz.KindSession, UserID: u.ID, Role: u.Role}
+	w := httptest.NewRecorder()
+	p := gw.previewKeyIdentity(w, req, session, k.ID)
+	if p == nil || p.Kind != authz.KindKey || p.KeyID != k.ID || p.UserID != u.ID || p.Role != "" || p.Hash != "" || p.Key == nil || p.Key.TokenHash != "" || p.Key.KeyPrefix != "" || session.KeyID != "" || w.Body.Len() != 0 {
+		t.Fatalf("个人密钥身份与会话未隔离，HTTP %d", w.Code)
+	}
+	for _, tc := range []struct {
+		server *Server
+		caller *auth.Principal
+		want   int
+	}{{gw, p, 403}, {&Server{}, session, 503}} {
+		w := httptest.NewRecorder()
+		if got := tc.server.previewKeyIdentity(w, req, tc.caller, k.ID); got != nil || w.Code != tc.want {
+			t.Fatalf("异常身份未拒绝，HTTP %d，预期 %d", w.Code, tc.want)
 		}
 	}
 }

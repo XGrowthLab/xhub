@@ -2,14 +2,17 @@ package gateway
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
 
+	"github.com/sunqirui1987/xhub/internal/auth"
 	"github.com/sunqirui1987/xhub/internal/authz"
 	dprouting "github.com/sunqirui1987/xhub/internal/dataplane/routing"
 	"github.com/sunqirui1987/xhub/internal/gateway/models"
 	"github.com/sunqirui1987/xhub/internal/gateway/templateauth"
+	"github.com/sunqirui1987/xhub/internal/iam"
 	llmdialogue "github.com/sunqirui1987/xhub/internal/llm/dialogue"
 	providercapability "github.com/sunqirui1987/xhub/internal/provider/capability"
 	providercontract "github.com/sunqirui1987/xhub/internal/provider/contract"
@@ -32,8 +35,47 @@ type previewDeployment struct {
 	Share            *float64 `json:"target_share,omitempty"`
 }
 
+// previewKeyIdentity 仅供只读路由预览使用。登录用户 actor 传入密钥 ID，不接收明文，不能替代真实鉴权。
+// 先判断调用人能否查看及绑定该密钥，再核验实际所有者和密钥状态；失败写 HTTP 响应且返回 nil。
+// 返回的局部主体不写入会话、请求上下文或缓存，不带哈希，不产生密钥使用记录。
+func (s *Server) previewKeyIdentity(w http.ResponseWriter, r *http.Request, actor *auth.Principal, id string) *auth.Principal {
+	if actor.Kind != authz.KindSession {
+		util.WriteTypedError(w, r.URL.Path, 403, "forbidden", "a user session is required")
+		return nil
+	}
+	if s.IAM == nil {
+		util.WriteTypedError(w, r.URL.Path, 503, "unavailable", "identity store unavailable")
+		return nil
+	}
+	obj := authz.Object{Type: authz.ObjectKey, ID: id}
+	for _, action := range []authz.Action{authz.ActionKeyRead, authz.ActionRouteTemplateSelect} {
+		if s.WriteAuthz(w, r, s.Authorize(r, actor, action, obj)) {
+			return nil
+		}
+	}
+	key, err := s.IAM.GetKey(r.Context(), id)
+	if err != nil && !errors.Is(err, iam.ErrNotFound) {
+		util.WriteTypedError(w, r.URL.Path, 503, "unavailable", "key unavailable")
+		return nil
+	}
+	if key == nil || key.UserID == nil || *key.UserID == "" || key.OwnerType != iam.OwnerPersonal {
+		util.WriteTypedError(w, r.URL.Path, 404, "not_found", "key not found")
+		return nil
+	}
+	// AllowedModelsForKey 仅需这三个 ID 即可实时求交集，预览主体不保留原记录中的令牌哈希或前缀。
+	scope := &iam.Key{ID: key.ID, UserID: key.UserID, ProjectID: key.ProjectID}
+	p := &auth.Principal{Kind: authz.KindKey, KeyID: key.ID, Key: scope, TeamID: key.TeamID, OwnerType: key.OwnerType, UserID: *key.UserID}
+	if key.ProjectID != nil {
+		p.ProjectID = *key.ProjectID
+	}
+	if s.WriteAuthz(w, r, s.checkKey(r.Context(), p)) {
+		return nil
+	}
+	return p
+}
+
 // routePreview 校验可见模板或授权草稿并预览候选，不请求上游、不扣额度、不修改轮询状态。
-// 参数 w、r：HTTP 响应及包含 model_name、endpoint_id、template_id、可选 body/request 的请求。
+// 参数 w、r：HTTP 响应及包含模型、接口及可选请求样例的请求；key_id 仅预览实际生效的绑定，不得混入草稿。
 // 返回规则来源、策略、首次出站资格和调用方有权看到的回退。无效输入返回 400，不可见模板按统一授权规则拒绝。
 // 调用：路由模板及部署页面；草稿的权限与对应模板写入权限相同。
 func (s *Server) routePreview(w http.ResponseWriter, r *http.Request) {
@@ -42,6 +84,7 @@ func (s *Server) routePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
+		KeyID      *string        `json:"key_id"`
 		Model      string         `json:"model_name"`
 		Endpoint   string         `json:"endpoint_id"`
 		TemplateID string         `json:"template_id"`
@@ -59,6 +102,17 @@ func (s *Server) routePreview(w http.ResponseWriter, r *http.Request) {
 	if decoder.Decode(&trailing) != io.EOF {
 		util.WriteTypedError(w, r.URL.Path, 400, "invalid_request", "exactly one JSON object is required")
 		return
+	}
+	if input.KeyID != nil {
+		// 目标密钥只能查看实际生效的路由，禁止把管理员可见模板或未保存草稿带入另一个身份。
+		if strings.TrimSpace(*input.KeyID) == "" || strings.HasPrefix(strings.TrimSpace(*input.KeyID), "sk-") || input.TemplateID != "" || input.Body != nil || input.TeamID != "" || input.OrgID != "" {
+			util.WriteTypedError(w, r.URL.Path, 400, "invalid_request", "key preview requires a key ID without a draft or template override")
+			return
+		}
+		p = s.previewKeyIdentity(w, r, p, *input.KeyID)
+		if p == nil {
+			return
+		}
 	}
 	// 补齐可信归属后再检查可见性，不调用会消耗窗口计数的推理额度检查。
 	if err := s.resolvePreviewIdentity(r.Context(), p); err != nil {

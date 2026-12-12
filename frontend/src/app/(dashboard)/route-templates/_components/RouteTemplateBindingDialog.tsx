@@ -1,10 +1,12 @@
 "use client";
 
+import { ChevronDown, Route } from "lucide-react";
+import KeyRoutePreview from "./KeyRoutePreview";
 import { useDeferredValue, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useT } from "@/i18n";
 import { ApiError } from "@/lib/http/client";
-import { getRouteTemplateBindingCall, setRouteTemplateBindingCall } from "@/components/networking";
+import { getRouteTemplateBindingCall, setRouteTemplateBindingCall, type RouteTemplate } from "@/components/networking";
 import {
   bindingScopeLabel,
   effectiveBindingLabel,
@@ -26,18 +28,20 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 type Props = {
   accessToken: string;
   template: { id: string; name: string };
+  templates?: RouteTemplate[];
   onClose: () => void;
   onApplied: () => void;
 };
 
-/** 应用或撤销模板的单对象对话框。Props 提供授权会话、模板身份和关闭、刷新回调。
+/** 应用或撤销模板的单对象对话框。Props 提供授权会话、模板身份、当前可见模板与关闭、刷新回调。密钥预览仅用当前生效的绑定。
  * 读取后端生效绑定后才允许提交，写入附带确认时的直接绑定。失败时保留选择并重新查询，成功后显示后台生效结果。 */
-export default function RouteTemplateBindingDialog({ accessToken, template, onClose, onApplied }: Props) {
+export default function RouteTemplateBindingDialog({ accessToken, template, templates, onClose, onApplied }: Props) {
   const t = useT();
   const client = useQueryClient();
   const [scope, setScope] = useState<ScopeKind>("key");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [targetId, setTargetId] = useState("");
   const deferredSearch = useDeferredValue(search.trim());
   const keySearch = scope === "key" ? deferredSearch : "";
@@ -73,6 +77,7 @@ export default function RouteTemplateBindingDialog({ accessToken, template, onCl
   );
   const busy = write.isPending;
   const bindingReady = Boolean(binding.data && !binding.isError && !binding.isFetching && !busy);
+  const canInspectKey = scope === "key" && bindingReady && binding.data?.effective;
   const isBoundHere = binding.data?.route_template_id === template.id;
   const pageCount = targets.data?.pages ?? 0;
   const targetPending = targets.isFetching || (scope === "key" && deferredSearch !== search.trim());
@@ -84,6 +89,7 @@ export default function RouteTemplateBindingDialog({ accessToken, template, onCl
 
   /** 切换查找条件后清除上一次的目标和操作反馈。无参数和返回值，对话框内调用。 */
   const clearTarget = () => {
+    setPreviewOpen(false);
     setTargetId("");
     write.reset();
   };
@@ -104,6 +110,13 @@ export default function RouteTemplateBindingDialog({ accessToken, template, onCl
     clearTarget();
   };
 
+  /** 接收选择器返回的密钥、团队或组织 ID，空值代表取消；切换前卸载上次预览和反馈，不提交绑定。 */
+  const changeTarget = (id: string | null) => {
+    setPreviewOpen(false);
+    setTargetId(id ?? "");
+    write.reset();
+  };
+
   /** 按用户已读到的绑定状态提交。next 是模板 ID 或恢复继承的空值，返回前保持当前选择。 */
   const submit = (next: string) => {
     if (bindingReady && binding.data) write.mutate({ next, expected: binding.data.route_template_id });
@@ -117,7 +130,7 @@ export default function RouteTemplateBindingDialog({ accessToken, template, onCl
       }}
     >
       <DialogContent
-        className="max-h-[calc(100dvh-2rem)] min-w-0 gap-4 overflow-y-auto sm:max-w-lg"
+        className="max-h-[calc(100dvh-2rem)] min-w-0 grid-cols-1 gap-4 overflow-y-auto p-4 sm:max-w-lg sm:p-6"
         showCloseButton={!busy}
       >
         <DialogHeader className="pr-8">
@@ -152,14 +165,11 @@ export default function RouteTemplateBindingDialog({ accessToken, template, onCl
           <Select
             value={targetId}
             disabled={busy || targetPending || targetUnavailable}
-            onValueChange={(id) => {
-              setTargetId(id ?? "");
-              write.reset();
-            }}
+            onValueChange={changeTarget}
           >
             <SelectTrigger className="w-full" aria-label={t("pages.routeTemplates.binding.target")}>
-              <SelectValue>
-                {rows.find((row) => row.id === targetId)?.label ?? t("pages.routeTemplates.binding.target")}
+              <SelectValue className="min-w-0">
+                <span className="truncate">{rows.find((row) => row.id === targetId)?.label ?? t("pages.routeTemplates.binding.target")}</span>
               </SelectValue>
             </SelectTrigger>
             <SelectContent>
@@ -248,6 +258,29 @@ export default function RouteTemplateBindingDialog({ accessToken, template, onCl
                   </dd>
                 </div>
               </dl>
+            )}
+            {canInspectKey && (
+              <div className="min-w-0 space-y-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="w-full justify-start px-2 text-primary"
+                  aria-expanded={previewOpen}
+                  onClick={() => setPreviewOpen(!previewOpen)}
+                >
+                  <Route aria-hidden="true" />
+                  {t("pages.routeTemplates.preview.inspect")}
+                  <ChevronDown aria-hidden="true" className={previewOpen ? "ml-auto rotate-180" : "ml-auto"} />
+                </Button>
+                {previewOpen && (
+                  <KeyRoutePreview
+                    key={targetId}
+                    accessToken={accessToken}
+                    keyId={targetId}
+                    effectiveTemplate={templates?.find((item) => item.id === binding.data?.effective?.template_id)}
+                  />
+                )}
+              </div>
             )}
             {!binding.isError && !binding.data && (
               <p role="status" className="text-muted-foreground">

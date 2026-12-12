@@ -125,3 +125,65 @@ it("localizes a cooldown candidate that can actually be attempted", async () => 
   expect(screen.getByText("原始部署")).toBeVisible();
   expect(screen.getByLabelText("预览公开模型")).toHaveValue("用户模型");
 });
+
+/** 模拟登录用户选定某把密钥。入口变化会清空样例，预览只提交密钥 ID，不携带管理员草稿；组件卸载清理。 */
+it("isolates key scope and sends only supported request samples", async () => {
+  vi.mocked(apiClient.get).mockResolvedValue({
+    endpoint_types: ["chat", "messages", "responses", "embedding"].map((id) => ({ id, label: id })),
+  });
+  vi.mocked(apiClient.post).mockResolvedValue({ ...result, source: "key" });
+  render(<RoutePreview {...props} keyId="key-id" body={null} />);
+  await screen.findByRole("option", { name: "chat" });
+  fireEvent.change(screen.getByLabelText("Preview public model"), { target: { value: "用户模型" } });
+  for (const [endpoint, sample, part] of [
+    ["chat", "stream", { stream: true, messages: [{ role: "user", content: "Hello" }] }],
+    ["chat", "tools", { tools: [{ type: "function" }] }],
+    ["messages", "tools", { tools: [{ name: "lookup_status", input_schema: { type: "object" } }] }],
+    ["responses", "stream", { stream: true, input: "Hello" }],
+    ["responses", "tools", { tools: [{ type: "function", name: "lookup_status" }] }],
+    ["responses", "search", { tools: [{ type: "web_search" }] }],
+    ["embedding", null, null],
+  ] as const) {
+    fireEvent.change(screen.getByLabelText("Preview endpoint"), { target: { value: endpoint } });
+    if (sample) {
+      const selector = screen.getByLabelText("Request capabilities");
+      expect(selector).toHaveValue("catalog");
+      fireEvent.change(selector, { target: { value: sample } });
+    } else {
+      expect(screen.queryByLabelText("Request capabilities")).not.toBeInTheDocument();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Preview active route" }));
+    await screen.findByText("No matching deployments");
+    const sent = vi.mocked(apiClient.post).mock.calls.at(-1)?.[1]?.body;
+    expect(sent).toMatchObject({ key_id: "key-id", endpoint_id: endpoint, model_name: "用户模型" });
+    for (const name of ["body", "template_id", "team_id", "organization_id"]) expect(sent).not.toHaveProperty(name);
+    if (part) expect(sent).toMatchObject({ request: part });
+    else expect(sent).not.toHaveProperty("request");
+  }
+});
+
+/** 中文密钥预览将已知能力与未知失败转为本地化解释，切换密钥时丢弃旧结果，拒绝后显示权限提示；无外部资源。 */
+it("localizes exclusions and discards previous key results", async () => {
+  setActiveLocale("zh-CN");
+  const reasons = [
+    "endpoint chat is not enabled", "upstream execution is incompatible with chat",
+    "web_search is not supported by this deployment", "image detail cannot be expressed", "unknown private error",
+  ];
+  vi.mocked(apiClient.post).mockResolvedValueOnce({
+    ...result, source: "key", data: reasons.map((excluded_reason, index) => ({ deployment_id: String(index), excluded_reason })),
+  }).mockRejectedValueOnce(new Error("forbidden"));
+  const view = render(<RoutePreview {...props} keyId="first" body={null} />);
+  await screen.findByRole("option", { name: "Chat" });
+  fireEvent.change(screen.getByLabelText("预览公开模型"), { target: { value: "用户模型" } });
+  const run = screen.getByRole("button", { name: "预览生效路由" });
+  fireEvent.click(run);
+  await screen.findByText(/未开启所选接口/);
+  for (const label of [/协议与所选接口不兼容/, /不支持联网搜索/, /无法保留指定的图片精度/, /请检查接口和能力配置/]) {
+    expect(screen.getByText(label)).toBeVisible();
+  }
+  expect(screen.queryByText(/unknown private error/)).not.toBeInTheDocument();
+  view.rerender(<RoutePreview {...props} keyId="second" body={null} />);
+  expect(screen.queryByText(/未开启所选接口/)).not.toBeInTheDocument();
+  fireEvent.click(run);
+  expect(await screen.findByRole("alert")).toHaveTextContent("请检查密钥是否启用");
+});
