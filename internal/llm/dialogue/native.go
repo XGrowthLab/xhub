@@ -118,7 +118,7 @@ type projectedFieldPositions struct {
 // ParseDialogue 同时保存原协议正文和可桥接的文本、用户图片和函数投影，参数为入口协议与护栏后的正文。
 // 统一入口调用；同协议交由上游校验新增字段，跨协议仅允许已映射的能力，返回输入错误或私有对话。
 // 参考 LiteLLM 的原生适配优先、桥接后备分层，不按模型名称猜测协议；未知能力不会被悄悄删除后外发。
-// Responses 规范已识别的公开历史和文本推理；其他原生项、密文和引用保留身份。
+// Responses 规范已识别的公开历史和文本推理；其他原生项、密文和引用保留身份。Chat 跟踪标记错误携带原消息位置。
 func ParseDialogue(protocol string, body map[string]any) (Dialogue, error) {
 	if protocol != "openai-responses" && protocol != "openai-chat" && protocol != "anthropic-messages" {
 		return parseUnifiedDialogue(protocol, body, projectedFieldPositions{})
@@ -199,7 +199,7 @@ func ParseDialogue(protocol string, body map[string]any) (Dialogue, error) {
 		cp, _ := cloneObject(m)
 		if protocol == "openai-chat" {
 			if err := projectWorkBuddyMessageTracking(cp); err != nil {
-				return Dialogue{}, err
+				return Dialogue{}, atRequestField(fmt.Sprintf("messages[%d]", i), err)
 			}
 			if err := projectChatToolIndices(cp); err != nil {
 				return Dialogue{}, err

@@ -30,7 +30,7 @@ async function chatRequest(page: Page, bearer: string, body: Record<string, unkn
   }, { bearer, body, session });
 }
 
-/** 验证控制台保存/选择 Responses 部署并使用 Chat，同步/流式推理扩展及普通客户端的工具续轮、隔离和记账。前置真实浏览器/后台/本地上游，finally 删除模型凭据，运行器清理 schema，不调用付费服务。 */
+/** 验证控制台选择 Responses 部署和 Chat，复现 WorkBuddy 旧历史切换、同步与流式推理、工具续轮、隔离和记账。前置真实浏览器/后台/本地上游，finally 删除模型凭据，运行器清理 schema，不调用付费服务。 */
 test("Chat preserves encrypted Responses reasoning through tool continuation", async ({ page }) => {
   test.setTimeout(120000);
   await loginAdmin(page);
@@ -55,10 +55,14 @@ test("Chat preserves encrypted Responses reasoning through tool continuation", a
     await page.getByRole("button", { name: t("Send message") }).click();
     expect((await pending).status()).toBe(200);
     await expect(page.getByText("e2e-ok", { exact: true }).last()).toBeVisible();
-    // WorkBuddy 会在 Chat 消息附加客户端跟踪字段；经真实浏览器、网关及 Responses 上游验证，并在 finally 清理模型和凭据。
+    // WorkBuddy 切换模型后的旧历史不带 cli 标识，新一轮仍会附加 cli 跟踪字段。
     const workbuddy = await chatRequest(page, bearer, {
       model: name, stream: true,
-      messages: [{ role: "user", content: "Say hello.", agent: "cli", startsNewUserRequest: true, conversationRequestId: "e2e-workbuddy" }],
+      messages: [
+        { role: "user", content: "What is the project status?", skipRun: true },
+        { role: "assistant", content: "The project is active.", skipRun: true },
+        { role: "user", content: "Summarize the previous answer.", agent: "cli", startsNewUserRequest: true, conversationRequestId: "e2e-workbuddy" },
+      ],
       tools: [{ type: "function", function: { name: "read", parameters: { type: "object", properties: {} } } }],
     });
     expect(workbuddy.status, workbuddy.raw).toBe(200);
@@ -68,6 +72,12 @@ test("Chat preserves encrypted Responses reasoning through tool continuation", a
       model: name, messages: [{ role: "user", content: "Say hello.", agent: "cli", unsupported_business_field: true }],
     });
     expect(invalidWorkbuddy.status).toBe(400);
+    const malformedHistory = await chatRequest(page, bearer, {
+      model: name, messages: [{ role: "user", content: "Say hello.", skipRun: "private-marker" }, { role: "user", content: "Continue." }],
+    });
+    expect(malformedHistory.status).toBe(400);
+    expect(malformedHistory.raw).toContain("messages[0].skipRun");
+    expect(malformedHistory.raw).not.toContain("private-marker");
     for (const stream of [false, true]) for (const echo of [false, true]) {
       const options = { model: name, stream, tools: [{ type: "function", function: { name: "read", parameters: { type: "object", properties: {} } } }] };
       // 每例使用独立英文提示词，避免重复请求命中结果缓存而跳过上游及付费记账验证。
@@ -78,7 +88,9 @@ test("Chat preserves encrypted Responses reasoning through tool continuation", a
       expect(first.message.tool_calls).toEqual([expect.objectContaining({ id: "call_1", function: { name: "read", arguments: "{}" } })]);
       const message = { ...first.message };
       if (!echo) delete message.reasoning_items;
-      const history = [{ role: "user", content: prompt }, message, { role: "tool", tool_call_id: "call_1", content: "file-value" }];
+      // 显式回传推理项时附带历史标记，另一路保留普通客户端无标记的基线。
+      const history = [{ role: "user", content: prompt }, message, { role: "tool", tool_call_id: "call_1", content: "file-value" }]
+        .map(turn => echo ? { ...turn, skipRun: true } : turn);
       const second = await chatRequest(page, bearer, { ...options, messages: history }, first.session!);
       expect(second.status, second.raw).toBe(200);
       expect(second.message.content).toBe("e2e-ok");

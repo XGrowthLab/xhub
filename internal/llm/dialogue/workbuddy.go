@@ -6,9 +6,22 @@ import (
 )
 
 // projectWorkBuddyMessageTracking 校验并移除 WorkBuddy Chat 消息中的客户端跟踪字段。
-// 参数是解析器创建的消息副本；返回类型错误，供 Chat 到其他协议的共享投影使用。
-// 同协议原始正文不受影响；仅识别实测 cli 标记和已知跟踪字段，未知能力仍由解析器拒绝。
+// 参数是解析器创建的消息副本；返回类型或角色错误，供 Chat 到其他协议的共享投影使用。
+// 同协议原始正文不受影响；除独立的 skipRun 外，既有跟踪字段仍要求 cli 标记，未知能力由解析器拒绝。
 func projectWorkBuddyMessageTracking(message map[string]any) error {
+	// 切换模型时旧问答和工具结果可能只有 skipRun。它不表示可以跳过这一轮，
+	// 因此只移除布尔标记，保留原消息、工具关联和顺序，禁止向上游透出跟踪信息。
+	if value, ok := message["skipRun"]; ok {
+		if _, valid := value.(bool); !valid {
+			return &RequestFieldError{Field: "skipRun", Message: "must be boolean"}
+		}
+		switch dialogueString(message["role"]) {
+		case "user", "assistant", "tool":
+			delete(message, "skipRun")
+		default:
+			return &RequestFieldError{Field: "skipRun", Message: "invalid WorkBuddy message role"}
+		}
+	}
 	agent, exists := message["agent"]
 	if !exists || agent != "cli" {
 		return nil
