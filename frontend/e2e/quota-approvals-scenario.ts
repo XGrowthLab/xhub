@@ -27,7 +27,7 @@ async function approvalSave(page: Page, route: string, method: string, action: (
 }
 
 /** 注册双语审批完整流程：页面配置门槛/有限期代理、本人申请/撤回、顺序审批、消息跳转、真实普通与SSE扣费。
- * 上级不足时页面显示执行失败，授权重试后生效且下期恢复基础额度；私有数据由finally和运行器清理。
+ * 上级不足时授权重试，下期恢复基础额度。按 locale 检查撤权与恢复后消息可见性。仅注册用例，私有数据由 finally 和运行器清理。
  */
 export function registerQuotaApprovalsScenario(locale: Locale) {
   test("quota approvals configure delegate apply bill and expire " + locale, async ({ page }) => {
@@ -262,6 +262,40 @@ export function registerQuotaApprovalsScenario(locale: Locale) {
       const afterRetry = await approvalRequest(page.request, worker.headers, "GET /user/info?user_id=" + worker.id);
       expect(afterRetry.user_info.max_budget).toBe(125);
       expect(afterRetry.user_info.spend).toBe(0);
+      // 使用已登录的审批人校验历史消息，不通过重新登录或重新投递掩盖权限变化。
+      await scan("quota-approvals/dispatch");
+      const reminders = await approvalRequest(page.request, reviewer.headers, "GET /notifications?type=quota_approval");
+      expect(reminders.total).toBeGreaterThan(0);
+      const oldId = reminders.items[0].id;
+      const originalRead = reminders.items[0].read;
+      /** 根据本次是否有组织访问权检查审批分类和旧 ID 操作；仅撤权时尝试写入，恢复后核对原始状态未变。 */
+      const checkInbox = async (allowed: boolean) => {
+        await stableGoto(page, "/message-center");
+        await page.getByRole("group", { name: translate(locale, "notifications.category") })
+          .getByRole("button", { name: category, exact: true }).click();
+        if (!allowed) {
+          await expect(page.getByText(translate(locale, "notifications.emptyCategory", { category }), { exact: true })).toBeVisible();
+          await expect(page.getByRole("link", { name: tr("notificationLink"), exact: true })).toHaveCount(0);
+          const deniedRead = await page.request.post(GATEWAY + "/notifications/read", { headers: reviewer.headers, data: { id: oldId } });
+          expect(deniedRead.status(), "撤权后凭旧消息 ID 不得修改已读状态").toBe(404);
+          return;
+        }
+        await expect(page.getByRole("list", { name: category, exact: true })).toContainText(tr("notificationTitle"));
+        const restored = await approvalRequest(page.request, reviewer.headers, "GET /notifications?type=quota_approval");
+        expect(restored.total).toBe(reminders.total);
+        expect(restored.items[0]).toMatchObject({ id: oldId, read: originalRead });
+      };
+      await approvalRequest(page.request, adminHeaders, "POST /team/member_delete", { team_id: primary.team, user_id: reviewer.id });
+      await checkInbox(false);
+      await approvalRequest(page.request, adminHeaders, "POST /team/member_add", { team_id: primary.team, member: { user_email: reviewer.email, role: "member" } });
+      await checkInbox(true);
+      await approvalRequest(page.request, adminHeaders, "PATCH /organization/update", { organization_id: primary.org, status: "blocked" });
+      try {
+        await checkInbox(false);
+      } finally {
+        await approvalRequest(page.request, adminHeaders, "PATCH /organization/update", { organization_id: primary.org, status: "active" });
+      }
+      await checkInbox(true);
       recordPage("/monthly-forms", "pass");
       recordPage("/message-center", "pass");
     } finally {

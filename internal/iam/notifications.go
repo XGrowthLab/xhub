@@ -202,22 +202,39 @@ func (db *DB) scanBudgetNotification(ctx context.Context, userID string) error {
 	return s.Commit()
 }
 
+// quotaNotificationRecipient 要求 n.user_id 仍是有效收件人。此处只核对最小消息所需的组织访问资格，
+// 口径与 monthlyAccessFor 一致；原审批人或代理不得凭历史消息读取正文，申请接口仍独立执行 quotaVisible。
+// 投递和收件箱查询共用同一条件，离开组织或组织停用后立即隐藏原消息，但不删除投递事实或重置已读状态。
+const quotaNotificationRecipient = `EXISTS (
+ SELECT 1 FROM users u JOIN organizations o ON o.id=(n.data->>'organization_id')
+ WHERE u.id=n.user_id AND u.status='active' AND o.status='active' AND (
+  u.role='admin'
+  OR EXISTS (SELECT 1 FROM organization_members m WHERE m.organization_id=o.id AND m.user_id=u.id)
+  OR EXISTS (SELECT 1 FROM team_members m JOIN teams t ON t.id=m.team_id
+   WHERE m.user_id=u.id AND t.organization_id=o.id AND t.status='active')
+ ))`
+
+// visibleNotificationWhere 用同一 SQL 片段限定当前收件人、市场管理员和提额消息的组织资格。
+// 排序和分页前就收窄可见范围，避免未读数、分页总数或已读接口泄露撤权后的消息。
+const visibleNotificationWhere = ` WHERE n.user_id=?
+ AND (n.type <> 'market_update' OR EXISTS (
+  SELECT 1 FROM users u WHERE u.id=n.user_id AND u.status='active' AND u.role='admin'))
+ AND (n.type <> 'quota_approval' OR ` + quotaNotificationRecipient + `)`
+
 // ListNotifications 返回账户私有消息和总数；userID 来自认证会话，limit/offset 已由处理器限制。
-// 所有过滤在 SQL 中执行；市场消息还实时检查当前平台管理员身份，撤权后立即不可见。
+// 所有过滤在 SQL 中执行，市场和提额消息分别实时核对平台管理员身份和组织成员资格。
 // 存储或非法 JSON 出错时返回错误，不返回其他用户数据。
 func (db *DB) ListNotifications(ctx context.Context, userID string, limit, offset int) ([]Notification, int64, error) {
 	return db.ListNotificationsByType(ctx, userID, "", limit, offset)
 }
 
-// ListNotificationsByType 按会话用户 userID 和消息类别 kind 分页，空类别保留所有可见消息（含新版未知类型）。
+// ListNotificationsByType 按会话用户 userID 和消息类别 kind 分页；空类别返回所有当前可见消息（含新版未知类型）。
 // 消息中心传入 limit、offset，返回当前页及筛选后总数；非法参数、查询或解析失败均不返回部分结果。
 func (db *DB) ListNotificationsByType(ctx context.Context, userID, kind string, limit, offset int) ([]Notification, int64, error) {
 	if userID == "" || limit < 1 || limit > 100 || offset < 0 || offset > 10000 {
 		return nil, 0, ErrInvalid
 	}
-	// 列表和总数共用相同的权限条件，避免用户撤权后仍可从条数反推出市场事件。
-	where := ` WHERE n.user_id=? AND (n.type <> 'market_update' OR EXISTS (
-		SELECT 1 FROM users u WHERE u.id=n.user_id AND u.status='active' AND u.role='admin'))`
+	where := visibleNotificationWhere
 	args := []any{userID}
 	switch kind {
 	case "":
@@ -252,22 +269,22 @@ func (db *DB) ListNotificationsByType(ctx context.Context, userID, kind string, 
 	return rows, count, nil
 }
 
-// UnreadNotifications 返回当前用户可见消息的未读数量；userID 必须为当前会话，撤权后不计入市场消息，查询失败不会伪装成零。
+// UnreadNotifications 返回当前用户可见消息的未读数量；userID 必须为当前会话，撤权后不计入市场或原组织的提额消息，查询失败不会伪装成零。
 func (db *DB) UnreadNotifications(ctx context.Context, userID string) (int64, error) {
 	if userID == "" {
 		return 0, ErrInvalid
 	}
 	var count int64
-	_, err := db.Engine.Context(ctx).SQL(`SELECT count(*) FROM user_notifications n WHERE n.user_id=? AND n.read_at IS NULL AND (n.type <> 'market_update' OR EXISTS (SELECT 1 FROM users u WHERE u.id=n.user_id AND u.status='active' AND u.role='admin'))`, userID).Get(&count)
+	_, err := db.Engine.Context(ctx).SQL(`SELECT count(*) FROM user_notifications n`+visibleNotificationWhere+` AND n.read_at IS NULL`, userID).Get(&count)
 	return count, err
 }
 
-// ReadNotification 只将当前用户可见的一条消息标为已读；市场消息实时检查平台管理员资格，重复操作幂等，未找到与越权统一 ErrNotFound。
+// ReadNotification 只将当前用户可见的一条消息标为已读；原子复核市场及提额消息的当前访问权，重复操作幂等，未找到与越权统一 ErrNotFound。
 func (db *DB) ReadNotification(ctx context.Context, userID, id string) error {
 	if userID == "" || id == "" || len(id) > 128 {
 		return ErrInvalid
 	}
-	result, err := db.Engine.Context(ctx).Exec(`UPDATE user_notifications n SET read_at=COALESCE(n.read_at,now()) WHERE n.user_id=? AND n.id=? AND (n.type <> 'market_update' OR EXISTS (SELECT 1 FROM users u WHERE u.id=n.user_id AND u.status='active' AND u.role='admin'))`, userID, id)
+	result, err := db.Engine.Context(ctx).Exec(`UPDATE user_notifications n SET read_at=COALESCE(n.read_at,now())`+visibleNotificationWhere+` AND n.id=?`, userID, id)
 	if err != nil {
 		return err
 	}

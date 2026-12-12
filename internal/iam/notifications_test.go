@@ -334,14 +334,17 @@ func TestBudgetNotificationNewPeriod(t *testing.T) {
 	}
 }
 
-// TestNotificationTypePagination 在 testDB 隔离库混排本人与他人的消息，验证先筛选再分页、总数、未读数和错误路径。
+// TestNotificationTypePagination 在 testDB 隔离库混排本人、旧组织与他人的消息，验证先筛选再分页、总数、未读数和错误路径。
 // 测试不访问真实账户，testDB 结束时删除所有夹具及 schema。
 func TestNotificationTypePagination(t *testing.T) {
 	db := testDB(t)
 	for _, q := range []string{
 		`INSERT INTO users(id,email,status,role) VALUES ('na','na@test.example','active','user'),('nb','nb@test.example','active','user')`,
+		`INSERT INTO organizations(id,name) VALUES ('org','Active'),('removed','Former')`,
+		`INSERT INTO organization_members(organization_id,user_id) VALUES ('org','na')`,
 		`INSERT INTO user_notifications(id,user_id,type,event_key,data,created_at) VALUES
-		('a','na','budget_threshold','a','{}',now()),('b','na','quota_approval','b','{}',now()),
+		('a','na','budget_threshold','a','{}',now()),('b','na','quota_approval','b','{"organization_id":"org"}',now()),
+		('g','na','quota_approval','g','{"organization_id":"removed"}',now()),('h','na','quota_approval','h','{}',now()),
 		('c','na','budget_threshold','c','{}',now()),('d','nb','budget_threshold','d','{}',now()),
 		('e','na','future','e','{}',now()),('f','na','market_update','f','{}',now())`,
 	} {
