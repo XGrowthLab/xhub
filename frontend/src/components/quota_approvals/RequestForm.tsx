@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import { useI18n } from "@/i18n";
+import { randomId } from "@/utils/randomId";
 import { quotaApprovalAPI } from "@/lib/http/quotaApprovals";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,7 +19,7 @@ import type { QuotaRequest } from "./types";
 import { parseQuotaTarget } from "./state";
 import { QuotaError, quotaTime } from "./Shared";
 
-/** 本人当前周期申请表；接收服务端周期快照，提交目标总额而非差额；相同草稿重试保留幂等键，失败留表单。 */
+/** 返回当前账号在组织内的申请表，兼容普通 HTTP 下的幂等键生成；接收服务端周期快照，提交目标总额而非差额；相同草稿重试保留幂等键，失败留表单。 */
 export default function QuotaRequestForm({
   period,
   accessToken,
@@ -35,7 +36,7 @@ export default function QuotaRequestForm({
   const { t, locale } = useI18n();
   const [target, setTarget] = useState("");
   const [reason, setReason] = useState("");
-  const [key, setKey] = useState(() => crypto.randomUUID());
+  const [key, setKey] = useState(() => randomId());
   const [busy, setBusy] = useState(false),
     [invalid, setInvalid] = useState("");
   const [error, setError] = useState<unknown>(null);
@@ -99,7 +100,7 @@ export default function QuotaRequestForm({
               disabled={busy}
               onChange={(e) => {
                 setTarget(e.target.value);
-                setKey(crypto.randomUUID());
+                setKey(randomId());
               }}
             />
           </label>
@@ -111,7 +112,7 @@ export default function QuotaRequestForm({
               disabled={busy}
               onChange={(e) => {
                 setReason(e.target.value);
-                setKey(crypto.randomUUID());
+                setKey(randomId());
               }}
             />
           </label>
