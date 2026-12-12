@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 
 import { GATEWAY, UPSTREAM, loginAdmin, sessionBearer, stableGoto, watchGateway, t } from "./helpers";
-/** 用途：注册独立场景「complete routing template drives real group routing and fallbacks」；无参数、无返回值。前置真实浏览器、私有数据库和本地上游；验证页面及原始契约，保留原套件前后置清理，运行器最终回收专属 schema。异常由 Playwright 单独记录。 */
+/** 用途：注册独立场景「complete routing template drives real group routing and fallbacks」；无参数、无返回值。前置真实浏览器、私有数据库和本地上游；验证 chat-prod 的 7:3 双部署、503 回退、密钥绑定与恢复，保留原套件前后置清理，运行器最终回收专属 schema。异常由 Playwright 单独记录。 */
 export function registerSC123() {
   test("complete routing template drives real group routing and fallbacks", async ({ page }) => {
     test.setTimeout(120_000);
@@ -10,18 +10,18 @@ export function registerSC123() {
     const headers = { Authorization: "Bearer " + (await sessionBearer(page)) };
     const suffix = Date.now().toString(),
       name = "template-" + suffix,
-      group = "group-" + suffix;
+      group = "chat-prod-" + suffix;
     const models = ["primary-" + suffix, "backup-" + suffix],
-      ids = models.map((m) => "dep-" + m),
-      upstreams = ["e2e-fallback-503-" + suffix, "good-" + suffix];
+      ids = ["dep-primary-" + suffix, "dep-backup-" + suffix, "dep-second-" + suffix],
+      upstreams = ["e2e-fallback-503-" + suffix, "good-" + suffix, "e2e-fallback-503-second-" + suffix];
     let key = "",
       templateID = "";
     try {
-      for (let i = 0; i < 2; i++) {
+      for (let i = 0; i < ids.length; i++) {
         const r = await page.request.post(GATEWAY + "/model/new", {
           headers,
           data: {
-            model_name: models[i],
+            model_name: i === 1 ? models[1] : models[0],
             litellm_params: {
               model: upstreams[i],
               api_base: UPSTREAM,
@@ -57,6 +57,7 @@ export function registerSC123() {
       await dialog.getByLabel("搜索成员模型").fill(models[0]);
       await dialog.getByLabel("成员模型 " + models[0], { exact: true }).check();
       await dialog.getByLabel("路由组策略").selectOption("traffic-split");
+      await dialog.getByLabel("路由组部署 " + ids[2] + " 权重", { exact: true }).fill("7");
       await dialog.getByLabel("路由组部署 " + ids[0] + " 权重", { exact: true }).fill("3");
       await page.screenshot({ path: "../.e2e/routing-templates/group-dialog.png", fullPage: true });
       await dialog.getByRole("button", { name: "保存到模板" }).click();
@@ -74,11 +75,19 @@ export function registerSC123() {
       const upstreamBeforePreview = await (await page.request.get(UPSTREAM + "/e2e/request-count")).json();
       const preview = editor.getByRole("region", { name: "真实路由预览" });
       await preview.getByLabel("预览公开模型").selectOption({ label: group + "（路由组）" });
+      const planned = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith("/route_template/preview") && r.request().method() === "POST");
       await preview.getByRole("button", { name: "预览草稿路由" }).click();
+      const candidates = (await (await planned).json()).data;
+      expect(candidates).toEqual(expect.arrayContaining([
+        expect.objectContaining({ deployment_id: ids[0], weight: 3, target_share: 0.3 }),
+        expect.objectContaining({ deployment_id: ids[2], weight: 7, target_share: 0.7 }),
+      ]));
       await expect(preview.getByText("配置的回退顺序")).toBeVisible();
       await expect(preview.getByRole("region", { name: "配置的回退顺序" })).toContainText(models[1]);
       await expect(preview.getByText(/规则：路由组/)).toBeVisible();
       expect((await (await page.request.get(UPSTREAM + "/e2e/request-count")).json()).requests).toBe(upstreamBeforePreview.requests);
+      await editor.getByRole("tab", { name: t("pages.routeTemplates.editor.advanced"), exact: true }).click();
+      await editor.getByLabel(t("runtimeSettings.inherit")).uncheck();
       await editor.getByRole("tab", { name: "JSON", exact: true }).click();
       const json = editor.getByRole("textbox", { name: "JSON", exact: true });
       const body = JSON.parse(await json.inputValue());
@@ -133,7 +142,7 @@ export function registerSC123() {
         expect(result.headers()["cache_hit"] === "true").toBe(round > 0);
         expect((await result.json()).model).toBe(group);
         const afterCache = (await (await page.request.get(UPSTREAM + "/e2e/request-count")).json()).requests;
-        expect(afterCache - beforeCache).toBe(round === 0 ? 3 : 0);
+        expect(afterCache - beforeCache).toBe(round === 0 ? 5 : 0);
         await expect.poll(async () => {
           const detail = await page.request.get(GATEWAY + "/spend/logs/ui/" + result.headers()["x-litellm-call-id"], { headers });
           if (!detail.ok()) return false;
@@ -157,7 +166,7 @@ export function registerSC123() {
       expect((await call.json()).model).toBe(upstreams[1]);
       expect(call.headers()["x-session-id"]).toBe("session-" + suffix);
       const afterFirst = await (await page.request.get(UPSTREAM + "/e2e/request-count")).json();
-      expect(afterFirst.requests - before.requests, "首次应为主部署两次加备用一次").toBe(3);
+      expect(afterFirst.requests - before.requests, "两个主部署各两次，再走备用一次").toBe(5);
       // 同一会话下一轮复用已成功的回退目标，撤销回退链后必须立即失效。
       const reused = await page.request.post(GATEWAY + "/bypass/openai/v1/chat/completions", {
         headers: { Authorization: "Bearer " + key, "X-Session-Id": "session-" + suffix },
@@ -195,6 +204,7 @@ export function registerSC123() {
       await edited.getByRole("button", { name: "编辑路由组 " + group, exact: true }).click();
       dialog = page.getByRole("dialog", { name: "编辑路由组" });
       await expect(dialog.getByLabel("路由组名称")).toBeDisabled();
+      await expect(dialog.getByLabel("路由组部署 " + ids[2] + " 权重")).toHaveValue("7");
       await expect(dialog.getByLabel("路由组部署 " + ids[0] + " 权重")).toHaveValue("3");
       await dialog.getByRole("button", { name: "取消" }).click();
       await edited.getByRole("tab", { name: "故障转移", exact: true }).click();
@@ -213,7 +223,7 @@ export function registerSC123() {
       });
       expect(disabled.status()).toBeGreaterThanOrEqual(400);
       const afterDisabled = await (await page.request.get(UPSTREAM + "/e2e/request-count")).json();
-      expect(afterDisabled.requests - afterReused.requests, "撤销回退后只重试主部署两次").toBe(2);
+      expect(afterDisabled.requests - afterReused.requests, "撤销回退后仅两个主部署各尝试两次").toBe(4);
       await page.getByRole("button", { name: "JSON 配置指南" }).click();
       const guide = page.getByRole("dialog", { name: "JSON 配置指南" });
       await expect(guide.getByText("routing_groups", { exact: true })).toBeVisible();

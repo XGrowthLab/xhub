@@ -56,22 +56,35 @@ describe("模板JSON与业务分区同步", () => {
 /** LanguageHarness 提供真实语言上下文；返回切换按钮和草稿宿主，存储由测试清理。 */
 function LanguageHarness() {
   const { setLocale } = useI18n();
-  return <><button onClick={() => setLocale("en")}>English</button><button onClick={() => setLocale("zh-CN")}>中文</button><Harness /></>;
+  return (
+    <>
+      <button onClick={() => setLocale("en")}>English</button>
+      <button onClick={() => setLocale("zh-CN")}>中文</button>
+      <Harness />
+    </>
+  );
 }
 
 /** 前置中文编辑器；验证非法 JSON 错误随语言切换、原始输入保持、恢复后可编辑；无后台写入，清理语言存储。 */
 it("switches editor labels and active errors without changing user input", () => {
   localStorage.clear();
   document.cookie = "xhub_locale=; max-age=0; path=/";
-  const view = render(<I18nProvider initialLocale="zh-CN"><LanguageHarness /></I18nProvider>);
+  const view = render(
+    <I18nProvider initialLocale="zh-CN">
+      <LanguageHarness />
+    </I18nProvider>,
+  );
   fireEvent.click(screen.getByRole("tab", { name: "JSON" }));
   fireEvent.change(screen.getByRole("textbox", { name: "JSON" }), { target: { value: "{用户原文" } });
   expect(screen.getByRole("alert")).toHaveTextContent(translate("zh-CN", "pages.routeTemplates.jsonInvalid"));
   fireEvent.click(screen.getByRole("button", { name: "English" }));
   expect(screen.getByRole("alert")).toHaveTextContent(translate("en", "pages.routeTemplates.jsonInvalid"));
   expect(screen.getByRole("textbox", { name: "JSON" })).toHaveValue("{用户原文");
+  expect(screen.getByRole("tab", { name: "Advanced" })).toHaveAttribute("aria-disabled", "true");
   expect(screen.getByRole("tab", { name: "Load balancing" })).toHaveAttribute("aria-disabled", "true");
-  fireEvent.change(screen.getByRole("textbox", { name: "JSON" }), { target: { value: JSON.stringify({ model_routes: [] }) } });
+  fireEvent.change(screen.getByRole("textbox", { name: "JSON" }), {
+    target: { value: JSON.stringify({ model_routes: [] }) },
+  });
   fireEvent.click(screen.getByRole("tab", { name: "Load balancing" }));
   expect(screen.getByLabelText("Name")).toHaveValue("fixture");
   fireEvent.click(screen.getByRole("button", { name: "中文" }));
@@ -84,13 +97,36 @@ it("switches editor labels and active errors without changing user input", () =>
 /** 验证继承时不展示伪默认数值，编辑覆盖再恢复继承只改变策略存在性；纯表单无后台，卸载清理。 */
 it("hides guessed policy values while inheriting and preserves the override draft", () => {
   render(<Harness />);
+  fireEvent.click(screen.getByRole("tab", { name: "高级设置" }));
   const inherit = screen.getByLabelText(translate("zh-CN", "runtimeSettings.inherit"));
   expect(inherit).toBeChecked();
-  expect(screen.queryByLabelText("超时（秒）")).toBeNull();
+  expect(screen.queryByLabelText("超时（秒）")).not.toBeInTheDocument();
   fireEvent.click(inherit);
   fireEvent.change(screen.getByLabelText("超时（秒）"), { target: { value: "900" } });
   fireEvent.click(inherit);
-  expect(screen.queryByLabelText("超时（秒）")).toBeNull();
+  expect(screen.queryByLabelText("超时（秒）")).not.toBeInTheDocument();
   fireEvent.click(inherit);
   expect(screen.getByLabelText("超时（秒）")).toHaveValue(900);
+});
+
+/** 隔离表单模拟旧模板覆盖参数，核对字段错误、切换页签后返回修改以及合法边界；测试框架卸载 DOM。 */
+it.each([
+  ["尝试次数", "1.5", "1", "positiveInteger"],
+  ["超时（秒）", "0", "0.5", "positiveSeconds"],
+  [translate("zh-CN", "pages.routeTemplates.allowedFails"), "-1", "0", "nonnegativeInteger"],
+  [translate("zh-CN", "pages.routeTemplates.cooldown"), "-1", "0", "nonnegativeSeconds"],
+])("locates and fixes invalid execution policy %s", (field, invalid, valid, error) => {
+  render(<Harness />);
+  expect(screen.getByRole("tab", { name: "负载均衡" })).toHaveAccessibleDescription("同一模型分配流量");
+  fireEvent.click(screen.getByRole("tab", { name: "高级设置" }));
+  fireEvent.click(screen.getByLabelText(translate("zh-CN", "runtimeSettings.inherit")));
+  fireEvent.change(screen.getByLabelText(field), { target: { value: invalid } });
+  expect(screen.getByLabelText(field)).toHaveAttribute("aria-invalid", "true");
+  expect(screen.getByRole("alert")).toHaveTextContent(translate("zh-CN", "pages.routeTemplates.editor." + error));
+  fireEvent.click(screen.getByRole("tab", { name: "路由组" }));
+  expect(screen.getByRole("alert")).toHaveTextContent(field);
+  fireEvent.click(screen.getByRole("button", { name: "前往高级设置" }));
+  fireEvent.change(screen.getByLabelText(field), { target: { value: valid } });
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(screen.getByLabelText(field)).toHaveAttribute("aria-invalid", "false");
 });

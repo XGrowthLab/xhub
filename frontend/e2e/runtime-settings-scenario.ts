@@ -115,23 +115,19 @@ export function registerRuntimeSettings(locale: Locale) {
         await expect(page.getByRole("status").filter({ hasText: tr("runtimeSettings.saved") })).toBeVisible();
         return response.json();
       };
-      /** 从浏览器发送真实推理，返回状态/响应/日志ID；prompt 保持英文原文，禁止命中缓存。 */
-      const infer = async (prompt: string) =>
-        page.evaluate(
-          async ({ key, model, prompt }) => {
-            const response = await fetch("/gw/v1/chat/completions", {
-              method: "POST",
-              headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
-              body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }], stream: false }),
-            });
-            return {
-              status: response.status,
-              body: await response.text(),
-              id: response.headers.get("x-litellm-call-id"),
-            };
-          },
-          { key, model, prompt },
-        );
+      /** 通过同一浏览器上下文的 /gw 代理向真实网关发送推理，返回状态、正文和日志 ID。
+       * prompt 为英文原文，每次不同以避免命中缓存；失败响应也读取日志 ID 以便核对超时原因。 */
+      const infer = async (prompt: string) => {
+        const response = await page.request.post("/gw/v1/chat/completions", {
+          headers: { Authorization: "Bearer " + key },
+          data: { model, messages: [{ role: "user", content: prompt }], stream: false },
+        });
+        return {
+          status: response.status(),
+          body: await response.text(),
+          id: response.headers()["x-litellm-call-id"],
+        };
+      };
       let region = await openSettings();
       await region.getByLabel(tr("runtimeSettings.useStartup")).uncheck();
       await region.getByLabel(tr("runtimeSettings.capacity"), { exact: true }).fill("2048");
@@ -164,6 +160,7 @@ export function registerRuntimeSettings(locale: Locale) {
         .click();
       let editor = page.getByRole("region", { name: tr("pages.routeTemplates.create"), exact: true });
       await editor.getByLabel(tr("pages.routeTemplates.name"), { exact: true }).fill(model);
+      await editor.getByRole("tab", { name: tr("pages.routeTemplates.editor.advanced"), exact: true }).click();
       await expect(editor.getByLabel(tr("runtimeSettings.inherit"))).toBeChecked();
       await expect(editor.getByLabel(tr("pages.routeTemplates.timeout"), { exact: true })).toHaveCount(0);
       await editor.getByLabel(tr("runtimeSettings.inherit")).uncheck();
@@ -187,6 +184,7 @@ export function registerRuntimeSettings(locale: Locale) {
       const row = page.getByRole("row").filter({ has: page.getByText(model, { exact: true }) });
       await row.getByRole("button", { name: tr("pages.routeTemplates.edit"), exact: true }).click();
       editor = page.getByRole("region", { name: tr("pages.routeTemplates.edit"), exact: true });
+      await editor.getByRole("tab", { name: tr("pages.routeTemplates.editor.advanced"), exact: true }).click();
       await editor.getByLabel(tr("runtimeSettings.inherit")).check();
       savingTemplate = page.waitForResponse(
         (r) => r.url().endsWith("/route_template/" + templateID + "/update") && r.request().method() === "POST",

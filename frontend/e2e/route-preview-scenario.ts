@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { translate, type Locale } from "../src/i18n/translate";
 import { expect, test } from "@playwright/test";
 import { GATEWAY, UPSTREAM, loginAdmin, sessionBearer, stableGoto } from "./helpers";
@@ -65,7 +66,33 @@ export function registerPreviewScenario(locale: Locale) {
       const row = page.getByRole("row").filter({ has: page.getByText(suffix, { exact: true }) });
       await row.getByRole("button", { name: t("pages.routeTemplates.edit"), exact: true }).click();
       await expect(page.getByRole("button", { name: t("pages.routeTemplates.save"), exact: true })).toBeVisible();
-      await page.getByRole("spinbutton", { name: t("pages.routeTemplates.timeout"), exact: true }).fill("75");
+      // 验证键盘切换、字段级错误和保存保护，恢复有效值后再核对实际出站。
+      const tabs = page.getByRole("tablist", { name: t("pages.routeTemplates.editor.tabs") });
+      const split = tabs.getByRole("tab", { name: t("pages.routeTemplates.editor.balance"), exact: true });
+      await expect(split).toHaveAccessibleDescription(t("pages.routeTemplates.editor.splitScenario"));
+      // 保存两种视口下的真实编辑入口，窄屏不能横向截断任一任务。
+      const initialViewport = page.viewportSize()!;
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 960 });
+        // 视口由桌面切至手机时等侧栏完成收起，再检查稳定布局，避免把过渡帧当作溢出。
+        if (width === 390) await expect(page.getByRole("complementary").first()).toHaveCSS("width", "64px");
+        await expect(tabs).toBeVisible();
+        expect(await tabs.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        await tabs.screenshot({ path: join(process.env.E2E_RUN_DIR!, "screenshots", `routing-${locale}-${width}.png`) });
+      }
+      await page.setViewportSize(initialViewport);
+      await split.press("ArrowRight");
+      await expect(
+        tabs.getByRole("tab", { name: t("pages.routeTemplates.editor.fallbacks"), exact: true }),
+      ).toBeFocused();
+      const advanced = tabs.getByRole("tab", { name: t("pages.routeTemplates.editor.advanced"), exact: true });
+      await advanced.click();
+      const timeout = page.getByRole("spinbutton", { name: t("pages.routeTemplates.timeout"), exact: true });
+      await timeout.fill("0");
+      await expect(timeout).toHaveAttribute("aria-invalid", "true");
+      await expect(page.getByText(t("pages.routeTemplates.editor.positiveSeconds"), { exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: t("pages.routeTemplates.save"), exact: true })).toBeDisabled();
+      await timeout.fill("75");
       const preview = page.getByRole("region", { name: t("pages.routeTemplates.preview.region"), exact: true });
       await preview.getByLabel(t("pages.routeTemplates.preview.model"), { exact: true }).selectOption(suffix);
       await preview.getByLabel(t("pages.routeTemplates.preview.endpoint"), { exact: true }).selectOption("chat");
@@ -109,6 +136,7 @@ export function registerPreviewScenario(locale: Locale) {
         page.getByRole("region", { name: t("pages.routeTemplates.preview.region"), exact: true }),
       ).not.toBeVisible();
       await row.getByRole("button", { name: t("pages.routeTemplates.edit"), exact: true }).click();
+      await advanced.click();
       await expect(page.getByRole("spinbutton", { name: t("pages.routeTemplates.timeout"), exact: true })).toHaveValue(
         "75",
       );
@@ -152,10 +180,11 @@ export function registerPreviewScenario(locale: Locale) {
         const cooldownKey = await create("/key/generate", { key_alias: coolingModel, route_template_id: templateID });
         cooldownKeyID = cooldownKey.token_id;
         /** 用新密钥发送实际 Chat 请求；prompt 为英文场景描述，返回网关结果以定位冷却触发点。 */
-        const infer = (prompt: string) => page.request.post(GATEWAY + "/v1/chat/completions", {
-          headers: { Authorization: "Bearer " + cooldownKey.key },
-          data: { model: coolingModel, messages: [{ role: "user", content: prompt }] },
-        });
+        const infer = (prompt: string) =>
+          page.request.post(GATEWAY + "/v1/chat/completions", {
+            headers: { Authorization: "Bearer " + cooldownKey.key },
+            data: { model: coolingModel, messages: [{ role: "user", content: prompt }] },
+          });
         // 单次调用会按候选次序尝试两个部署，每个上游 503 使对应部署进入冷却。
         const failed = await infer("Cool down both deployments.");
         expect(failed.status(), await failed.text()).toBe(503);
@@ -181,14 +210,18 @@ export function registerPreviewScenario(locale: Locale) {
         expect(await read(UPSTREAM + "/e2e/request-count")).toEqual(beforeCooling);
         const cooledCall = await infer("Attempt a deployment while all candidates are cooling down.");
         expect(cooledCall.status(), await cooledCall.text()).toBe(503);
-        expect((await read(UPSTREAM + "/e2e/request-count")).requests - beforeCooling.requests).toBe(cooled.data.length);
+        expect((await read(UPSTREAM + "/e2e/request-count")).requests - beforeCooling.requests).toBe(
+          cooled.data.length,
+        );
 
         draft.fallbacks = [{ [coolingModel]: [suffix] }];
         await create(updatePath, { name: suffix, body: draft });
         const beforeFallback = await read(UPSTREAM + "/e2e/request-count");
         const ready = await previewCoolingModel();
         expect(ready.initial_fallback_model).toBe(suffix);
-        await expect(preview.getByText(translate(locale, "pages.routeTemplates.preview.initialFallback", { model: suffix }))).toBeVisible();
+        await expect(
+          preview.getByText(translate(locale, "pages.routeTemplates.preview.initialFallback", { model: suffix })),
+        ).toBeVisible();
         await expect(preview.getByText(t("pages.routeTemplates.preview.deploymentCoolingDown"))).toHaveCount(2);
         expect(await read(UPSTREAM + "/e2e/request-count")).toEqual(beforeFallback);
         const fallbackCall = await infer("Send directly to the healthy fallback deployment.");

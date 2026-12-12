@@ -62,7 +62,7 @@ describe("route template workflow", () => {
   it.each([true, false])("creates a template with system inheritance %s", async (inherit) => {
     const user = setup();
     const editor = await openCreate(user);
-    await user.click(within(editor).getByRole("tab", { name: "Load balancing" }));
+    await user.click(within(editor).getByRole("tab", { name: "Advanced" }));
     const inheritCheckbox = within(editor).getByRole("checkbox", { name: "Inherit system execution defaults" });
     expect(inheritCheckbox).toBeChecked();
     expect(within(editor).queryByLabelText("Timeout (seconds)")).not.toBeInTheDocument();
@@ -125,7 +125,7 @@ describe("route template workflow", () => {
     await user.click(await screen.findByRole("menuitem", { name: "Copy" }));
     const editor = screen.getByRole("region", { name: "New template" });
     expect(within(editor).getByLabelText("Name")).toHaveValue("Fast copy");
-    await user.click(within(editor).getByRole("tab", { name: "Load balancing" }));
+    await user.click(within(editor).getByRole("tab", { name: "Advanced" }));
     expect(within(editor).getByLabelText("Timeout (seconds)")).toHaveValue(20);
     await user.click(within(editor).getByRole("button", { name: "Cancel" }));
     expect(createRouteTemplateCall).not.toHaveBeenCalled();
@@ -137,7 +137,7 @@ describe("route template workflow", () => {
     const user = setup();
     const editor = await openCreate(user);
     await user.type(within(editor).getByLabelText("Name"), "Form template");
-    await user.click(within(editor).getByRole("tab", { name: "Load balancing" }));
+    await user.click(within(editor).getByRole("tab", { name: "Advanced" }));
     await user.click(within(editor).getByRole("checkbox", { name: "Inherit system execution defaults" }));
     fireEvent.change(within(editor).getByLabelText("Timeout (seconds)"), { target: { value: "90" } });
     await user.click(within(editor).getByRole("tab", { name: "JSON" }));
@@ -146,14 +146,14 @@ describe("route template workflow", () => {
     const next = JSON.parse((json as HTMLTextAreaElement).value);
     const expectedPolicy = { max_attempts: 1, timeout_seconds: 90, failure_threshold: 3, cooldown_seconds: 0 };
     expect(next.retry_policy).toEqual(expectedPolicy);
-    await user.click(within(editor).getByRole("tab", { name: "Load balancing" }));
+    await user.click(within(editor).getByRole("tab", { name: "Advanced" }));
     await user.click(within(editor).getByRole("checkbox", { name: "Inherit system execution defaults" }));
     await user.click(within(editor).getByRole("tab", { name: "JSON" }));
     expect(
       JSON.parse((within(editor).getByRole("textbox", { name: "JSON" }) as HTMLTextAreaElement).value),
     ).not.toHaveProperty("retry_policy");
     fireEvent.change(within(editor).getByRole("textbox", { name: "JSON" }), { target: { value: JSON.stringify(next) } });
-    await user.click(within(editor).getByRole("tab", { name: "Load balancing" }));
+    await user.click(within(editor).getByRole("tab", { name: "Advanced" }));
     expect(within(editor).getByRole("checkbox", { name: "Inherit system execution defaults" })).not.toBeChecked();
     expect(within(editor).getByLabelText("Timeout (seconds)")).toHaveValue(90);
     await user.click(within(editor).getByRole("button", { name: translate("en", "pages.routeTemplates.save") }));
@@ -231,15 +231,15 @@ describe("route template workflow", () => {
     expect(createRouteTemplateCall).not.toHaveBeenCalled();
   });
 
-  /** 验证新模板具有三个表单与JSON，无默认策略和预览侧栏；取消不写后台，卸载清理。 */
+  /** 验证新模板按任务组织三项路由设置、高级策略及 JSON，无默认策略和预览侧栏；取消不写后台，卸载清理。 */
   it("contains all three routing sections in each template", async () => {
     const user = setup();
     const editor = await openCreate(user);
     expect(
       within(editor)
         .getAllByRole("tab")
-        .map((tab) => tab.textContent),
-    ).toEqual(["Load balancing", "Routing groups", "Fallbacks", "JSON"]);
+        .map((tab) => tab.getAttribute("aria-label")),
+    ).toEqual(["Load balancing", "Fallbacks", "Routing groups", "Advanced", "JSON"]);
     expect(within(editor).queryByLabelText("默认路由策略")).not.toBeInTheDocument();
     expect(within(editor).queryByRole("complementary")).not.toBeInTheDocument();
     await user.click(within(editor).getByRole("tab", { name: "Fallbacks" }));

@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useId, useState } from "react";
+import { Split, Waypoints, ListRestart, Settings2, FileJson2 } from "lucide-react";
 import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,29 +19,22 @@ import {
   type TemplateFormState,
 } from "./templateForm";
 
-/** NumberField 渲染可靠性数值输入；参数为名称、说明、草稿值和回调，返回标签关联控件。
- * 编辑器调用；只更新父级草稿，非法数值由文档校验阻止保存，无后台副作用。 */
-const NumberField: React.FC<{
-  label: string;
-  hint: string;
-  value: string;
-  onChange: (value: string) => void;
-}> = ({ label, hint, value, onChange }) => (
-  <label className="space-y-1">
-    <span className="text-sm font-medium text-foreground">{label}</span>
-    <p className="text-xs text-muted-foreground">{hint}</p>
-    <Input
-      type="number"
-      inputMode="decimal"
-      aria-label={label}
-      value={value}
-      onChange={(event) => onChange(event.target.value)}
-      className="font-mono"
-    />
-  </label>
-);
+// 入口的名称沿用现有术语，第二行说明管理员要完成的操作。JSON 始终可进入，便于修复错误草稿。
+const sections = [
+  { id: "basic", label: "editor.balance", hint: "splitScenario", icon: Split },
+  { id: "fallbacks", label: "editor.fallbacks", hint: "fallbackScenario", icon: ListRestart },
+  { id: "groups", label: "editor.groups", hint: "groupScenario", icon: Waypoints },
+  { id: "advanced", label: "editor.advanced", hint: "advancedScenario", icon: Settings2 },
+  { id: "json", label: "jsonTab", hint: "jsonScenario", icon: FileJson2 },
+] as const;
+const policyFields = [
+  { key: "max_attempts", label: "retries", error: "positiveInteger", step: 1, min: 1 },
+  { key: "timeout_seconds", label: "timeout", error: "positiveSeconds", step: "any", min: 0 },
+  { key: "failure_threshold", label: "allowedFails", error: "nonnegativeInteger", step: 1, min: 0 },
+  { key: "cooldown_seconds", label: "cooldown", error: "nonnegativeSeconds", step: "any", min: 0 },
+] as const;
 
-/** TemplateEditor 编辑模板内负载均衡、路由组、故障转移与JSON，供模板库创建和编辑调用。
+/** TemplateEditor 按分流、备用模型、共用调用名、高级策略与 JSON 展示模板，供模板库创建和编辑调用。
  * 参数包含名称、草稿、部署目录、令牌、模板作用域及更新回调；返回业务表单、双向同步 JSON 和只读预览。
  * 父级拥有草稿；非法 JSON 或字段禁止预览，避免使用上一份合法草稿；组与回退仅随完整模板提交。 */
 const TemplateEditor: React.FC<{
@@ -59,6 +53,7 @@ const TemplateEditor: React.FC<{
   const [jsonOverride, setJsonOverride] = useState<string | null>(null);
   const [jsonError, setJsonError] = useState("");
   const [activeTab, setActiveTab] = useState("basic");
+  const fieldPrefix = useId();
   /** patch 合并表单局部修改；参数为变更字段，无返回值，清除 JSON 覆盖并通知父级更新草稿。 */
   const patch = (next: Partial<TemplateFormState>) => {
     setJsonOverride(null);
@@ -66,6 +61,7 @@ const TemplateEditor: React.FC<{
     onChange({ ...form, ...next });
   };
   const written = bodyFromForm(form);
+  const invalidPolicy = written.ok ? undefined : policyFields.find(({ key }) => key === written.field);
   useEffect(() => {
     onJsonValid(written.ok && !jsonError);
   }, [written.ok, jsonError, onJsonValid]);
@@ -123,37 +119,40 @@ const TemplateEditor: React.FC<{
       </label>
 
       <div className="min-w-0">
-        <Tabs orientation="horizontal" value={activeTab} onValueChange={setActiveTab} className="min-w-0">
+        <Tabs orientation="horizontal" value={activeTab} onValueChange={setActiveTab} className="@container min-w-0">
           <TabsList
-            variant="line"
             aria-label={t("pages.routeTemplates.editor.tabs")}
-            className="w-full flex-wrap justify-start border-b px-0 pb-1 group-data-horizontal/tabs:h-auto [&>[data-slot=tabs-trigger]]:min-h-9 [&>[data-slot=tabs-trigger]]:flex-none [&>[data-slot=tabs-trigger]]:px-3"
+            className="grid w-full grid-cols-1 @min-[13rem]:grid-cols-2 @min-[45rem]:grid-cols-5 gap-1.5 bg-transparent p-0 group-data-horizontal/tabs:h-auto"
           >
-            <TabsTrigger value="basic" disabled={!!jsonError}>
-              {t("pages.routeTemplates.editor.balance")}
-            </TabsTrigger>
-            <TabsTrigger value="groups" disabled={!!jsonError}>
-              {t("pages.routeTemplates.editor.groups")}
-            </TabsTrigger>
-            <TabsTrigger value="fallbacks" disabled={!!jsonError}>
-              {t("pages.routeTemplates.editor.fallbacks")}
-            </TabsTrigger>
-            <TabsTrigger value="json">{t("pages.routeTemplates.jsonTab")}</TabsTrigger>
+            {sections.map(({ id, label, hint, icon: Icon }) => (
+              <TabsTrigger
+                key={id}
+                value={id}
+                disabled={id !== "json" && !!jsonError}
+                aria-label={t(`pages.routeTemplates.${label}`)}
+                aria-description={t(`pages.routeTemplates.editor.${hint}`)}
+                className="h-full min-w-0 flex-col items-start justify-start gap-0.5 rounded-lg border-border px-2 py-2 text-left whitespace-normal wrap-anywhere last:col-span-full last:flex-row last:items-center last:gap-2 @min-[23rem]:px-3 @min-[45rem]:last:col-span-1 @min-[45rem]:last:flex-col @min-[45rem]:last:items-start @min-[45rem]:last:gap-0.5 data-active:border-primary/45 data-active:bg-primary/5 data-active:text-primary"
+              >
+                <span className="flex items-center gap-2 text-xs @min-[23rem]:text-sm">
+                  <Icon aria-hidden className="hidden size-4 @min-[23rem]:block" />
+                  {t(`pages.routeTemplates.${label}`)}
+                </span>
+                <span className="text-xs font-normal leading-5 text-muted-foreground">
+                  {t(`pages.routeTemplates.editor.${hint}`)}
+                </span>
+              </TabsTrigger>
+            ))}
           </TabsList>
 
           <div className="min-w-0">
             <TabsContent value="basic" className="space-y-4 pt-4">
-              <div>
-                <h3 className="text-lg font-semibold">{t("pages.routeTemplates.editor.balance")}</h3>
-                <p className="mt-2 text-sm text-muted-foreground">{t("pages.routeTemplates.editor.balanceHint")}</p>
-              </div>
               <ModelRoutingFields
                 rules={form.model_routes}
                 deployments={deployments}
                 onChange={(model_routes) => patch({ model_routes })}
               />
-              <p className="text-sm leading-6 text-muted-foreground">{t("pages.routeTemplates.editor.catalogHint")}</p>
-
+            </TabsContent>
+            <TabsContent value="advanced" className="space-y-4 pt-4">
               <div>
                 <h3 className="font-semibold">{t("pages.routeTemplates.editor.reliability")}</h3>
                 <p className="mt-2 text-sm text-muted-foreground">{t("pages.routeTemplates.editor.retryHint")}</p>
@@ -169,30 +168,36 @@ const TemplateEditor: React.FC<{
               <p className="text-sm text-muted-foreground">{t("runtimeSettings.templateHint")}</p>
               {!form.inherit_system && (
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <NumberField
-                    label={t("pages.routeTemplates.retries")}
-                    hint={t("pages.routeTemplates.retriesHint")}
-                    value={form.max_attempts}
-                    onChange={(max_attempts) => patch({ max_attempts })}
-                  />
-                  <NumberField
-                    label={t("pages.routeTemplates.timeout")}
-                    hint={t("pages.routeTemplates.timeoutHint")}
-                    value={form.timeout_seconds}
-                    onChange={(timeout_seconds) => patch({ timeout_seconds })}
-                  />
-                  <NumberField
-                    label={t("pages.routeTemplates.allowedFails")}
-                    hint={t("pages.routeTemplates.allowedFailsHint")}
-                    value={form.failure_threshold}
-                    onChange={(failure_threshold) => patch({ failure_threshold })}
-                  />
-                  <NumberField
-                    label={t("pages.routeTemplates.cooldown")}
-                    hint={t("pages.routeTemplates.cooldownHint")}
-                    value={form.cooldown_seconds}
-                    onChange={(cooldown_seconds) => patch({ cooldown_seconds })}
-                  />
+                  {policyFields.map(({ key, label, error, min, step }) => {
+                    const invalid = invalidPolicy?.key === key;
+                    const id = `${fieldPrefix}-${key}`;
+                    return (
+                      <div key={key} className="min-w-0 space-y-1.5">
+                        <label htmlFor={id} className="text-sm font-medium">
+                          {t(`pages.routeTemplates.${label}`)}
+                        </label>
+                        <Input
+                          id={id}
+                          type="number"
+                          min={min}
+                          step={step}
+                          inputMode={step === 1 ? "numeric" : "decimal"}
+                          value={form[key]}
+                          aria-invalid={invalid}
+                          aria-describedby={invalid ? `${id}-error ${id}-hint` : `${id}-hint`}
+                          onChange={(event) => patch({ [key]: event.target.value })}
+                        />
+                        {invalid && (
+                          <p id={`${id}-error`} role="alert" className="text-sm text-destructive">
+                            {t(`pages.routeTemplates.editor.${error}`)}
+                          </p>
+                        )}
+                        <p id={`${id}-hint`} className="text-xs leading-5 text-muted-foreground">
+                          {t(`pages.routeTemplates.${label}Hint`)}
+                        </p>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </TabsContent>
@@ -248,9 +253,18 @@ const TemplateEditor: React.FC<{
         organizationId={organizationId}
         teamId={teamId}
       />
-      {!written.ok && !jsonError && (
-        <p role="alert" className="text-xs text-destructive">
-          {t("pages.routeTemplates.invalidField", { field: written.field })}
+      {!written.ok && !jsonError && !(invalidPolicy && activeTab === "advanced") && (
+        <p role="alert" className="text-sm text-destructive">
+          {t("pages.routeTemplates.invalidField", {
+            field: invalidPolicy
+              ? t(`pages.routeTemplates.${invalidPolicy.label}`)
+              : t("pages.routeTemplates.editor.modelRules"),
+          })}
+          {invalidPolicy && (
+            <Button type="button" variant="link" onClick={() => setActiveTab("advanced")}>
+              {t("pages.routeTemplates.editor.fixAdvanced")}
+            </Button>
+          )}
         </p>
       )}
     </div>
