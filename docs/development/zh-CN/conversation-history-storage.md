@@ -82,3 +82,21 @@ go run ./cmd/history-pack restore --execute --before=2026-11-19T00:00:00Z \
 生产批量转换前，在生产侧加密本批旧历史，测试机仅保存密文。回读该密文并在生产侧临时表验证原键摘要、原文字节和 SHA-256。把已验证的两列小写十六进制摘要按键升序写入受限清单，每行用一个空格隔开。给 `pack` 加上 `--backup-manifest=/受限目录/本批.manifest`，每批在行锁内核对原版本。工具用 `not_backed_up_or_changed` 统计没有原件或备份后发生改写的候选。更换清单后从新游标开始。测试机副本的保留期覆盖转换、回滚验收和观察。
 
 正常回退用 `restore` 展开健康帧。如果帧损坏，从已完成认证解密的归档中取出该行的原始 UTF-8 字节，通过标准输入交给 `history-pack recover --execute --key-digest=… --created-at=… --backup-manifest=…`。输入不得额外添加换行。工具比对清单、原创建时间、当前帧的原长与摘要，写后再次核对数据库内摘要。已被替换或已还原的版本返回 `recovered=false`。若原始元数据也有冲突，保留该行另行核对。
+
+## 已打包历史的离线重压缩
+
+只处理已保存为单条 Zstandard 帧的旧会话。普通旧正文继续使用 `pack`，分块历史由网关原有逻辑处理。重压缩沿用当前帧版本，网关无需切换读取格式。单线程编码只在维护命令内运行。
+
+先选一个截止时间和小批次，只读检查 `selected` 和 `estimated_selected_savings_bytes`。下面两条命令各处理一批，第二条需要提前恢复验证的原文清单。先确认有足够的磁盘及 WAL 余量。清单必须来自备份中的**解压原文**，不能用待改写表中的摘要代替恢复验证。
+
+```sh
+go run ./cmd/storage-report plan --repack --before=2026-11-19T00:00:00Z \
+  --rows=10 --batch-bytes=16777216 --record-bytes=8388608
+go run ./cmd/history-pack repack --execute --before=2026-11-19T00:00:00Z \
+  --rows=10 --batch-bytes=16777216 --record-bytes=8388608 --backup-manifest="$MANIFEST"
+```
+
+- 每条至少保留 64 字节的收益余量，默认 1 KiB。命令会跳过收益不足、超出单条预算或已有分块清单的记录。只读试算未排除缺少备份的候选，实际收益以已提交结果为准。
+- 只读和实写从各自首批开始。每次只传回同一模式、同一清单和选择条件下最后成功的 `next_cursor`。核对 `not_backed_up_or_changed` 和 `changed_during_scan`，另批重查未覆盖或已变化的键。
+- 先解码并逐字节验证新帧，然后按键加锁，检查旧帧指纹、版本、摘要、创建时间和分块归属。并发改写会跳过，坏帧、锁超时或回读不符会回滚整批。失败后从上次确认的游标重试。
+- 可随时停止后续批次。现有 `restore` 还原原文，`recover` 处理损坏帧。用原响应 ID 续聊并核对费用和用量，分别记录字段缩减、可复用页与磁盘实际可用量。

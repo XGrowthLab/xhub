@@ -116,6 +116,7 @@ func run(ctx context.Context, args []string, dsn string) ([]byte, error) {
 		}
 		result, err = s, e
 	} else {
+		repack := fs.Bool("repack", false, "estimate recompression of previously packed histories only")
 		before := fs.String("before", "", "fixed exclusive UTC cutoff (RFC3339, whole seconds)")
 		minRaw := fs.Int64("min-raw-bytes", 0, "minimum raw bytes for separate size classes")
 		only := fs.String("key-digest", "", "optional single history digest")
@@ -131,7 +132,11 @@ func run(ctx context.Context, args []string, dsn string) ([]byte, error) {
 		if e != nil {
 			return nil, errors.New("invalid --before cutoff")
 		}
-		result, err = storageaudit.Estimate(ctx, db, storageaudit.PlanOptions{MinRawBytes: *minRaw, OnlyDigest: *only, Before: cutoff, Cursor: *cursor, Rows: *rows, BatchBytes: *batch, RecordBytes: *record, ReserveBytes: *reserve})
+		estimate := storageaudit.Estimate
+		if *repack {
+			estimate = storageaudit.EstimateRepack
+		}
+		result, err = estimate(ctx, db, storageaudit.PlanOptions{MinRawBytes: *minRaw, OnlyDigest: *only, Before: cutoff, Cursor: *cursor, Rows: *rows, BatchBytes: *batch, RecordBytes: *record, ReserveBytes: *reserve})
 	}
 	if err != nil {
 		var usage storageaudit.OperatorError

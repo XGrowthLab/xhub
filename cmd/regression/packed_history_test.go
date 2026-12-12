@@ -11,7 +11,7 @@ import (
 	"github.com/sunqirui1987/xhub/internal/storageaudit"
 )
 
-// TestPackedHistoryContinuation 经真实 HTTP 生成旧历史，转换后以同一调用方继续 SSE；核对上游真实收到此前提示，
+// TestPackedHistoryContinuation 经真实 HTTP 生成旧历史，打包和重压缩后以同一调用方继续 SSE；核对上游真实收到此前提示，
 // 另一账号不能续接、已计费条目未重写，损坏帧在出站之前失败。合成供应商和私有 schema 由夹具清理。
 func TestPackedHistoryContinuation(t *testing.T) {
 	t.Setenv("XHUB_COMPACT_HISTORY", "0")
@@ -22,7 +22,12 @@ func TestPackedHistoryContinuation(t *testing.T) {
 	who := h.openScope(t, h.adminSession(), "pack-owner")
 	other := h.openScope(t, h.adminSession(), "pack-other")
 	const path = "/v1/responses"
-	msg := strings.Repeat("Retain the original tool context. ", 30)
+	// 合成多条重复度不同的工具输出，保证实际生成收益足够的新帧。
+	var payload strings.Builder
+	for i := 0; i < 1800; i++ {
+		fmt.Fprintf(&payload, "File-%d: test output group-%d value-%d. ", i, i%13, i%113)
+	}
+	msg := payload.String()
 	first := h.ok(http.MethodPost, path, who.key, map[string]any{"model": dep.ModelName, "input": msg, "store": false})
 	id := stringField(first.json(), "id")
 	if id == "" {
@@ -47,6 +52,10 @@ func TestPackedHistoryContinuation(t *testing.T) {
 	p, err := storageaudit.Convert(ctx, h.store.DB, o, "pack")
 	if err != nil || p.Selected != 1 {
 		t.Fatalf("网关产生的历史未能转换: %+v %v", p, err)
+	}
+	rep, err := storageaudit.Convert(ctx, h.store.DB, o, "repack")
+	if err != nil || rep.Selected != 1 || rep.Savings <= 0 {
+		t.Fatalf("已打包历史没有完成重压缩 %+v %v", rep, err)
 	}
 	parent := map[string]any{"model": dep.ModelName, "input": "Continue.", "previous_response_id": id, "stream": true, "store": false}
 	if got := h.do(http.MethodPost, path, other.key, parent); got.status != 400 {

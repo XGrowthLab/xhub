@@ -72,3 +72,21 @@ Monitor filesystem headroom, TOAST, WAL, replication lag and continuation latenc
 For production conversions, encrypt the affected original records at the source and retain the ciphertext on the temporary backup host. Read back the remote archive and verify each original key digest, byte length and SHA-256 in a temporary table on the trusted source. Write the verified lowercase key digest and content SHA-256 separated by one space per line, sorted by key, to a restricted file. Pass `--backup-manifest=/restricted/batch.manifest` to `pack`. The converter checks the original under the row lock and reports missing or changed records in `not_backed_up_or_changed`. Use a fresh cursor when switching manifests. Retain the temporary ciphertext until conversion, rollback checks and observation finish.
 
 Use `restore` for healthy frames. For a damaged frame, authenticate and decrypt the retained archive on the trusted source. Pipe the exact original UTF-8 bytes, without appending a newline, into `history-pack recover --execute --key-digest=… --created-at=… --backup-manifest=…`. Recovery requires a matching verified manifest, creation time, raw length and original digest on the current packed row. It rechecks the restored bytes in PostgreSQL. A replaced or already restored record returns `recovered=false`. Conflicting version metadata requires separate investigation.
+
+## Offline recompression of packed histories
+
+Only legacy histories stored as individual Zstandard frames qualify. Continue to use `pack` for plain rows. Chunked histories retain their existing format. The maintenance process uses a single encoder thread and writes the current frame version. The gateway reader stays unchanged.
+
+Start with a fixed cutoff and a small read-only batch. Check `selected` and `estimated_selected_savings_bytes`. Each command below handles one batch. Before writing, verify free disk space and WAL headroom. Build the manifest from **decompressed original bytes** in a tested backup. Copying digests from the live table would skip the restore check.
+
+```sh
+go run ./cmd/storage-report plan --repack --before=2026-11-19T00:00:00Z \
+  --rows=10 --batch-bytes=16777216 --record-bytes=8388608
+go run ./cmd/history-pack repack --execute --before=2026-11-19T00:00:00Z \
+  --rows=10 --batch-bytes=16777216 --record-bytes=8388608 --backup-manifest="$MANIFEST"
+```
+
+- The savings margin defaults to 1 KiB per frame with a 64-byte minimum. Small gains, oversized records and rows already covered by chunked manifests are skipped. The preview includes candidates that may lack verified backups. Confirm actual savings after each commit.
+- Start preview and execution independently. Resume with the last successful `next_cursor` for the same mode, manifest and selection. Check `not_backed_up_or_changed` and `changed_during_scan`, then revisit missing or replaced records separately.
+- The tool decodes and verifies new bytes before locking. Under the key lock it checks the old frame fingerprint, version, digest, creation time and chunk ownership. Concurrent replacements are skipped. Broken frames, lock timeouts and failed readbacks abort the batch. Retry from the last confirmed cursor.
+- Stop between batches at any time. Use `restore` for original bytes and `recover` for damaged frames. Test continuation with the original response ID and compare cost and usage. Measure field savings, reusable pages and free disk space separately.
