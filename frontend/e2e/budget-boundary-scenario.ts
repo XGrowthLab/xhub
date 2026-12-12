@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { matchesGatewayResponse } from "./gateway-response.cjs";
 import { GATEWAY, UPSTREAM, loginAdmin, sessionBearer, stableGoto, t } from "./helpers";
 
 /** 注册单层预算耗尽闭环；参数为层级、固定标题，无返回值。
@@ -32,7 +33,8 @@ export function registerBudgetBoundary(layer: "organization" | "team" | "persona
       if (layer === "organization") return data;
       return data[{ team: "team_info", project: "project", personal: "user_info", key: "info" }[layer]];
     };
-    /** 页面保存预算；value 为新限额，无返回；验证保存契约与持久化，副作用只限自建资源。 */
+    /** 为当前层级通过页面保存新限额 value，无返回值。供耗尽后恢复调用，只修改本例自建资源。
+     * 直连与控制台代理都须匹配正确的更新操作，保存失败或持久化值不符则终止测试。 */
     const configure = async (value: number) => {
       const path = {
         organization: "/organizations?org=" + organization,
@@ -63,7 +65,9 @@ export function registerBudgetBoundary(layer: "organization" | "team" | "persona
       }
       if (layer === "project") await expect(budgetInput).toHaveValue("0");
       await budgetInput.fill(String(value));
-      const saving = page.waitForResponse(r => new URL(r.url()).pathname === "/" + (layer === "personal" ? "user" : layer) + "/update" && r.request().method() === (layer === "organization" ? "PATCH" : "POST"));
+      const endpoint = "/" + (layer === "personal" ? "user" : layer) + "/update";
+      const method = layer === "organization" ? "PATCH" : "POST";
+      const saving = page.waitForResponse(r => matchesGatewayResponse(r.url(), r.request().method(), endpoint, method));
       await page.getByRole("button", { name: t(layer === "personal" ? "pages.users.saveChanges" : "Save Changes"), exact: true }).click();
       const saved = await saving;
       expect(saved.status(), await saved.text()).toBe(200);
@@ -77,10 +81,22 @@ export function registerBudgetBoundary(layer: "organization" | "team" | "persona
     try {
       organization = (await create("/organization/new", { organization_alias: suffix, max_budget: layer === "organization" ? 0 : 1000 })).organization_id;
       team = (await create("/team/new", { team_alias: suffix, organization_id: organization, max_budget: layer === "team" ? 0 : null })).team_id;
-      user = (await create("/user/new", { user_email: suffix + "@example.com", password: "limit-password", ...(layer === "personal" ? {} : { team_id: team, team_role: "user" }), max_budget: layer === "personal" ? 0 : null })).user_id;
+      const member = {
+        user_email: suffix + "@example.com",
+        password: "limit-password",
+        ...(layer === "personal" ? {} : { team_id: team, team_role: "user" }),
+        max_budget: layer === "personal" ? 0 : null,
+      };
+      user = (await create("/user/new", member)).user_id;
       if (layer === "project") project = (await create("/project/new", { project_alias: suffix, team_id: team, max_budget: 0 })).project_id;
       // 密钥页面默认个人范围；密钥层使用登录管理员自己的密钥，其他层使用成员密钥验证继承链。
-      const key = await create("/key/generate", { ...(layer === "key" ? {} : { user_id: user }), key_alias: suffix, ...(project ? { project_id: project } : {}), ...(layer === "key" ? { max_budget: 0 } : {}) });
+      const keyOptions = {
+        ...(layer === "key" ? {} : { user_id: user }),
+        key_alias: suffix,
+        ...(project ? { project_id: project } : {}),
+        ...(layer === "key" ? { max_budget: 0 } : {}),
+      };
+      const key = await create("/key/generate", keyOptions);
       keyID = key.token_id; secret = key.key;
       // 初始零预算通过真实创建持久化，恢复再通过页面编辑。
       const before = await info();

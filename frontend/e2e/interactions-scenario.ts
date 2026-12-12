@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { translate } from "../src/i18n/translate";
 
 import { loginAdmin, sessionBearer, stableGoto, uiPath, t, GATEWAY, watchGateway } from "./helpers";
 
@@ -224,15 +225,19 @@ test("key create cancellation leaves no saved resource", async ({ page }) => {
   expect(await response.text()).not.toContain(alias);
 });
 }
-/** 用途：注册独立场景「account menu opens and logout invalidates the browser session」；无参数、无返回值。前置真实浏览器、私有数据库和本地上游；验证页面及原始契约，保留原套件前后置清理，运行器最终回收专属 schema。异常由 Playwright 单独记录。 */
+/** 注册账户菜单切换语言与退出场景，无参数、无返回值。管理员用中文登录后切换到英文，
+ * 核对两种语言的菜单名称、退出按钮及会话失效。Playwright 记录失败，运行器回收浏览器上下文和私有 schema。 */
 export function registerSC040() {
 
 
 test("account menu opens and logout invalidates the browser session", async ({ page }) => {
   await loginAdmin(page);
-  await page.getByRole("button", { name: /^Account menu/ }).click();
+  const identity = { identity: "admin" };
+  await expect(page.getByRole("button", { name: translate("zh-CN", "consoleUi.accountMenu", identity), exact: true })).toBeVisible();
+  await page.getByRole("button", { name: t("language.en"), exact: true }).click();
+  await page.getByRole("button", { name: translate("en", "consoleUi.accountMenu", identity), exact: true }).click();
   await expect(page.getByTestId("sidebar-account-menu-panel")).toBeVisible();
-  await page.getByRole("button", { name: t("Logout"), exact: true }).click();
+  await page.getByRole("button", { name: translate("en", "Logout"), exact: true }).click();
   await expect(page).toHaveURL(/\/login/);
   // 此处明确期望未登录跳转，不能使用要求业务页面成功的 stableGoto。
   await page.goto(uiPath("/api-keys"));
