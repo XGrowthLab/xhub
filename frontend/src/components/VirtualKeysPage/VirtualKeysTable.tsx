@@ -18,7 +18,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { useDebouncedValue } from "@tanstack/react-pacer/debouncer";
 import { ColumnFiltersState, functionalUpdate, OnChangeFn, PaginationState, SortingState } from "@tanstack/react-table";
-import { KeyRound } from "lucide-react";
+import { ArrowLeft, CircleAlert, KeyRound, RefreshCw } from "lucide-react";
 import { createParser, parseAsInteger, parseAsString, parseAsStringLiteral, useQueryState, useQueryStates } from "nuqs";
 import React, { useCallback, useMemo, useState } from "react";
 
@@ -76,8 +76,16 @@ const filterValue = (filters: ColumnFiltersState, column: FilterColumn): string 
   return (typeof value === "string" ? value.trim() : "") || null;
 };
 
+/** 个人详情页根据 error 的结构化状态统一处理不存在和无权查看的密钥。
+ * 兼容 HTTP 客户端的错误实例和普通拒绝对象；其他故障返回 false，允许用户原地重试。 */
+function keyIsUnavailable(error: unknown): boolean {
+  if (!error || typeof error !== "object" || !("status" in error)) return false;
+  return error.status === 403 || error.status === 404;
+}
+
 /** 渲染我的虚拟密钥；headerActions 为创建操作，返回列表或详情。个人路由的查询强制本人范围，URL 筛选不能改变归属；分页及详情导航会更新 URL。
- * 团队或组织只有一个候选时隐藏多余筛选，已生效的条件仍可编辑；不改变现有查询范围和预算判断。 */
+ * 团队或组织只有一个候选时隐藏多余筛选，已生效的条件仍可编辑；不改变现有查询范围和预算判断。
+ * 详情 403 和 404 共用不可查看提示，临时读取失败允许原地重试；任何失败均不显示旧数据。 */
 export function VirtualKeysTable({ headerActions }: VirtualKeysTableProps) {
   const t = useT();
   const { data: fetchedOrganizations } = useOrganizations();
@@ -192,6 +200,7 @@ export function VirtualKeysTable({ headerActions }: VirtualKeysTableProps) {
   const {
     data: selectedKey,
     isError: selectedKeyLoadFailed,
+    error: selectedKeyError,
     refetch: reloadSelectedKey,
   } = useKeyInfo(selectedKeyId, {
     // 列表不含实时预算占用，详情始终回读授权接口，不能用列表行掩盖待结算状态。
@@ -250,13 +259,32 @@ export function VirtualKeysTable({ headerActions }: VirtualKeysTableProps) {
   if (selectedKeyId) {
     // 详情失败不能回退到没有预占字段的列表行，否则未知余额会被显示成零；重试成功才恢复编辑。
     if (selectedKeyLoadFailed) {
+      // 管理 API 可能拒绝为普通对象。只取 HTTP 状态，不能通过错误正文泄露其他账号的信息。
+      const unavailable = keyIsUnavailable(selectedKeyError);
+      const Icon = unavailable ? KeyRound : CircleAlert;
       return (
-        <div role="alert" className="space-y-4 p-4">
-          <p>{t("hardBudget.detailsLoadFailed")}</p>
-          <Button onClick={() => void reloadSelectedKey()}>{t("hardBudget.retry")}</Button>
-          <Button variant="ghost" onClick={() => void setSelectedKeyId(null)}>
-            {t("keyEditor.back")}
-          </Button>
+        <div className="mx-auto mt-8 w-full max-w-lg rounded-xl border bg-card px-5 py-7 text-center shadow-sm sm:px-8" role="alert">
+          <span className="mx-auto flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
+            <Icon className="size-5" aria-hidden="true" />
+          </span>
+          <h2 className="mt-3 text-base font-semibold">
+            {unavailable ? t("consoleDetails.keyUnavailable") : t("consoleDetails.detailsLoadTitle")}
+          </h2>
+          <p className="mt-1 text-sm leading-6 text-muted-foreground">
+            {unavailable ? t("consoleDetails.keyUnavailableHint") : t("consoleDetails.detailsLoadFailed")}
+          </p>
+          <div className="mt-5 flex flex-wrap justify-center gap-2">
+            <Button variant={unavailable ? "default" : "outline"} onClick={() => void setSelectedKeyId(null)}>
+              <ArrowLeft className="size-4" aria-hidden="true" />
+              {t("keyEditor.back")}
+            </Button>
+            {!unavailable && (
+              <Button onClick={() => void reloadSelectedKey()}>
+                <RefreshCw className="size-4" aria-hidden="true" />
+                {t("hardBudget.retry")}
+              </Button>
+            )}
+          </div>
         </div>
       );
     }

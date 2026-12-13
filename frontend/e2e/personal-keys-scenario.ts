@@ -1,7 +1,8 @@
+import { translate } from "../src/i18n/translate";
 import { expect, test } from "@playwright/test";
 
 import { chooseKeyTeam, GATEWAY, login, loginAdmin, sessionBearer, stableGoto, t, watchGateway } from "./helpers";
-/** 用途：注册独立场景「personal keys remain owned by the signed-in user through create, lookup, use and delete」；无参数、无返回值。前置真实浏览器、私有数据库和本地上游；验证页面及原始契约，保留原套件前后置清理，运行器最终回收专属 schema。异常由 Playwright 单独记录。 */
+/** 用途：注册独立场景「personal keys remain owned by the signed-in user through create, lookup, use and delete」；无参数、无返回值。前置真实浏览器、私有数据库和本地上游；验证页面、个人范围的双语拒绝提示及原始契约，保留原套件前后置清理，运行器最终回收专属 schema。异常由 Playwright 单独记录。 */
 export function registerSC101() {
 
 
@@ -73,7 +74,16 @@ test("personal keys remain owned by the signed-in user through create, lookup, u
     await expect(page.getByText("personal-admin-key", { exact: true }).first()).toBeVisible();
     await expect(page.getByText("personal-member-key", { exact: true })).toHaveCount(0);
     await stableGoto(page, "/api-keys?key=" + foreign.token_id);
-    await expect(page.getByText(t("Key not found"), { exact: true })).toBeVisible();
+    for (const locale of ["zh-CN", "en"] as const) {
+      if (locale === "en") await page.getByRole("button", { name: "English", exact: true }).click();
+      const alert = page.getByRole("alert").filter({ hasText: translate(locale, "consoleDetails.keyUnavailableHint") });
+      await expect(alert.getByRole("heading", { name: translate(locale, "consoleDetails.keyUnavailable") })).toBeVisible();
+      await expect(alert.getByRole("button", { name: translate(locale, "hardBudget.retry") })).toHaveCount(0);
+      await expect(page.getByText("personal-member-key", { exact: true })).toHaveCount(0);
+    }
+    await page.getByRole("button", { name: "中文", exact: true }).click();
+    await page.getByRole("button", { name: t("keyEditor.back"), exact: true }).click();
+    await expect(page.getByText("personal-admin-key", { exact: true }).first()).toBeVisible();
     const denied = await page.request.get(GATEWAY + "/key/info?scope=personal&key=" + foreign.token_id, { headers });
     expect(denied.status()).toBe(404);
 

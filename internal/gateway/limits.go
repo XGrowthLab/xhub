@@ -108,7 +108,8 @@ func (s *Server) enforceIdentityLimits(w http.ResponseWriter, path string, p *au
 }
 
 // checkIdentityLimits 校验身份、模型及最新预算；initial 表示本次入站首次准入。
-// 其余参数与 enforceIdentityLimits 相同，返回是否放行；首次共用额度树生成速率计划并只占一次分钟容量。
+// w/path 是拒绝响应和协议路径，p 是待校验主体，alias 与 est 是模型和本次预估用量。返回是否放行。
+// 数据面首次共用额度树生成速率计划并只占一次分钟容量。存储故障必须拒绝，不应提示用户重建密钥。
 // 执行器复核目标时 initial=false，不保存跨请求快照或重复计数；拒绝已写入响应。
 func (s *Server) checkIdentityLimits(w http.ResponseWriter, path string, p *auth.Principal, alias string, est int, initial bool) bool {
 	if s.IAM == nil {
@@ -119,7 +120,11 @@ func (s *Server) checkIdentityLimits(w http.ResponseWriter, path string, p *auth
 	if p.Kind == authz.KindSession {
 		user, err := s.IAM.GetUser(ctx, p.UserID)
 		if err != nil {
-			util.WriteTypedError(w, path, 401, "invalid_request_error", "user not found")
+			if errors.Is(err, iam.ErrNotFound) {
+				util.WriteTypedError(w, path, 401, "invalid_request_error", "user not found")
+			} else {
+				budgetRefusal(w, path, err)
+			}
 			return false
 		}
 		if !user.Active() {
@@ -172,12 +177,20 @@ func (s *Server) checkIdentityLimits(w http.ResponseWriter, path string, p *auth
 	}
 	if team != "" {
 		t, err := s.IAM.GetTeam(ctx, team)
-		if err != nil || t.Status != iam.StatusActive {
+		if err != nil {
+			budgetRefusal(w, path, err)
+			return false
+		}
+		if t.Status != iam.StatusActive {
 			budgetRefusal(w, path, errKeyUnusable)
 			return false
 		}
 		o, err := s.IAM.GetOrg(ctx, org)
-		if err != nil || o.Status != iam.StatusActive {
+		if err != nil {
+			budgetRefusal(w, path, err)
+			return false
+		}
+		if o.Status != iam.StatusActive {
 			budgetRefusal(w, path, errKeyUnusable)
 			return false
 		}
@@ -266,6 +279,15 @@ func (s *Server) resolvePreviewIdentity(ctx context.Context, p *auth.Principal) 
 	return nil
 }
 
+// keyReadFailure 为 keyBudgetOK 区分归属链缺失和读取故障。err 来自失败的身份库查询，
+// 仅确定找不到实体时返回密钥失效，其余交给 budgetRefusal 拒绝，禁止把内部错误原文发给调用方。
+func keyReadFailure(err error) error {
+	if errors.Is(err, iam.ErrNotFound) {
+		return errKeyGone
+	}
+	return err
+}
+
 // keyBudgetOK 沿密钥归属链检查实时额度；密钥检查状态及独立上限，enforceIdentityLimits 统一检查额度树及个人唯一团队。
 // 无团队时保留密钥选择的路由模板，否则使用平台默认；指定的父级丢失仍返回错误，不能跳过额度。
 // 同时记录团队所属组织及路由模板；按密钥、团队、组织顺序选择第一个明确配置，复用额度查询避免重复读取。
@@ -276,7 +298,7 @@ func (s *Server) resolvePreviewIdentity(ctx context.Context, p *auth.Principal) 
 func (s *Server) keyBudgetOK(ctx context.Context, p *auth.Principal) error {
 	k, err := s.IAM.GetKey(ctx, p.KeyID)
 	if err != nil {
-		return errKeyGone
+		return keyReadFailure(err)
 	}
 	p.Key = k
 	p.TeamID = k.TeamID
@@ -293,7 +315,7 @@ func (s *Server) keyBudgetOK(ctx context.Context, p *auth.Principal) error {
 	if k.UserID != nil {
 		owner, err := s.IAM.GetUser(ctx, *k.UserID)
 		if err != nil {
-			return errKeyGone
+			return keyReadFailure(err)
 		}
 		if !owner.Active() {
 			return errKeyUnusable
@@ -316,7 +338,7 @@ func (s *Server) keyBudgetOK(ctx context.Context, p *auth.Principal) error {
 	if k.ProjectID != nil && *k.ProjectID != "" {
 		project, err := s.IAM.GetProject(ctx, *k.ProjectID)
 		if err != nil {
-			return errKeyGone
+			return keyReadFailure(err)
 		}
 		if overBudget(project.MaxBudget, project.Spend, s.hotSpendRef("project", project.ID)) {
 			return errBudget{scope: "Project"}
@@ -330,7 +352,7 @@ func (s *Server) keyBudgetOK(ctx context.Context, p *auth.Principal) error {
 	}
 	team, err := s.IAM.GetTeam(ctx, k.TeamID)
 	if err != nil {
-		return errKeyGone
+		return keyReadFailure(err)
 	}
 	if overBudget(team.MaxBudget, team.Spend, s.hotSpendRef("team", team.ID)) {
 		return errBudget{scope: "Team"}
@@ -341,7 +363,7 @@ func (s *Server) keyBudgetOK(ctx context.Context, p *auth.Principal) error {
 	selectRouteTemplate(p, team.RouteTemplateID, "team")
 	org, err := s.IAM.GetOrg(ctx, team.OrganizationID)
 	if err != nil {
-		return errKeyGone
+		return keyReadFailure(err)
 	}
 	if overBudget(org.MaxBudget, org.Spend, s.hotSpendRef("org", org.ID, organizationPeriod(org))) {
 		return errBudget{scope: "Organization"}
@@ -371,7 +393,7 @@ func (e errBudget) Error() string { return e.scope + " budget has been exceeded"
 
 // budgetRefusal 将额度链失败写为客户端错误响应。
 // 参数 w（http.ResponseWriter）：调用方的 HTTP 响应，状态码和正文写在这里；path（string）：预算Refusal要定位的路径。可能是 URL，也可能是字段路径；err（error）：非 nil 的失败原因。
-// 返回：无。预算用尽时写 403 和 JSON 错误。
+// 返回：无。预算耗尽写 403，凭据确实失效写 401，无法核实的故障写 503。
 // 调用：身份额度链检查及 budget.go 的预算准入；不修改账单。
 // 测试：TestBudgetRefusalStatus 与真实后台额度回归。
 func budgetRefusal(w http.ResponseWriter, path string, err error) {
@@ -384,7 +406,15 @@ func budgetRefusal(w http.ResponseWriter, path string, err error) {
 		util.WriteTypedError(w, path, http.StatusForbidden, "budget_exceeded", over.Error())
 		return
 	}
-	util.WriteTypedError(w, path, 401, "invalid_request_error", err.Error())
+	// 只允许已知且稳定的鉴权错误返回 401。查询超时和连接失败的原文可能包含连接参数。
+	switch {
+	case errors.Is(err, errKeyGone):
+		util.WriteTypedError(w, path, 401, "invalid_request_error", errKeyGone.Error())
+	case errors.Is(err, errKeyUnusable), errors.Is(err, iam.ErrNotFound):
+		util.WriteTypedError(w, path, 401, "invalid_request_error", errKeyUnusable.Error())
+	default:
+		util.WriteTypedError(w, path, http.StatusServiceUnavailable, "authz_unavailable", "authorization is temporarily unavailable")
+	}
 }
 
 // overBudget reports a scope that has reached its ceiling. Without a ceiling the scope is unlimited, and stored plus hot spend is what the caller has used.

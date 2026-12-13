@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import type { OnUrlUpdateFunction } from "nuqs/adapters/testing";
 import { vi, it, expect, beforeEach, describe, Mock, MockedFunction } from "vitest";
 import { chooseSelectOption, renderWithProviders } from "../../../tests/test-utils";
+import { ApiError } from "@/lib/http/client";
 import { VirtualKeysTable } from "./VirtualKeysTable";
 import { KEY_TABLE_SORT_FIELDS } from "./keyTableColumns";
 import { KeyResponse, Team } from "../key_team_helpers/key_list";
@@ -163,6 +164,7 @@ const mockUseKeyInfo = useKeyInfo as MockedFunction<typeof useKeyInfo>;
 const keyInfoResult = (data: KeyResponse | undefined, isError = false) =>
   ({ data, isError }) as ReturnType<typeof useKeyInfo>;
 
+/** 组装 useKeys 的测试返回值，参数为列表、分页信息及状态覆盖；供组件验证使用，无外部副作用。 */
 const keysResult = (keys: KeyResponse[], data: Partial<KeysResponse> = {}, extra: Record<string, unknown> = {}) =>
   ({
     data: {
@@ -177,7 +179,7 @@ const keysResult = (keys: KeyResponse[], data: Partial<KeysResponse> = {}, extra
     isError: false,
     refetch: vi.fn(),
     ...extra,
-  }) as any;
+  }) as ReturnType<typeof useKeys>;
 
 const openFilters = () => fireEvent.click(screen.getByRole("button", { name: "Filters" }));
 
@@ -242,7 +244,7 @@ it("left-anchors the create-key CTA below the title, between the header and the 
 
   const heading = screen.getByRole("heading", { name: "Virtual Keys" });
   expect(screen.getByText("Your personal keys for authenticating requests to the gateway.")).toBeInTheDocument();
-  expect(document.querySelector(".lucide-key-round")).not.toBeNull();
+  expect(heading).toBeVisible();
   const ctas = screen.getAllByRole("button", { name: "Create New Key" });
   expect(ctas).toHaveLength(1);
   const cta = ctas[0];
@@ -283,7 +285,7 @@ it("shows the user alias over the email in the visible cell when both exist", as
   renderWithProviders(<VirtualKeysTable />);
   await showOptionalColumn("User");
 
-  const row = (await screen.findByText("Test Key Alias")).closest("tr") as HTMLElement;
+  const row = await screen.findByRole("row", { name: /Test Key Alias/ });
   expect(within(row).getByText("The User")).toBeInTheDocument();
   expect(within(row).queryByText("user@example.com")).not.toBeInTheDocument();
 });
@@ -306,7 +308,7 @@ it("shows created_by_user alias over email in the Created By column when it is e
   await user.click(await screen.findByText("Created By"));
   await user.keyboard("{Escape}");
 
-  const row = (await screen.findByText("Test Key Alias")).closest("tr") as HTMLElement;
+  const row = await screen.findByRole("row", { name: /Test Key Alias/ });
   expect(within(row).getByText("The Creator")).toBeInTheDocument();
   expect(within(row).queryByText("creator@example.com")).not.toBeInTheDocument();
 });
@@ -362,7 +364,7 @@ it("should render the redesigned table headers", () => {
 it("sorts by the backend key_alias field (not the column label) when the Key header is clicked", async () => {
   renderWithProviders(<VirtualKeysTable />);
 
-  const keyHeader = screen.getByText("Key").closest("button") as HTMLElement;
+  const keyHeader = within(screen.getByRole("columnheader", { name: /^Key\b/ })).getByRole("button");
   fireEvent.click(keyHeader);
 
   await waitFor(() => {
@@ -549,7 +551,8 @@ it("should display 'Default Proxy Admin' for user_id when value is 'default_user
 });
 
 describe("entity links out of the key rows", () => {
-  const keyRow = async () => (await screen.findByText("Test Key Alias")).closest("tr") as HTMLElement;
+  // 根据可访问的行名查询测试密钥，隐藏或过滤后不应匹配。
+  const keyRow = () => screen.findByRole("row", { name: /Test Key Alias/ });
 
   const enableColumn = async (user: ReturnType<typeof userEvent.setup>, title: string) => {
     await user.click(screen.getByRole("button", { name: "Columns" }));
@@ -1051,3 +1054,21 @@ it("shows relevant multi-team filters and tolerates an unavailable directory", (
     orgHook.mockImplementation(originalOrg);
   }
 });
+
+/** 以个人密钥深链模拟未授权与已删除，验证两种语言提示相同且不显示缓存密钥、服务端详情或重试入口。
+ * 参数为语言和 HTTP 状态；返回测试结果，由组件测试环境卸载页面并恢复语言。 */
+it.each([["en", 404], ["zh-CN", 404], ["en", 403], ["zh-CN", 403]] as const)(
+  "keeps inaccessible personal keys private in %s for HTTP %i", (locale, status) => {
+    setActiveLocale(locale);
+    const error = status === 403 ? { name: "denied", status, message: "private detail" } : new ApiError("private detail", status, null);
+    mockUseKeyInfo.mockReturnValue({ ...keyInfoResult(mockKey, true), error });
+    renderWithProviders(<VirtualKeysTable />, { searchParams: { key: mockKey.token } });
+    const alert = within(screen.getByRole("alert"));
+    expect(alert.getByRole("heading", { name: translate(locale, "consoleDetails.keyUnavailable") })).toBeVisible();
+    expect(alert.getByText(translate(locale, "consoleDetails.keyUnavailableHint"))).toBeVisible();
+    expect(alert.getByRole("button", { name: translate(locale, "keyEditor.back") })).toBeEnabled();
+    expect(alert.queryByRole("button", { name: translate(locale, "hardBudget.retry") })).not.toBeInTheDocument();
+    expect(screen.queryByText("private detail")).not.toBeInTheDocument();
+    expect(screen.queryByText(mockKey.key_alias!)).not.toBeInTheDocument();
+  },
+);

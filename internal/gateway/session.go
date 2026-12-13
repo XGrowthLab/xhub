@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -288,33 +289,31 @@ func (s *Server) dropSession(sess string) {
 	}
 }
 
-// lookupSession resolves a session id or a session JWT. A JWT is accepted only while its session row still exists and has not expired. A process with no store, such as a dial test, keeps the in-memory table as the only record.
-// 参数 tok（string）：签名或调用方带来的令牌。不会写入响应正文。
-// 返回 sessionRec（sessionRec）：仍然有效的会话记录。没有命中时是零值；bool（bool）：会话 id 或会话 JWT 仍然有效时返回真。JWT 只有在会话行还在且未过期时才接受。
-// 调用：仅在 session.go 内使用
-// 测试：无直接单测
-func (s *Server) lookupSession(tok string) (sessionRec, bool) {
-	if tok == "" {
-		return sessionRec{}, false
-	}
-	if rec, ok := s.storedSession(tok); ok {
-		return rec, true
+// lookupSession 为 resolve 识别原始会话 ID 或 JWT。tok 取自入站请求，返回实时会话、是否命中与读取故障。
+// 缺失和过期返回未命中；存储中断不能被当成会话失效。只在未配置存储的测试服务使用内存记录。
+func (s *Server) lookupSession(tok string) (sessionRec, bool, error) {
+	// 虚拟密钥固定为 sk- 前缀，登录只发放 sess- ID 或签名 JWT。
+	// 这里只省去无意义的会话表查询，密钥仍必须经 auth.Resolve 和归属链复核。
+	if tok == "" || strings.HasPrefix(tok, "sk-") {
+		return sessionRec{}, false, nil
 	}
 	if s.Store == nil {
-		return s.memorySession(tok)
+		rec, ok := s.memorySession(tok)
+		return rec, ok, nil
 	}
-	sess, uid, version, exp, vok := verifySessionJWT(tok, s.Cfg.GeneralSettings.MasterKey)
-	if !vok || sess == "" {
-		return sessionRec{}, false
+	if strings.Count(tok, ".") != 2 {
+		return s.storedSession(tok)
 	}
-	rec, ok := s.storedSession(sess)
-	if !ok || rec.UserID != uid || rec.Version != version {
-		return sessionRec{}, false
+	// JWT 先验签再按会话 ID 查库，避免把整段签名令牌当作主键。退出或修改版本后不得信任旧签名。
+	sess, uid, version, exp, ok := verifySessionJWT(tok, s.Cfg.GeneralSettings.MasterKey)
+	if !ok || sess == "" || (!exp.IsZero() && !time.Now().Before(exp)) {
+		return sessionRec{}, false, nil
 	}
-	if !exp.IsZero() && !time.Now().Before(exp) {
-		return sessionRec{}, false
+	rec, found, err := s.storedSession(sess)
+	if err != nil || !found || rec.UserID != uid || rec.Version != version {
+		return sessionRec{}, false, err
 	}
-	return rec, true
+	return rec, true, nil
 }
 
 // 从进程内会话表取出这条会话。不存在时 ok 为假。
@@ -336,19 +335,19 @@ func (s *Server) memorySession(id string) (sessionRec, bool) {
 	return rec, true
 }
 
-// storedSession reads the key-value session. A missing or expired row is not a session, even if this process still remembers it.
-// 参数 id（string）：stored会话使用的主键。空串表示调用方没有指定记录。
-// 返回 sessionRec（sessionRec）：键值表里的会话记录。没有命中时是零值；bool（bool）：键值表里有这条未过期会话时返回真。过期或不存在时，即使进程还记得也不算会话。
-// 调用：仅在 session.go 内使用
-// 测试：无直接单测
-func (s *Server) storedSession(id string) (sessionRec, bool) {
+// storedSession 供 lookupSession 按 id 读取可撤销的真实会话，返回记录、是否有效及存储错误。
+// 到期则尝试清理；仅确认缺失或失效时移除内存记录。读取失败既不放行，也不按过期清理。
+func (s *Server) storedSession(id string) (sessionRec, bool, error) {
 	if s.Store == nil || id == "" {
-		return sessionRec{}, false
+		return sessionRec{}, false, nil
 	}
 	m, err := s.Store.GetKV("ui_session", id)
 	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			return sessionRec{}, false, err
+		}
 		s.dropMemorySession(id)
-		return sessionRec{}, false
+		return sessionRec{}, false, nil
 	}
 	uid, _ := m["user_id"].(string)
 	version, _ := m["version"].(float64)
@@ -359,13 +358,13 @@ func (s *Server) storedSession(id string) (sessionRec, bool) {
 			_ = s.Store.DeleteKV("ui_session", id)
 		}
 		s.dropMemorySession(id)
-		return sessionRec{}, false
+		return sessionRec{}, false, nil
 	}
 	rec := sessionRec{UserID: uid, Version: int(version), ExpiresAt: expiresAt}
 	s.mu.Lock()
 	s.sessions[id] = rec
 	s.mu.Unlock()
-	return rec, true
+	return rec, true, nil
 }
 
 // 从进程内会话表删除这条会话。
@@ -379,21 +378,24 @@ func (s *Server) dropMemorySession(id string) {
 	s.mu.Unlock()
 }
 
-// resolve identifies the caller. A session is read from its stored row and checked against the live user, and a virtual key is revalidated in full on every request: owner active, still a member of the key's team, and neither the team, the organization nor the project blocked. A key that passed at login is not trusted later.
-// 参数 r（*http.Request）：入站 HTTP 请求，用来读路径、头和正文。
-// 返回 *auth.Principal（*auth.Principal）：已经解析的调用方，含用户、团队和密钥；error（error）：失败原因，nil 表示这一步成功。
-// 调用：gateway/engine.go、gateway/wire.go。
-// 测试：无直接单测
+// resolve 供 HTTP 入口按 r 中的凭据读取当前主体和归属链，返回已验证主体或认证错误。
+// 禁用、删除及过期维持原拒绝行为；身份库临时不可读时返回内部错误，不诱导客户端退出或更换有效密钥。
 func (s *Server) resolve(r *http.Request) (*auth.Principal, error) {
 	ctx := r.Context()
 	tok := auth.APIKeyFrom(r)
-	if rec, ok := s.lookupSession(tok); ok {
+	rec, ok, err := s.lookupSession(tok)
+	if err != nil {
+		return nil, &authz.InternalError{Err: err}
+	}
+	if ok {
 		if s.IAM == nil {
 			return nil, auth.ErrSessionInvalid()
 		}
 		u, err := s.IAM.GetUser(ctx, rec.UserID)
 		if err != nil {
-			util.Debug("session user unreadable user=%s err=%v", rec.UserID, err)
+			if !errors.Is(err, iam.ErrNotFound) {
+				return nil, &authz.InternalError{Err: err}
+			}
 			return nil, auth.ErrSessionInvalid()
 		}
 		p, err := auth.SessionPrincipal(u, rec.Version, tok)
@@ -414,6 +416,9 @@ func (s *Server) resolve(r *http.Request) (*auth.Principal, error) {
 	}
 	if p.Kind == authz.KindKey {
 		if err := s.checkKey(ctx, p); err != nil {
+			if authz.IsInternal(err) {
+				return nil, err
+			}
 			util.Debug("process %s %s step=identity source=key reason=stale key=%s", r.Method, r.URL.Path, p.KeyID)
 			return nil, auth.ErrSessionInvalid()
 		}
@@ -596,22 +601,14 @@ func (s *Server) canLLM(p *auth.Principal) bool {
 	return p.Kind == authz.KindSession || p.Kind == authz.KindKey
 }
 
-// writeAuthError answers a failed identification with the status the authz sentinel implies: 401 for a missing or unusable credential, 500 for a dependency that could not be read, so a database failure is never reported as the client's bad key.
-// 参数 w（http.ResponseWriter）：调用方的 HTTP 响应，状态码和正文写在这里；r（*http.Request）：入站 HTTP 请求，用来读路径、头和正文；err（error）：失败原因，nil 表示这一步成功。
-// 调用：gateway/wire.go
-// 测试：无直接单测
-// 返回：无。状态码和正文写进调用方的响应。
+// writeAuthError 为管理和数据面入口把身份识别错误 err 写到 w，协议由 r 的路径确定，无返回值。
+// 仅凭据缺失或失效时要求重新登录。依赖故障写固定的 503，不暴露驱动返回的 SQL、令牌或连接参数。
 func (s *Server) writeAuthError(w http.ResponseWriter, r *http.Request, err error) {
-	switch {
-	case authz.IsInternal(err):
-		util.WriteTypedError(w, r.URL.Path, 500, "internal", "identity lookup failed")
-	case authz.IsUnauthenticated(err):
-		util.WriteTypedError(w, r.URL.Path, 401, auth.Code(err), authFailureMessage(r))
-	case authz.IsNotFound(err):
-		util.WriteTypedError(w, r.URL.Path, 401, auth.Code(err), authFailureMessage(r))
-	default:
-		util.WriteTypedError(w, r.URL.Path, 401, auth.Code(err), authFailureMessage(r))
+	if authz.IsInternal(err) {
+		util.WriteTypedError(w, r.URL.Path, http.StatusServiceUnavailable, "authz_unavailable", "authorization is temporarily unavailable")
+		return
 	}
+	util.WriteTypedError(w, r.URL.Path, http.StatusUnauthorized, auth.Code(err), authFailureMessage(r))
 }
 
 // authFailureMessage distinguishes a request that brought no credential from one whose credential is no longer accepted. The console treats the second as a finished session and sends the person to signin again.
