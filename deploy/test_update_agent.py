@@ -1,5 +1,6 @@
 """更新清单和事务状态的确定性测试。Docker 实际替换由浏览器回归另行验证。"""
 
+import errno
 import json
 from pathlib import Path
 import subprocess
@@ -14,7 +15,9 @@ from deploy.update_manifest import (
     BASE_DATABASE_COMPATIBILITY, DATABASE_CONTRACT_FILES, LEGACY_DATABASE_COMPATIBILITY, MANIFEST_NAME,
     NAMESPACE, database_compatibility_key, database_contract_fingerprint, database_fingerprint, validate_manifest, version_key,
 )
-from deploy.update_agent import ACTIVE, Agent, Compose, Releases, UntrackedRelease, save_json, valid_health_url
+from deploy.update_agent import (
+    ACTIVE, Agent, Compose, Releases, UntrackedRelease, image_failure_reason, save_json, valid_health_url,
+)
 
 
 def manifest(number, compatibility="a"):
@@ -385,6 +388,95 @@ class UpdateTests(unittest.TestCase):
         agent = Agent(self.root, self.compose, self.releases)
         self.assertTrue(agent.status()["recovery_required"])
         self.assertEqual(agent.submit("check", {"actor": "test-admin"})[0], 409)
+
+    def test_image_failure_reason(self):
+        """分别模拟仓库和本地命令的返回，检验拉取、网络、资源和未知故障的边界。只构造异常，无外部资源。"""
+        for stderr, pulling, expected in (
+            ("Error response from daemon: denied: denied", True, "registry_auth"),
+            ("unauthorized: authentication required", True, "registry_auth"),
+            ("failed to fetch oauth token: 403 Forbidden", True, "registry_auth"),
+            ("pull access denied for package", True, "registry_auth"),
+            ("manifest unknown: digest absent", True, "registry_missing"),
+            ("registry/image@sha256:" + "f" * 64 + ": not found", True, "registry_missing"),
+            ("manifest unknown: 401 Unauthorized", True, "registry_auth"),
+            ("dial tcp: lookup registry: no such host", True, "registry_network"),
+            ("TLS handshake timeout", True, "pull_timeout"),
+            ("context deadline exceeded", True, "pull_timeout"),
+            (b"failed to extract: no space left on device", True, "disk_full"),
+            ("disk quota exceeded", False, "disk_full"),
+            ("permission denied while trying to connect to the Docker daemon socket", True, "docker_unavailable"),
+            ("no such image: digest", False, "local_missing"),
+            ("denied", False, None),
+            ("open /run/local: permission denied", True, None),
+            ("unexpected failure", True, None),
+            (None, True, None),
+        ):
+            with self.subTest(stderr=stderr, pulling=pulling):
+                error = subprocess.CalledProcessError(1, ["docker"], stderr=stderr)
+                self.assertEqual(image_failure_reason(error, pulling), expected)
+        self.assertEqual(image_failure_reason(OSError(errno.ENOSPC, "fixture"), True), "disk_full")
+        self.assertEqual(image_failure_reason(subprocess.TimeoutExpired("pull", 300), True), "pull_timeout")
+        self.assertEqual(image_failure_reason(subprocess.TimeoutExpired("inspect", 35), False), "docker_unavailable")
+        self.assertIsNone(image_failure_reason(OSError("unrecognized"), True))
+
+    def test_prepare_failure_survives_restart_without_leaking_or_switching(self):
+        """模拟网关通过而控制台拉取被拒，核对日志和持久状态无原文，重启仍可解释失败，重查后清空。临时目录自动回收。"""
+        self.check()
+        compose = Compose(self.source, self.root / "overlay", "test", NAMESPACE, [])
+        gateway = {"RepoDigests": [self.next["images"]["gateway"]], "Config": {"Labels": {
+            "org.opencontainers.image.version": self.next["version"],
+            "org.opencontainers.image.revision": self.next["revision"],
+            "io.xhub.database-compatibility": self.next["database_compatibility"],
+        }}}
+        failure = subprocess.CalledProcessError(1, ["docker", "private-command"], stderr="denied: private-diagnostic")
+        with self.assertLogs("xhub-updater", level="ERROR") as logs, \
+                patch.object(self.compose, "prepare", compose.prepare), \
+                patch.object(compose, "run", side_effect=["", json.dumps([gateway]), failure]):
+            self.apply()
+            result = self.await_idle()
+        self.assertEqual(result["error"], "prepare_failed")
+        self.assertEqual(result["preparation"], {"service": "console", "reason": "registry_auth"})
+        self.assertEqual(result["current"], self.base["version"])
+        self.assertEqual(self.compose.switched, [])
+        self.assertNotIn("private-", self.agent.file.read_text() + json.dumps(result) + str(logs.output))
+        self.agent = Agent(self.root, self.compose, self.releases)
+        self.assertEqual(self.agent.status()["preparation"], result["preparation"])
+        self.assertNotIn("preparation", self.check())
+        self.apply()
+        final = self.await_idle()
+        self.assertEqual(final["stage"], "succeeded")
+        self.assertNotIn("preparation", final)
+
+    def test_invalid_or_missing_image_keeps_service_and_handles_unknown_errors(self):
+        """注入错误摘要、缺失标签、磁盘不足和未识别错误，验证不切换、不沿用上次诊断。测试目录与替身均自动清理。"""
+        compose = Compose(self.source, self.root / "overlay", "test", NAMESPACE, [])
+        refs = [self.next["images"]["gateway"]]
+        for actions, reason in (
+            (["", json.dumps([{"RepoDigests": []}])], "image_mismatch"),
+            (["", json.dumps([{"RepoDigests": refs, "Config": {}}])], "image_mismatch"),
+            ([OSError(errno.ENOSPC, "disk")], "disk_full"),
+            ([subprocess.CalledProcessError(1, ["docker"], stderr="unknown")], None),
+        ):
+            with self.subTest(reason=reason), self.assertLogs("xhub-updater", level="ERROR"), \
+                    patch.object(self.compose, "prepare", compose.prepare), patch.object(compose, "run", side_effect=actions):
+                self.check()
+                self.apply()
+                result = self.await_idle()
+                self.assertEqual(result["error"], "prepare_failed")
+                self.assertEqual(result.get("preparation"), {"service": "gateway", "reason": reason} if reason else None)
+                self.assertFalse(self.agent.state.get("pending"))
+                self.assertFalse(self.compose.switched)
+
+    def test_channel_change_clears_only_the_obsolete_preparation_failure(self):
+        """已有候选准备失败时切换渠道，清除失效诊断且不掩盖其他故障。状态写入临时目录，结束自动删除。"""
+        self.agent.channel_switch = True
+        self.agent.mark_failed("prepare_failed", preparation={"service": "console", "reason": "registry_auth"})
+        status, updated = self.agent.submit("channel", {"actor": "test-admin", "channel": "stable"})
+        self.assertEqual((status, updated["stage"], updated["error"]), (200, "idle", None))
+        self.assertNotIn("preparation", updated)
+        self.agent.mark_failed("rolled_back")
+        status, updated = self.agent.submit("channel", {"actor": "test-admin", "channel": "beta"})
+        self.assertEqual((status, updated["error"]), (200, "rolled_back"))
 
     def test_missing_docker_labels_fail_as_validation(self):
         """验证 Docker 缺失、空或不完整标签返回可处理异常。夹具不运行 Docker，不修改状态。"""

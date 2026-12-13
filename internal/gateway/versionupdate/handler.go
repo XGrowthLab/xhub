@@ -43,20 +43,42 @@ type runningBuild struct {
 	Main     bool   `json:"main,omitempty"`
 }
 
+// imagePreparation 仅包含主机识别的服务和错误类别，忽略执行器返回的其他诊断字段。
+type imagePreparation struct {
+	Service string `json:"service"`
+	Reason  string `json:"reason"`
+}
+
+// valid 由管理接口序列化状态前调用。仅允许准备失败时返回已知组合，缺失或未知值均退回通用提示。
+func (detail *imagePreparation) valid(stage, code string) bool {
+	if detail == nil || stage != "failed" || code != "prepare_failed" ||
+		(detail.Service != "gateway" && detail.Service != "console") {
+		return false
+	}
+	switch detail.Reason {
+	case "registry_auth", "registry_missing", "registry_network", "pull_timeout",
+		"disk_full", "docker_unavailable", "image_mismatch", "local_missing":
+		return true
+	default:
+		return false
+	}
+}
+
 // statusReply 只公开控制台所需字段，从不代理进程路径、配置或原始错误。
 type statusReply struct {
-	Enabled              bool          `json:"enabled"`
-	Channel              string        `json:"channel,omitempty"`
-	ChannelSwitchEnabled bool          `json:"channel_switch_enabled,omitempty"`
-	Stage                string        `json:"stage,omitempty"`
-	Current              *string       `json:"current,omitempty"`
-	CurrentBuild         *runningBuild `json:"current_build,omitempty"`
-	Candidate            *candidate    `json:"candidate,omitempty"`
-	Previous             *string       `json:"previous,omitempty"`
-	Error                string        `json:"error,omitempty"`
-	RecoveryRequired     bool          `json:"recovery_required,omitempty"`
-	Checked              int64         `json:"checked,omitempty"`
-	UpdatedAt            int64         `json:"updated_at,omitempty"`
+	Enabled              bool              `json:"enabled"`
+	Channel              string            `json:"channel,omitempty"`
+	ChannelSwitchEnabled bool              `json:"channel_switch_enabled,omitempty"`
+	Stage                string            `json:"stage,omitempty"`
+	Current              *string           `json:"current,omitempty"`
+	CurrentBuild         *runningBuild     `json:"current_build,omitempty"`
+	Candidate            *candidate        `json:"candidate,omitempty"`
+	Previous             *string           `json:"previous,omitempty"`
+	Error                string            `json:"error,omitempty"`
+	Preparation          *imagePreparation `json:"preparation,omitempty"`
+	RecoveryRequired     bool              `json:"recovery_required,omitempty"`
+	Checked              int64             `json:"checked,omitempty"`
+	UpdatedAt            int64             `json:"updated_at,omitempty"`
 }
 
 // targetRequest 是浏览器确认过的目标。操作身份从会话取得。
@@ -165,6 +187,9 @@ func handler(guard AdminGuard, client *http.Client, operation string) http.Handl
 		}
 		if build := state.CurrentBuild; build != nil && (state.Current != nil || !revisionPattern.MatchString(build.Revision)) {
 			state.CurrentBuild = nil
+		}
+		if !state.Preparation.valid(state.Stage, state.Error) {
+			state.Preparation = nil
 		}
 		util.WriteJSON(w, response.StatusCode, state)
 	}

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { copyFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { loginAdmin, stableGoto } from "./helpers";
+import { GATEWAY, loginAdmin, sessionBearer, stableGoto } from "./helpers";
 
 /** 访问实际替换的两个 Compose 服务并核对版本，无拦截请求或模拟响应。 */
 async function expectRunningVersions(page: Page, version: string) {
@@ -13,7 +13,38 @@ async function expectRunningVersions(page: Page, version: string) {
   }
 }
 
-/** 真实浏览器经网关及 Unix 执行器切换渠道。验证旧发布可升级和回退，数据库标识不兼容时禁用。
+/** 在隔离仓库拒绝控制台摘要时从真实页面升级。核对管理接口、双语提示和未切换的两份镜像，恢复正常清单供后续重试。 */
+async function expectPullDenied(page: Page, feed: string, baseVersion: string) {
+  copyFileSync(join(dirname(feed), "denied.json"), feed);
+  await page.getByRole("button", { name: "检查更新", exact: true }).click();
+  await page.getByRole("button", { name: "立即更新", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "确认执行", exact: true }).click();
+  const alert = page.getByRole("alert").filter({ hasText: "镜像仓库拒绝拉取控制台镜像" });
+  await expect(alert).toBeVisible({ timeout: 30000 });
+  await expect(alert).toContainText("Docker 登录凭据");
+  await expect(alert).toContainText(`仍在运行 ${baseVersion}`);
+  const status = await page.request.get(GATEWAY + "/admin/version-update", {
+    headers: { Authorization: "Bearer " + await sessionBearer(page) },
+  });
+  expect(status.status()).toBe(200);
+  const body = await status.json();
+  expect(body).toMatchObject({ current: baseVersion, stage: "failed", error: "prepare_failed" });
+  expect(body.preparation).toEqual({ service: "console", reason: "registry_auth" });
+  await expectRunningVersions(page, baseVersion);
+  await page.reload();
+  await page.getByRole("button", { name: "English", exact: true }).click();
+  await page.getByRole("tab", { name: "Version updates", exact: true }).click();
+  const translated = page.getByRole("alert").filter({ hasText: "The registry denied access to the console image" });
+  await expect(translated).toContainText(`Still running ${baseVersion}`);
+  await expect(translated).not.toContainText("sha256:");
+  await page.getByRole("button", { name: "中文", exact: true }).click();
+  await page.getByRole("tab", { name: "版本更新", exact: true }).click();
+  copyFileSync(join(dirname(feed), "update.json"), feed);
+  await page.getByRole("button", { name: "检查更新", exact: true }).click();
+  await expect(alert).toBeHidden();
+}
+
+/** 真实浏览器经网关及 Unix 执行器切换渠道。验证拒绝拉取时旧服务保留，修复后可升级和回退，数据库标识不兼容时禁用。
  * 更新后刷新并切换双语，检查两项运行镜像版本。动态清单由本地 Registry 提供。
  * 需要 version_update_fixture.py 运行；脚本负责回收 Compose、镜像和状态文件。
  */
@@ -71,6 +102,10 @@ test("version update switches both application images and restores a failed rele
   await expect(page.getByText("测试版渠道", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "检查更新", exact: true }).click();
 
+  // 旧执行器只返回通用错误，保留原有旧版回归，不要求它上报新增字段。
+  if (baseVersion === "v0.1.0-beta.4") {
+    await expectPullDenied(page, feed, baseVersion);
+  }
   const update = page.getByRole("button", { name: "立即更新", exact: true });
   await expect(update).toBeEnabled();
   await update.click();

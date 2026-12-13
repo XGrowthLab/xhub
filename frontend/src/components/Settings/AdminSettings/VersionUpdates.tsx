@@ -1,16 +1,21 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowDownToLine, CircleCheck, Database, RotateCcw, Server } from "lucide-react";
+import { ArrowDownToLine, CircleAlert, CircleCheck, Database, RotateCcw, Server } from "lucide-react";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { useT } from "@/i18n";
 import { ApiError } from "@/lib/http/client";
-import { submitVersionUpdate, versionUpdateStatus, type UpdateAction, type UpdateChannel, type UpdateTarget, type VersionUpdateStatus } from "@/lib/http/versionUpdates";
+import { submitVersionUpdate, versionUpdateStatus, type ImagePreparation, type UpdateAction, type UpdateChannel, type UpdateTarget, type VersionUpdateStatus } from "@/lib/http/versionUpdates";
 
 const activeStages = new Set(["checking", "pulling", "switching", "recovering"]);
 const failures = new Set(["interrupted", "rolled_back", "recovery_required", "check_failed", "prepare_failed", "invalid_target"]);
+const imageReasons = new Set<ImagePreparation["reason"]>([
+  "registry_auth", "registry_missing", "registry_network", "pull_timeout",
+  "disk_full", "docker_unavailable", "image_mismatch", "local_missing",
+]);
 
 type Confirmation = { action: "apply"; version: string; revision: string; expansion?: boolean } | { action: "rollback"; version: string };
 
@@ -83,7 +88,34 @@ function InstalledVersion({ current, current_build: build }: Pick<VersionUpdateS
   return <dd className="font-medium" title={build?.revision}>{current ?? fallback}</dd>;
 }
 
-/** 显示主机状态、检查与渠道按钮，并把需确认的镜像切换交给父组件。忙或恢复时禁用操作。 */
+/** 更新页根据主机状态展示失败原因、处理建议与切换结果。只插入已识别的服务名，旧执行器及未知分类使用通用提示。 */
+function UpdateFailureAlert({ status }: { status: VersionUpdateStatus }) {
+  const t = useT();
+  const { error, preparation, current, stage } = status;
+  if (!error) return null;
+  if (error !== "prepare_failed" || stage !== "failed") {
+    return <p role="alert" className="text-sm text-destructive">{t(failures.has(error) ? "versionUpdates.errors." + error : "versionUpdates.unavailable")}</p>;
+  }
+  const knownService = preparation?.service === "gateway" || preparation?.service === "console";
+  const known = knownService && imageReasons.has(preparation.reason);
+  const service = known ? t("versionUpdates.preparation." + preparation.service) : "";
+  return (
+    <Alert className="gap-y-1.5 border-amber-500/40 bg-amber-500/5">
+      <CircleAlert aria-hidden className="text-amber-700 dark:text-amber-400" />
+      <AlertTitle className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span>{known ? t("versionUpdates.preparation." + preparation.reason + ".title", { service }) : t("versionUpdates.errors.prepare_failed")}</span>
+        <span className="text-xs font-normal text-muted-foreground">
+          {current ? t("versionUpdates.preparation.running", { version: current }) : t("versionUpdates.preparation.unchanged")}
+        </span>
+      </AlertTitle>
+      <AlertDescription className="text-foreground/80">
+        {known ? t("versionUpdates.preparation." + preparation.reason + ".action") : t("versionUpdates.preparation.inspect")}
+      </AlertDescription>
+    </Alert>
+  );
+}
+
+/** 显示主机状态、失败诊断与操作。接收轮询结果和按钮回调，忙或恢复时禁用操作，切换镜像交给父组件确认。 */
 function UpdateDetails({ status, active, busy, onCheck, onChannel, onConfirm }: {
   status: VersionUpdateStatus;
   active: boolean;
@@ -93,7 +125,7 @@ function UpdateDetails({ status, active, busy, onCheck, onChannel, onConfirm }: 
   onConfirm: (target: Confirmation) => void;
 }) {
   const t = useT();
-  const { candidate, current, current_build: build, previous, stage, error } = status;
+  const { candidate, current, current_build: build, previous, stage } = status;
   const blocked = busy || status.recovery_required;
   const checkedCurrent = status.checked && !candidate && stage === "idle";
   return (
@@ -106,7 +138,7 @@ function UpdateDetails({ status, active, busy, onCheck, onChannel, onConfirm }: 
       {!current && !candidate && <p id="version-update-block-reason" role="status">{t("versionUpdates.bootstrap")}</p>}
       {active && <p role="status" className="font-medium">{t("versionUpdates.stage." + stage)}</p>}
       {stage === "succeeded" && <p role="status" className="flex items-center gap-2"><CircleCheck aria-hidden className="size-4" />{t("versionUpdates.success", { version: current ?? "" })}</p>}
-      {error && <p role="alert" className="text-sm text-destructive">{t(failures.has(error) ? "versionUpdates.errors." + error : "versionUpdates.unavailable")}</p>}
+      <UpdateFailureAlert status={status} />
       {Boolean(checkedCurrent) && <p role="status">{t("versionUpdates.currentRelease")}</p>}
       {candidate && <ReleasePreview candidate={candidate} hasBaseline={Boolean(current)} />}
       <div className="flex flex-wrap gap-2">

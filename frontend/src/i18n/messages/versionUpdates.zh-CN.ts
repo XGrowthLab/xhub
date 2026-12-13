@@ -46,12 +46,51 @@ export const versionUpdatesZhCN = {
       "switching": "正在切换服务并检查健康…",
       "recovering": "正在恢复原版本…"
     },
+    "preparation": {
+      "gateway": "网关",
+      "console": "控制台",
+      "running": "仍在运行 {version}",
+      "unchanged": "尚未切换版本",
+      "inspect": "请查看主机上的 xhub-updater 日志，确认失败步骤后再重试。",
+      "registry_auth": {
+        "title": "镜像仓库拒绝拉取{service}镜像",
+        "action": "请检查主机更新器使用的 Docker 登录凭据，确认该账号有权读取这个镜像。"
+      },
+      "registry_missing": {
+        "title": "仓库中找不到指定的{service}镜像",
+        "action": "请核对发布清单中的镜像摘要，确认对应版本已推送到仓库。"
+      },
+      "registry_network": {
+        "title": "拉取{service}镜像时无法连接仓库",
+        "action": "请检查主机的网络、域名解析、代理和证书配置，恢复连接后再重试。"
+      },
+      "pull_timeout": {
+        "title": "拉取{service}镜像超时",
+        "action": "请检查主机到镜像仓库的连接和下载速度，稍后重试。"
+      },
+      "disk_full": {
+        "title": "准备{service}镜像时存储空间不足",
+        "action": "请检查主机 Docker 数据目录所在磁盘的可用空间和配额。清理时保留当前版本和回退镜像。"
+      },
+      "docker_unavailable": {
+        "title": "无法通过 Docker 准备{service}镜像",
+        "action": "请确认主机的 Docker 服务正在运行，且更新器有权访问它。"
+      },
+      "image_mismatch": {
+        "title": "{service}镜像与发布清单不一致",
+        "action": "请核对镜像摘要、版本、提交和数据库兼容标识，确认一致后再重试。"
+      },
+      "local_missing": {
+        "title": "本机缺少所需的{service}镜像",
+        "action": "请按发布清单恢复缺失的本地镜像，确认可以回退后再重试。"
+      }
+    },
     "errors": {
       "interrupted": "上次操作中断，原版本已保留或恢复。",
       "rolled_back": "新版本未通过健康检查，已恢复原版本。",
       "recovery_required": "原版本恢复失败，请到主机查看部署状态。",
       "check_failed": "检查更新失败，请检查发布源和运行中的镜像。",
-      "prepare_failed": "准备镜像失败，请检查镜像仓库、磁盘空间和当前部署。",
+      "prepare_failed": "未能备齐并校验所需镜像",
       "invalid_target": "版本或当前部署已改变，请重新检查更新。"
     }
   },

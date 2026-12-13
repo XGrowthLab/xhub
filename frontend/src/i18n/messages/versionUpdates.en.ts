@@ -46,12 +46,51 @@ export const versionUpdatesEn = {
       "switching": "Switching services and checking health…",
       "recovering": "Restoring the previous version…"
     },
+    "preparation": {
+      "gateway": "gateway",
+      "console": "console",
+      "running": "Still running {version}",
+      "unchanged": "No version change",
+      "inspect": "Check the xhub-updater logs on the host to identify the failed step before retrying.",
+      "registry_auth": {
+        "title": "The registry denied access to the {service} image",
+        "action": "Check the host updater’s Docker credentials and make sure the account can pull this image."
+      },
+      "registry_missing": {
+        "title": "The registry could not find the requested {service} image",
+        "action": "Check the image digest in the release manifest and confirm the image was pushed to the registry."
+      },
+      "registry_network": {
+        "title": "The registry connection failed during the {service} image pull",
+        "action": "Check network access, DNS, proxy settings and certificates on the host before retrying."
+      },
+      "pull_timeout": {
+        "title": "The {service} image pull timed out",
+        "action": "Check the connection and download speed between the host and the registry, then try again."
+      },
+      "disk_full": {
+        "title": "Not enough storage to prepare the {service} image",
+        "action": "Check free space and quotas on the Docker data volume. Keep the current and rollback images when freeing space."
+      },
+      "docker_unavailable": {
+        "title": "Docker is unavailable for the {service} image",
+        "action": "Make sure Docker is running on the host and the updater has permission to access it."
+      },
+      "image_mismatch": {
+        "title": "The {service} image does not match the release manifest",
+        "action": "Verify the image digest, version, commit and database compatibility identifier before retrying."
+      },
+      "local_missing": {
+        "title": "The required {service} image is missing on the host",
+        "action": "Restore the missing image from its release manifest and verify rollback is possible before retrying."
+      }
+    },
     "errors": {
       "interrupted": "The last operation was interrupted. The original version was kept or restored.",
       "rolled_back": "The new version failed its health checks. The original version was restored.",
       "recovery_required": "The original version could not be restored. Check the deployment on the host.",
       "check_failed": "Could not check for updates. Check the release source and the running images.",
-      "prepare_failed": "Could not prepare the images. Check the registry, disk space, and current deployment.",
+      "prepare_failed": "Could not prepare and verify the required images",
       "invalid_target": "The version or current deployment changed. Check for updates again."
     }
   },

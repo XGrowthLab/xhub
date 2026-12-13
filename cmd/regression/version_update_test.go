@@ -14,7 +14,7 @@ import (
 
 const versionUpdatePath = "/admin/version-update"
 
-// TestVersionUpdateAdminBoundary 真实 PostgreSQL 网关和本机 Unix HTTP 夹具验证权限、输入契约及错误处理。
+// TestVersionUpdateAdminBoundary 使用 PostgreSQL 网关和 Unix HTTP 夹具验证权限、输入契约及脱敏错误。
 // 平台管理员可升级和设置渠道，普通成员、主密钥和非法目标均被拦截。清理独立 schema、socket 和监听器。
 func TestVersionUpdateAdminBoundary(t *testing.T) {
 	directory, err := os.MkdirTemp("/tmp", "xhub-updater-")
@@ -29,9 +29,14 @@ func TestVersionUpdateAdminBoundary(t *testing.T) {
 	}
 	seen := make(chan map[string]string, 1)
 	var sourceBuild atomic.Bool
+	var prepareFailure atomic.Bool
 	agent := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/status":
+			if prepareFailure.Load() {
+				_, _ = w.Write([]byte(`{"enabled":true,"stage":"failed","error":"prepare_failed","preparation":{"service":"console","reason":"registry_auth","stderr":"private host error","command":"private pull"}}`))
+				return
+			}
 			if sourceBuild.Load() {
 				_, _ = w.Write([]byte(`{"enabled":true,"current_build":{"revision":"` + strings.Repeat("1", 40) + `","main":true,"path":"secret"}}`))
 				return
@@ -93,6 +98,17 @@ func TestVersionUpdateAdminBoundary(t *testing.T) {
 	if resp := h.do("POST", versionUpdatePath+"/apply", admin, map[string]any{"version": version["version"], "revision": version["revision"], "database_expansion": true}); resp.status != 400 {
 		t.Fatalf("客户端不能自行批准数据库变化: %d", resp.status)
 	}
+	prepareFailure.Store(true)
+	failed := h.do("GET", versionUpdatePath, admin, nil)
+	detail, _ := failed.json()["preparation"].(map[string]any)
+	if failed.status != 200 || failed.json()["error"] != "prepare_failed" || len(detail) != 2 ||
+		detail["service"] != "console" || detail["reason"] != "registry_auth" || strings.Contains(failed.text(), "private") {
+		t.Fatalf("管理员应只看到镜像服务和拒绝类别：%s", failed.text())
+	}
+	if denied := h.do("GET", versionUpdatePath, member, nil); denied.status != 403 || strings.Contains(denied.text(), "registry_auth") {
+		t.Fatalf("普通成员不应看到主机镜像诊断：%d", denied.status)
+	}
+	prepareFailure.Store(false)
 	sourceBuild.Store(true)
 	buildState := h.do("GET", versionUpdatePath, admin, nil)
 	build, _ := buildState.json()["current_build"].(map[string]any)

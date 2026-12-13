@@ -23,6 +23,22 @@ For an existing or customized deployment, connect the executor to the running pr
 
 The default health URLs are http://127.0.0.1:4000/health/readiness and http://127.0.0.1:3000/login. Pass two --health-url arguments when the local ports or private IPv4 bindings differ. Only the host service controls Docker. This workflow supports a single gateway and console in the configured project.
 
+### When the release is visible but image preparation fails
+
+Checking for updates reads a GitHub release manifest. After confirmation, the host updater uses Docker to pull both images by digest, even if they are cached. It also checks the local rollback images. GitHub release access and Docker registry access use separate credentials. The services have not switched at this stage.
+
+| Symptom | What to check on the host |
+|---|---|
+| Registry access denied | Check the updater's Docker credentials, expiry, organization authorization and read access to both packages. |
+| Image missing or mismatched | Compare the release manifest, repository digests and version labels. Keep digest and compatibility checks enabled. |
+| Connection error or timeout | Check the registry connection, proxy, certificates and download speed from the deployment host. |
+| Insufficient storage | Check space, inodes and quotas on the Docker data volume. Keep the current and rollback images. |
+| Docker unavailable or local image missing | Check the daemon, socket access and local rollback digests. |
+
+For private GHCR packages, give a dedicated updater identity read access to both packages. Use a [classic token with `read:packages`](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry) and authorize SSO if required by the organization. Run `docker login ghcr.io --username <username> --password-stdin` as the service user with input from a protected credential source. Prefer a credential helper. If using a dedicated configuration directory, restrict access to the service user, set the same `DOCKER_CONFIG` in the updater's environment file, and restart the updater when idle. Keep credentials out of the repository, gateway containers and console. After rotation, use the same identity to run `docker manifest inspect` for both full references in `docker-images.txt`.
+
+Detailed messages require updated host scripts, gateway and console. Updating application images leaves the host scripts untouched. For older versions or unknown failures, check `journalctl -u xhub-updater.service` and the Docker logs around the time of failure.
+
 ## Switch and recover
 
 The updater downloads and verifies both images before the switch. Gateway shutdown waits up to one minute for active HTTP requests and streams. A single gateway can still be briefly unavailable. Compose starts only the two application services with --no-deps. If startup or health checks fail, the updater attempts to restore the previous images. After a restart it checks any recorded switch against the actual image digests and service health. A healthy target can complete as planned, while an unhealthy or incomplete switch triggers recovery. If recovery still needs attention, the updater retains the transaction and blocks new operations until it can reconcile the deployment. The service journal records failures and operation IDs.

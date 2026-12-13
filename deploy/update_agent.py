@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import contextmanager
+import errno
 import fcntl
 from http.server import BaseHTTPRequestHandler
 import ipaddress
@@ -31,6 +32,51 @@ CHECK_TTL = 3600
 URLS = ("http://127.0.0.1:4000/health/readiness", "http://127.0.0.1:3000/login")
 HEALTH_NETWORKS = tuple(ipaddress.ip_network(value) for value in ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 LOG = logging.getLogger("xhub-updater")
+
+
+class ImagePreparationError(RuntimeError):
+    """切换前的镜像故障，仅保留受影响服务和分类，避免把命令或凭据带入日志。"""
+
+    def __init__(self, service, reason):
+        """由 prepare 传入固定的服务和原因，供更新任务终止准备并记录状态，未知原因允许为空。"""
+        super().__init__(f"image preparation failed ({service}, {reason})")
+        self.service = service
+        self.reason = reason
+
+
+def image_failure_reason(error, pulling):
+    """按 Docker 异常和当前是否正在拉取返回固定原因，证据不足返回 None，供准备阶段生成安全提示。"""
+    if isinstance(error, subprocess.TimeoutExpired):
+        return "pull_timeout" if pulling else "docker_unavailable"
+    if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT):
+        return "disk_full"
+    if not isinstance(error, subprocess.CalledProcessError):
+        return None
+    # 标准错误可能包含签名 URL 和凭据路径。只在本机匹配特征，绝不保存原文。
+    text = error.stderr or ""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", "replace")
+    text = text.lower()
+    if "no space left on device" in text or "disk quota exceeded" in text:
+        return "disk_full"
+    # Docker 套接字的权限问题同样包含 denied，必须先排除。
+    if "docker.sock" in text or "connect to the docker daemon" in text or "docker daemon socket" in text:
+        return "docker_unavailable"
+    if not pulling:
+        return "local_missing" if "no such image" in text or "no such object" in text else None
+    if any(word in text for word in ("unauthorized", "authentication required", "no basic auth credentials",
+                                      "insufficient_scope", "pull access denied", "access forbidden", "403 forbidden")) \
+            or re.search(r"(?:^|:\s*)denied\b|requested access to the resource is denied", text):
+        return "registry_auth"
+    if "manifest unknown" in text or "manifest_unknown" in text or "name unknown" in text or re.search(
+            r"\b404 not found\b|@sha256:[a-f0-9]{64}: not found\b", text):
+        return "registry_missing"
+    if "timeout" in text or "timed out" in text or "deadline exceeded" in text:
+        return "pull_timeout"
+    if any(word in text for word in ("no such host", "connection refused", "connection reset",
+                                      "network is unreachable", "dial tcp", "x509:", "tls handshake")):
+        return "registry_network"
+    return None
 
 
 class UntrackedRelease(ValueError):
@@ -232,14 +278,23 @@ class Compose:
         return version, revision, compatibility
 
     def prepare(self, manifest, pull):
-        """拉取并验证两份镜像与清单相符。完整通过前不修改任何 Compose 配置。"""
+        """升级按需拉取清单镜像，回退仅查本机。逐项校验摘要和标签，失败抛出脱敏异常，不改部署。"""
         expected = (manifest["version"], manifest["revision"], manifest["database_compatibility"])
-        for reference in manifest["images"].values():
-            if pull:
-                self.run("pull", reference, timeout=300)
-            image = self.image(reference)
-            if reference not in (image.get("RepoDigests") or []) or self.release_labels(image["Config"].get("Labels")) != expected:
-                raise ValueError("release image identity mismatch")
+        for service in SERVICES:
+            reference = manifest["images"][service]
+            pulling = pull
+            try:
+                if pulling:
+                    self.run("pull", reference, timeout=300)
+                    pulling = False
+                image = self.image(reference)
+                if (reference not in (image.get("RepoDigests") or [])
+                        or self.release_labels(image["Config"].get("Labels")) != expected):
+                    raise ImagePreparationError(service, "image_mismatch")
+            except UntrackedRelease:
+                raise ImagePreparationError(service, "image_mismatch") from None
+            except (subprocess.SubprocessError, OSError) as error:
+                raise ImagePreparationError(service, image_failure_reason(error, pulling)) from None
 
     def healthy(self, manifest):
         """检查给定清单对应的两个运行摘要和健康探针；切换及重启恢复调用，无 Compose 写入。"""
@@ -318,8 +373,10 @@ class Agent:
             self.state["current_build"] = build
 
     def record(self, **fields):
-        """原子更新对象和磁盘；写盘成功前不发布状态，供工作线程与 IPC 共用。"""
+        """为工作线程和 IPC 原子保存状态字段；错误变化时清除旧诊断，写盘失败不发布新状态。"""
         with self.lock:
+            if "error" in fields:
+                fields.setdefault("preparation", None)
             latest = {**self.state, **fields, "updated_at": int(time.time())}
             save_json(self.file, latest)
             self.state = latest
@@ -331,13 +388,14 @@ class Agent:
         LOG.exception("Updater %s failed (operation=%s)", step, operation_id)
 
     def mark_failed(self, error, **fields):
-        """结束忙状态并尝试持久化错误。磁盘写入失败时保留内存错误和已有回退记录。"""
+        """工作线程按错误码和附加字段结束任务。若写盘失败，保留内存错误和回退记录，清掉无关诊断。"""
         with self.lock:
             try:
                 self.record(stage="failed", error=error, **fields)
             except Exception:
                 self.log_failure("record failure")
-                self.state = {**self.state, **fields, "stage": "failed", "error": error, "updated_at": int(time.time())}
+                self.state = {**self.state, "preparation": None, **fields, "stage": "failed",
+                              "error": error, "updated_at": int(time.time())}
 
     def recover(self):
         """启动时对照未完成事务、运行摘要与健康探针，确认成功或恢复原镜像，旧事务仍按原方式回退。"""
@@ -393,7 +451,7 @@ class Agent:
             self.mark_failed("recovery_required", current=prior)
 
     def status(self):
-        """返回浏览器所需版本与阶段，省略镜像、目录、原始命令和管理身份。"""
+        """为管理员读取状态快照，仅在准备失败时附加分类，不返回仓库路径、命令和管理身份。"""
         with self.lock:
             state = self.state
             current, previous = state.get("current"), state.get("previous")
@@ -413,7 +471,9 @@ class Agent:
                                  "prerelease": version_key(manifest["version"])[3] < 3,
                                  "notes": checked["notes"], "compatible": mode != "blocked",
                                  "database_expansion": mode == "expand"}
+            detail = state.get("preparation") if state.get("error") == "prepare_failed" else None
             return {"enabled": True, "channel": "beta" if self.releases.beta else "stable",
+                    **({"preparation": detail} if detail else {}),
                     "channel_switch_enabled": self.channel_switch, "stage": state["stage"],
                     "current": current["version"] if current else None,
                     "current_build": None if current else state.get("current_build"), "candidate": candidate,
@@ -458,7 +518,7 @@ class Agent:
             return 202, self.status()
 
     def change_channel(self, channel, actor):
-        """在 submit 持锁时保存平台管理员选的渠道，清除旧检查结果；写盘失败继续使用原渠道。"""
+        """持锁保存管理员指定渠道和操作者，清除旧候选及其准备错误，返回状态码与结果。写盘失败保留原渠道。"""
         if not self.channel_switch:
             return 403, "channel_locked"
         if channel not in CHANNELS:
@@ -466,8 +526,10 @@ class Agent:
         if self.releases.beta == (channel == "beta"):
             return 200, self.status()
         try:
+            # 切换渠道使旧候选失效，不能让管理员把它的拉取故障误认为新渠道出错。
+            clear_failure = {"stage": "idle", "error": None} if self.state.get("error") == "prepare_failed" else {}
             self.record(channel=channel, channel_changed_by=actor, channel_changed_at=int(time.time()),
-                        checked=None, checked_at=0)
+                        checked=None, checked_at=0, **clear_failure)
         except Exception:
             self.log_failure("save release channel")
             return 503, "update_agent_unavailable"
@@ -475,7 +537,7 @@ class Agent:
         return 200, self.status()
 
     def execute(self, action, expected, target):
-        """后台检查发布或执行切换。失败只暴露稳定错误码，磁盘日志保留操作身份。"""
+        """用已确认的当前和目标清单执行后台动作。切换前只记录有限原因，切换后失败按原事务恢复。"""
         try:
             build = None
             try:
@@ -503,10 +565,12 @@ class Agent:
                 return
             self.record(stage="switching", pending={"prior": current, "target": target, "action": action})
             self.compose.switch(target)
-        except Exception:
+        except Exception as error:
             self.log_failure(action)
             if pending := self.state.get("pending"):
                 self.restore(pending["prior"])
+            elif isinstance(error, ImagePreparationError) and error.reason:
+                self.mark_failed("prepare_failed", preparation={"service": error.service, "reason": error.reason})
             else:
                 self.mark_failed("check_failed" if action == "check" else "prepare_failed")
             return
