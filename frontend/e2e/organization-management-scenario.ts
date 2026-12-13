@@ -53,6 +53,9 @@ export function registerOrganizationManagementScenario(locale: "en" | "zh-CN") {
    await page.getByRole("button",{name:tr("Reset Filters"),exact:true}).click();
    await page.getByRole("button",{name:name,exact:true}).click();
    await expect(page).toHaveURL(new RegExp("org="+orgID));
+   // 真实组织详情与月度填报复用现有角色接口，验证管理员进入后能读取当前组织的权限范围。
+   await page.getByRole("tab",{name:tr("monthlyForms.orgAccess"),exact:true}).click();
+   await expect(page.getByText(tr("monthlyForms.accessHelp"),{exact:true})).toBeVisible();
    await page.getByRole("tab",{name:tr("Settings"),exact:true}).click();
    // 设置页用独立的字段名和字段值展示周期，概览仍可显示简写。
    await expect(settings.getByText(tr("Reset Budget"),{exact:true})).toBeVisible();

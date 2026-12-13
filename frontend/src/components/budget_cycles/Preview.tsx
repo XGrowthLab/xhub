@@ -1,5 +1,6 @@
 "use client";
 
+import Capacity from "./Capacity";
 import { CheckCircle2, CalendarClock } from "lucide-react";
 import { useI18n } from "@/i18n";
 import { formatConsoleMoney } from "@/components/console/money";
@@ -42,6 +43,12 @@ export default function CyclePreview({
         )}
       </dl>
       <p className="text-xs text-muted-foreground">{t("budgetCycles.displayTimezone", { timezone })}</p>
+      {enabled && (
+        <>
+          <p className="text-sm font-medium">{t("budgetCycles.launch.members", { count: preview.members.length })}</p>
+          <Capacity rows={preview.capacity} />
+        </>
+      )}
       <BudgetCycleIssues issues={preview.issues} names={names} warning={!enabled} />
       <BudgetCycleWarnings codes={preview.warnings} />
       {preview.can_apply && (

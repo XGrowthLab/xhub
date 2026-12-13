@@ -17,7 +17,8 @@ import {
 } from "@/components/ui/dialog";
 import FormCycleReuse from "@/components/budget_cycles/FormCycleReuse";
 import { MonthlyErrorNotice } from "./MonthlyControls";
-import { formWriteScope, makeFormDraft, nextOptionID, utcISO, validateFormDraft, type FormDraft } from "./formState";
+import { wallISO } from "./zone";
+import { formWriteScope, makeFormDraft, nextOptionID, validateFormDraft, type FormDraft } from "./formState";
 import type { MonthlyForm, MonthlyOrganization } from "./types";
 
 /** 月度草稿编辑对话框；接收当前组织、可选草稿、会话与完成/取消回调，返回完整单选题编辑器。
@@ -51,6 +52,9 @@ export default function MonthlyFormEditor({
     return initial;
   });
   const [specificTeams, setSpecificTeams] = useState(Boolean(form?.team_ids.length) || !scope.all);
+  const participants = (organization.members ?? []).filter(
+    (person) => !specificTeams || draft.team_ids.includes(person.team_id ?? ""),
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [invalid, setInvalid] = useState("");
@@ -61,7 +65,10 @@ export default function MonthlyFormEditor({
 
   /** 提交合法草稿；无参数，返回保存 Promise。版本冲突或授权失败保留原输入，避免用户丢失编辑。 */
   const save = async () => {
-    const problem = validateFormDraft(draft) || (specificTeams && draft.team_ids.length === 0 ? "teams" : "");
+    const problem =
+      validateFormDraft(draft) ||
+      (draft.linked && draft.user_ids?.some((id) => !participants.some((m) => m.id === id)) ? "teams" : "") ||
+      (specificTeams && draft.team_ids.length === 0 ? "teams" : "");
     setInvalid(problem);
     setError(null);
     if (problem) return;
@@ -71,10 +78,10 @@ export default function MonthlyFormEditor({
         ...draft,
         organization_id: organization.id,
         team_ids: specificTeams ? draft.team_ids : [],
-        opens_at: utcISO(draft.opens_at)!,
-        closes_at: utcISO(draft.closes_at)!,
-        period_start: utcISO(draft.period_start)!,
-        period_end: utcISO(draft.period_end)!,
+        opens_at: wallISO(draft.opens_at, draft.timezone)!,
+        closes_at: wallISO(draft.closes_at, draft.timezone)!,
+        period_start: wallISO(draft.period_start, draft.timezone)!,
+        period_end: wallISO(draft.period_end, draft.timezone)!,
       });
       onSaved(result.form);
     } catch (failure) {
@@ -126,6 +133,35 @@ export default function MonthlyFormEditor({
               <Input value={draft.timezone} onChange={(event) => change("timezone", event.target.value)} />
             </label>
           </div>
+          {organization.can_manage_roles && (
+            <fieldset className="space-y-2">
+              <legend className="text-sm font-medium">{t("monthlyForms.distribution")}</legend>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {[false, true].map((linked) => (
+                  <label
+                    key={String(linked)}
+                    className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 text-sm transition-colors ${Boolean(draft.linked) === linked ? "border-primary/60 bg-primary/5" : "hover:bg-muted/40"}`}
+                  >
+                    <input
+                      type="radio"
+                      name="distribution"
+                      className="mt-1 accent-primary"
+                      checked={Boolean(draft.linked) === linked}
+                      onChange={() => change("linked", linked)}
+                    />
+                    <div>
+                      <span className="font-medium">
+                        {t(linked ? "monthlyForms.linked" : "monthlyForms.collectOnly")}
+                      </span>
+                      <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                        {t(linked ? "monthlyForms.linkedHint" : "monthlyForms.collectHint")}
+                      </p>
+                    </div>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          )}
           <FormCycleReuse
             organizationID={organization.id}
             accessToken={accessToken}
@@ -154,14 +190,16 @@ export default function MonthlyFormEditor({
                 </label>
               ))}
             </div>
-            <p className="mt-3 text-xs leading-5 text-muted-foreground">{t("monthlyForms.utcHint")}</p>
+            <p className="mt-3 text-xs leading-5 text-muted-foreground">
+              {t("monthlyForms.utcHint", { timezone: draft.timezone })}
+            </p>
           </div>
           <fieldset className="space-y-3">
             <legend className="mb-2 text-sm font-semibold">{t("monthlyForms.options")}</legend>
             <p className="text-xs text-muted-foreground">{t("monthlyForms.amountHint")}</p>
             {draft.options.map((option, index) => (
               <div key={option.id} className="rounded-xl border p-3">
-                <div className="grid gap-3 sm:grid-cols-[1fr_150px_auto]">
+                <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_140px_140px_auto]">
                   <label className="grid gap-2 text-sm">
                     {t("monthlyForms.optionLabel", { index: index + 1 })}
                     <Input
@@ -190,6 +228,28 @@ export default function MonthlyFormEditor({
                           draft.options.map((item) =>
                             item.id === option.id
                               ? { ...item, amount_usd: event.target.value === "" ? null : Number(event.target.value) }
+                              : item,
+                          ),
+                        )
+                      }
+                    />
+                  </label>
+                  <label className="grid gap-2 text-sm">
+                    {t("monthlyForms.optionReimburse", { index: index + 1 })}
+                    <Input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={option.reimbursement_usd ?? ""}
+                      onChange={(event) =>
+                        change(
+                          "options",
+                          draft.options.map((item) =>
+                            item.id === option.id
+                              ? {
+                                  ...item,
+                                  reimbursement_usd: event.target.value === "" ? null : Number(event.target.value),
+                                }
                               : item,
                           ),
                         )
@@ -287,6 +347,42 @@ export default function MonthlyFormEditor({
               </div>
             )}
           </fieldset>
+          {draft.linked && participants.length > 0 && (
+            <details className="rounded-lg border p-3 text-sm" open>
+              <summary className="cursor-pointer font-medium">
+                {t("monthlyForms.memberScope")} · {draft.user_ids?.length || participants.length}
+              </summary>
+              <p className="my-2 text-xs text-muted-foreground">{t("monthlyForms.memberAll")}</p>
+              <div className="grid max-h-40 gap-2 overflow-auto sm:grid-cols-2">
+                {participants.map((person) => (
+                  <label className="flex min-w-0 items-start gap-2" key={person.id}>
+                    <input
+                      className="mt-1 accent-primary"
+                      type="checkbox"
+                      checked={draft.user_ids?.includes(person.id) ?? false}
+                      onChange={(e) =>
+                        change(
+                          "user_ids",
+                          e.target.checked
+                            ? [...(draft.user_ids ?? []), person.id]
+                            : (draft.user_ids ?? []).filter((id) => id !== person.id),
+                        )
+                      }
+                    />
+                    <div className="min-w-0 break-words">
+                      {person.name}
+                      <div className="break-all text-xs text-muted-foreground">{person.email}</div>
+                    </div>
+                  </label>
+                ))}
+              </div>
+            </details>
+          )}
+          {draft.linked && (
+            <p className="rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-xs leading-5">
+              {t("monthlyForms.enrollmentHint")}
+            </p>
+          )}
         </fieldset>
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={onClose}>

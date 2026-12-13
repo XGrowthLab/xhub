@@ -23,12 +23,15 @@ export interface MonthlyOrganization {
 }
 
 export interface MonthlyOption {
+  reimbursement_usd?: number | null;
   id: string;
   label: string;
   amount_usd: number | null;
 }
 
 export interface MonthlyForm {
+  linked?: boolean;
+  voided?: boolean;
   id: string;
   organization_id: string;
   title: string;
@@ -45,7 +48,7 @@ export interface MonthlyForm {
   user_ids?: string[];
   status: "draft" | "published";
   revision: number;
-  state?: "draft" | "upcoming" | "open" | "closed";
+  state?: "draft" | "upcoming" | "open" | "closed" | "voided";
   participant_count?: number;
   audience_limited?: boolean;
   permissions?: MonthlyAction[];
@@ -96,3 +99,34 @@ export const monthlyActions: MonthlyAction[] = [
   "quota.delegate",
   "quota.reassign",
 ];
+
+/** 服务端核算的单人方案差异。实名与财务信息只在已授权范围展示，确认时仅回传行凭据。 */
+export interface BenefitRow {
+  user_id: string;
+  name: string;
+  team: string;
+  source: string;
+  choice: string;
+  request?: string;
+  reason?: string;
+  decision?: string;
+  note?: string;
+  effective?: string;
+  applied_at?: string;
+  base: number;
+  extra: number;
+  spend: number;
+  held: number;
+  total: number;
+  balance: number;
+  state: "collecting" | "review" | "scheduled" | "applied" | "requested" | "blocked" | "exception" | "ended";
+  version: string;
+  override: boolean;
+  can_decide: boolean;
+}
+/** 名单、容量及权限由同一后台快照返回，员工无父级信息。 */
+export interface BenefitPlan {
+  rows: BenefitRow[];
+  capacity?: import("../budget_cycles/types").CycleCapacity[];
+  admin: boolean;
+}

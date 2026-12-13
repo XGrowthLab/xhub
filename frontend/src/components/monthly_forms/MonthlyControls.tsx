@@ -34,6 +34,10 @@ export function MonthlyErrorNotice({ error }: { error: unknown }) {
   const code = body?.error?.code ?? "";
   const suffix = code.replace(/^monthly_/, "");
   const known: Record<string, string> = {
+    cycle_member: "cycle_member",
+    cycle_mismatch: "cycle_mismatch",
+    bridge_busy: "bridge_busy",
+    budget_cycle_allocation: "allocation",
     invalid: "invalid",
     forbidden: "forbidden",
     not_found: "not_found",

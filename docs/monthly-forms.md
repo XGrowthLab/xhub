@@ -4,13 +4,13 @@
 
 Monthly forms collect a single choice from existing XHub employees for a specified period, such as a company gateway allowance or tool reimbursement. Each organization defines its own question, options, default, USD amounts, dates and teams. LDAP or an HR directory is not required.
 
-Monthly forms are the phase-one capability of [#312](https://github.com/XGrowthLab/xhub/issues/312). **Selecting an option does not change a gateway budget.** See [Budget cycles](budget-cycles.md) for organization-wide allowances and [Quota approvals](quota-approvals.md) for current-period increases and delegates. Existing individual monthly refresh settings remain effective; see [individual monthly budgets](development/en/user-monthly-budget.md).
+Existing forms remain **collection only**. An organization administrator can link a new form to a cycle and confirm allocations after the deadline. See [Budget cycles](budget-cycles.md) for organization-wide allowances and [Quota approvals](quota-approvals.md) for current-period increases and delegates. Existing individual monthly refresh settings remain effective; see [individual monthly budgets](development/en/user-monthly-budget.md).
 
 ## Configure and publish
 
-Open **Monthly forms → Organization collection**, select an organization and create a draft. Set its month, question, opening and closing times, effective period, timezone, options and default. Option amounts are descriptive and may be blank. Select all teams or specific teams, save and publish after review.
+Open **Monthly forms → Organization collection**, select an organization and create a draft. Set its month, question, opening and closing times, effective period, timezone, options and default. Linked forms require a gateway amount for each choice. Reimbursement caps are optional. Zero is explicit. Select all teams or specific teams, save and publish after review.
 
-The current date inputs explicitly use UTC; employee displays use the configured IANA timezone. For example, January 1 at 00:00 in Shanghai is December 31 at 16:00 UTC. Opening must precede closing, closing cannot follow period start, and the period end is exclusive. The API also accepts `user_ids` to restrict participation to named existing members within `team_ids`.
+Enter local times in the selected IANA timezone. For Shanghai midnight, enter 00:00 on the Shanghai date. Choose a unique time outside daylight saving gaps and folds. Opening must precede closing, closing cannot follow period start, and the period end is exclusive. The API also accepts `user_ids` to restrict participation to named existing members within `team_ids`.
 
 Each period is published manually. Publication freezes its configuration and participant list. New employees do not silently enter already published forms. Overlapping published periods for the same member in an organization are rejected.
 
@@ -53,4 +53,10 @@ See the [developer notes](development/monthly-forms.md) for the HTTP contract an
 
 ## Monthly allowances
 
-Organization allowance cycles can be configured independently from forms. See [Budget cycles](budget-cycles.md) for preview, monthly renewal, temporary adjustments and financial exports. A form choice does not automatically change an allowance.
+Organization allowance cycles can be configured independently from forms. See [Budget cycles](budget-cycles.md) for preview, monthly renewal, temporary adjustments and financial exports. To allocate by choice, save a policy first and reuse the next period in the form. Allow time for review between the deadline and activation.
+
+1. Check the question and roster before publishing. All selected members need enrollment. Withdraw an unopened, unanswered form, close an open form early or void a linked form before the period starts. Voiding never reverses existing charges.
+2. After collection closes, review defaults, overrides, reimbursement caps and parent capacity. Confirm one or more rows with a reason. Scheduled rows are checked again when due. Resolve parent limits before retrying a blocked period.
+3. A confirmation applies to one period. The cycle policy applies if a row is unconfirmed, corrected after confirmation or linked to a superseded policy. Review affected rows again. After expiry only the response can be corrected. Re-export to check effective choices and times. Previous downloads remain unchanged.
+4. Employees can request a different plan after closing. HR corrections change the response only. An administrator must review changes and cannot approve their own request. A new base of 500 with a temporary increase of 100 leaves 300 after 300 in charges. The target must cover charges and holds. Reimbursements are separate and never trigger a payment. Refer settled claims to finance.
+5. Organization details and monthly forms share the same role bindings. Scope HR to response visibility and grant corrections separately. Finance can export without online row access or approval powers.

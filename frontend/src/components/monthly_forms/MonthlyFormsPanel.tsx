@@ -1,6 +1,8 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { LifecycleActions, AudiencePreview } from "./Lifecycle";
+import BenefitPanel from "./BenefitPanel";
+import { useCallback, useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Building2, CalendarClock, ClipboardList, FolderOpen, Plus, ShieldCheck, TrendingUp } from "lucide-react";
 import { useI18n } from "@/i18n";
@@ -21,7 +23,7 @@ import { MonthlyErrorNotice, MonthlySelect } from "./MonthlyControls";
 import MonthlyFormEditor from "./MonthlyFormEditor";
 import MonthlyResponse from "./MonthlyResponse";
 import MonthlyEntries from "./MonthlyEntries";
-import MonthlyRoles from "./MonthlyRoles";
+import OrganizationRoles from "./OrganizationRoles";
 import QuotaApprovalsPanel from "@/components/quota_approvals/QuotaApprovalsPanel";
 import { quotaDeepLink } from "@/components/quota_approvals/state";
 import BudgetCyclesPanel from "@/components/budget_cycles/BudgetCyclesPanel";
@@ -55,7 +57,11 @@ export default function MonthlyFormsPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState("");
-  const [now] = useState(() => Date.now());
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 15000);
+    return () => clearInterval(timer);
+  }, []);
   const context = useQuery({
     queryKey: ["monthly-context", accessToken],
     queryFn: () => monthlyAPI.context(accessToken!),
@@ -90,6 +96,12 @@ export default function MonthlyFormsPanel({
   const refreshDetail = useCallback(() => {
     void refetchDetail();
   }, [refetchDetail]);
+  /** 状态变更完成后同时刷新列表和详情，避免撤表后仍显示过期操作。 */
+  const refreshState = () => {
+    setNotice("savedChange");
+    void forms.refetch();
+    refreshDetail();
+  };
   const loadingContext = !accessToken || context.isPending;
   const loadingForm = forms.isPending || Boolean(selected && detail.isPending);
 
@@ -274,13 +286,25 @@ export default function MonthlyFormsPanel({
                     form &&
                     accessToken &&
                     (tab === "mine" ? (
-                      <MonthlyResponse
-                        key={form.id}
-                        form={form}
-                        entry={detail.data!.my_entry}
-                        accessToken={accessToken}
-                        onRefresh={refreshDetail}
-                      />
+                      <>
+                        {" "}
+                        <MonthlyResponse
+                          key={form.id}
+                          form={form}
+                          entry={detail.data!.my_entry}
+                          accessToken={accessToken}
+                          onRefresh={refreshDetail}
+                        />
+                        {form.linked && !form.voided && detail.data?.my_entry && (
+                          <BenefitPanel
+                            key={"my-" + form.id}
+                            form={form}
+                            accessToken={accessToken}
+                            mine
+                            currentUserID={detail.data.my_entry.user_id}
+                          />
+                        )}
+                      </>
                     ) : (
                       <>
                         <section className="space-y-4 rounded-xl border bg-card p-5">
@@ -338,8 +362,25 @@ export default function MonthlyFormsPanel({
                               </span>
                             ))}
                           </div>
+                          {form.status === "published" &&
+                            permissions.includes("form.publish") &&
+                            (!form.linked || organization.can_manage_roles) && (
+                              <LifecycleActions
+                                key={form.id}
+                                form={form}
+                                now={now}
+                                accessToken={accessToken}
+                                refresh={refreshState}
+                              />
+                            )}
                         </section>
-                        {form.status === "published" && (
+                        {form.linked &&
+                          form.status === "published" &&
+                          !form.voided &&
+                          organization.can_manage_roles && (
+                            <BenefitPanel key={form.id} accessToken={accessToken} form={form} />
+                          )}
+                        {form.status === "published" && !form.voided && (
                           <MonthlyEntries
                             key={form.id}
                             form={form}
@@ -376,7 +417,7 @@ export default function MonthlyFormsPanel({
             )}
             {organization.can_manage_roles && accessToken && (
               <TabsContent value="roles" className="min-w-0">
-                <MonthlyRoles key={organization.id} organization={organization} accessToken={accessToken} />
+                <OrganizationRoles key={organization.id} organizationId={organization.id} accessToken={accessToken} />
               </TabsContent>
             )}
           </Tabs>
@@ -396,12 +437,12 @@ export default function MonthlyFormsPanel({
                 if (!busy) setPublishing(open);
               }}
             >
-              <DialogContent>
+              <DialogContent className="max-h-[90vh] overflow-auto">
                 <DialogHeader>
                   <DialogTitle>{t("monthlyForms.publishTitle")}</DialogTitle>
                   <DialogDescription>{t("monthlyForms.publishHint")}</DialogDescription>
                 </DialogHeader>
-                <p className="font-medium">{form.title}</p>
+                <AudiencePreview organization={organization} form={form} />
                 <MonthlyErrorNotice error={error} />
                 <DialogFooter>
                   <Button variant="outline" disabled={busy} onClick={() => setPublishing(false)}>
