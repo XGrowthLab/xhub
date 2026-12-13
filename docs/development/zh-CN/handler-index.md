@@ -178,6 +178,9 @@ x-litellm-call-id 关联调用与日志，x-litellm-response-cost 表示这次�
 | `POST /monthly-forms` | `MonthlyForms` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
 | `GET /monthly-forms/{form_id}` | `MonthlyFormDetail` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
 | `PUT /monthly-forms/{form_id}` | `MonthlyFormDetail` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `GET /monthly-forms/{form_id}/benefits` | `MonthlyBenefits` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `POST /monthly-forms/{form_id}/benefits` | `MonthlyBenefits` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `POST /monthly-forms/{form_id}/lifecycle` | `MonthlyLifecycle` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
 | `POST /monthly-forms/{form_id}/publish` | `MonthlyPublish` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
 | `GET /monthly-forms/{form_id}/entries` | `MonthlyEntries` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
 | `PUT /monthly-forms/{form_id}/response` | `MonthlyResponse` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
@@ -387,6 +390,8 @@ x-litellm-call-id 关联调用与日志，x-litellm-response-cost 表示这次�
 | --- | --- | --- |
 | `GET /budget-cycles` | `BudgetCycles` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
 | `PUT /budget-cycles` | `BudgetCycles` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `POST /budget-cycles/bridge` | `BridgeBudgetCycle` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
+| `POST /budget-cycles/team-limits` | `TeamLimitRequest` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
 | `POST /budget-cycles/preview` | `BudgetCyclePreview` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
 | `GET /budget-cycles/periods` | `BudgetCyclePeriods` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
 | `POST /budget-cycles/periods/{period_id}/adjustments` | `BudgetCycleAdjust` | [monthly_mount.go](../../../internal/gateway/identity/monthly_mount.go) |
