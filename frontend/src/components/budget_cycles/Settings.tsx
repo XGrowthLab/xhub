@@ -14,7 +14,7 @@ import { budgetCycleInput, makeBudgetCycleDraft, validateBudgetCycleDraft, type 
 import type { BudgetCyclePreview, BudgetCycleView } from "./types";
 
 /** 组织管理员的周期编辑器；接收已授权视图与组织编号，保存成功回传新的服务端视图。
- * 保存必须经过同一份草稿的预览；字段变化立即作废预览，失败保留输入，编辑不修改已有周期。 */
+ * 阻塞说明只在有成员被阻止时展示，其他辅助规则按需展开。保存必须经过同一份草稿的预览；字段变化立即作废预览，失败保留输入，编辑不修改已有周期。 */
 export default function BudgetCycleSettings({
   view,
   organizationID,
@@ -68,11 +68,14 @@ export default function BudgetCycleSettings({
 
   return (
     <section className="space-y-5" aria-label={t("budgetCycles.settings")}>
-      <div className="rounded-xl border bg-card p-4 text-sm leading-6">
+      <div className="space-y-1 text-sm leading-6">
         <p>{t(view.policy ? "budgetCycles.editHint" : "budgetCycles.firstHint")}</p>
-        <p className="mt-1 text-muted-foreground">{t("budgetCycles.formHint")}</p>
       </div>
-      <p className="text-sm leading-6 text-amber-700 dark:text-amber-400">{t("budgetCycles.blockedScopeHint")}</p>
+      {view.periods.some((period) => period.status === "blocked") && (
+        <p className="rounded-lg bg-amber-500/10 px-4 py-3 text-sm leading-6 text-amber-800 dark:text-amber-300">
+          {t("budgetCycles.blockedScopeHint")}
+        </p>
+      )}
       <BudgetCycleError error={error} />
       {invalid && (
         <p role="alert" className="text-sm text-destructive">
@@ -89,7 +92,7 @@ export default function BudgetCycleSettings({
           />
           {t("budgetCycles.enabled")}
         </label>
-        {!draft.enabled && (
+        {!draft.enabled && view.policy?.enabled && (
           <p className="text-sm leading-6 text-amber-700 dark:text-amber-400">{t("budgetCycles.stopHint")}</p>
         )}
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -121,7 +124,10 @@ export default function BudgetCycleSettings({
             <Input value={draft.timezone} onChange={(event) => change({ ...draft, timezone: event.target.value })} />
           </label>
         </div>
-        <HelpDisclosure title={t("budgetCycles.calendarRules")}>{t("budgetCycles.calendarHint")}</HelpDisclosure>
+        <HelpDisclosure title={t("budgetCycles.calendarRules")}>
+          <p>{t("budgetCycles.calendarHint")}</p>
+          <p>{t("budgetCycles.formHint")}</p>
+        </HelpDisclosure>
         <label className="grid max-w-md gap-2 text-sm font-medium">
           {t("budgetCycles.defaultBudget")}
           <Input

@@ -1,6 +1,6 @@
 export const monthlyFormsEn = {
   title: "Monthly forms",
-  description: "Choose your company benefit and review monthly submissions in one place.",
+  description: "Choose a monthly benefit, check your allowance and track requests.",
   organization: "Organization",
   noOrganization: "You do not belong to an organization with monthly forms.",
   mine: "My submissions",

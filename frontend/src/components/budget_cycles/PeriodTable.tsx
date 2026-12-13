@@ -10,8 +10,24 @@ import { budgetCycleIssueText } from "./Feedback";
 import { formatBudgetCycleDate } from "./state";
 import type { BudgetCyclePeriod } from "./types";
 
+// 表头、桌面金额与窄屏标签共用同一列定义，避免字段顺序与实际金额错位。
+const amountColumns = [
+  ["base", "base_budget"],
+  ["adjustment", "adjustment"],
+  ["total", "total_budget"],
+  ["spent", "spend"],
+] as const;
+const columns = ["member", "period", ...amountColumns.map(([key]) => key), "statusLabel", "actions"];
+
+const statusStyles: Record<BudgetCyclePeriod["status"], string> = {
+  active: "bg-emerald-500/10 text-emerald-800 dark:text-emerald-300",
+  blocked: "bg-amber-500/10 text-amber-800 dark:text-amber-300",
+  closed: "bg-muted text-muted-foreground",
+  stopped: "bg-muted text-muted-foreground",
+};
+
 /** 已授权周期表格；接收当前或历史快照及调整回调，返回可筛选分页列表。
- * 状态和能否调整由服务器提供；金额保留正负调整与真实消费，不把已结束的余额当成可用余额。 */
+ * 金额右对齐。窄容器用同一份数据纵向显示成员和周期，保留表头供读屏使用，金额带可见标签。状态和能否调整由服务器提供；金额保留正负调整与真实消费，不把已结束的余额当成可用余额。 */
 export default function PeriodTable({
   periods,
   onAdjust,
@@ -31,10 +47,11 @@ export default function PeriodTable({
   const pages = Math.max(1, Math.ceil(filtered.length / 20));
   const current = Math.min(page, pages - 1);
   return (
-    <div className="space-y-3">
+    <div className="min-w-0 space-y-3">
       {periods.length > 1 && (
         <Input
           aria-label={t("budgetCycles.searchPeriods")}
+          placeholder={t("budgetCycles.searchPeriods")}
           className="max-w-md"
           value={search}
           onChange={(event) => {
@@ -43,41 +60,58 @@ export default function PeriodTable({
           }}
         />
       )}
-      <div className="rounded-xl border">
-        <Table>
-          <TableHeader>
+      <div className="@container/periods min-w-0 overflow-hidden rounded-xl border bg-card">
+        <Table className="@max-3xl/periods:block">
+          <TableHeader className="bg-muted/50 @max-3xl/periods:sr-only">
             <TableRow>
-              {["member", "period", "base", "adjustment", "total", "spent", "statusLabel", "actions"].map((key) => (
-                <TableHead key={key}>{t(`budgetCycles.${key}`)}</TableHead>
+              {columns.map((key) => (
+                <TableHead
+                  key={key}
+                  scope="col"
+                  className={`whitespace-normal py-2 text-xs text-muted-foreground ${
+                    amountColumns.some(([column]) => column === key) ? "text-right" : ""
+                  }`}
+                >
+                  {t(`budgetCycles.${key}`)}
+                </TableHead>
               ))}
             </TableRow>
           </TableHeader>
-          <TableBody>
+          <TableBody className="@max-3xl/periods:block">
             {filtered.slice(current * 20, current * 20 + 20).map((period) => (
-              <TableRow key={period.id}>
-                <TableCell>
+              <TableRow
+                key={period.id}
+                className="@max-3xl/periods:grid @max-3xl/periods:grid-cols-2 @max-3xl/periods:gap-3 @max-3xl/periods:p-4 @max-3xl/periods:[&>td]:p-0"
+              >
+                <TableCell className="whitespace-normal [overflow-wrap:anywhere] @max-3xl/periods:col-span-2 @3xl/periods:max-w-44">
                   <span className="block font-medium">{period.name || period.email || period.user_id}</span>
-                  <span className="block text-xs text-muted-foreground">{period.email}</span>
+                  {period.name && <span className="block text-xs text-muted-foreground">{period.email}</span>}
                   <span className="block text-xs text-muted-foreground">
                     {period.team_name || t("budgetCycles.unknownTeam")}
                   </span>
                 </TableCell>
-                <TableCell className="min-w-40 text-xs">
+                <TableCell className="text-xs @max-3xl/periods:col-span-2 @max-3xl/periods:text-muted-foreground">
                   <span className="block">{formatBudgetCycleDate(period.start_at, locale, period.timezone)}</span>
                   <span className="block">{formatBudgetCycleDate(period.end_at, locale, period.timezone)}</span>
                   <span className="block text-muted-foreground">{period.timezone || "UTC"}</span>
                 </TableCell>
-                <TableCell className="tabular-nums">{formatConsoleMoney(period.base_budget, locale)}</TableCell>
-                <TableCell className="tabular-nums">{formatConsoleMoney(period.adjustment, locale)}</TableCell>
-                <TableCell className="font-medium tabular-nums">
-                  {formatConsoleMoney(period.total_budget, locale)}
-                </TableCell>
-                <TableCell className="tabular-nums">{formatConsoleMoney(period.spend, locale)}</TableCell>
-                <TableCell>
+                {amountColumns.map(([key, field]) => (
+                  <TableCell
+                    key={key}
+                    className={`text-right tabular-nums @max-3xl/periods:text-left @max-3xl/periods:whitespace-normal @max-3xl/periods:[overflow-wrap:anywhere] ${key === "total" ? "font-semibold" : ""}`}
+                  >
+                    <span
+                      aria-hidden
+                      className="mb-1 block text-xs font-normal text-muted-foreground @3xl/periods:hidden"
+                    >
+                      {t(`budgetCycles.${key}`)}
+                    </span>
+                    {formatConsoleMoney(period[field], locale)}
+                  </TableCell>
+                ))}
+                <TableCell className="whitespace-normal @max-3xl/periods:col-span-2">
                   <span
-                    className={
-                      period.status === "active" ? "text-emerald-700 dark:text-emerald-400" : "text-muted-foreground"
-                    }
+                    className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ${statusStyles[period.status]}`}
                   >
                     {t(`budgetCycles.status.${period.status}`)}
                   </span>
@@ -87,7 +121,7 @@ export default function PeriodTable({
                     </p>
                   )}
                 </TableCell>
-                <TableCell>
+                <TableCell className="empty:hidden @max-3xl/periods:col-span-2 @3xl/periods:empty:table-cell">
                   {period.can_adjust && period.status === "active" && (
                     <Button size="sm" variant="outline" onClick={() => onAdjust(period)}>
                       {t("budgetCycles.adjust")}
@@ -103,7 +137,7 @@ export default function PeriodTable({
             ))}
             {!filtered.length && (
               <TableRow>
-                <TableCell colSpan={8} className="p-6 text-center text-muted-foreground">
+                <TableCell colSpan={8} className="@max-3xl/periods:block p-6 text-center text-muted-foreground">
                   {t("budgetCycles.noPeriods")}
                 </TableCell>
               </TableRow>

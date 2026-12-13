@@ -1,11 +1,12 @@
 "use client";
 import { useState } from "react";
 import { useQuery, useInfiniteQuery } from "@tanstack/react-query";
-import { ArrowUpRight, Inbox } from "lucide-react";
+import { ArrowUpRight, Inbox, RefreshCw } from "lucide-react";
 import { useI18n } from "@/i18n";
 import { quotaApprovalAPI } from "@/lib/http/quotaApprovals";
 import { Button } from "@/components/ui/button";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { MonthlyEmptyState, MonthlyNavigation } from "@/components/monthly_forms/MonthlyLayout";
+import { Tabs, TabsContent, TabsTrigger } from "@/components/ui/tabs";
 import { QuotaError, QuotaStatusBadge, quotaTime } from "./Shared";
 import QuotaRequestForm from "./RequestForm";
 import QuotaRequestDetail from "./RequestDetail";
@@ -13,8 +14,10 @@ import QuotaPolicyEditor from "./PolicyEditor";
 import QuotaDelegations from "./Delegations";
 import type { QuotaRequest } from "./types";
 
+const requestViews = ["mine", "inbox", "managed"] as const;
+
 /** 提额入口按照当前会话和组织独立缓存；请求列表、待办、规则和代理互不借权，所有写操作仍须后台重验。
- * initialRequestID 仅为站内消息定位，详情API会实时授权；组织/会话切换由父级key卸载全部草稿。 */
+ * 结果导航统一呈现授权页签和刷新操作，读取失败时仍可显式重试。initialRequestID 仅为站内消息定位，详情API会实时授权；组织/会话切换由父级key卸载全部草稿。 */
 export default function QuotaApprovalsPanel({
   accessToken,
   organizationID,
@@ -69,37 +72,51 @@ export default function QuotaApprovalsPanel({
   };
   const money = new Intl.NumberFormat(locale, { style: "currency", currency: "USD" });
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <p className="max-w-3xl text-sm leading-6 text-muted-foreground">{t("quotaApprovals.description")}</p>
-        <Button variant="outline" size="sm" onClick={refresh}>
+    <div className="min-w-0 space-y-4">
+      {context.isError && (
+        <Button variant="outline" size="sm" onClick={() => void context.refetch()}>
+          <RefreshCw aria-hidden />
           {t("quotaApprovals.refresh")}
         </Button>
-      </div>
+      )}
       <QuotaError error={context.error} />
       {context.isPending && <p role="status">{t("quotaApprovals.loading")}</p>}
       {info && (
         <>
-          <Tabs value={view} onValueChange={(value) => setTab(String(value))}>
-            <TabsList className="max-w-full overflow-x-auto">
+          <Tabs className="min-w-0 gap-4" value={view} onValueChange={(value) => setTab(String(value))}>
+            <MonthlyNavigation
+              label={t("quotaApprovals.title")}
+              actions={
+                <Button variant="outline" size="sm" onClick={refresh} aria-busy={context.isFetching || list.isFetching}>
+                  <RefreshCw
+                    aria-hidden
+                    className={context.isFetching || list.isFetching ? "motion-safe:animate-spin" : ""}
+                  />
+                  {t("quotaApprovals.refresh")}
+                </Button>
+              }
+            >
               <TabsTrigger value="mine">{t("quotaApprovals.mine")}</TabsTrigger>
               <TabsTrigger value="inbox">{t("quotaApprovals.inbox")}</TabsTrigger>
               {info.can_reassign && <TabsTrigger value="managed">{t("quotaApprovals.managed")}</TabsTrigger>}
               {info.can_configure && <TabsTrigger value="settings">{t("quotaApprovals.settings")}</TabsTrigger>}
               {info.can_delegate && <TabsTrigger value="delegations">{t("quotaApprovals.delegations")}</TabsTrigger>}
-            </TabsList>
-            {(["mine", "inbox", "managed"] as const)
+            </MonthlyNavigation>
+            {requestViews
               .filter((item) => item !== "managed" || info.can_reassign)
               .map((item) => (
-                <TabsContent key={item} value={item} className="space-y-4 pt-4">
+                <TabsContent key={item} value={item} className="space-y-4">
                   {item === "mine" && (
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4">
                       <div className="text-sm">
                         {unavailable ? (
-                          t(`quotaApprovals.${unavailable}`)
+                          <p className="leading-6 text-muted-foreground">{t(`quotaApprovals.${unavailable}`)}</p>
                         ) : (
                           <>
-                            {t("quotaApprovals.currentBudget")}: <strong>{money.format(period!.total_budget)}</strong>
+                            <p className="font-medium">
+                              {t("quotaApprovals.currentBudget")}{" "}
+                              <strong className="ml-1 tabular-nums">{money.format(period!.total_budget)}</strong>
+                            </p>
                             <p className="mt-1 text-muted-foreground">{t("quotaApprovals.requestHint")}</p>
                           </>
                         )}
@@ -120,14 +137,13 @@ export default function QuotaApprovalsPanel({
                     </Button>
                   )}
                   {!list.isError && list.data && requests.length === 0 && (
-                    <div className="rounded-xl border border-dashed p-10 text-center">
-                      <Inbox aria-hidden className="mx-auto mb-3 size-7 text-muted-foreground" />
-                      <p className="text-sm text-muted-foreground">
-                        {t(item === "inbox" ? "quotaApprovals.emptyInbox" : "quotaApprovals.empty")}
-                      </p>
-                    </div>
+                    <MonthlyEmptyState
+                      icon={Inbox}
+                      title={t(item === "inbox" ? "quotaApprovals.emptyInbox" : "quotaApprovals.empty")}
+                      description={item === "mine" && !unavailable ? t("quotaApprovals.description") : undefined}
+                    />
                   )}
-                  <div className="grid gap-3">
+                  <div className="grid gap-3 empty:hidden">
                     {requests.map((request) => (
                       <article key={request.id} className="space-y-3 rounded-xl border bg-card p-5">
                         <div className="flex flex-wrap justify-between gap-3">
@@ -170,7 +186,7 @@ export default function QuotaApprovalsPanel({
                 </TabsContent>
               ))}
             {info.can_configure && (
-              <TabsContent value="settings" className="pt-4">
+              <TabsContent value="settings" className="min-w-0">
                 <QuotaPolicyEditor
                   key={organizationID}
                   context={info}
@@ -181,7 +197,7 @@ export default function QuotaApprovalsPanel({
               </TabsContent>
             )}
             {info.can_delegate && (
-              <TabsContent value="delegations" className="pt-4">
+              <TabsContent value="delegations" className="min-w-0">
                 <QuotaDelegations context={info} accessToken={accessToken} organizationID={organizationID} />
               </TabsContent>
             )}

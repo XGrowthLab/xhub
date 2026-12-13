@@ -9,7 +9,7 @@ import { MonthlyErrorNotice } from "./MonthlyControls";
 import { formatMonthlyDate, monthlyFormState } from "./formState";
 import type { MonthlyEntry, MonthlyForm } from "./types";
 
-/** 员工的单期填报卡片；接收服务端表单与个人快照，保存时携带修订号，后台冲突保留用户选择。
+/** 美元金额按界面语言显示，保留用户输入。员工的单期填报卡片；接收服务端表单与个人快照，保存时携带修订号，后台冲突保留用户选择。
  * 到开窗/截止时更新可见状态并重新读取权限，卸载清理定时器；保存不会修改基础预算或用户内容。 */
 export default function MonthlyResponse({
   form,
@@ -23,6 +23,7 @@ export default function MonthlyResponse({
   onRefresh: () => void;
 }) {
   const { t, locale } = useI18n();
+  const money = new Intl.NumberFormat(locale, { style: "currency", currency: "USD" });
   const [choice, setChoice] = useState(entry?.option_id || entry?.effective_option_id || form.default_option_id);
   const [now, setNow] = useState(() => Date.now());
   const [error, setError] = useState<unknown>(null);
@@ -147,9 +148,7 @@ export default function MonthlyResponse({
                   )}
                 </span>
                 {option.amount_usd !== null && (
-                  <span className="shrink-0 text-sm font-semibold tabular-nums">
-                    {new Intl.NumberFormat(locale, { style: "currency", currency: "USD" }).format(option.amount_usd)}
-                  </span>
+                  <span className="shrink-0 text-sm font-semibold tabular-nums">{money.format(option.amount_usd)}</span>
                 )}
               </label>
             ))}

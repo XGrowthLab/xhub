@@ -2,12 +2,13 @@
 
 import { useCallback, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ClipboardList, Plus } from "lucide-react";
+import { Building2, CalendarClock, ClipboardList, FolderOpen, Plus, ShieldCheck, TrendingUp } from "lucide-react";
 import { useI18n } from "@/i18n";
 import { monthlyAPI } from "@/lib/http/monthlyForms";
 import { ConsolePageHeader } from "@/components/console/ConsolePrimitives";
 import { Button } from "@/components/ui/button";
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { MonthlyEmptyState, MonthlyNavigation } from "./MonthlyLayout";
+import { Tabs, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import {
   Dialog,
   DialogContent,
@@ -27,7 +28,10 @@ import BudgetCyclesPanel from "@/components/budget_cycles/BudgetCyclesPanel";
 import { formatMonthlyDate, monthlyFormState } from "./formState";
 import type { MonthlyForm } from "./types";
 
+const formViews = ["mine", "collection"] as const;
+
 /** 月度业务统一入口；参数为当前会话、本人编号和可选站内查询，返回填报、额度周期、提额审批和授权页签。
+ * 顶部切换组织时重置页签和选择，二级导航由独立业务面板维护。
  * initialSearch 只定位组织/申请，不能授予读取或办理权限；路由按会话与查询变化重新挂载。
  * 组织和资源权限均由后台返回，查询键包含身份和组织防止串数据；所有写入由专用 API 执行，额度周期另行使用预算权限校验。 */
 export default function MonthlyFormsPanel({
@@ -133,8 +137,36 @@ export default function MonthlyFormsPanel({
   };
 
   return (
-    <div className="mx-auto w-full max-w-7xl space-y-6 p-4 sm:p-6">
-      <ConsolePageHeader title={t("monthlyForms.title")} description={t("monthlyForms.description")} />
+    <div className="mx-auto w-full min-w-0 max-w-7xl space-y-4 p-4 sm:p-6">
+      <ConsolePageHeader
+        title={t("monthlyForms.title")}
+        description={t("monthlyForms.description")}
+        actions={
+          !loadingContext &&
+          organization && (
+            <label className="flex min-w-0 max-w-full items-center gap-2 text-sm font-medium">
+              <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
+                <Building2 aria-hidden className="size-4" />
+                {t("monthlyForms.organization")}
+              </span>
+              <MonthlySelect
+                value={organization.id}
+                className="w-44 max-w-full truncate bg-card sm:w-52"
+                onChange={(event) => {
+                  setOrganizationID(event.target.value);
+                  changeView("mine");
+                }}
+              >
+                {organizations.map((item) => (
+                  <option value={item.id} key={item.id}>
+                    {item.name}
+                  </option>
+                ))}
+              </MonthlySelect>
+            </label>
+          )
+        }
+      />
       <MonthlyErrorNotice error={context.error} />
       {context.isError && (
         <Button variant="outline" onClick={() => context.refetch()}>
@@ -147,41 +179,49 @@ export default function MonthlyFormsPanel({
         </p>
       )}
       {!loadingContext && !context.isError && !organization && (
-        <div className="rounded-xl border border-dashed p-8 text-center text-muted-foreground">
-          {t("monthlyForms.noOrganization")}
-        </div>
+        <MonthlyEmptyState icon={Building2} title={t("monthlyForms.noOrganization")} />
       )}
       {!loadingContext && organization && (
         <>
-          <label className="grid max-w-sm gap-2 text-sm font-medium">
-            {t("monthlyForms.organization")}
-            <MonthlySelect
-              value={organization.id}
-              onChange={(event) => {
-                setOrganizationID(event.target.value);
-                changeView("mine");
-              }}
-            >
-              {organizations.map((item) => (
-                <option value={item.id} key={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </MonthlySelect>
-          </label>
-          <Tabs value={activeView} onValueChange={(next) => changeView(String(next))}>
-            <TabsList className="max-w-full overflow-x-auto">
-              <TabsTrigger value="mine">{t("monthlyForms.mine")}</TabsTrigger>
-              {canCollect && <TabsTrigger value="collection">{t("monthlyForms.collection")}</TabsTrigger>}
-              <TabsTrigger value="budget-cycles">{t("budgetCycles.title")}</TabsTrigger>
-              <TabsTrigger value="approvals">{t("quotaApprovals.title")}</TabsTrigger>
-              {organization.can_manage_roles && <TabsTrigger value="roles">{t("monthlyForms.roles")}</TabsTrigger>}
-            </TabsList>
-            {(["mine", "collection"] as const)
+          <Tabs className="min-w-0 gap-5" value={activeView} onValueChange={(next) => changeView(String(next))}>
+            <MonthlyNavigation primary label={t("monthlyForms.title")}>
+              <TabsTrigger value="mine">
+                <ClipboardList aria-hidden />
+                {t("monthlyForms.mine")}
+              </TabsTrigger>
+              {canCollect && (
+                <TabsTrigger value="collection">
+                  <FolderOpen aria-hidden />
+                  {t("monthlyForms.collection")}
+                </TabsTrigger>
+              )}
+              <TabsTrigger value="budget-cycles">
+                <CalendarClock aria-hidden />
+                {t("budgetCycles.title")}
+              </TabsTrigger>
+              <TabsTrigger value="approvals">
+                <TrendingUp aria-hidden />
+                {t("quotaApprovals.title")}
+              </TabsTrigger>
+              {organization.can_manage_roles && (
+                <TabsTrigger value="roles">
+                  <ShieldCheck aria-hidden />
+                  {t("monthlyForms.roles")}
+                </TabsTrigger>
+              )}
+            </MonthlyNavigation>
+            {formViews
               .filter((tab) => tab === "mine" || canCollect)
               .map((tab) => (
-                <TabsContent key={tab} value={tab} className="space-y-5 pt-4">
-                  <div className="flex flex-wrap items-end justify-between gap-3">
+                <TabsContent key={tab} value={tab} className="min-w-0 space-y-4">
+                  <div className="flex flex-wrap items-end justify-between gap-3 empty:hidden">
+                    {tab === "collection" && (
+                      <p
+                        className={`text-sm leading-6 text-muted-foreground ${selected ? "order-last basis-full" : "max-w-2xl flex-1 basis-64 self-center"}`}
+                      >
+                        {t("monthlyForms.manualHint")}
+                      </p>
+                    )}
                     {(forms.data?.forms.length ?? 0) > 0 && (
                       <label className="grid min-w-0 max-w-lg flex-1 gap-2 text-sm font-medium">
                         {t("monthlyForms.selectForm")}
@@ -201,9 +241,6 @@ export default function MonthlyFormsPanel({
                       </Button>
                     )}
                   </div>
-                  {tab === "collection" && (
-                    <p className="text-sm leading-6 text-muted-foreground">{t("monthlyForms.manualHint")}</p>
-                  )}
                   <MonthlyErrorNotice error={forms.error || detail.error || (!publishing ? error : null)} />
                   {(forms.isError || detail.isError) && (
                     <Button
@@ -227,12 +264,10 @@ export default function MonthlyFormsPanel({
                     </p>
                   )}
                   {!loadingForm && !forms.isError && !selected && (
-                    <div className="rounded-xl border border-dashed p-10 text-center">
-                      <ClipboardList aria-hidden className="mx-auto mb-3 size-8 text-muted-foreground" />
-                      <p className="text-sm text-muted-foreground">
-                        {t(tab === "mine" ? "monthlyForms.emptyMine" : "monthlyForms.empty")}
-                      </p>
-                    </div>
+                    <MonthlyEmptyState
+                      icon={tab === "mine" ? ClipboardList : FolderOpen}
+                      title={t(tab === "mine" ? "monthlyForms.emptyMine" : "monthlyForms.empty")}
+                    />
                   )}
                   {!loadingForm &&
                     selected &&
@@ -318,7 +353,7 @@ export default function MonthlyFormsPanel({
               ))}
             {accessToken && (
               <>
-                <TabsContent value="approvals" className="pt-4">
+                <TabsContent value="approvals" className="min-w-0">
                   {accessToken && (
                     <QuotaApprovalsPanel
                       key={`${accessToken}:${organization.id}`}
@@ -328,7 +363,7 @@ export default function MonthlyFormsPanel({
                     />
                   )}
                 </TabsContent>
-                <TabsContent value="budget-cycles" className="pt-4">
+                <TabsContent value="budget-cycles" className="min-w-0">
                   <BudgetCyclesPanel
                     key={organization.id}
                     organizationID={organization.id}
@@ -340,7 +375,7 @@ export default function MonthlyFormsPanel({
               </>
             )}
             {organization.can_manage_roles && accessToken && (
-              <TabsContent value="roles" className="pt-4">
+              <TabsContent value="roles" className="min-w-0">
                 <MonthlyRoles key={organization.id} organization={organization} accessToken={accessToken} />
               </TabsContent>
             )}

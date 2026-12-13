@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Copy, Plus, ShieldCheck, Users } from "lucide-react";
+import { MonthlyEmptyState } from "./MonthlyLayout";
 import { useT } from "@/i18n";
 import { monthlyAPI } from "@/lib/http/monthlyForms";
 import { Button } from "@/components/ui/button";
@@ -183,8 +184,8 @@ export default function MonthlyRoles({
   };
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <p className="max-w-2xl text-sm leading-6 text-muted-foreground">{t("monthlyForms.roleHint")}</p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="max-w-2xl flex-1 basis-64 text-sm leading-6 text-muted-foreground">{t("monthlyForms.roleHint")}</p>
         <Button onClick={() => edit()}>
           <Plus aria-hidden className="size-4" />
           {t("monthlyForms.createRole")}
@@ -198,9 +199,7 @@ export default function MonthlyRoles({
       )}
       {roles.isPending && <p role="status">{t("monthlyForms.loading")}</p>}
       {!roles.isPending && !roles.isError && !roles.data?.roles.length && (
-        <div className="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">
-          {t("monthlyForms.noRoles")}
-        </div>
+        <MonthlyEmptyState icon={ShieldCheck} title={t("monthlyForms.noRoles")} />
       )}
       {!roles.isPending && Boolean(roles.data?.roles.length) && (
         <div className="grid gap-4 lg:grid-cols-2">

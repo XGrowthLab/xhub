@@ -59,9 +59,11 @@ export const budgetCyclesEn = {
   loading: "Loading budget cycles…",
   retry: "Try again",
   refresh: "Refresh balances",
-  noPolicy: "No cycle is configured yet.",
-  parentHint:
-    "Organization and team budgets remain independent limits. A personal cycle does not refill or raise either parent budget.",
+  noPolicy: "No budget cycle set up",
+  setupHint: "Choose members, monthly allowances and a renewal time. Preview the changes before saving.",
+  configure: "Set up a cycle",
+  nextRunAt: "Next renewal {date}",
+  parentHint: "Renewing a personal allowance leaves team and organization limits and spending unchanged.",
   firstHint:
     "The first allowance starts at a future complete period. Saving does not top up the current period or erase spending.",
   editHint:

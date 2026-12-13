@@ -99,7 +99,18 @@ function show(locale: "en" | "zh-CN" = "zh-CN") {
 beforeEach(() => {
   vi.clearAllMocks();
   window.history.replaceState({}, "", "/monthly-forms");
-  quotaAPI.context.mockResolvedValue({ enabled: false, can_configure: false, can_delegate: false, can_reassign: false, can_request: false, policy: null, permissions: [], members: [], teams: [], periods: [] });
+  quotaAPI.context.mockResolvedValue({
+    enabled: false,
+    can_configure: false,
+    can_delegate: false,
+    can_reassign: false,
+    can_request: false,
+    policy: null,
+    permissions: [],
+    members: [],
+    teams: [],
+    periods: [],
+  });
   quotaAPI.list.mockResolvedValue({ requests: [], next_cursor: "" });
   localStorage.clear();
   document.cookie = "xhub_locale=; max-age=0; path=/";
@@ -134,15 +145,23 @@ afterEach(() => {
   clients.splice(0).forEach((client) => client.clear());
 });
 
-/** 验证员工中英文完整填报、默认提示和用户文案保持原样；接口以 mock 隔离，真实数据面由 E2E 覆盖。 */
+/** 验证员工中英文主导航、完整填报和用户文案保持原样。模拟员工权限，公共钩子卸载并清除缓存，真实接口由 E2E 覆盖。 */
 it.each(["zh-CN", "en"] as const)("submits a real choice without translating custom content in %s", async (locale) => {
   show(locale);
+  const label = locale === "en" ? "Monthly forms" : "月度填报";
+  expect(await screen.findByRole("tablist", { name: label })).toBeVisible();
+  expect(screen.getByRole("tab", { name: locale === "en" ? "My submissions" : "我的填报" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
   await userEvent.click(await screen.findByRole("radio", { name: "报销 Reimbursement", exact: true }));
   await userEvent.click(
     screen.getByRole("button", { name: locale === "en" ? "Save choice" : "保存选择", exact: true }),
   );
   await waitFor(() => expect(api.respond).toHaveBeenCalledWith("session", "form-1", "reimburse", 0));
   expect(screen.getByText("原始说明 keep unchanged")).toBeVisible();
+  const money = new Intl.NumberFormat(locale, { style: "currency", currency: "USD" });
+  expect(screen.getByText(money.format(1000))).toBeVisible();
   expect(screen.queryByRole("tab", { name: locale === "en" ? "Collection" : "组织收集" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: locale === "en" ? "Create form" : "新建表单" })).not.toBeInTheDocument();
 });
@@ -182,6 +201,17 @@ it("locks an expired form instead of trusting a stale submission capability", as
   expect(api.respond).not.toHaveBeenCalled();
 });
 
+/** 无组织时只展示加入组织的说明。空组织与已进入组织但没有表单是两种不同状态，均不应申请额外权限。
+ * 独立模拟上下文，公共钩子卸载界面和缓存，不创建任何组织或员工。 */
+it("shows the organization empty state without querying forms or showing creation actions", async () => {
+  api.context.mockResolvedValue({ organizations: [] });
+  show();
+  expect(await screen.findByText("你尚未加入可使用月度填报的组织。")).toBeVisible();
+  expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "新建表单" })).not.toBeInTheDocument();
+  expect(api.forms).not.toHaveBeenCalled();
+});
+
 /** 验证管理员草稿保存包含明确 UTC 和修订号，输入校验失败不发送请求；发布由单独确认执行。 */
 it("creates a draft and publishes it only after explicit confirmation", async () => {
   const draft = fixtureForm({ status: "draft", revision: 1 });
@@ -192,6 +222,7 @@ it("creates a draft and publishes it only after explicit confirmation", async ()
   api.publish.mockResolvedValue({ form: { ...draft, status: "published" } });
   show();
   await userEvent.click(await screen.findByRole("tab", { name: "组织收集", exact: true }));
+  expect(await screen.findByText(/每一期单独发布/)).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "新建表单", exact: true }));
   const dialog = screen.getByRole("dialog", { name: "新建表单" });
   fireEvent.change(within(dialog).getByLabelText("问题标题"), { target: { value: "原文 Custom request" } });

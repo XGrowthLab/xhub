@@ -31,7 +31,7 @@ async function cycleSave(page: Page, route: string, method: string, action: () =
 }
 
 /** 注册中英文组织周期完整闭环：页面预览/下期启用/成员覆盖/当期调整、真实普通与SSE计费及自然月跨周期Excel。
- * 前置私有PG、浏览器和本地供应商；专属_test.go时钟只推进额度，不改变认证。finally删自建资源，脚本回收schema。
+ * 验证首次配置入口、历史结果页签、导出对话框和员工可见范围。前置私有PG、浏览器和本地供应商；专属_test.go时钟只推进额度，不改变认证。finally删自建资源，脚本回收schema。
  */
 export function registerBudgetCyclesScenario(locale: Locale) {
   test("budget cycles activate adjust expire and export " + locale, async ({ page }) => {
@@ -79,7 +79,25 @@ export function registerBudgetCyclesScenario(locale: Locale) {
       await stableGoto(page, "/monthly-forms");
       await page.getByRole("combobox", { name: mt("organization"), exact: true }).selectOption(primary.org);
       await page.getByRole("tab", { name: tr("title"), exact: true }).click();
-      await page.getByRole("tab", { name: tr("settings"), exact: true }).click();
+      const results = page.getByRole("tablist", { name: tr("title"), exact: true });
+      await expect(results.getByRole("tab", { name: tr("overview"), exact: true })).toHaveAttribute("aria-selected", "true");
+      await expect(page.getByText(tr("parentHint"), { exact: true })).toHaveCount(1);
+      await expect(page.getByText(tr("issues.budget_cycle_parent_modes"), { exact: true })).toHaveCount(0);
+      // 手机宽度下所有可见主入口和结果页签都应完整显示，切换语言后也不应把选中项挤出视窗。
+      const desktop = page.viewportSize();
+      try {
+        await page.setViewportSize({ width: 390, height: 830 });
+        const mainTabs = page.getByRole("tablist", { name: mt("title"), exact: true });
+        for (const navigation of [mainTabs, results]) {
+          for (const tab of await navigation.getByRole("tab").all()) {
+            await expect(tab).toBeInViewport({ ratio: 0.99 });
+          }
+        }
+        await page.getByRole("button", { name: tr("configure"), exact: true }).click();
+      } finally {
+        if (desktop) await page.setViewportSize(desktop);
+      }
+      await expect(results.getByRole("tab", { name: tr("settings"), exact: true })).toHaveAttribute("aria-selected", "true");
       await expect(page.getByRole("button", { name: tr("save"), exact: true })).toBeDisabled();
       await page.getByLabel(tr("enabled"), { exact: true }).check();
       await page.getByRole("combobox", { name: tr("day"), exact: true }).selectOption("15");
@@ -90,6 +108,8 @@ export function registerBudgetCyclesScenario(locale: Locale) {
       await page.getByRole("checkbox", { name: tr("selectMember", { name: silent.name }), exact: true }).check();
       await page.getByRole("spinbutton", { name: tr("override", { name: silent.name }), exact: true }).fill("50");
       const preview = await cycleSave(page, "/budget-cycles/preview", "POST", () => page.getByRole("button", { name: tr("preview"), exact: true }).click());
+      await expect(page.getByText(tr("issues.budget_cycle_parent_modes"), { exact: true })).toHaveCount(0);
+      await expect(page.getByText(tr("parentHint"), { exact: true })).toHaveCount(1);
       expect(preview.can_apply).toBe(true); expect(new Date(preview.effective_at).toISOString()).toBe("2027-02-15T00:00:00.000Z");
       // 任意改动都必须作废旧预览；不能用之前的can_apply保存另一个额度。
       await page.getByLabel(tr("defaultBudget"), { exact: true }).fill("101");
@@ -127,6 +147,17 @@ export function registerBudgetCyclesScenario(locale: Locale) {
       await page.getByRole("button", { name: tr("refresh"), exact: true }).click();
       const workerRow = page.getByRole("row").filter({ hasText: worker.email });
       await expect(workerRow).toBeVisible();
+      // 即使邮箱很长，成员、当期金额与操作也应在同一视图中可达，不能依赖横向拖动找按钮。
+      try {
+        await page.setViewportSize({ width: 390, height: 830 });
+        const adjust = workerRow.getByRole("button", { name: tr("adjust"), exact: true });
+        await adjust.scrollIntoViewIfNeeded();
+        await expect(adjust).toBeInViewport({ ratio: 0.99 });
+        expect(await workerRow.evaluate((row) => row.scrollWidth <= row.clientWidth)).toBe(true);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      } finally {
+        if (desktop) await page.setViewportSize(desktop);
+      }
       await workerRow.getByRole("button", { name: tr("adjust"), exact: true }).click();
       const dialog = page.getByRole("dialog", { name: tr("adjustTitle", { name: worker.name }), exact: true });
       await dialog.getByLabel(tr("targetBudget"), { exact: true }).fill("125");
@@ -145,10 +176,12 @@ export function registerBudgetCyclesScenario(locale: Locale) {
       expect(newest).toMatchObject({ total_budget: 100, adjustment: 0, requests: 1 }); expect(newest.spend).toBeCloseTo(0.12, 8);
       expect(previous).toMatchObject({ total_budget: 125, adjustment: 25, requests: 2 }); expect(previous.spend).toBeCloseTo(0.24, 8);
       await page.getByRole("button", { name: tr("refresh"), exact: true }).click();
-      await page.getByRole("button", { name: tr("showHistory"), exact: true }).click();
+      await results.getByRole("tab", { name: tr("history"), exact: true }).click();
       await expect(page.getByRole("region", { name: tr("history"), exact: true }).getByRole("row").filter({ hasText: worker.email })).toHaveCount(2);
       // 导出自然月跨两个额度周期；周期限额分别列出125和100，三月真实用量只有两次，不能把整期三次算进来。
-      await page.getByText(tr("exportTitle"), { exact: true }).click();
+      await page.getByRole("button", { name: tr("exportTitle"), exact: true }).click();
+      const reportDialog = page.getByRole("dialog", { name: tr("exportTitle"), exact: true });
+      await expect(reportDialog).toBeVisible();
       await page.getByLabel(tr("exportStart"), { exact: true }).fill("2027-03-01");
       await page.getByLabel(tr("exportEnd"), { exact: true }).fill("2027-04-01");
       const downloadPending = page.waitForEvent("download", { timeout: 15_000 });
@@ -170,7 +203,8 @@ export function registerBudgetCyclesScenario(locale: Locale) {
       await page.getByRole("button", { name: tr("exportSnapshot"), exact: true }).click();
       const snapshotFile = await (await snapshotDownload).path(); expect(snapshotFile).toBeTruthy();
       expect(cycleWorkbook(await fs.readFile(snapshotFile!))).toEqual(sheets);
-      await page.getByText(tr("exportTitle"), { exact: true }).click();
+      await page.keyboard.press("Escape");
+      await expect(reportDialog).toBeHidden();
       // 员工页面只能查看自身，不因参与表单而获得设置、调整或财务导出权限。
       await login(page, worker.email, worker.password, locale);
       // login仅提交表单；必须等真实会话进入控制台，不能用下一次导航打断登录响应。

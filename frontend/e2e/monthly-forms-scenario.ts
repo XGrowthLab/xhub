@@ -8,24 +8,19 @@ import { translate, type Locale } from "../src/i18n/translate";
 type Employee = { id: string; email: string; name: string; password: string };
 type Resources = { organizations: string[]; teams: string[]; users: Employee[]; keys: string[]; models: string[] };
 
-/** 发送本地网关 JSON 请求并核对契约；参数为客户端、认证、路由、正文和方法，返回解码对象。
- * 仅用于创建测试前置和核对页面结果，不 mock 浏览器或后台；所有资源由场景 finally 及 schema 回收。
+/** 根据客户端、认证头、路径及可选正文访问真实网关，返回解析后的 JSON，非 200 使测试失败。
+ * 此场景只用无正文 GET 核对结果和带正文 POST 创建测试数据，所有资源由场景 finally 及 schema 回收。
  */
-async function monthlyRequest(
-  api: APIRequestContext,
-  headers: Record<string, string>,
-  path: string,
-  data?: unknown,
-  method = "POST",
-) {
+async function monthlyRequest(api: APIRequestContext, headers: Record<string, string>, path: string, data?: unknown) {
+  const method = data === undefined ? "GET" : "POST";
   const response = await api.fetch(GATEWAY + path, { headers, method, data });
   expect(response.status(), `${method} ${path}: ${await response.text()}`).toBe(200);
   return response.json();
 }
 
-/** 把绝对时刻转为表单明确标注的 UTC 输入；参数为 Date，返回秒精度 datetime-local 值，不使用执行机时区。 */
+/** 把绝对时刻转为表单明确标注的 UTC 输入；参数为 Date，返回浏览器规范化的 datetime-local 值，整分钟省略零秒，避免填入值与控件读回不一致。 */
 function monthlyUTC(value: Date): string {
-  return value.toISOString().slice(0, 19);
+  return value.toISOString().slice(0, 19).replace(/:00$/, "");
 }
 
 /** 解包真实下载的 XLSX 并提取工作表单元格；参数为文件字节，返回 UTF-8 文本，不创建临时数据库或连接外部服务。 */
@@ -108,14 +103,15 @@ export function registerMonthlyFormsScenario(locale: Locale) {
         name: "原始姓名 " + suffix,
         password: "monthly-forms-e2e-password",
       };
-      const row = await monthlyRequest(page.request, adminHeaders, "/user/new", {
+      const input = {
         team_id,
         user_email: employee.email,
         user_alias: employee.name,
         password: employee.password,
         user_role: "internal_user",
         max_budget: 100,
-      });
+      };
+      const row = await monthlyRequest(page.request, adminHeaders, "/user/new", input);
       employee.id = row.user_id;
       resources.users.push(employee);
       return employee;
@@ -139,12 +135,41 @@ export function registerMonthlyFormsScenario(locale: Locale) {
       const description = "Original 中文说明 must stay unchanged";
       const now = new Date();
       const start = new Date(now.getTime() + 2 * 86400000);
-      // 首页书签须进入当前独立页并保留额外查询，随后继续真实建表、发布和员工填报，防止仅修复静态映射测试。
-      await stableGoto(page, "/?page=monthly-forms&source=monthly-bookmark");
-      await expect(page).toHaveURL(/\/ui\/monthly-forms\/?\?source=monthly-bookmark$/);
-      await expect(page.getByRole("heading", { name: tr("title"), exact: true })).toBeVisible();
-      await page.getByRole("combobox", { name: tr("organization"), exact: true }).selectOption(organization);
-      await page.getByRole("tab", { name: tr("collection"), exact: true }).click();
+      // 在隔离浏览器里选用控制台本身作为网关地址，复现同域部署。经真实 Next 代理和网关读取两种列表，
+      // 不拦截请求。下次整页跳转前恢复初始地址，使后续员工路径也覆盖常规的分域或 /gw 配置。
+      const previousWorker = await page.evaluate(() => localStorage.getItem("litellm_worker_url"));
+      await page.evaluate(() => localStorage.setItem("litellm_worker_url", location.origin));
+      try {
+        const origin = new URL(page.url()).origin;
+        /** 仅监听浏览器实际发出的列表请求，参数标记本人或组织视图。验证响应来源、类型与空列表，
+         * 避免同名页面的 200 HTML 被误认为成功。由 Playwright 在场景结束时释放监听器。 */
+        const expectList = async (mine: boolean, openView: () => Promise<void>) => {
+          const [response] = await Promise.all([
+            page.waitForResponse((result) => {
+              const url = new URL(result.url());
+              return url.pathname.endsWith("/monthly-forms") && url.searchParams.get("mine") === String(mine);
+            }),
+            openView(),
+          ]);
+          expect(response.status()).toBe(200);
+          expect(response.headers()["content-type"]).toContain("application/json");
+          expect(new URL(response.url()).origin).toBe(origin);
+          expect(new URL(response.url()).pathname).toBe("/gw/monthly-forms");
+          expect((await response.json()).forms).toEqual([]);
+        };
+        await expectList(true, () => stableGoto(page, "/?page=monthly-forms&source=monthly-bookmark"));
+        await expect(page).toHaveURL(/\/ui\/monthly-forms\/?\?source=monthly-bookmark$/);
+        await expect(page.getByRole("heading", { name: tr("title"), exact: true })).toBeVisible();
+        await expect(page.getByText(tr("emptyMine"), { exact: true })).toBeVisible();
+        await page.getByRole("combobox", { name: tr("organization"), exact: true }).selectOption(organization);
+        await expectList(false, () => page.getByRole("tab", { name: tr("collection"), exact: true }).click());
+        await expect(page.getByText(tr("empty"), { exact: true })).toBeVisible();
+      } finally {
+        await page.evaluate((old) => {
+          if (old === null) localStorage.removeItem("litellm_worker_url");
+          else localStorage.setItem("litellm_worker_url", old);
+        }, previousWorker);
+      }
       await page.getByRole("button", { name: tr("newForm"), exact: true }).click();
       const editor = page.getByRole("dialog", { name: tr("newForm"), exact: true });
       await editor.getByLabel(tr("titleField"), { exact: true }).fill(title);
@@ -177,13 +202,7 @@ export function registerMonthlyFormsScenario(locale: Locale) {
         () => confirmation.getByRole("button", { name: tr("publish"), exact: true }).click(),
         "POST",
       );
-      const beforeEntries = await monthlyRequest(
-        page.request,
-        adminHeaders,
-        `/monthly-forms/${draft.id}/entries`,
-        undefined,
-        "GET",
-      );
+      const beforeEntries = await monthlyRequest(page.request, adminHeaders, `/monthly-forms/${draft.id}/entries`);
       // 平台管理员不属于这两个新建组织，发布应精确包含本组织三个普通员工。
       expect(beforeEntries.entries.map((entry: { user_id: string }) => entry.user_id).sort()).toEqual(
         [worker.id, silent.id, finance.id].sort(),
@@ -252,15 +271,9 @@ export function registerMonthlyFormsScenario(locale: Locale) {
         "PUT",
       );
       const workerHeaders = { Authorization: "Bearer " + (await sessionBearer(page)) };
-      const detail = await monthlyRequest(page.request, workerHeaders, `/monthly-forms/${draft.id}`, undefined, "GET");
+      const detail = await monthlyRequest(page.request, workerHeaders, `/monthly-forms/${draft.id}`);
       expect(detail.my_entry).toMatchObject({ effective_option_id: "company", source: "self", revision: 2 });
-      const workerData = await monthlyRequest(
-        page.request,
-        adminHeaders,
-        `/user/info?user_id=${worker.id}`,
-        undefined,
-        "GET",
-      );
+      const workerData = await monthlyRequest(page.request, adminHeaders, `/user/info?user_id=${worker.id}`);
       expect(workerData.user_info.max_budget).toBe(100);
       expect(workerData.user_info.user_alias).toBe(worker.name);
       // 真正切换语言核对动态题目不被翻译，随后切回当前场景语言继续操作。
@@ -368,13 +381,7 @@ export function registerMonthlyFormsScenario(locale: Locale) {
       await expect(correction).toBeHidden();
       await expect(employeeRow).toContainText("工具报销");
       await expect(employeeRow).toContainText(tr("source.supplement"));
-      const saved = await monthlyRequest(
-        page.request,
-        adminHeaders,
-        `/monthly-forms/${closed.id}/entries`,
-        undefined,
-        "GET",
-      );
+      const saved = await monthlyRequest(page.request, adminHeaders, `/monthly-forms/${closed.id}/entries`);
       expect(saved.entries.find((entry: { user_id: string }) => entry.user_id === worker.id)).toMatchObject({
         source: "supplement",
         reason: "Approved correction 原始原因",

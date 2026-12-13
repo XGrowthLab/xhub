@@ -10,6 +10,19 @@ import type {
 
 const client = createApiClient({ getBaseUrl: getRequestBaseUrl, getAuthHeaderName });
 
+/** 读取月度列表的实时网关基址，无参数。仅当网关与控制台共用站点根地址时返回同源代理前缀，
+ * 防止 GET /monthly-forms 命中 Next 页面。独立网关、已配置的子路径和非浏览器环境保留原地址。
+ * 每次读取列表时重新判断，避免切换工作节点后沿用旧地址。非法 URL 在发送会话凭据前抛错。 */
+function monthlyListBase(): string {
+  const base = getRequestBaseUrl();
+  if (typeof window === "undefined") return base;
+  const { origin } = window.location;
+  return new URL(base, origin).href === `${origin}/` ? "/gw" : base;
+}
+
+// 仅列表读取与页面同名。详情、保存和导出沿用原有地址，不扩大代理范围。
+const listClient = createApiClient({ getBaseUrl: monthlyListBase, getAuthHeaderName });
+
 type FormSaveInput = Omit<MonthlyForm, "id" | "status"> & { id?: string };
 type RoleSaveInput = Omit<MonthlyRole, "id" | "user_ids"> & { id?: string };
 
@@ -50,7 +63,7 @@ export const monthlyAPI = {
   context: (accessToken: string) =>
     client.get<{ organizations: MonthlyOrganization[] }>("/monthly-forms/context", { accessToken }),
   forms: (accessToken: string, organization_id: string, mine: boolean) =>
-    client.get<{ forms: MonthlyForm[] }>("/monthly-forms", { accessToken, query: { organization_id, mine } }),
+    listClient.get<{ forms: MonthlyForm[] }>("/monthly-forms", { accessToken, query: { organization_id, mine } }),
   detail: (accessToken: string, id: string) =>
     client.get<MonthlyDetail>(`/monthly-forms/${encodeURIComponent(id)}`, { accessToken }),
   saveForm: (accessToken: string, body: FormSaveInput) =>

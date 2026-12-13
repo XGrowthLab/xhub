@@ -2,19 +2,21 @@
 
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarClock } from "lucide-react";
+import { CalendarClock, Info, RefreshCw } from "lucide-react";
 import { useI18n } from "@/i18n";
 import { budgetCycleAPI } from "@/lib/http/budgetCycles";
 import { Button } from "@/components/ui/button";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { BudgetCycleError, BudgetCycleIssues } from "./Feedback";
+import { MonthlyNavigation } from "@/components/monthly_forms/MonthlyLayout";
+import { Tabs, TabsContent, TabsTrigger } from "@/components/ui/tabs";
+import { BudgetCycleError, BudgetCycleWarnings } from "./Feedback";
 import BudgetCycleSettings from "./Settings";
 import BudgetCycleOverview from "./Overview";
 import BudgetCycleExport from "./Export";
 import { formatBudgetCycleDate } from "./state";
-import type { BudgetCycleView } from "./types";
+import type { BudgetCyclePolicy, BudgetCycleView } from "./types";
 
 /** 月度填报中的独立额度周期入口；参数为组织、当前用户和会话，不要求存在或发布表单。
+ * 个人余额、历史与设置分开显示，导出独立验权，通用上级规则只展示一次。
  * 设置仅依据预算接口 can_manage 展示，财务表单权限不参与判断；组织/会话纳入查询键以隔离缓存。 */
 export default function BudgetCyclesPanel({
   organizationID,
@@ -27,7 +29,7 @@ export default function BudgetCyclesPanel({
   accessToken: string;
   canExport?: boolean;
 }) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const client = useQueryClient();
   const queryKey = ["budget-cycles", accessToken, organizationID];
   const query = useQuery({ queryKey, queryFn: () => budgetCycleAPI.view(accessToken, organizationID), retry: false });
@@ -42,31 +44,14 @@ export default function BudgetCyclesPanel({
     setSavedNotice(true);
   };
 
+  /** 刷新余额与当前打开的历史记录；没有写操作。仅标记尚未打开的历史缓存过期，不主动读取成员历史。 */
+  const refresh = () => {
+    void query.refetch();
+    void client.invalidateQueries({ queryKey: ["budget-cycle-history", accessToken, organizationID], exact: true });
+  };
+
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="flex items-center gap-2 text-lg font-semibold">
-            <CalendarClock className="size-5 text-primary" aria-hidden />
-            {t("budgetCycles.title")}
-          </h2>
-          <p className="mt-1 max-w-3xl text-sm text-muted-foreground">{t("budgetCycles.description")}</p>
-        </div>
-        {view?.policy && (
-          <div className="text-sm">
-            <span className="font-medium">
-              {t(view.policy.enabled ? "budgetCycles.enabledStatus" : "budgetCycles.disabledStatus")}
-            </span>
-            {view.policy.enabled && (
-              <p className="mt-1 text-xs text-muted-foreground">
-                {t("budgetCycles.nextRun")}:{" "}
-                {formatBudgetCycleDate(view.policy.next_run_at, locale, view.policy.schedule.timezone)}
-              </p>
-            )}
-          </div>
-        )}
-      </div>
-      <p className="rounded-lg bg-muted/40 p-3 text-sm leading-6">{t("budgetCycles.parentHint")}</p>
+    <div className="min-w-0 space-y-4">
       <BudgetCycleError error={query.error} />
       {query.isError && (
         <Button variant="outline" onClick={() => query.refetch()}>
@@ -80,44 +65,91 @@ export default function BudgetCyclesPanel({
         </p>
       )}
       {view && !query.isError && (
-        <>
-          <BudgetCycleIssues issues={(view.warnings ?? []).map((code) => ({ code }))} warning />
-          {canExport && <BudgetCycleExport accessToken={accessToken} organizationID={organizationID} />}
-          <Tabs
-            value={activeTab}
-            onValueChange={(value) => {
-              setTab(String(value));
-              setSavedNotice(false);
-            }}
+        <Tabs
+          className="min-w-0 gap-4"
+          value={activeTab}
+          onValueChange={(value) => {
+            setTab(String(value));
+            setSavedNotice(false);
+          }}
+        >
+          <MonthlyNavigation
+            label={t("budgetCycles.title")}
+            actions={
+              <>
+                {activeTab !== "settings" && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    title={t("budgetCycles.refresh")}
+                    onClick={refresh}
+                    aria-busy={query.isFetching}
+                  >
+                    <RefreshCw aria-hidden className={query.isFetching ? "motion-safe:animate-spin" : ""} />
+                    <span className={canExport ? "max-sm:sr-only" : undefined}>{t("budgetCycles.refresh")}</span>
+                  </Button>
+                )}
+                {canExport && <BudgetCycleExport accessToken={accessToken} organizationID={organizationID} />}
+              </>
+            }
           >
-            <TabsList>
-              <TabsTrigger value="overview">{t("budgetCycles.overview")}</TabsTrigger>
-              {view.can_manage && <TabsTrigger value="settings">{t("budgetCycles.settings")}</TabsTrigger>}
-            </TabsList>
-            <TabsContent value="overview" className="pt-4">
+            <TabsTrigger value="overview">{t("budgetCycles.overview")}</TabsTrigger>
+            <TabsTrigger value="history">{t("budgetCycles.history")}</TabsTrigger>
+            {view.can_manage && <TabsTrigger value="settings">{t("budgetCycles.settings")}</TabsTrigger>}
+          </MonthlyNavigation>
+          {activeTab !== "history" && <RenewalStatus policy={view.policy} />}
+          <BudgetCycleWarnings codes={view.warnings} />
+          {(["overview", "history"] as const).map((key) => (
+            <TabsContent value={key} key={key}>
               <BudgetCycleOverview
                 view={view}
                 organizationID={organizationID}
                 currentUserID={currentUserID}
                 accessToken={accessToken}
-                onRefresh={() => {
-                  void query.refetch();
-                }}
+                historyOnly={key === "history"}
+                onRefresh={refresh}
+                onConfigure={view.can_manage ? () => setTab("settings") : undefined}
               />
             </TabsContent>
-            {view.can_manage && (
-              <TabsContent value="settings" className="pt-4">
-                <BudgetCycleSettings
-                  key={`${organizationID}-${view.policy?.revision ?? 0}`}
-                  view={view}
-                  organizationID={organizationID}
-                  accessToken={accessToken}
-                  onSaved={saved}
-                />
-              </TabsContent>
-            )}
-          </Tabs>
-        </>
+          ))}
+          {view.can_manage && (
+            <TabsContent value="settings">
+              <BudgetCycleSettings
+                key={`${organizationID}-${view.policy?.revision ?? 0}`}
+                view={view}
+                organizationID={organizationID}
+                accessToken={accessToken}
+                onSaved={saved}
+              />
+            </TabsContent>
+          )}
+          <p className="flex items-start gap-2 text-xs leading-5 text-muted-foreground">
+            <Info aria-hidden className="mt-0.5 size-4 shrink-0" />
+            {t("budgetCycles.parentHint")}
+          </p>
+        </Tabs>
+      )}
+    </div>
+  );
+}
+
+/** 为概览和设置显示策略状态。policy 为空表示未设置或无权查看，返回空节点。
+ * 启用时按策略时区格式化后台计算的时间，停用时不显示已失效的下次续期日。 */
+function RenewalStatus({ policy }: { policy: BudgetCyclePolicy | null }) {
+  const { t, locale } = useI18n();
+  if (!policy) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+      <span className="inline-flex items-center gap-2 font-medium">
+        <CalendarClock aria-hidden className="size-4 text-primary" />
+        {t(policy.enabled ? "budgetCycles.enabledStatus" : "budgetCycles.disabledStatus")}
+      </span>
+      {policy.enabled && (
+        <span className="text-muted-foreground">
+          {t("budgetCycles.nextRunAt", {
+            date: formatBudgetCycleDate(policy.next_run_at, locale, policy.schedule.timezone),
+          })}
+        </span>
       )}
     </div>
   );
