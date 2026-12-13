@@ -57,7 +57,7 @@ func TestTeamlessIdentityAdmission(t *testing.T) {
 }
 
 // TestTeamlessKeyBudget 验证独立密钥额度边界；前置隔离数据库、无团队账号和个人密钥。
-// 参数 t 为测试上下文，返回无；验证不限额、零额度、恢复、停用、删除和密钥路由模板；fixture 清理 schema。
+// 参数 t 为测试上下文，返回无；验证读取取消、零额度、恢复、停用、删除和密钥路由模板；fixture 清理 schema。
 func TestTeamlessKeyBudget(t *testing.T) {
 	f := newPermFixture(t)
 	ctx := context.Background()
@@ -74,6 +74,11 @@ func TestTeamlessKeyBudget(t *testing.T) {
 	}
 	s := &Server{IAM: f.db}
 	p := &auth.Principal{KeyID: k.ID, Hash: k.TokenHash}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := s.keyBudgetOK(cancelled, p); err == nil || errors.Is(err, errKeyGone) {
+		t.Fatalf("已取消的读取不能判定为密钥丢失: %v", err)
+	}
 	if err := s.keyBudgetOK(ctx, p); err != nil {
 		t.Fatalf("不限额个人密钥被拒绝: %v", err)
 	}
@@ -133,12 +138,35 @@ func TestBudgetRefusalStatus(t *testing.T) {
 		for _, tc := range []struct {
 			err  error
 			code int
-		}{{iam.ErrQuotaUnavailable, 503}, {errKeyGone, 401}, {errKeyUnusable, 401}} {
+		}{{iam.ErrQuotaUnavailable, 503}, {errKeyGone, 401}, {errKeyUnusable, 401}, {iam.ErrNotFound, 401}, {errors.New("private-db-host"), 503}} {
 			w := httptest.NewRecorder()
 			budgetRefusal(w, path, tc.err)
-			if w.Code != tc.code {
+			if w.Code != tc.code || strings.Contains(w.Body.String(), "private-db-host") {
 				t.Fatalf("非预算错误被改写: %v %d", tc.err, w.Code)
 			}
+		}
+	}
+}
+
+// TestIdentityReadFailureStopsAdmission 以 t 提供的独立数据库创建有效密钥，关闭连接后复核会话和密钥。
+// 两类读取均应返回 503 且不放行，不暴露驱动信息；无返回值，测试夹具负责清理 schema。
+func TestIdentityReadFailureStopsAdmission(t *testing.T) {
+	f := newPermFixture(t)
+	k, _, err := f.db.CreateKey(t.Context(), iam.Actor{ID: f.admin.user.ID, Kind: "session"}, iam.KeyInput{OwnerType: iam.OwnerPersonal, UserID: f.member.user.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{IAM: f.db}
+	if err := f.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []*auth.Principal{
+		{Kind: authz.KindKey, Key: k, KeyID: k.ID, UserID: f.member.user.ID},
+		{Kind: authz.KindSession, UserID: f.member.user.ID},
+	} {
+		w := httptest.NewRecorder()
+		if s.enforceIdentityLimits(w, "/v1/chat/completions", p, "", 32) || w.Code != 503 || !strings.Contains(w.Body.String(), "authz_unavailable") || strings.Contains(w.Body.String(), "database is closed") {
+			t.Fatalf("身份库故障应拒绝 %s 并脱敏返回 503，得到 %d %s", p.Kind, w.Code, w.Body.String())
 		}
 	}
 }
