@@ -46,9 +46,9 @@ func benefitCommand(rows map[string]map[string]any, action, option string, ids .
 	return map[string]any{"action": action, "versions": versions, "reason": "Reviewed with finance", "option": option}
 }
 
-// TestBenefitConfirmAndChange 验证默认确认、补录重审、权限、幂等、跨月、审批和真实账务。
+// TestMonthlyFormsBenefitConfirmAndChange 验证默认确认、补录重审、权限、幂等、跨月、审批和真实账务。
 // 隔离库内录入已结算消费，拒绝冲销历史，导出实际方案及原申报，harness 清理所有账号和报表。
-func TestBenefitConfirmAndChange(t *testing.T) {
+func TestMonthlyFormsBenefitConfirmAndChange(t *testing.T) {
 	f, path := benefitFixture(t)
 	h := f.h
 	api := path + "/benefits"
@@ -121,8 +121,8 @@ func TestBenefitConfirmAndChange(t *testing.T) {
 	monthlyAssertError(t, h.do("POST", api, f.admin, benefitCommand(benefitRows(f, path, f.admin), "confirm", "", worker)), 409, "monthly_conflict")
 }
 
-// TestBridgeStartsOnlySelected 验证首次过渡只写选定且无消费的账号，重试、越权与下月衔接均基于真实数据库；夹具自动清理。
-func TestBridgeStartsOnlySelected(t *testing.T) {
+// TestBudgetCycleBridgeStartsOnlySelected 验证首次过渡只写选定且无消费的账号，重试、越权与下月衔接均基于真实数据库；夹具自动清理。
+func TestBudgetCycleBridgeStartsOnlySelected(t *testing.T) {
 	f := newCycleFixture(t)
 	h := f.h
 	h.ok("PUT", "/budget-cycles", f.admin, f.input())
@@ -151,8 +151,8 @@ func TestBridgeStartsOnlySelected(t *testing.T) {
 	}
 }
 
-// TestMonthlyLifecycleChanges 验证发布后撤回、重新发布、作废、提前截止和留痕原因；真实路由写入，由测试库清理。
-func TestMonthlyLifecycleChanges(t *testing.T) {
+// TestMonthlyFormsLifecycleChanges 验证发布后撤回、重新发布、作废、提前截止和留痕原因；真实路由写入，由测试库清理。
+func TestMonthlyFormsLifecycleChanges(t *testing.T) {
 	f := newMonthlyFixture(t)
 	h := f.h
 	b := monthlyFormBody(f.org, false)
@@ -180,8 +180,8 @@ func TestMonthlyLifecycleChanges(t *testing.T) {
 	monthlyAssertError(t, h.do("PUT", path+"/response", f.worker.session, map[string]any{"option_id": "reimbursement", "revision": 1}), 409, "monthly_closed")
 }
 
-// TestTeamLimitRequiresParent 验证团队管理员只能申请、所属组织管理员单独决策，只有一次生效，测试后回收整个租户。
-func TestTeamLimitRequiresParent(t *testing.T) {
+// TestBudgetCycleTeamLimitRequiresParent 验证团队管理员只能申请、所属组织管理员单独决策，只有一次生效，测试后回收整个租户。
+func TestBudgetCycleTeamLimitRequiresParent(t *testing.T) {
 	f := newCycleFixture(t)
 	h := f.h
 	if err := h.db.SetMemberRole(t.Context(), iam.Actor{Kind: "session", ID: f.worker.id}, f.team, f.worker.id, iam.TeamAdmin); err != nil {
