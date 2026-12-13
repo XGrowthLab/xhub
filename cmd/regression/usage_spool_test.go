@@ -388,3 +388,79 @@ func TestUsageSpoolUnsettledEvidenceBlocksUpstream(t *testing.T) {
 		t.Fatalf("冲突持久证据丢失: %v", err)
 	}
 }
+
+// TestUsageSpoolAdmissionWaitsForStreamingCharge 在私有 PostgreSQL 内暂停一笔真实 SSE 账单的提交。
+// 密钥只够支付首笔。第二个请求必须等到第一笔入账，随后收到 403，不能再次到达上游。
+// 事务锁随回滚释放，服务、私有 schema、磁盘证据及临时用户由夹具统一回收。
+func TestUsageSpoolAdmissionWaitsForStreamingCharge(t *testing.T) {
+	const model = "spool-streaming-balance"
+	t.Setenv("XHUB_USAGE_SPOOL_DIR", filepath.Join(t.TempDir(), "spool"))
+	t.Setenv("XHUB_REGRESSION_REDIS_URL", "")
+	h := newHarness(t, chatDeployment(model))
+	admin := h.adminSession()
+	scope := h.openScope(t, admin, model)
+	h.setKeyBudget(t, admin, scope.key, expectedCost())
+	before := h.moneyOf(t, scope)
+	// 专属表的 OID 只在本用例中充当锁标识。触发器确保文件已发布，PG 事务尚未提交。
+	if _, err := h.db.Engine.Exec(`CREATE FUNCTION wait_first_charge() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN PERFORM pg_advisory_xact_lock(TG_RELID::bigint); RETURN NEW; END $$;
+ CREATE TRIGGER wait_first_charge AFTER INSERT ON usage_events FOR EACH ROW
+ WHEN (NEW.cost > 0) EXECUTE FUNCTION wait_first_charge()`); err != nil {
+		t.Fatal(err)
+	}
+	gate := h.db.Engine.NewSession().Context(t.Context())
+	defer gate.Close()
+	if err := gate.Begin(); err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback()
+	if _, err := gate.Exec(`SELECT pg_advisory_xact_lock('usage_events'::regclass::oid::bigint)`); err != nil {
+		t.Fatal(err)
+	}
+	request := chatRequest(model, "Use the remaining balance.")
+	request["stream"] = true
+	request["stream_options"] = map[string]any{"include_usage": true}
+	first := make(chan reply, 1)
+	go func() { first <- h.do(http.MethodPost, "/v1/chat/completions", scope.key, request) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var waiting bool
+		if _, err := h.db.Engine.SQL(`SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory'
+      AND classid=0 AND objid='usage_events'::regclass::oid AND NOT granted)`).Get(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("首笔 SSE 账单未到达提交前检查点")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	next := make(chan reply, 1)
+	go func() {
+		next <- h.do(http.MethodPost, "/v1/chat/completions", scope.key, chatRequest(model, "Check the updated balance."))
+	}()
+	select {
+	case early := <-next:
+		t.Fatalf("首笔未提交时后续请求提前结束: HTTP %d", early.status)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if err := gate.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	charged, denied := <-first, <-next
+	if charged.status != http.StatusOK || !strings.Contains(string(charged.body), "[DONE]") {
+		t.Fatalf("首笔流未完整交付: %s", charged.describe())
+	}
+	if denied.status != http.StatusForbidden || !strings.Contains(string(denied.body), "budget_exceeded") {
+		t.Fatalf("第二笔未按更新后的余额拒绝: %s", denied.describe())
+	}
+	h.flushSpend()
+	if len(h.upstreamCalls()) != 1 || !h.moneyOf(t, scope).grewBy(before, expectedCost()) {
+		t.Fatal("首笔结算后出现额外调用、漏扣或重复扣费")
+	}
+	if pending, err := h.gw.HasPendingLocalUsage(t.Context()); err != nil || pending {
+		t.Fatalf("准入拒绝后仍遗留预留或账单: pending=%v err=%v", pending, err)
+	}
+}

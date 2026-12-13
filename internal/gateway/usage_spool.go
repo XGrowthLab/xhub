@@ -79,7 +79,7 @@ func (s *Server) CloseUsageSpool() error {
 	return s.usageSpool.Close()
 }
 
-// admitUsageSpool 在上游付费发送前为本次call预留本机容量，返回这次分配时已发布的待结账单数及是否继续；失败写 503。
+// admitUsageSpool 在上游付费发送前为本次call预留本机容量，返回仍需重放的待结账单数及是否继续；失败写 503。
 // 覆盖硬额度、无限额和搜索软额度，不能等收到付费结果后才发现配置/容量已不可用。
 func (s *Server) admitUsageSpool(w http.ResponseWriter, r *http.Request, callID string) (int, bool) {
 	if !s.usageSpoolEnabled {
@@ -103,13 +103,14 @@ func (s *Server) admitUsageSpool(w http.ResponseWriter, r *http.Request, callID 
 			if settings.UsageSpoolMaxBytes != nil {
 				limit = *settings.UsageSpoolMaxBytes
 			}
-			pending, err = s.usageSpool.ReserveWithLimit(callID, limit)
+			// 与完整重放使用同样的等待上限。仅当本次看到的每一笔已有耐久确认时才省去重放。
+			pending, err = s.usageSpool.ReserveForAdmission(r.Context(), callID, limit)
 		}
 	}
 	if err == nil {
 		return pending, true
 	}
-	// 在途交付本就拥有槽位；其待结账查询失败仍按原有预算恢复错误反馈给客户端。
+	// 读取或等待待结账单失败时拒绝准入，不把结算未确认误报成磁盘容量不足。
 	if errors.Is(err, usagespool.ErrBacklogRead) {
 		util.Error("billing admission pending stage=spool_status cause=%s", billingPendingCause(err))
 		util.WriteTypedError(w, r.URL.Path, http.StatusServiceUnavailable, "billing_storage_pending", "pending token charges must settle before another request")

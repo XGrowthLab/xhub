@@ -71,7 +71,7 @@ func (s *Server) PrepareBudgetAttempt(w http.ResponseWriter, r *http.Request, p 
 		w.Header().Del(name)
 	}
 	// 尚未持久化的账单不能被当成余额；沿用磁盘队列故障保护，不影响已经放行的调用。
-	// 预留槽位时已在目录锁下观察可重放的账单。只要看到证据，仍须等待该批结清才能查询余额。
+	// 预留时直接等待了能逐笔确认的前台结算。其余证据仍须完成整批重放才能查询余额。
 	if pendingBills > 0 {
 		if err := s.flushLocalUsage(r.Context(), true); err != nil {
 			util.Error("billing admission pending stage=spool_replay cause=%s", billingPendingCause(err))

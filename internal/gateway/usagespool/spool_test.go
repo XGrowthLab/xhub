@@ -1027,7 +1027,7 @@ func TestAttemptProbeAllowsConcurrentSettlement(t *testing.T) {
 			defer releaseProbe()
 			done := make(chan error, 1)
 			var fallback atomic.Int32
-			var pending int
+			var scan reservationScan
 			go func() {
 				done <- s.reserve("incoming", true, func(name string) error {
 					if name == s.probePath {
@@ -1040,7 +1040,7 @@ func TestAttemptProbeAllowsConcurrentSettlement(t *testing.T) {
 						fallback.Add(1)
 					}
 					return s.probeFile(name)
-				}, &pending)
+				}, &scan)
 			}()
 			select {
 			case <-entered:
@@ -1088,6 +1088,7 @@ func TestAttemptProbeAllowsConcurrentSettlement(t *testing.T) {
 			}
 			releaseProbe()
 			err := <-done
+			pending := scan.pending
 			// 只读目录既可在真实写盘时返回 EACCES，也可在重新校验权限时返回队列错误。
 			if !(tc.name == "permissions" && errors.Is(err, os.ErrPermission)) && !errors.Is(err, tc.want) {
 				t.Fatalf("现场变化后的准入结果错误: got=%v want=%v", err, tc.want)

@@ -37,7 +37,7 @@ const (
 )
 
 var (
-	// ErrBacklogRead 表示在途交付已持有自己的槽，但预算准入读取待结账单失败，供网关保留原有拒绝类别。
+	// ErrBacklogRead 表示预算准入无法读取或确认本次观察的待结账单，供网关返回待结算错误。
 	ErrBacklogRead = errors.New("usage spool backlog unreadable")
 	ErrUnavailable = errors.New("usage spool unavailable")
 	ErrFull        = errors.New("usage spool capacity exhausted")
@@ -98,7 +98,7 @@ type Spool struct {
 	staging   map[string]*mutation
 	stageDone chan struct{}
 	// settling 只跟踪从发布最终账单到持久确认结束的前台写入；重启后由磁盘证据恢复。
-	settling sync.Map // basename -> chan struct{}
+	settling sync.Map // basename -> *foregroundSettlement
 	// probeMu 保护锁外探针的生命周期。Close 先取得它，再关闭根目录和进程锁。
 	probeMu    sync.Mutex
 	probePath  string
@@ -443,6 +443,15 @@ func sameDeliveryOwner(a, b iam.UsageRecord) bool {
 // statusLocked 汇总容量、可重放数量和隔离状态；持 mu 调用，在途文件占容量但不计入 Replayable。
 // 返回统计或读取错误，不读取正文或对外暴露身份；Status 和准入调用共用。
 func (s *Spool) statusLocked() (Status, error) {
+	return s.scanStatusLocked(nil)
+}
+
+// scanStatusLocked 在目录锁内统计容量与待结数，返回状态和文件读取错误。
+// scan 由本次预留独占，可选地记录可等待的前台结算。锁外探针后必须清空前次观察再扫描。
+func (s *Spool) scanStatusLocked(scan *reservationScan) (Status, error) {
+	if scan != nil {
+		scan.owners = scan.owners[:0]
+	}
 	result := Status{Reserved: len(s.reserved), ReservedBytes: int64(len(s.reserved)) * s.config.MaxRecordBytes}
 	// 锁外写盘期间，私有文件不是可重放账单。按完整写入上界计数，不能让新准入抢走已经承诺的空间。
 	if s.stageDone != nil {
@@ -473,6 +482,9 @@ func (s *Spool) statusLocked() (Status, error) {
 		result.Pending++
 		if !s.activeDelivery[entry.Name()] {
 			result.Replayable++
+			if scan != nil && scan.join {
+				s.observeSettlementLocked(scan, result.Replayable, info)
+			}
 		}
 		result.Bytes += info.Size()
 	}
@@ -533,15 +545,15 @@ func (s *Spool) ReserveForAttempt(callID string) error {
 // callID 标识本次请求；正常准入直接复用分配槽位时持锁读取的快照。复用在途交付槽位时仍需读取当前目录。
 // 返回错误时调用方拒绝准入；该快照只覆盖本次观察点，后来才发布的账单由后续准入或后台恢复处理。
 func (s *Spool) ReserveForAttemptWithBacklog(callID string) (int, error) {
-	var pending int
-	err := s.reserve(callID, true, s.probeFile, &pending)
-	return pending, err
+	var scan reservationScan
+	err := s.reserve(callID, true, s.probeFile, &scan)
+	return scan.pending, err
 }
 
 // reserve 为 callID 申请空间；renew 为真时替换普通尝试的预留，允许实写探针与其他账单的发布或确认并行。
 // probe 接收探针文件名，空名表示在目录锁内生成独占临时文件。返回错误时不占用旧尝试的普通槽。
-// pending 非空时带回已发布的待结账单数。每个请求先取票，随后逐个检查权限与容量；只有在其取票后才开始并已成功的探针可以共享。
-func (s *Spool) reserve(callID string, renew bool, probe func(string) error, pending *int, limits ...int64) (err error) {
+// scan 可选，提供容量上限并接收最后一次扫描的待结信息。每个请求先取票，随后逐个检查权限与容量；只有在其取票后才开始并已成功的探针可以共享。
+func (s *Spool) reserve(callID string, renew bool, probe func(string) error, scan *reservationScan) (err error) {
 	if callID == "" {
 		return ErrUnavailable
 	}
@@ -555,8 +567,8 @@ func (s *Spool) reserve(callID string, renew bool, probe func(string) error, pen
 	defer s.finishLocked(&err)
 	// 管理设置只限制本次新准入；写盘上限只增不减，保护调小前已经预留的在途账单。
 	limit := s.config.MaxBytes
-	if len(limits) > 0 {
-		limit = limits[0]
+	if scan != nil && scan.limit != nil {
+		limit = *scan.limit
 		if limit < s.config.MaxRecordBytes {
 			return ErrFull
 		}
@@ -569,12 +581,14 @@ func (s *Spool) reserve(callID string, renew bool, probe func(string) error, pen
 		}
 		if s.reserved[callID] {
 			if !renew || s.activeDelivery[basename(callID)] {
-				if pending != nil {
+				if scan != nil {
 					state, err := s.statusLocked()
 					if err != nil {
 						return errors.Join(ErrBacklogRead, err)
 					}
-					*pending = state.Replayable
+					// 同步交付复用旧槽，不能沿用放锁探针前的等待对象。
+					scan.owners = nil
+					scan.pending = state.Replayable
 				}
 				return nil
 			}
@@ -585,7 +599,7 @@ func (s *Spool) reserve(callID string, renew bool, probe func(string) error, pen
 			s.lastErr = earlyErr
 			return earlyErr
 		}
-		status, err := s.statusLocked()
+		status, err := s.scanStatusLocked(scan)
 		if err != nil {
 			return err
 		}
@@ -618,8 +632,8 @@ func (s *Spool) reserve(callID string, renew bool, probe func(string) error, pen
 			s.probedThrough = through
 		}
 		// 只有成功准入才带回待结数，取最后一次目录扫描，与分配槽位处在同一个临界区。
-		if pending != nil {
-			*pending = status.Replayable
+		if scan != nil {
+			scan.pending = status.Replayable
 		}
 		s.reserved[callID] = true
 		return nil
@@ -988,6 +1002,9 @@ func (s *Spool) syncSettledRemovalLocked(name string) error {
 
 // noteSettledLocked 在账单精确匹配、磁盘删除及目录同步全部成功后更新内存恢复状态；调用方持有 mu。
 func (s *Spool) noteSettledLocked(name string) {
+	if active, ok := s.settling.Load(name); ok {
+		active.(*foregroundSettlement).confirmed.Store(true)
+	}
 	delete(s.retry, name)
 	if s.replaying != nil {
 		delete(s.replaying.pending, name)
@@ -1022,7 +1039,7 @@ func (s *Spool) Settle(record iam.UsageRecord, commit func() error) (bool, error
 	}
 	name := basename(record.RequestID)
 	done := make(chan struct{})
-	if _, loaded := s.settling.LoadOrStore(name, done); !loaded {
+	if _, loaded := s.settling.LoadOrStore(name, &foregroundSettlement{done: done}); !loaded {
 		defer func() {
 			s.settling.Delete(name)
 			close(done)
@@ -1213,7 +1230,7 @@ func (s *Spool) replayLocked(ctx context.Context, limit int, commit func(context
 			// 结清仍看 noteSettledLocked 的证据。前台提交失败、外部丢文件均走下面的恢复和报错。
 			s.mu.Unlock()
 			select {
-			case <-owner.(chan struct{}):
+			case <-owner.(*foregroundSettlement).done:
 			case <-ctx.Done():
 				return count, errors.Join(append(failures, ctx.Err())...)
 			}
@@ -1275,9 +1292,9 @@ func (s *Spool) replayLocked(ctx context.Context, limit int, commit func(context
 // ReserveWithLimit 以本次运行配置快照申请空间并返回待结数，供网关出站准入使用。
 // limit 是每实例的新请求准入字节上限；调小不撤销旧槽、不删除记录，所有磁盘和条数检查仍生效。
 func (s *Spool) ReserveWithLimit(callID string, limit int64) (int, error) {
-	var pending int
-	err := s.reserve(callID, true, s.probeFile, &pending, limit)
-	return pending, err
+	scan := reservationScan{limit: &limit}
+	err := s.reserve(callID, true, s.probeFile, &scan)
+	return scan.pending, err
 }
 
 // Limits 返回实例的启动总容量、单条预留容量与条数上限；无参数，不暴露本机路径。
