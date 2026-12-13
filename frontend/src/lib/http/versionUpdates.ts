@@ -10,6 +10,14 @@ export type UpdateTarget = { version?: string; revision?: string; channel?: Upda
 export type UpdateStage = "idle" | "checking" | "pulling" | "switching" | "recovering" | "succeeded" | "failed";
 export type UpdateFailure = "interrupted" | "rolled_back" | "recovery_required" | "check_failed" | "prepare_failed" | "invalid_target";
 
+/** 主机准备镜像失败时可附加的安全诊断。旧执行器仅返回 prepare_failed，界面退回通用说明。 */
+export type ImagePreparation = {
+  service: "gateway" | "console";
+  reason: "registry_auth" | "registry_missing" | "registry_network" | "pull_timeout" |
+    "disk_full" | "docker_unavailable" | "image_mismatch" | "local_missing";
+};
+
+/** 版本更新页轮询和提交操作共享的只读结果。仅失败阶段读取对应的可选诊断字段。 */
 export interface VersionUpdateStatus {
   enabled: boolean;
   stage?: UpdateStage;
@@ -20,6 +28,7 @@ export interface VersionUpdateStatus {
   previous?: string;
   candidate?: { version: string; revision: string; prerelease: boolean; compatible: boolean; database_expansion?: boolean; notes: string };
   error?: UpdateFailure;
+  preparation?: ImagePreparation;
   recovery_required?: boolean;
   checked?: number;
 }

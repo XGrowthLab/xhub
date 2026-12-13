@@ -22,6 +22,7 @@ from deploy.update_manifest import (
 REGISTRY = os.environ.get("E2E_UPDATE_REGISTRY", "ghcr.io/distribution/distribution:3.0.0")
 NGINX = "nginx:1.28-alpine"
 BETA_THREE_REVISION = "02c4466c018cbe2fb5295ba18d55917f264de8e1"
+DENIED_DIGEST = "sha256:" + "0" * 64
 
 
 def run(*args, timeout=180):
@@ -119,8 +120,42 @@ def stop(process):
             process.wait(timeout=5)
 
 
+def start_registry(directory, name, resources, deny_console):
+    """为本次测试启动回环 Registry 并返回主机地址。按需对一个测试摘要拒绝访问，容器由 resources 逆序回收。"""
+    # distribution 将 5001 留作诊断端口，拒绝测试另选容器内端口，对外仍只绑定回环随机端口。
+    port = 8501 if deny_console else 5000
+    run("docker", "run", "-d", "--name", name, "-p", f"127.0.0.1::{port}",
+        "-e", "REGISTRY_HTTP_RELATIVEURLS=true", REGISTRY)
+    resources.callback(run, "docker", "rm", "-fv", name)
+    if deny_console:
+        # Docker 真正请求受限的清单，其他请求仍由同一隔离仓库处理；不截获浏览器或执行器的响应。
+        config = directory / "registry.conf"
+        config.write_text(f"""server {{
+            listen {port};
+            client_max_body_size 0;
+            location = /v2/xhub-console/manifests/{DENIED_DIGEST} {{
+                default_type application/json;
+                return 403 '{{"errors":[{{"code":"DENIED","message":"denied"}}]}}';
+            }}
+            location / {{
+                proxy_pass http://127.0.0.1:5000;
+                proxy_http_version 1.1;
+                proxy_set_header Host $http_host;
+                proxy_request_buffering off;
+            }}
+        }}
+""")
+        proxy = run("docker", "create", "--network", "container:" + name, NGINX)
+        resources.callback(run, "docker", "rm", "-fv", proxy)
+        run("docker", "cp", str(config), f"{proxy}:/etc/nginx/conf.d/default.conf")
+        run("docker", "start", proxy)
+    address = container_port(name, port)
+    wait_for(lambda: endpoint("http://" + address + "/v2/") == "{}")
+    return "localhost:" + address.rsplit(":", 1)[1]
+
+
 def main():
-    """运行真实 Compose 更新、权限隔离和双语 Playwright 流程；异常时只清理本次生成的资源。"""
+    """运行真实 Compose 更新、仓库拒绝及双语 Playwright 流程；异常时只清理本次生成的资源。"""
     for dependency in (REGISTRY, NGINX, "postgres:16", "redis:7-alpine"):
         image(dependency)
     with TemporaryDirectory(prefix="xhub-upd-", dir="/tmp") as local, ExitStack() as resources:
@@ -138,11 +173,8 @@ def main():
             base_variant = 11
         project = "xhub-upd-" + secrets.token_hex(4)
         registry_name = project + "-registry"
-        run("docker", "run", "-d", "--name", registry_name, "-p", "127.0.0.1::5000", REGISTRY)
-        resources.callback(run, "docker", "rm", "-fv", registry_name)
-        registry_host = container_port(registry_name, 5000)
-        wait_for(lambda: endpoint("http://" + registry_host + "/v2/") == "{}")
-        registry = "localhost:" + registry_host.rsplit(":", 1)[1]
+        check_denial = base_variant == 4
+        registry = start_registry(directory, registry_name, resources, check_denial)
         print("Preparing versioned Compose images in a private test registry", flush=True)
         base, update, broken, incompatible = [
             make_release(directory, registry, v, resources, update_compatibility) for v in (base_variant, 12 if expansion else 5, 6, 7)
@@ -155,6 +187,9 @@ def main():
         print("Verified digest recovery from pinned references and existing version tags", flush=True)
         feed = directory / "release.json"
         write_json(feed, update)
+        if check_denial:
+            denied = {**update["images"], "console": f"{registry}/xhub-console@{DENIED_DIGEST}"}
+            write_json(directory / "denied.json", {**update, "images": denied})
         for target, name in ((update, "update"), (broken, "broken"), (incompatible, "incompatible"), ({"schema": 2}, "invalid")):
             write_json(directory / (name + ".json"), target)
         compose = directory / "compose.json"

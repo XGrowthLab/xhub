@@ -105,6 +105,53 @@ it.each([
   expect(screen.queryByText(wrongReason)).not.toBeInTheDocument();
 });
 
+/** 注入两种语言和两份镜像的失败状态，验证原因、处理建议和仍在运行的版本，避免误导回退。卸载后清除轮询。 */
+it.each([
+  ["zh-CN", "gateway", "registry_auth", "镜像仓库拒绝拉取网关镜像", "Docker 登录凭据"],
+  ["en", "console", "registry_auth", "The registry denied access to the console image", "can pull this image"],
+  ["zh-CN", "console", "disk_full", "准备控制台镜像时存储空间不足", "保留当前版本和回退镜像"],
+  ["en", "gateway", "registry_missing", "requested gateway image", "digest"],
+  ["zh-CN", "gateway", "registry_network", "无法连接仓库", "域名解析"],
+  ["en", "console", "pull_timeout", "console image pull timed out", "download speed"],
+  ["zh-CN", "console", "docker_unavailable", "无法通过 Docker 准备控制台镜像", "有权访问"],
+  ["en", "console", "image_mismatch", "console image does not match", "database compatibility"],
+  ["zh-CN", "gateway", "local_missing", "本机缺少所需的网关镜像", "可以回退"],
+] as const)("explains the %s %s failure %s without switching", async (...scenario) => {
+  const [locale, service, reason, title, action] = scenario;
+  const failed: VersionUpdateStatus = {
+    ...installed, stage: "failed", error: "prepare_failed", preparation: { service, reason },
+  };
+  vi.mocked(versionUpdateStatus).mockResolvedValue(failed);
+  render(<I18nProvider initialLocale={locale}><VersionUpdates /></I18nProvider>);
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent(title);
+  expect(alert).toHaveTextContent(action);
+  expect(alert).toHaveTextContent(installed.current!);
+  expect(alert).not.toHaveTextContent("versionUpdates.");
+  expect(submitVersionUpdate).not.toHaveBeenCalled();
+});
+
+/** 模拟旧执行器或未识别的主机值，验证不拼接未知翻译键，不回显路径或猜测权限，重查后清除提示。卸载时回收定时器。 */
+it.each([undefined, { service: "gateway", reason: "private-text" }, { service: "private-path", reason: "disk_full" }])(
+  "uses the safe preparation fallback for %j",
+  async (preparation) => {
+    const user = userEvent.setup();
+    const failed: VersionUpdateStatus = {
+      ...installed, current: undefined, stage: "failed", error: "prepare_failed",
+      preparation: preparation as VersionUpdateStatus["preparation"],
+    };
+    vi.mocked(versionUpdateStatus).mockResolvedValue(failed);
+    vi.mocked(submitVersionUpdate).mockResolvedValueOnce(installed);
+    render(<I18nProvider initialLocale="en"><VersionUpdates /></I18nProvider>);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("No version change");
+    expect(alert).toHaveTextContent("xhub-updater logs");
+    expect(alert).not.toHaveTextContent(/private-|versionUpdates\.|credentials/);
+    await user.click(screen.getByRole("button", { name: "Check for updates" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  },
+);
+
 /** 读取有未恢复事务的状态时展示故障及版本，阻止检查、更新和回退。卸载后停止轮询。 */
 it("prevents new operations while an incomplete deployment requires recovery", async () => {
   const failed: VersionUpdateStatus = {

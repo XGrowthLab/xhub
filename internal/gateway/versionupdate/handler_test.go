@@ -16,6 +16,26 @@ import (
 	"github.com/sunqirui1987/xhub/internal/iam"
 )
 
+// TestImagePreparation 验证控制台只收到匹配当前阶段的可信枚举。覆盖旧执行器、未知值和过期诊断，纯内存无需清理。
+func TestImagePreparation(t *testing.T) {
+	for _, reason := range []string{"registry_auth", "registry_missing", "registry_network", "pull_timeout",
+		"disk_full", "docker_unavailable", "image_mismatch", "local_missing"} {
+		for _, service := range []string{"gateway", "console"} {
+			detail := &imagePreparation{Service: service, Reason: reason}
+			if !detail.valid("failed", "prepare_failed") || detail.valid("pulling", "prepare_failed") ||
+				detail.valid("failed", "rolled_back") {
+				t.Fatalf("准备诊断与升级阶段不匹配：%s %s", service, reason)
+			}
+		}
+	}
+	for _, detail := range []*imagePreparation{nil, {}, {Service: "private/path", Reason: "registry_auth"},
+		{Service: "gateway", Reason: "raw stderr"}} {
+		if detail.valid("failed", "prepare_failed") {
+			t.Fatalf("不应将未知主机诊断发给浏览器：%+v", detail)
+		}
+	}
+}
+
 // TestDecodeTarget 校验每种操作的请求字段。只用内存 HTTP 请求，覆盖合法目标、越权参数、尾随 JSON 与超限。
 func TestDecodeTarget(t *testing.T) {
 	revision := strings.Repeat("1", 40)
