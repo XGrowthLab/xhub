@@ -177,3 +177,40 @@ func TestBypassStreamCaptureEnabled(t *testing.T) {
 		}
 	}
 }
+
+// TestCaptureSlotTimeout 在 t 的隔离数据库中预先占满本机写名额，观察真实超时和名额归还。
+// 返回值为空。已超时的正文不得落库，释放名额后可正常保存且不能重复占额，夹具删除测试数据。
+func TestCaptureSlotTimeout(t *testing.T) {
+	s := &Server{IAM: testIdentityStore(t), captureWrite: make(chan struct{}, 1)}
+	limits := iam.CaptureLimits{PerRequest: 100, PerUser: 100, Global: 100}
+	now := time.Now().UTC()
+	c := iam.LogCapture{RequestID: "slot-1", UserID: "owner", Source: "personal", Request: "example", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
+	s.captureWrite <- struct{}{}
+	if _, err := s.saveLogCapture(c, limits); err != context.DeadlineExceeded || len(s.captureWrite) != 1 || s.capturePending != nil {
+		t.Fatalf("满载超时不得借用连接或误释放他人名额: %v", err)
+	}
+	<-s.captureWrite
+	if _, err := s.saveLogCapture(iam.LogCapture{}, limits); err != iam.ErrInvalid || len(s.captureWrite) != 0 {
+		t.Fatalf("参数错误须释放名额: %v", err)
+	}
+	for _, want := range []string{"saved", "duplicate"} {
+		if got, err := s.saveLogCapture(c, limits); err != nil || got != want || len(s.captureWrite) != 0 {
+			t.Fatalf("保存预期 %s，实际 %s，剩余占用 %d，错误 %v", want, got, len(s.captureWrite), err)
+		}
+	}
+}
+
+// TestCaptureGroupEligibility 在内存中模拟已在排队的一批正文，t 记录判定错误，无返回值和外部资源。
+// 同限制短时请求恰好达到大小上限可以加入，策略不同、超时、满批和超过字节限制均须独立处理。
+func TestCaptureGroupEligibility(t *testing.T) {
+	limits := iam.CaptureLimits{PerRequest: 1 << 20, PerUser: 1 << 21, Global: 1 << 22}
+	now := time.Now()
+	b := &captureBatch{started: now, limits: limits, bytes: 2, rows: []iam.LogCapture{{RequestID: "first"}}}
+	if !b.accepts(limits, (1<<20)-2, now) || b.accepts(limits, (1<<20)-1, now) || b.accepts(iam.CaptureLimits{}, 1, now) || b.accepts(limits, 1, now.Add(time.Second)) {
+		t.Fatal("合并正文没有遵守单批大小、容量策略或等待时间边界")
+	}
+	b.rows = make([]iam.LogCapture, iam.MaxCaptureBatch)
+	if b.accepts(limits, 1, now) {
+		t.Fatal("满批不能继续加入正文")
+	}
+}

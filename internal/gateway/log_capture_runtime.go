@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"io"
 	"time"
 	"unicode/utf8"
 
@@ -18,6 +19,71 @@ var _ contract.CaptureBeginner = (*Server)(nil)
 
 // capturePolicy 是在请求鉴权后冻结的正文策略，不包含正文和凭据。
 type capturePolicy struct{ userID, source, status string }
+
+// captureBatch 只在同一网关内合并已经等待连接的请求。输入及字节计数由 Server.mu 保护，
+// 取得写名额后冻结，结果由首个请求写入，关闭 done 后其他请求才能读取。
+type captureBatch struct {
+	started time.Time
+	limits  iam.CaptureLimits
+	rows    []iam.LogCapture
+	bytes   int
+	done    chan struct{}
+	results []iam.CaptureResult
+}
+
+// accepts 在 Server.mu 内判断新正文能否加入仍在排队的 b。limits 为当前策略，size 为正文逻辑字节，
+// now 是本次检查的时刻。仅聚合短时间相邻请求，避免新请求加入快到期的批次，不额外等待凑批。
+// 单条大正文保留原来的保存限制，它可以独立写入但不会挤入批次。
+func (b *captureBatch) accepts(limits iam.CaptureLimits, size int, now time.Time) bool {
+	return b != nil && b.limits == limits && now.Sub(b.started) <= 50*time.Millisecond &&
+		len(b.rows) < iam.MaxCaptureBatch && size <= (1<<20)-b.bytes
+}
+
+// saveLogCapture 供 captureExchange 在鉴权和脱敏后同步保存 c，返回本条状态和错误。
+// limits 是当前策略，不合并上限不同的请求。只借用本来就有的排队时间，不开常驻协程或额外等待窗口。
+// 整批共用首条正文的一秒超时，避免积压后延长响应；每次事务只借一个连接，预算和授权仍独立执行。
+func (s *Server) saveLogCapture(c iam.LogCapture, limits iam.CaptureLimits) (string, error) {
+	started := time.Now()
+	size := len(c.Request) + len(c.Response)
+	s.mu.Lock()
+	if s.captureWrite == nil {
+		s.captureWrite = make(chan struct{}, 2)
+	}
+	slot := s.captureWrite
+	group := s.capturePending
+	if group.accepts(limits, size, time.Now()) {
+		index := len(group.rows)
+		group.rows = append(group.rows, c)
+		group.bytes += size
+		s.mu.Unlock()
+		<-group.done
+		// 即使写入方异常退出也唤醒等待方；缺少逐条结果时不能伪报已保存。
+		if index >= len(group.results) {
+			return "", io.ErrUnexpectedEOF
+		}
+		res := group.results[index]
+		return res.State, res.Err
+	}
+	// 只让新请求加入最近一个尚未开始的批次。已满的批次保留自己在名额队列里的位置。
+	group = &captureBatch{started: started, limits: limits, rows: []iam.LogCapture{c}, bytes: size, done: make(chan struct{})}
+	s.capturePending = group
+	s.mu.Unlock()
+	defer close(group.done)
+	ctx, cancel := context.WithDeadline(context.Background(), started.Add(time.Second))
+	defer cancel()
+	select {
+	case slot <- struct{}{}:
+		defer func() { <-slot }()
+	case <-ctx.Done():
+	}
+	s.mu.Lock()
+	if s.capturePending == group {
+		s.capturePending = nil
+	}
+	s.mu.Unlock()
+	group.results = s.IAM.SaveLogCaptures(ctx, group.rows, limits, time.Now())
+	return group.results[0].State, group.results[0].Err
+}
 
 // captureSnapshotKey 是仅在网关内部使用的上下文键，客户端不能构造记录策略。
 type captureSnapshotKey struct{}
@@ -156,9 +222,7 @@ func (s *Server) captureExchange(p *auth.Principal, requestID string, ex promptE
 		days = globalDays
 	}
 	expires := start.UTC().Add(time.Duration(days) * 24 * time.Hour)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	state, err := s.IAM.SaveLogCapture(ctx, iam.LogCapture{RequestID: requestID, UserID: policy.userID, Source: policy.source, CreatedAt: start.UTC(), ExpiresAt: expires, Request: proxy, Response: response}, limits, time.Now())
+	state, err := s.saveLogCapture(iam.LogCapture{RequestID: requestID, UserID: policy.userID, Source: policy.source, CreatedAt: start.UTC(), ExpiresAt: expires, Request: proxy, Response: response}, limits)
 	if err != nil {
 		util.Error("save request body failed request=%s: %v", requestID, err)
 		return "storage_failed", ""
