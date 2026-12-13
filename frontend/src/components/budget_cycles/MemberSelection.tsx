@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import type { BudgetCycleMember } from "./types";
 import type { BudgetCycleDraft } from "./state";
 
-/** 周期成员名单与单独金额编辑；接收授权成员、草稿和变更回调，返回可检索分页名单。
+/** 周期成员名单与单独金额编辑；接收授权成员、草稿和变更回调，返回带搜索提示的分页名单。
  * 所有选择显式发生，空覆盖继承默认值，取消成员会同时删除其覆盖；不把展示列表当成后台授权。 */
 export default function MemberSelection({
   members,
@@ -50,7 +50,8 @@ export default function MemberSelection({
       <p className="text-sm text-muted-foreground">{t("budgetCycles.overrideHint")}</p>
       <div className="flex flex-wrap items-center gap-2">
         <Input
-          className="min-w-0 flex-1 sm:max-w-md"
+          className="min-w-0 flex-auto basis-56 sm:max-w-md"
+          placeholder={t("budgetCycles.searchMembers")}
           aria-label={t("budgetCycles.searchMembers")}
           value={search}
           onChange={(event) => {

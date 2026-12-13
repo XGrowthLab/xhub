@@ -1,6 +1,6 @@
 export const monthlyFormsZhCN = {
   title: "月度填报",
-  description: "选择每期的公司福利方案，集中收集填报结果与用量。",
+  description: "选择每月福利，查看额度和提额进度。",
   organization: "组织",
   noOrganization: "你尚未加入可使用月度填报的组织。",
   mine: "我的填报",

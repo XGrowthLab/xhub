@@ -44,6 +44,13 @@ export function BudgetCycleError({ error }: { error: unknown }) {
   );
 }
 
+/** 概览和设置预览共用的组织级警告。接收后台可选代码列表，返回独立警告或空节点。
+ * 周期面板底部常驻上级额度说明，因此只去除这条重复提示，保留未知警告和所有逐人校验结果。 */
+export function BudgetCycleWarnings({ codes }: { codes?: string[] }) {
+  const issues = (codes ?? []).filter((code) => code !== "budget_cycle_parent_modes").map((code) => ({ code }));
+  return <BudgetCycleIssues issues={issues} warning />;
+}
+
 /** 呈现预览冲突或运行警示；参数为服务器问题列表、授权成员名称及级别，返回逐条原因。
  * 只用已经获授权的名称替换编号，不猜测身份；未知人员保留服务端编号供排障，警告不伪装成保存成功。 */
 export function BudgetCycleIssues({

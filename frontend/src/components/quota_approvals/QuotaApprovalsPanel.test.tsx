@@ -64,7 +64,7 @@ it.each([
   expect(screen.queryByRole("tab", { name: "Approval rules" })).not.toBeInTheDocument();
   expect(screen.queryByRole("tab", { name: "Delegations" })).not.toBeInTheDocument();
 });
-/** 列表展示名字部门，分页累积且换页签重置游标；详情重新鉴权，规则与代理独立加载。 */
+/** 在有权限的测试组织中按命名页签查看申请，验证分页、切换和详情重新鉴权。公共钩子清理查询与 DOM。 */
 it("loads cursor pages, switches views and opens reauthorized details", async () => {
   api.list.mockImplementation(async (_token, _org, view, before) => ({
     requests: [
@@ -73,6 +73,8 @@ it("loads cursor pages, switches views and opens reauthorized details", async ()
     next_cursor: !before && view === "mine" ? "request1" : "",
   }));
   show(<QuotaApprovalsPanel accessToken="s" organizationID="org" />);
+  expect(await screen.findByRole("tablist", { name: "Allowance requests" })).toBeVisible();
+  expect(screen.getByRole("tab", { name: "My requests" })).toHaveAttribute("aria-selected", "true");
   expect(await screen.findByText("员工 Alpha")).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "Load more requests" }));
   expect(await screen.findByText("second page")).toBeVisible();
@@ -85,6 +87,14 @@ it("loads cursor pages, switches views and opens reauthorized details", async ()
   await userEvent.click(screen.getByRole("button", { name: "View request" }));
   expect(await screen.findByRole("dialog", { name: "Request details" })).toBeVisible();
   expect(api.detail).toHaveBeenCalledWith("s", "org", "request1");
+  const detail = within(screen.getByRole("dialog", { name: "Request details" }));
+  expect(await detail.findByText("Requested increase")).toBeVisible();
+  expect(
+    detail
+      .getAllByRole("definition")
+      .map((item) => item.textContent)
+      .slice(0, 3),
+  ).toEqual(["$100.00", "$200.00", "$100.00"]);
   await userEvent.click(screen.getByRole("button", { name: "Close", exact: true }));
   await userEvent.click(screen.getByRole("tab", { name: "Approval rules" }));
   expect(await screen.findByText(/policy changes affect new requests/i)).toBeVisible();
@@ -95,6 +105,7 @@ it("loads cursor pages, switches views and opens reauthorized details", async ()
 it("submits a bilingual request without rewriting input", async () => {
   show(<QuotaApprovalsPanel accessToken="s" organizationID="org" />);
   await userEvent.click(await screen.findByRole("button", { name: "Request an increase" }));
+  expect(screen.getByRole("dialog")).toHaveTextContent("$100.00");
   await userEvent.click(screen.getByRole("button", { name: "Submit request" }));
   expect(screen.getByRole("alert")).toHaveTextContent(/greater than the current allowance/);
   fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "250" } });

@@ -19,7 +19,7 @@ import type { QuotaRequest } from "./types";
 import { parseQuotaTarget } from "./state";
 import { QuotaError, quotaTime } from "./Shared";
 
-/** 返回当前账号在组织内的申请表，兼容普通 HTTP 下的幂等键生成；接收服务端周期快照，提交目标总额而非差额；相同草稿重试保留幂等键，失败留表单。 */
+/** 美元金额按界面语言显示，保留用户输入。返回当前账号在组织内的申请表，兼容普通 HTTP 下的幂等键生成；接收服务端周期快照，提交目标总额而非差额；相同草稿重试保留幂等键，失败留表单。 */
 export default function QuotaRequestForm({
   period,
   accessToken,
@@ -34,6 +34,7 @@ export default function QuotaRequestForm({
   onSaved: (request: QuotaRequest) => void;
 }) {
   const { t, locale } = useI18n();
+  const money = new Intl.NumberFormat(locale, { style: "currency", currency: "USD" });
   const [target, setTarget] = useState("");
   const [reason, setReason] = useState("");
   const [key, setKey] = useState(() => randomId());
@@ -81,10 +82,7 @@ export default function QuotaRequestForm({
         <div className="space-y-4">
           <div className="rounded-lg bg-muted/40 p-4 text-sm">
             <p>
-              {t("quotaApprovals.currentBudget")}:{" "}
-              <strong>
-                {new Intl.NumberFormat(locale, { style: "currency", currency: "USD" }).format(period.total_budget)}
-              </strong>
+              {t("quotaApprovals.currentBudget")}: <strong>{money.format(period.total_budget)}</strong>
             </p>
             <p className="mt-2 text-muted-foreground">
               {t("quotaApprovals.period")}: {quotaTime(period.start_at, locale, t("quotaApprovals.unknownTime"))} –{" "}

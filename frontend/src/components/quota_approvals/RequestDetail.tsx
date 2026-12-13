@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { CheckCircle2, Clock } from "lucide-react";
+import { MonthlyMetrics } from "@/components/monthly_forms/MonthlyLayout";
 import { useI18n } from "@/i18n";
 import { randomId } from "@/utils/randomId";
 import { quotaApprovalAPI } from "@/lib/http/quotaApprovals";
@@ -19,7 +20,7 @@ import { QuotaError, QuotaPersonSelect, QuotaStatusBadge, quotaText, quotaTime }
 import type { QuotaCommand, QuotaContext, QuotaRequest } from "./types";
 
 /** 返回经后台重新验权的申请详情，普通 HTTP 与 HTTPS 均按本次确认操作生成幂等键；参数为组织/申请编号及候选人，旧消息或列表不能直接授予办理权限。
- * 每项操作使用打开确认窗时的修订号和幂等键；失败保留命令，成功重新获取可执行动作。 */
+ * 额度对比使用月度指标栏，每项操作使用打开确认窗时的修订号和幂等键；失败保留命令，成功重新获取可执行动作。 */
 export default function QuotaRequestDetail({
   accessToken,
   organizationID,
@@ -118,18 +119,16 @@ export default function QuotaRequestDetail({
               </div>
               <QuotaStatusBadge status={request.status} />
             </div>
-            <dl className="grid gap-4 rounded-xl bg-muted/40 p-4 sm:grid-cols-3">
-              {[
-                ["oldBudget", money.format(request.original_budget)],
-                ["target", money.format(request.target_budget)],
-                ["increase", money.format(request.target_budget - request.original_budget)],
-              ].map(([key, value]) => (
-                <div key={key}>
-                  <dt className="text-xs text-muted-foreground">{t(`quotaApprovals.${key}`)}</dt>
-                  <dd className="mt-1 text-lg font-semibold tabular-nums">{value}</dd>
-                </div>
-              ))}
-            </dl>
+            <MonthlyMetrics
+              items={[
+                { label: t("quotaApprovals.oldBudget"), value: money.format(request.original_budget) },
+                { label: t("quotaApprovals.target"), value: money.format(request.target_budget) },
+                {
+                  label: t("quotaApprovals.increase"),
+                  value: money.format(request.target_budget - request.original_budget),
+                },
+              ]}
+            />
             <div className="text-sm">
               <p>
                 {t("quotaApprovals.period")}: {quotaTime(request.period_start, locale, t("quotaApprovals.unknownTime"))}{" "}
