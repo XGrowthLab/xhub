@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiError } from "./client";
 import { monthlyAPI, fetchMonthlyReport } from "./monthlyForms";
+import { getRequestBaseUrl } from "./runtime";
 import type { MonthlyForm, MonthlyRole } from "@/components/monthly_forms/types";
 
 vi.mock("./runtime", () => ({
-  getRequestBaseUrl: () => "https://example.test/gw",
+  getRequestBaseUrl: vi.fn(() => "https://example.test/gw"),
   getAuthHeaderName: () => "X-Session",
 }));
 const request = vi.fn<typeof fetch>();
@@ -14,6 +15,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.mocked(getRequestBaseUrl).mockReset();
   request.mockReset();
 });
 
@@ -76,12 +78,13 @@ it.each(["create", "edit", "copy"] as const)("writes a strict role definition fo
   await monthlyAPI.saveRole("session", input);
   const sent = lastRequest();
   expect(sent.method).toBe(operation === "edit" ? "PUT" : "POST");
-  expect(sent.body).toEqual({
+  const expectedRole = {
     organization_id: "org-1",
     name: role.name,
     grants: role.grants,
     revision: input.revision,
-  });
+  };
+  expect(sent.body).toEqual(expectedRole);
   expect(sent.body).not.toHaveProperty("user_ids");
   expect(sent.body).not.toHaveProperty("id");
 });
@@ -110,6 +113,58 @@ it("sends revisions and organization scope on explicit mutations", async () => {
   expect(deletion.method).toBe("DELETE");
   expect(new URL(deletion.url).searchParams.get("revision")).toBe("8");
   expect(new URL(deletion.url).searchParams.get("organization_id")).toBe("org-1");
+});
+
+/** 验证列表在同域根地址与管理页同名时走网关。两种视图均保留组织参数和会话头；
+ * 已有代理前缀、子路径与异域网关不能重复拼接或改变目标。每例结束后还原浏览器及请求替身。 */
+it.each([
+  ["https://console.test", "https://console.test/gw/monthly-forms"],
+  ["https://console.test/", "https://console.test/gw/monthly-forms"],
+  ["https://CONSOLE.test:443", "https://console.test/gw/monthly-forms"],
+  ["", "https://console.test/gw/monthly-forms"],
+  ["/gw", "https://console.test/gw/monthly-forms"],
+  ["https://console.test/gw", "https://console.test/gw/monthly-forms"],
+  ["https://console.test/team", "https://console.test/team/monthly-forms"],
+  ["https://console.test:4000", "https://console.test:4000/monthly-forms"],
+  ["https://api.test", "https://api.test/monthly-forms"],
+])("routes both monthly lists for %s without changing scope", async (base, expected) => {
+  const origin = "https://console.test";
+  vi.stubGlobal("window", { location: { origin } });
+  vi.mocked(getRequestBaseUrl).mockReturnValue(base);
+  for (const mine of [true, false]) {
+    await monthlyAPI.forms("session", "org+1", mine);
+    const sent = lastRequest();
+    expect(new URL(sent.url, origin).href).toBe(`${expected}?organization_id=org%2B1&mine=${mine}`);
+    expect(sent.headers.get("X-Session")).toBe("Bearer session");
+  }
+});
+
+/** 验证本次读取使用最新网关，切换时不向错误地址发送会话。切换至无效地址后应在请求前失败，
+ * 同域非列表请求仍保持原地址。用例结束后还原环境，不访问真实网络。 */
+it("rechecks the selected gateway without moving other reads or sending to invalid URLs", async () => {
+  const origin = "https://console.test";
+  vi.stubGlobal("window", { location: { origin } });
+  vi.mocked(getRequestBaseUrl).mockReturnValue(origin);
+  await monthlyAPI.context("session");
+  expect(lastRequest().url).toBe(`${origin}/monthly-forms/context`);
+  await monthlyAPI.forms("session", "org", true);
+  expect(lastRequest().url).toBe("/gw/monthly-forms?organization_id=org&mine=true");
+  vi.mocked(getRequestBaseUrl).mockReturnValue("https://api.test");
+  await monthlyAPI.forms("session", "org", false);
+  expect(lastRequest().url).toBe("https://api.test/monthly-forms?organization_id=org&mine=false");
+  vi.mocked(getRequestBaseUrl).mockReturnValue("https://[");
+  await expect(monthlyAPI.forms("session", "org", false)).rejects.toThrow(TypeError);
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+/** 验证同域列表缺少权限时透传原状态，禁止换路径重试或把错误当作空表单；请求和环境由 afterEach 还原。 */
+it("preserves a real access denial without falling back to the page", async () => {
+  vi.stubGlobal("window", { location: { origin: "https://console.test" } });
+  vi.mocked(getRequestBaseUrl).mockReturnValue("https://console.test");
+  request.mockResolvedValueOnce(new Response('{"error":{"message":"Forbidden"}}', { status: 403 }));
+  await expect(monthlyAPI.forms("session", "org", false)).rejects.toMatchObject({ status: 403 });
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(lastRequest().url).toContain("/gw/monthly-forms?");
 });
 
 /** 验证只读接口保留组织和本人过滤，不把会话放入 URL；各接口返回 JSON 正常解析且不写数据。 */
