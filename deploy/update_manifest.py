@@ -29,6 +29,9 @@ LEGACY_DATABASE_COMPATIBILITY = {
 # 旧网关无法执行新规则。因此只允许前向升级，同标识回退与失败时恢复由执行器分别处理。
 BEFORE_CYCLES = "2038709c41a336fc0164f80d8bf2104f1150c600171cc5b93bb824aa40a627e7"
 CYCLES_CONTRACT = "13c61d06b4338d4a05e9f8f85012930ac127fdd7ad47989d8823d1d69bdcdb60"
+# 只接受正式发布的 beta.14 清单到逐项验证的新增列和空表，不把旧发布标成同结构。
+BENEFIT_SOURCE = ("v0.1.0-beta.14", "3e3163931fee77af0433955ffe8fef619a62bbba", CYCLES_CONTRACT)
+BENEFIT_CONTRACT = "d4eb1f148dd67d3451ccf73c596f72414e0a92c0a2b6872ed4d74f6338b32c55"
 FIRST_CYCLE_RELEASE = ("v0.1.0-beta.12", "a0637fb9993b2c4190e87f9092b74baa668e7bb4")
 CYCLE_SOURCES = frozenset({
     ("v0.1.0-beta.10", "43627211ca36293145b00abc38d37b8c96f576fb", BEFORE_CYCLES),
@@ -121,6 +124,8 @@ def database_transition(current, target):
     if database_compatibility_key(current) == database_compatibility_key(target):
         return "same"
     source = (current["version"], current["revision"], current["database_compatibility"])
+    if source == BENEFIT_SOURCE and target["database_compatibility"] == BENEFIT_CONTRACT:
+        return "expand" if version_key(target["version"]) > version_key(BENEFIT_SOURCE[0]) else "blocked"
     if source not in CYCLE_SOURCES or target["database_compatibility"] != CYCLES_CONTRACT:
         return "blocked"
     # 首个已知标签必须匹配原提交，后续沿用相同结构的发布还要核验清单和两个镜像的摘要与标签。
