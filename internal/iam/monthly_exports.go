@@ -51,7 +51,7 @@ func (db *DB) CreateMonthlyExport(ctx context.Context, by Actor, formID, kind st
 		if err != nil {
 			return err
 		}
-		if f.Status != "published" {
+		if f.Voided || f.Status != "published" {
 			return monthlyError("monthly_not_open", "status")
 		}
 		entries, err := monthlyEntriesFor(s, f, a, action, false)
@@ -68,6 +68,26 @@ func (db *DB) CreateMonthlyExport(ctx context.Context, by Actor, formID, kind st
 			rows, err = monthlyUsageRows(s, f, a, entries)
 			if err != nil {
 				return err
+			}
+		}
+		// 只补充已获独立导出授权的行；审批中及仅确认未到期的方案不能被财务当成已执行。
+		var awards []monthlyAward
+		if f.Linked {
+			if err = s.Where("form_id=? AND applied_at IS NOT NULL", f.ID).Find(&awards); err != nil {
+				return err
+			}
+		}
+		executed := map[string]monthlyAward{}
+		for _, a := range awards {
+			executed[a.UserID] = a
+		}
+		for j := range rows {
+			r := &rows[j]
+			r.Reimbursement = benefitOption(f, r.EffectiveOptionID).Reimbursement
+			if a, ok := executed[r.UserID]; ok {
+				opt := benefitOption(f, a.OptionID)
+				r.Executed = &opt
+				r.AppliedAt = a.AppliedAt
 			}
 		}
 		var version int64

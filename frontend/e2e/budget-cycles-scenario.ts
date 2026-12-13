@@ -38,7 +38,7 @@ export function registerBudgetCyclesScenario(locale: Locale) {
     test.setTimeout(180_000);
     page.setDefaultTimeout(15_000);
     const tr = (key: string, values?: Record<string, string | number>) => translate(locale, "budgetCycles." + key, values);
-    const mt = (key: string) => translate(locale, "monthlyForms." + key);
+    const mt = (key: string, values?: Record<string,string|number>) => translate(locale, "monthlyForms." + key,values);
     const reportLabels = JSON.parse(await fs.readFile(path.resolve(__dirname, `../../internal/gateway/identity/monthly_messages.${locale}.json`), "utf8")) as Record<string, string>;
     const resources = { organizations: [] as string[], teams: [] as string[], users: [] as CycleEmployee[], keys: [] as string[], models: [] as string[] };
     const prefix = `cycle-${locale}-${Date.now()}`;
@@ -121,7 +121,16 @@ export function registerBudgetCyclesScenario(locale: Locale) {
       const before = await cycleRequest(page.request, adminHeaders, "/user/info?user_id=" + worker.id, undefined);
       expect(before.user_info.max_budget).toBe(30); expect(before.user_info.spend).toBe(0);
 
-      // 表单只显式复用日期，不会把选项映射成额度，也不能改变已保存周期配置。
+      // 提前启用只对静默员工生效，不提前改变真实调用者的额度。原配置仍从下月完整生效。
+      await page.getByText(tr("launch.startEarly"),{exact:true}).click();
+      await page.getByRole("checkbox",{name:new RegExp(silent.email)}).check();
+      const bridge=await cycleSave(page,"/budget-cycles/bridge","POST",()=>page.getByRole("button",{name:tr("launch.previewEarly")}).click());
+      expect(bridge.periods.map((p:{user_id:string})=>p.user_id)).toEqual([silent.id]);
+      await page.getByLabel(tr("launch.reason"),{exact:true}).fill("Early access for a new member");
+      await cycleSave(page,"/budget-cycles/bridge","POST",()=>page.getByRole("button",{name:tr("launch.confirmEarly")}).click());
+      await expect(page.getByText(tr("launch.earlyDone"))).toBeVisible();
+      // 表单显式复用日期，核对单人范围和分开储存的两项福利，截止后确认一笔。
+
       await page.getByRole("tab", { name: mt("collection"), exact: true }).click();
       await page.getByRole("button", { name: mt("newForm"), exact: true }).click();
       const formEditor = page.getByRole("dialog", { name: mt("newForm"), exact: true });
@@ -133,7 +142,33 @@ export function registerBudgetCyclesScenario(locale: Locale) {
       await expect(formEditor.getByLabel(mt("periodEnd"), { exact: true })).toHaveValue(/^2027-03-15T00:00/);
       await expect(formEditor.getByLabel(mt("closesAt"), { exact: true })).toHaveValue(/^2027-02-15T00:00/);
       await expect(formEditor.getByLabel(mt("titleField"), { exact: true })).toHaveValue("Keep the original title 中文");
-      await formEditor.getByRole("button", { name: mt("cancel"), exact: true }).click();
+      await formEditor.getByRole("radio",{name:new RegExp(mt("linked"))}).check();
+      await formEditor.getByRole("checkbox",{name:new RegExp(worker.email)}).check();
+      await formEditor.getByLabel(mt("opensAt"),{exact:true}).fill("2026-01-01T00:00");
+      await formEditor.getByLabel(mt("closesAt"),{exact:true}).fill("2026-01-09T00:00");
+      await formEditor.getByLabel(mt("optionAmount",{index:1}),{exact:true}).fill("80");
+      await formEditor.getByLabel(mt("optionReimburse",{index:1}),{exact:true}).fill("20");
+      const {form}=await cycleSave(page,"/monthly-forms","POST",()=>formEditor.getByRole("button",{name:mt("saveDraft"),exact:true}).click());
+      expect(form.options[0]).toMatchObject({amount_usd:80,reimbursement_usd:20});
+      await page.getByRole("button",{name:mt("publish"),exact:true}).click();
+      const publishing=page.getByRole("dialog");
+      await expect(publishing.getByText(mt("planScope",{count:1}))).toBeVisible();
+      await cycleSave(page,"/monthly-forms/"+form.id+"/publish","POST",()=>publishing.getByRole("button",{name:mt("publish"),exact:true}).click());
+      // 真实的单人发放名单须在两种语言下都能定位原组织和团队，不丢失当前的勾选与表单。
+      const budgetCheck=page.getByRole("region",{name:tr("launch.capacity"),exact:true});
+      await expect(page.getByText(mt("benefits.count",{count:1}),{exact:true}).first()).toBeVisible();
+      const orgLink=budgetCheck.getByRole("link",{name:tr("launch.orgDetail"),exact:true});
+      const teamLink=budgetCheck.getByRole("link",{name:tr("launch.teamDetail",{team:prefix+"-alpha-team"}),exact:true});
+      await expect(orgLink).toHaveAttribute("href",new RegExp("organizations\\?org="+encodeURIComponent(primary.org)+"$"));
+      await expect(teamLink).toHaveAttribute("href",new RegExp("teams\\?team="+encodeURIComponent(primary.team)+"$"));
+      await expect(teamLink).toHaveAttribute("target","_blank");
+      await page.getByLabel(mt("benefits.pickAll"),{exact:true}).check();
+      await page.getByRole("button",{name:new RegExp(mt("benefits.confirm"))}).click();
+      const confirm=page.getByRole("dialog");
+      await confirm.getByLabel(mt("benefits.reason"),{exact:true}).fill("Approved for one cycle only");
+      await cycleSave(page,"/monthly-forms/"+form.id+"/benefits","POST",()=>confirm.getByRole("button",{name:mt("benefits.confirm"),exact:true}).click());
+      await expect(page.getByText(mt("benefits.scheduled"),{exact:true})).toBeVisible();
+      if(process.env.XHUB_BENEFIT_REPORT)await page.screenshot({path:path.join(process.env.XHUB_BENEFIT_REPORT,"benefits-"+locale+".png"),fullPage:true});
       await page.getByRole("tab", { name: tr("title"), exact: true }).click();
 
       /** 真实调用本地供应商；普通/SSE均核对终态，账单由生产管道入库，不使用直接插入usage fixture。 */
@@ -143,6 +178,25 @@ export function registerBudgetCyclesScenario(locale: Locale) {
         const scan = await page.request.post(control + "/budget-cycles/scan"); expect(scan.status(), await scan.text()).toBe(200);
       };
       await clock("first"); await call(false, "Charge this ordinary request to the first monthly period.");
+      const actual=await cycleRequest(page.request,workerHeaders,"/monthly-forms/"+form.id+"/benefits");
+      expect(actual.rows).toHaveLength(1);
+      expect(actual.rows[0]).toMatchObject({state:"applied",base:80,total:80});
+
+      // 已有真实账单时申请改为零，管理端要能拒绝，且批准入口被禁用；原基础额度与账单均保留。
+      const benefitsPath="/monthly-forms/"+form.id+"/benefits";
+      await cycleRequest(page.request,workerHeaders,benefitsPath,{action:"request",option:"reimbursement",reason:"Switch after a charged request",versions:{[worker.id]:actual.rows[0].version}});
+      await page.getByRole("tab",{name:mt("collection"),exact:true}).click();
+      await expect(page.getByText(mt("benefits.exception"),{exact:true})).toBeVisible();
+      await expect(page.getByRole("button",{name:mt("benefits.approve"),exact:true})).toBeDisabled();
+      await page.getByRole("button",{name:mt("benefits.reject"),exact:true}).click();
+      const refusal=page.getByRole("dialog");
+      await refusal.getByLabel(mt("benefits.reason"),{exact:true}).fill("The current period already has a charge");
+      await cycleSave(page,benefitsPath,"POST",()=>refusal.getByRole("button",{name:mt("benefits.reject"),exact:true}).click());
+      const restored=await cycleRequest(page.request,workerHeaders,benefitsPath);
+      expect(restored.rows[0]).toMatchObject({decision:"rejected",state:"applied",base:80,total:80});
+      expect(restored.rows[0].spend).toBeGreaterThan(0);
+      await page.getByRole("tab", { name: tr("title"), exact: true }).click();
+
       await page.getByRole("tab", { name: tr("overview"), exact: true }).click();
       await page.getByRole("button", { name: tr("refresh"), exact: true }).click();
       const workerRow = page.getByRole("row").filter({ hasText: worker.email });
@@ -174,7 +228,7 @@ export function registerBudgetCyclesScenario(locale: Locale) {
       const newest = workerPeriods.find((period: { start_at: string }) => new Date(period.start_at).toISOString() === "2027-03-15T00:00:00.000Z");
       const previous = workerPeriods.find((period: { start_at: string }) => new Date(period.start_at).toISOString() === "2027-02-15T00:00:00.000Z");
       expect(newest).toMatchObject({ total_budget: 100, adjustment: 0, requests: 1 }); expect(newest.spend).toBeCloseTo(0.12, 8);
-      expect(previous).toMatchObject({ total_budget: 125, adjustment: 25, requests: 2 }); expect(previous.spend).toBeCloseTo(0.24, 8);
+      expect(previous).toMatchObject({ total_budget: 125, adjustment: 45, requests: 2 }); expect(previous.spend).toBeCloseTo(0.24, 8);
       await page.getByRole("button", { name: tr("refresh"), exact: true }).click();
       await results.getByRole("tab", { name: tr("history"), exact: true }).click();
       await expect(page.getByRole("region", { name: tr("history"), exact: true }).getByRole("row").filter({ hasText: worker.email })).toHaveCount(2);

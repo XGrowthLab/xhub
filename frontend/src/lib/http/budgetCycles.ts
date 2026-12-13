@@ -28,6 +28,21 @@ function policyBody(organization_id: string, input: BudgetCycleInput) {
 /** 组织月度额度专用接口；输入为会话、组织和明确命令，返回后台实时授权结果，失败保留 ApiError。
  * 页面设置、历史和调整共用；不重试写入，也不借用自定义表单角色修改原有预算。 */
 export const budgetCycleAPI = {
+  /** 未带预览凭据时只读，管理员再次确认时重新核对人员、排期和消费。 */
+  bridge: (
+    accessToken: string,
+    body: { organization_id: string; user_ids: string[]; revision: number; token?: string; reason?: string },
+  ) =>
+    client.post<import("@/components/budget_cycles/types").BridgeView>("/budget-cycles/bridge", { accessToken, body }),
+  /** 团队申请和组织审批共用命令，后台从已保存记录读取目标上限。 */
+  teamLimit: (
+    accessToken: string,
+    body: { organization_id: string; action: string; reason: string; team_id?: string; id?: string; target?: number },
+  ) =>
+    client.post<import("@/components/budget_cycles/types").TeamLimit>("/budget-cycles/team-limits", {
+      accessToken,
+      body,
+    }),
   release: (
     accessToken: string,
     userID: string,

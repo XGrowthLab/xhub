@@ -434,7 +434,7 @@ it.each(["forbidden", "disabled", "failure", "success"])(
       expect(changed.mock.calls[0][0]({ ...draft, title: "最新原文" })).toMatchObject({
         title: "最新原文",
         timezone: "Asia/Shanghai",
-        period_start: "2099-01-15T01:30:00",
+        period_start: "2099-01-15T09:30:00",
       });
     } else {
       await waitFor(() => expect(screen.queryByRole("button", { name: "Working…" })).not.toBeInTheDocument());

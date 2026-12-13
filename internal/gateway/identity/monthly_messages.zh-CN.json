@@ -1,4 +1,12 @@
 {
+  "benefit_reimburse": "申报报销上限 (USD)",
+  "benefit_applied": "实际生效方案",
+  "benefit_base": "生效基础额 (USD)",
+  "benefit_cap": "生效报销上限 (USD)",
+  "benefit_time": "生效时间 (UTC)",
+  "monthly_cycle_mismatch": "表单有效期与已保存的下一期不一致，请重新带入周期。",
+  "monthly_cycle_member": "部分成员未纳入下期，请核对团队和周期名单。",
+  "monthly_bridge_busy": "仅支持没有历史周期冲突、消费或在途预留的新成员。",
   "monthly_internal": "月度填报服务暂不可用，请稍后重试。",
   "monthly_invalid": "字段不符合要求，请检查 param 指出的字段。",
   "monthly_forbidden": "你当前的权限不允许在此范围内执行该操作。",

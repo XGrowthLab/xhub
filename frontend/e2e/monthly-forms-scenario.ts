@@ -18,9 +18,9 @@ async function monthlyRequest(api: APIRequestContext, headers: Record<string, st
   return response.json();
 }
 
-/** 把绝对时刻转为表单明确标注的 UTC 输入；参数为 Date，返回浏览器规范化的 datetime-local 值，整分钟省略零秒，避免填入值与控件读回不一致。 */
+/** 把绝对时刻转为表单明确标注的上海当地时间输入；参数为 Date，返回浏览器规范化的 datetime-local 值，整分钟省略零秒，避免填入值与控件读回不一致。 */
 function monthlyUTC(value: Date): string {
-  return value.toISOString().slice(0, 19).replace(/:00$/, "");
+  return new Date(value.getTime()+8*3600000).toISOString().slice(0, 19).replace(/:00$/, "");
 }
 
 /** 解包真实下载的 XLSX 并提取工作表单元格；参数为文件字节，返回 UTF-8 文本，不创建临时数据库或连接外部服务。 */
@@ -174,7 +174,7 @@ export function registerMonthlyFormsScenario(locale: Locale) {
       const editor = page.getByRole("dialog", { name: tr("newForm"), exact: true });
       await editor.getByLabel(tr("titleField"), { exact: true }).fill(title);
       await editor.getByLabel(tr("descriptionField"), { exact: true }).fill(description);
-      await editor.getByLabel(tr("month"), { exact: true }).fill(start.toISOString().slice(0, 7));
+      await editor.getByLabel(tr("month"), { exact: true }).fill(monthlyUTC(start).slice(0, 7));
       await editor.getByLabel(tr("timezone"), { exact: true }).fill("Asia/Shanghai");
       for (const [field, date] of [
         ["opensAt", new Date(now.getTime() - 86400000)],
@@ -193,9 +193,13 @@ export function registerMonthlyFormsScenario(locale: Locale) {
           "POST",
         )
       ).form;
+      expect(new Date(draft.period_start).toISOString().slice(0,19)).toBe(start.toISOString().slice(0,19));
+      expect(draft.linked).toBe(false);
       await expect(editor).toBeHidden();
       await page.getByRole("button", { name: tr("publish"), exact: true }).click();
       const confirmation = page.getByRole("dialog");
+      await expect(confirmation.getByText(tr("previewChoice"), {exact:false})).toBeVisible();
+      await expect(confirmation.getByText(tr("planScope",{count:3}))).toBeVisible();
       await monthlySave(
         page,
         `/monthly-forms/${draft.id}/publish`,
@@ -253,6 +257,10 @@ export function registerMonthlyFormsScenario(locale: Locale) {
       await login(page, worker.email, worker.password, locale);
       await expect(page.getByRole("link", { name: tr("title"), exact: true })).toBeVisible();
       await stableGoto(page, "/monthly-forms");
+      // 普通员工只查本人权限，不显示角色维护入口。两个语言版本均检查组织管理员申请指引。
+      await page.getByText(tr("ownAccess"), {exact:true}).click();
+      await expect(page.getByText(tr("ownHelp"), {exact:true})).toBeVisible();
+      await expect(page.getByRole("tab", {name:tr("roles"),exact:true})).toHaveCount(0);
       await selectForm(draft.id);
       await expect(page.getByText(title, { exact: true })).toBeVisible();
       await expect(page.getByText(description, { exact: true })).toBeVisible();
@@ -287,7 +295,7 @@ export function registerMonthlyFormsScenario(locale: Locale) {
         revision: 0,
         title: title + " historical",
         description,
-        month: now.toISOString().slice(0, 7),
+        month: monthlyUTC(new Date(now.getTime() - 86400000)).slice(0, 7),
         timezone: "Asia/Shanghai",
         options: draft.options,
         default_option_id: draft.default_option_id,

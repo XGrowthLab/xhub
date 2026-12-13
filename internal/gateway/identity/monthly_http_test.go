@@ -102,6 +102,8 @@ func TestMonthlyRejectsMalformedBody(t *testing.T) {
 		{"create", "POST", MonthlyForms}, {"update", "PUT", MonthlyFormDetail}, {"publish", "POST", MonthlyPublish},
 		{"response", "PUT", MonthlyResponse}, {"supplement", "PUT", MonthlySupplement}, {"role", "POST", MonthlyRoles},
 		{"role-update", "PUT", MonthlyRoleDetail}, {"members", "PUT", MonthlyRoleMembers},
+		{"benefits", "POST", MonthlyBenefits}, {"bridge", "POST", BridgeBudgetCycle},
+		{"lifecycle", "POST", MonthlyLifecycle}, {"team-limit", "POST", TeamLimitRequest},
 	}
 	for _, handler := range handlers {
 		t.Run(handler.name, func(t *testing.T) {

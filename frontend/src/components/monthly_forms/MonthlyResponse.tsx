@@ -147,6 +147,11 @@ export default function MonthlyResponse({
                     </span>
                   )}
                 </span>
+                {option.reimbursement_usd != null && (
+                  <span className="text-xs text-muted-foreground">
+                    {t("monthlyForms.reimburseDisplay", { amount: money.format(option.reimbursement_usd) })}
+                  </span>
+                )}
                 {option.amount_usd !== null && (
                   <span className="shrink-0 text-sm font-semibold tabular-nums">{money.format(option.amount_usd)}</span>
                 )}

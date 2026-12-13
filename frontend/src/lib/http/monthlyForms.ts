@@ -30,6 +30,7 @@ type RoleSaveInput = Omit<MonthlyRole, "id" | "user_ids"> & { id?: string };
  * 保存接口调用；主动剔除 ID、状态和权限等只读字段，编辑时保留指定成员范围，不扩大参与人员。 */
 function formInput(body: FormSaveInput) {
   return {
+    ...(body.linked !== undefined ? { linked: body.linked } : {}),
     title: body.title,
     description: body.description,
     month: body.month,
@@ -38,7 +39,12 @@ function formInput(body: FormSaveInput) {
     closes_at: body.closes_at,
     period_start: body.period_start,
     period_end: body.period_end,
-    options: body.options.map(({ id, label, amount_usd }) => ({ id, label, amount_usd })),
+    options: body.options.map(({ id, label, amount_usd, reimbursement_usd }) => ({
+      id,
+      label,
+      amount_usd,
+      reimbursement_usd,
+    })),
     default_option_id: body.default_option_id,
     team_ids: body.team_ids,
     user_ids: body.user_ids ?? [],
@@ -81,6 +87,21 @@ export const monthlyAPI = {
       accessToken,
       body: { revision },
     }),
+  /** 提交单次发布状态变更，须显式给出原因和原版本。 */
+  lifecycle: (accessToken: string, id: string, body: { action: string; revision: number; reason: string }) =>
+    client.post<{ form: MonthlyForm }>(`/monthly-forms/${encodeURIComponent(id)}/lifecycle`, { accessToken, body }),
+  /** 只有本人或组织管理员可获取逐人发放状态。 */
+  benefits: (accessToken: string, id: string) =>
+    client.get<import("@/components/monthly_forms/types").BenefitPlan>(
+      `/monthly-forms/${encodeURIComponent(id)}/benefits`,
+      { accessToken },
+    ),
+  /** 发送已核对的成员版本和审批意见，不传放款金额。 */
+  changeBenefits: (
+    accessToken: string,
+    id: string,
+    body: { action: string; versions: Record<string, string>; reason: string; option?: string },
+  ) => client.post<{ saved: boolean }>(`/monthly-forms/${encodeURIComponent(id)}/benefits`, { accessToken, body }),
   entries: (accessToken: string, id: string) =>
     client.get<{ entries: MonthlyEntry[] }>(`/monthly-forms/${encodeURIComponent(id)}/entries`, { accessToken }),
   respond: (accessToken: string, id: string, option_id: string, revision: number) =>

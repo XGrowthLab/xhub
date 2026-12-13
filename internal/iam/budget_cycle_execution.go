@@ -15,6 +15,10 @@ func budgetCycleApplyPeriods(s *xorm.Session, periods []BudgetCyclePeriod) error
 	if len(periods) == 0 {
 		return nil
 	}
+	awards, err := confirmedBenefits(s, periods)
+	if err != nil {
+		return err
+	}
 	blocked := false
 	for i := range periods {
 		p := &periods[i]
@@ -91,6 +95,9 @@ func budgetCycleApplyPeriods(s *xorm.Session, periods []BudgetCyclePeriod) error
 			return err
 		}
 		if !blocked {
+			if err := applyConfirmedBenefit(s, p, awards[p.ID]); err != nil {
+				return err
+			}
 			if _, err := s.ID(p.UserID).Cols("status").Update(&budgetCycleEnrollment{Status: "managed"}); err != nil {
 				return err
 			}

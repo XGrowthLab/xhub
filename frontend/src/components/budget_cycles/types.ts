@@ -53,6 +53,10 @@ export interface BudgetCycleMember {
 
 /** 读取接口的权限裁剪视图；普通成员看不到策略与其他员工名单。 */
 export interface BudgetCycleView {
+  starts_at?: string;
+  limit_teams?: { id: string; name: string; limit: number | null }[];
+  request_teams?: string[];
+  limit_requests?: TeamLimit[];
   policy: BudgetCyclePolicy | null;
   can_manage: boolean;
   members: BudgetCycleMember[];
@@ -67,6 +71,7 @@ export interface BudgetCycleIssue {
 }
 /** 无写入预览结果；生效边界由服务器计算，can_apply 不保证未来容量。 */
 export interface BudgetCyclePreview {
+  capacity?: CycleCapacity[];
   effective_at: string;
   next_end: string;
   members: {
@@ -91,4 +96,32 @@ export interface BudgetCycleAdjustment {
   reason: string;
   idempotency_key: string;
   revision: number;
+}
+
+/** 父级可分配容量。null 表示共享上级预算，不能按零显示。 */
+export interface CycleCapacity {
+  id: string;
+  team?: string;
+  limit: number | null;
+  available: number | null;
+  reserved: number;
+  gap: number;
+}
+/** 首次过渡的服务器预览；确认必须携带原令牌。 */
+export interface BridgeView {
+  periods: BudgetCyclePeriod[];
+  capacity: CycleCapacity[];
+  token: string;
+  applied: boolean;
+}
+/** 上级调整独立留痕，只有所属组织可审批。 */
+export interface TeamLimit {
+  id: string;
+  team_id: string;
+  requester: string;
+  original: number;
+  target: number;
+  reason: string;
+  status: "pending" | "approved" | "rejected";
+  note: string;
 }

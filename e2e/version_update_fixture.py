@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from deploy.publish_release import Publisher
 from deploy.update_manifest import (
-    BASE_DATABASE_COMPATIBILITY, CYCLE_SOURCES, CYCLES_CONTRACT, LEGACY_DATABASE_COMPATIBILITY, database_fingerprint,
+    BENEFIT_SOURCE, BENEFIT_CONTRACT, BASE_DATABASE_COMPATIBILITY, CYCLE_SOURCES, CYCLES_CONTRACT, LEGACY_DATABASE_COMPATIBILITY, database_fingerprint,
 )
 
 REGISTRY = os.environ.get("E2E_UPDATE_REGISTRY", "ghcr.io/distribution/distribution:3.0.0")
@@ -80,6 +80,12 @@ def make_release(directory, registry, variant, resources, update_compatibility):
         release, revision, compatibility = sorted(CYCLE_SOURCES)[-1]
     elif variant == 12:
         revision, compatibility = "a0637fb9993b2c4190e87f9092b74baa668e7bb4", CYCLES_CONTRACT
+    elif variant == 14:
+        release, revision, compatibility = BENEFIT_SOURCE
+    elif variant == 15:
+        revision, compatibility = "f" * 40, BENEFIT_CONTRACT
+        if database_fingerprint(ROOT) != compatibility:
+            raise ValueError("unreviewed benefits migration")
     images = {}
     for service in ("gateway", "console"):
         config = directory / "nginx.conf"
@@ -170,14 +176,14 @@ def main():
             agent_path = directory / "update_agent.py"
         expansion = os.environ.get("E2E_VERSION_EXPANSION") == "1"
         if expansion:
-            base_variant = 11
+            base_variant = 14 if os.environ.get("E2E_VERSION_BENEFITS") == "1" else 11
         project = "xhub-upd-" + secrets.token_hex(4)
         registry_name = project + "-registry"
         check_denial = base_variant == 4
         registry = start_registry(directory, registry_name, resources, check_denial)
         print("Preparing versioned Compose images in a private test registry", flush=True)
         base, update, broken, incompatible = [
-            make_release(directory, registry, v, resources, update_compatibility) for v in (base_variant, 12 if expansion else 5, 6, 7)
+            make_release(directory, registry, v, resources, update_compatibility) for v in (base_variant, 15 if base_variant == 14 else 12 if expansion else 5, 6, 7)
         ]
         # 在隔离 Registry 实测重跑发布重新发现同一摘要，GitHub 读写另由命令边界测试覆盖。
         publisher = Publisher("example/xhub", base["version"])
@@ -215,6 +221,10 @@ def main():
         console_url = "http://" + container_port(ids["console"], 80) + "/login"
         wait_for(lambda: endpoint(gateway_url) == base["version"] and endpoint(console_url) == base["version"])
 
+        if base_variant == 14:
+            # 正式清单已预装后停掉隔离仓库，证明两份镜像无需再次鉴权或下载即可完成扩展升级。
+            run("docker", "stop", registry_name)
+            print("Testing verified preloaded digests with the fixture registry offline", flush=True)
         ipc = directory / "ipc" / "updater.sock"
         state = directory / "state"
         out = resources.enter_context((directory / "agent.log").open("w"))
@@ -231,7 +241,7 @@ def main():
         env = {
             **os.environ, "E2E_VERSION_UPDATE": "1", "XHUB_UPDATE_SOCKET": str(ipc), "E2E_VERSION_FEED": str(feed),
             "E2E_VERSION_GATEWAY_URL": gateway_url, "E2E_VERSION_CONSOLE_URL": console_url,
-            "E2E_VERSION_BASE": base["version"],
+            "E2E_VERSION_BASE": base["version"], "E2E_VERSION_TARGET": update["version"],
             "E2E_PORTABLE_CONSOLE": "1", "E2E_ENTERPRISE_FIXTURE": "0",
         }
         print("Running browser against the updater, real Compose services, PostgreSQL and Redis", flush=True)

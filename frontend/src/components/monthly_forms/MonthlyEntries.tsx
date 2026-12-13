@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download } from "lucide-react";
 import { useI18n } from "@/i18n";
 import { monthlyAPI, fetchMonthlyReport } from "@/lib/http/monthlyForms";
@@ -32,6 +32,7 @@ export default function MonthlyEntries({
   accessToken: string;
 }) {
   const { t, locale } = useI18n();
+  const queryClient = useQueryClient();
   const readable = permissions.includes("entry.read");
   const entries = useQuery({
     queryKey: ["monthly-entries", accessToken, form.id],
@@ -48,6 +49,8 @@ export default function MonthlyEntries({
   const [notice, setNotice] = useState("");
   const [page, setPage] = useState(0);
   const rows = entries.data?.entries ?? [];
+  const canExport = permissions.includes("entry.export") || permissions.includes("usage.export");
+  const canEdit = permissions.includes("entry.supplement") && rows.some((row) => row.can_supplement);
   const pages = Math.max(1, Math.ceil(rows.length / 25));
   const pageIndex = Math.min(page, pages - 1);
 
@@ -69,6 +72,7 @@ export default function MonthlyEntries({
       setEditing(null);
       setNotice("corrected");
       await entries.refetch();
+      if (form.linked) await queryClient.invalidateQueries({ queryKey: ["benefits", accessToken, form.id] });
     } catch (failure) {
       setError(failure);
     } finally {
@@ -119,7 +123,11 @@ export default function MonthlyEntries({
           )}
         </div>
       </div>
-      <p className="text-sm text-muted-foreground">{t("monthlyForms.exportHint")}</p>
+      {canExport && (
+        <p className="text-xs text-muted-foreground">
+          {t(readable ? "monthlyForms.exportHint" : "monthlyForms.exportOnly")}
+        </p>
+      )}
       <MonthlyErrorNotice error={entries.error || (!editing ? error : null)} />
       {notice && (
         <p role="status" className="text-sm text-emerald-700 dark:text-emerald-400">
@@ -132,11 +140,23 @@ export default function MonthlyEntries({
           <p role="status">{t("monthlyForms.loading")}</p>
         ) : (
           <div className="rounded-xl border">
-            <Table>
+            <Table className="min-w-[640px] table-fixed [&_td]:whitespace-normal [&_td]:break-words [&_th]:whitespace-normal">
               <TableHeader>
                 <TableRow>
-                  {["employee", "team", "choice", "submissionStatus", "lastUpdated", "actions"].map((key) => (
-                    <TableHead key={key}>{t(`monthlyForms.${key}`)}</TableHead>
+                  {[
+                    "employee",
+                    "team",
+                    "choice",
+                    "submissionStatus",
+                    "lastUpdated",
+                    ...(canEdit ? ["actions"] : []),
+                  ].map((key) => (
+                    <TableHead
+                      key={key}
+                      className={({ employee: "w-[22%]", actions: "w-[14%]" } as Record<string, string>)[key]}
+                    >
+                      {t(`monthlyForms.${key}`)}
+                    </TableHead>
                   ))}
                 </TableRow>
               </TableHeader>
@@ -145,7 +165,7 @@ export default function MonthlyEntries({
                   <TableRow key={entry.user_id}>
                     <TableCell>
                       <span className="block font-medium">{entry.name || entry.email}</span>
-                      <span className="block text-xs text-muted-foreground">{entry.email}</span>
+                      <span className="block break-all text-xs text-muted-foreground">{entry.email}</span>
                     </TableCell>
                     <TableCell>{entry.team_name || "—"}</TableCell>
                     <TableCell>
@@ -170,18 +190,20 @@ export default function MonthlyEntries({
                     <TableCell className="text-xs text-muted-foreground">
                       {formatMonthlyDate(entry.updated_at, locale, form.timezone)}
                     </TableCell>
-                    <TableCell>
-                      {entry.can_supplement && permissions.includes("entry.supplement") && (
-                        <Button size="sm" variant="outline" onClick={() => editEntry(entry)}>
-                          {t("monthlyForms.supplement")}
-                        </Button>
-                      )}
-                    </TableCell>
+                    {canEdit && (
+                      <TableCell>
+                        {entry.can_supplement && permissions.includes("entry.supplement") && (
+                          <Button size="sm" variant="outline" onClick={() => editEntry(entry)}>
+                            {t("monthlyForms.supplement")}
+                          </Button>
+                        )}
+                      </TableCell>
+                    )}
                   </TableRow>
                 ))}
                 {!rows.length && (
                   <TableRow>
-                    <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
+                    <TableCell colSpan={canEdit ? 6 : 5} className="py-8 text-center text-muted-foreground">
                       {t("monthlyForms.noEntries")}
                     </TableCell>
                   </TableRow>
@@ -218,7 +240,10 @@ export default function MonthlyEntries({
           <DialogContent>
             <DialogHeader>
               <DialogTitle>{t("monthlyForms.supplementTitle", { name: editing.name || editing.email })}</DialogTitle>
-              <DialogDescription>{t("monthlyForms.reasonHint")}</DialogDescription>
+              <DialogDescription>
+                {t("monthlyForms.reasonHint")}
+                {form.linked && t("monthlyForms.benefits.correction")}
+              </DialogDescription>
             </DialogHeader>
             <MonthlyErrorNotice error={error} />
             {invalid && (

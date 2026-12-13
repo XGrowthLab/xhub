@@ -198,6 +198,15 @@ func (db *DB) GetQuotaApprovalContext(ctx context.Context, by Actor, org string,
 		return nil, err
 	}
 	out := &QuotaApprovalContext{Enabled: p.Enabled, CanConfigure: a.allows("quota.configure", ""), Permissions: a.Grants, Members: []MonthlyMember{}, Teams: []MonthlyTeam{}, Periods: []BudgetCyclePeriod{}}
+	// 首期尚未开放时只返回登录者本人的排期，不泄露其他人的周期设置。
+	var enrollment budgetCycleEnrollment
+	ok, err := s.ID(by.ID).Get(&enrollment)
+	if err != nil {
+		return nil, err
+	}
+	if ok && enrollment.Status == "managed" && enrollment.OrganizationID == org && now.Before(enrollment.StartsAt) {
+		out.StartsAt = &enrollment.StartsAt
+	}
 	allD, idsD := a.scope("quota.delegate")
 	allR, idsR := a.scope("quota.reassign")
 	out.CanDelegate = allD || len(idsD) > 0

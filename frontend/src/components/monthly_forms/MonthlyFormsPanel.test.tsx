@@ -222,7 +222,7 @@ it("creates a draft and publishes it only after explicit confirmation", async ()
   api.publish.mockResolvedValue({ form: { ...draft, status: "published" } });
   show();
   await userEvent.click(await screen.findByRole("tab", { name: "组织收集", exact: true }));
-  expect(await screen.findByText(/每一期单独发布/)).toBeVisible();
+  expect(await screen.findByText(/先保存草稿/)).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "新建表单", exact: true }));
   const dialog = screen.getByRole("dialog", { name: "新建表单" });
   fireEvent.change(within(dialog).getByLabelText("问题标题"), { target: { value: "原文 Custom request" } });
@@ -432,16 +432,16 @@ it("edits all draft fields and keeps the draft intact after a rejected save", as
   fireEvent.change(within(dialog).getByLabelText("Description"), { target: { value: "Keep 原文" } });
   fireEvent.change(within(dialog).getByLabelText("Month label"), { target: { value: "2099-02" } });
   for (const [label, value] of [
-    ["Opens at (UTC)", "2099-01-26T00:00:00"],
-    ["Deadline (UTC)", "2099-02-01T00:00:00"],
-    ["Period starts (UTC)", "2099-02-01T00:00:00"],
-    ["Period ends (UTC)", "2099-03-01T00:00:00"],
+    ["Opens at", "2099-01-26T00:00:00"],
+    ["Deadline", "2099-02-01T00:00:00"],
+    ["Period starts", "2099-02-01T00:00:00"],
+    ["Period ends", "2099-03-01T00:00:00"],
   ]) {
     fireEvent.change(within(dialog).getByLabelText(label), { target: { value } });
   }
   await userEvent.click(within(dialog).getByRole("button", { name: "Add option" }));
   fireEvent.change(within(dialog).getByLabelText("Option 3", { exact: true }), { target: { value: "Custom 自定义" } });
-  fireEvent.change(within(dialog).getByLabelText("Amount for option 3 (USD)"), { target: { value: "750" } });
+  fireEvent.change(within(dialog).getByLabelText("Gateway 3 (USD)"), { target: { value: "750" } });
   await userEvent.click(within(dialog).getByRole("radio", { name: "Use option 3 as default" }));
   await userEvent.click(within(dialog).getByRole("button", { name: "Remove option 1" }));
   await userEvent.click(within(dialog).getByRole("radio", { name: "Selected teams" }));

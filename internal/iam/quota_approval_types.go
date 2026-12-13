@@ -68,6 +68,7 @@ func (QuotaDelegation) TableName() string { return "quota_approval_delegations" 
 
 // QuotaApprovalContext 是当前会话可见的入口与候选；各布尔值仅用于呈现，写操作始终重新验权。
 type QuotaApprovalContext struct {
+	StartsAt     *time.Time           `json:"starts_at,omitempty"`
 	Enabled      bool                 `json:"enabled"`
 	CanConfigure bool                 `json:"can_configure"`
 	CanDelegate  bool                 `json:"can_delegate"`

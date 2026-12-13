@@ -11,12 +11,12 @@ import unittest
 from unittest.mock import patch
 
 from deploy.update_manifest import (
-    BEFORE_CYCLES, CYCLES_CONTRACT, CYCLE_SOURCES, database_transition,
+    BENEFIT_SOURCE, BENEFIT_CONTRACT, BEFORE_CYCLES, CYCLES_CONTRACT, CYCLE_SOURCES, database_transition,
     BASE_DATABASE_COMPATIBILITY, DATABASE_CONTRACT_FILES, LEGACY_DATABASE_COMPATIBILITY, MANIFEST_NAME,
     NAMESPACE, database_compatibility_key, database_contract_fingerprint, database_fingerprint, validate_manifest, version_key,
 )
 from deploy.update_agent import (
-    ACTIVE, Agent, Compose, Releases, UntrackedRelease, image_failure_reason, save_json, valid_health_url,
+    ACTIVE, Agent, Compose, ImagePreparationError, Releases, UntrackedRelease, image_failure_reason, save_json, valid_health_url,
 )
 
 
@@ -169,6 +169,24 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(database_transition(old, {**new, "version": old["version"]}), "blocked")
         self.assertEqual(database_transition(old, {**new, "database_compatibility": "f" * 64}), "blocked")
         self.assertEqual(database_transition(old, {**new, "database_compatibility": BEFORE_CYCLES}), "same")
+
+    def test_benefit_upgrade_is_forward_only(self):
+        """从真实 beta.14 版本三元组预演新结构升级。拒绝旧版、错误提交和逆向切换，测试目录由夹具清理。"""
+        version, revision, contract = BENEFIT_SOURCE
+        old = {**manifest(1), "version": version, "revision": revision, "database_compatibility": contract}
+        new = {**manifest(2), "version": "v0.1.0-beta.15", "database_compatibility": BENEFIT_CONTRACT}
+        self.assertEqual(database_transition(old, new), "expand")
+        self.assertEqual(database_transition(new, old), "blocked")
+        self.assertEqual(database_transition({**old, "revision": "e" * 40}, new), "blocked")
+        self.assertEqual(database_transition(old, {**new, "version": version}), "blocked")
+        self.assertEqual(database_transition(old, {**new, "database_compatibility": "f" * 64}), "blocked")
+        self.compose.running = old
+        self.base, self.next = old, new
+        save_json(self.source, new)
+        self.assertTrue(self.check()["candidate"]["database_expansion"])
+        self.apply()
+        result = self.await_idle()
+        self.assertEqual((result["current"], result["previous"]), (new["version"], None))
 
     def test_expansion_recovers_only_during_switch(self):
         """扩展升级失败恢复，成功后重启不再回退到缺少新规则的版本；伪造旧回退状态也被拒，目录自动删除。"""
@@ -431,7 +449,7 @@ class UpdateTests(unittest.TestCase):
         failure = subprocess.CalledProcessError(1, ["docker", "private-command"], stderr="denied: private-diagnostic")
         with self.assertLogs("xhub-updater", level="ERROR") as logs, \
                 patch.object(self.compose, "prepare", compose.prepare), \
-                patch.object(compose, "run", side_effect=["", json.dumps([gateway]), failure]):
+                patch.object(compose, "run", side_effect=[json.dumps([gateway]), failure, failure]):
             self.apply()
             result = self.await_idle()
         self.assertEqual(result["error"], "prepare_failed")
@@ -452,10 +470,10 @@ class UpdateTests(unittest.TestCase):
         compose = Compose(self.source, self.root / "overlay", "test", NAMESPACE, [])
         refs = [self.next["images"]["gateway"]]
         for actions, reason in (
-            (["", json.dumps([{"RepoDigests": []}])], "image_mismatch"),
-            (["", json.dumps([{"RepoDigests": refs, "Config": {}}])], "image_mismatch"),
+            ([json.dumps([{"RepoDigests": []}])], "image_mismatch"),
+            ([json.dumps([{"RepoDigests": refs, "Config": {}}])], "image_mismatch"),
             ([OSError(errno.ENOSPC, "disk")], "disk_full"),
-            ([subprocess.CalledProcessError(1, ["docker"], stderr="unknown")], None),
+            ([subprocess.CalledProcessError(1, ["docker"], stderr="unknown")] * 2, None),
         ):
             with self.subTest(reason=reason), self.assertLogs("xhub-updater", level="ERROR"), \
                     patch.object(self.compose, "prepare", compose.prepare), patch.object(compose, "run", side_effect=actions):
@@ -466,6 +484,31 @@ class UpdateTests(unittest.TestCase):
                 self.assertEqual(result.get("preparation"), {"service": "gateway", "reason": reason} if reason else None)
                 self.assertFalse(self.agent.state.get("pending"))
                 self.assertFalse(self.compose.switched)
+
+    def test_prepare_offline_and_missing_reference(self):
+        """验证预装两份时不拉取、缺失时只取缺少的服务、回退与元数据异常绝不联网。临时目录自动清理。"""
+        compose = Compose(self.source, self.root / "overlay", "test", NAMESPACE, [])
+        images = self.next["images"]
+        labels = {"org.opencontainers.image.version": self.next["version"],
+                  "org.opencontainers.image.revision": self.next["revision"],
+                  "io.xhub.database-compatibility": self.next["database_compatibility"]}
+        gateway, console = [json.dumps([{"RepoDigests": [images[name]], "Config": {"Labels": labels}}])
+                            for name in ("gateway", "console")]
+        missing = subprocess.CalledProcessError(1, ["docker"], stderr="no such image")
+        with patch.object(compose, "run", side_effect=[gateway, console]) as run:
+            compose.prepare(self.next, True)
+            self.assertEqual([c.args for c in run.call_args_list],
+                             [("image", "inspect", images[s]) for s in ("gateway", "console")])
+        with patch.object(compose, "run", side_effect=[gateway, missing, "", console]) as run:
+            compose.prepare(self.next, True)
+            self.assertEqual(run.call_args_list[2].args, ("pull", images["console"]))
+            self.assertEqual(run.call_args_list[3].args, ("image", "inspect", images["console"]))
+        for response, online in ((missing, False), (console, True),
+                                 (gateway.replace(self.next["revision"], "0" * 40), True)):
+            with patch.object(compose, "run", side_effect=[response]) as run:
+                with self.assertRaises(ImagePreparationError):
+                    compose.prepare(self.next, online)
+                run.assert_called_once_with("image", "inspect", images["gateway"])
 
     def test_channel_change_clears_only_the_obsolete_preparation_failure(self):
         """已有候选准备失败时切换渠道，清除失效诊断且不掩盖其他故障。状态写入临时目录，结束自动删除。"""

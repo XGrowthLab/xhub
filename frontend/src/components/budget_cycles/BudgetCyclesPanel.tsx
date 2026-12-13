@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { MonthlyNavigation } from "@/components/monthly_forms/MonthlyLayout";
 import { Tabs, TabsContent, TabsTrigger } from "@/components/ui/tabs";
 import { BudgetCycleError, BudgetCycleWarnings } from "./Feedback";
+import { BridgePanel, TeamLimits } from "./Launch";
 import BudgetCycleSettings from "./Settings";
 import BudgetCycleOverview from "./Overview";
 import BudgetCycleExport from "./Export";
@@ -110,10 +111,28 @@ export default function BudgetCyclesPanel({
                 onRefresh={refresh}
                 onConfigure={view.can_manage ? () => setTab("settings") : undefined}
               />
+              {key === "overview" && (
+                <TeamLimits
+                  view={view}
+                  currentUserID={currentUserID}
+                  accessToken={accessToken}
+                  organizationID={organizationID}
+                  refresh={refresh}
+                />
+              )}
             </TabsContent>
           ))}
           {view.can_manage && (
             <TabsContent value="settings">
+              {view.policy?.enabled && (
+                <BridgePanel
+                  key={"launch" + view.policy.revision}
+                  view={view}
+                  accessToken={accessToken}
+                  organizationID={organizationID}
+                  refresh={refresh}
+                />
+              )}
               <BudgetCycleSettings
                 key={`${organizationID}-${view.policy?.revision ?? 0}`}
                 view={view}

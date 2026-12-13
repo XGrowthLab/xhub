@@ -110,7 +110,16 @@ export default function QuotaApprovalsPanel({
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4">
                       <div className="text-sm">
                         {unavailable ? (
-                          <p className="leading-6 text-muted-foreground">{t(`quotaApprovals.${unavailable}`)}</p>
+                          <p className="leading-6 text-muted-foreground">
+                            {t(`quotaApprovals.${unavailable}`)}
+                            {unavailable === "noPeriod" && info.starts_at && (
+                              <span className="mt-1 block text-xs">
+                                {t("budgetCycles.launch.firstAt", {
+                                  date: quotaTime(info.starts_at, locale, info.starts_at),
+                                })}
+                              </span>
+                            )}
+                          </p>
                         ) : (
                           <>
                             <p className="font-medium">

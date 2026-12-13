@@ -65,6 +65,16 @@ func validateMonthlyForm(in MonthlyFormInput) (*MonthlyForm, error) {
 			return nil, monthlyError("monthly_invalid", "options")
 		}
 		seen[o.ID] = true
+		if in.Linked && o.AmountUSD == nil {
+			return nil, monthlyError("monthly_invalid", "amount_usd")
+		}
+		if o.Reimbursement != nil {
+			value := *o.Reimbursement
+			if !budgetCycleAmount(value) {
+				return nil, monthlyError("monthly_invalid", "reimbursement_usd")
+			}
+			o.Reimbursement = &value
+		}
 		if o.AmountUSD != nil {
 			v := *o.AmountUSD
 			if v < 0 || math.IsNaN(v) || math.IsInf(v, 0) || v > 1e12 {
@@ -85,7 +95,7 @@ func validateMonthlyForm(in MonthlyFormInput) (*MonthlyForm, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &MonthlyForm{Title: in.Title, Description: in.Description, Month: in.Month, Timezone: in.Timezone, OpensAt: in.OpensAt, ClosesAt: in.ClosesAt, PeriodStart: in.PeriodStart, PeriodEnd: in.PeriodEnd, Options: opts, DefaultOptionID: in.DefaultOptionID, TeamIDs: teams, UserIDs: users}, nil
+	return &MonthlyForm{Linked: in.Linked, Title: in.Title, Description: in.Description, Month: in.Month, Timezone: in.Timezone, OpensAt: in.OpensAt, ClosesAt: in.ClosesAt, PeriodStart: in.PeriodStart, PeriodEnd: in.PeriodEnd, Options: opts, DefaultOptionID: in.DefaultOptionID, TeamIDs: teams, UserIDs: users}, nil
 }
 
 // validateMonthlyRole 校验自定义角色的名称及动作范围；返回独立副本，未知权限绝不降级为更宽范围。
@@ -113,6 +123,9 @@ func validateMonthlyRole(in MonthlyRoleInput) (*MonthlyRole, error) {
 
 // monthlyFormState 根据服务端当前时刻派生状态；截止点采用半开区间，避免定时任务延迟放行。
 func monthlyFormState(f *MonthlyForm, now time.Time) string {
+	if f.Voided {
+		return "voided"
+	}
 	if f.Status != "published" {
 		return "draft"
 	}

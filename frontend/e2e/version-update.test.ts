@@ -88,8 +88,9 @@ test("version update switches both application images and restores a failed rele
     await expect(button).toHaveAccessibleDescription(/cannot roll back/);
     await button.click();
     await page.getByRole("dialog").getByRole("button", { name: "Confirm", exact: true }).click();
-    await expect(page.getByText("Operation complete. Current version v0.1.0-beta.12.", { exact: true })).toBeVisible({ timeout: 30000 });
-    await expectRunningVersions(page, "v0.1.0-beta.12");
+    const expandedVersion=process.env.E2E_VERSION_TARGET!;
+    await expect(page.getByText(`Operation complete. Current version ${expandedVersion}.`, { exact: true })).toBeVisible({ timeout: 30000 });
+    await expectRunningVersions(page, expandedVersion);
     await expect(page.getByRole("button", { name: "Roll back", exact: true })).toHaveCount(0);
     return;
   }

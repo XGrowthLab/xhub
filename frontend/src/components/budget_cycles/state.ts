@@ -1,4 +1,5 @@
-import { formatMonthlyDate, utcInput, utcISO, type FormDraft } from "@/components/monthly_forms/formState";
+import { wallInput } from "@/components/monthly_forms/zone";
+import { formatMonthlyDate, utcISO, type FormDraft } from "@/components/monthly_forms/formState";
 import type { BudgetCycleInput, BudgetCyclePolicy, BudgetCyclePreview } from "./types";
 
 /** 周期设置的本地编辑态；金额保留文本，避免空输入被隐式当成零额度。 */
@@ -119,8 +120,8 @@ export function applyBudgetCycleToForm(
   preview: Pick<BudgetCyclePreview, "effective_at" | "next_end">,
   timezone: string,
 ): FormDraft {
-  const period_start = utcInput(preview.effective_at),
-    period_end = utcInput(preview.next_end);
+  const period_start = wallInput(preview.effective_at, timezone),
+    period_end = wallInput(preview.next_end, timezone);
   const parts = new Intl.DateTimeFormat("en", { timeZone: timezone, year: "numeric", month: "2-digit" }).formatToParts(
     new Date(preview.effective_at),
   );

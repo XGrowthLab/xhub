@@ -424,3 +424,26 @@ CREATE TABLE IF NOT EXISTS monthly_exports (
  actor_id TEXT NOT NULL, snapshot JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
  UNIQUE(form_id,version)
 );
+
+-- 既有表单默认只收集。作废保留原参与快照，绝不连带撤销已经落账的周期。
+ALTER TABLE monthly_forms ADD COLUMN IF NOT EXISTS linked BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE monthly_forms ADD COLUMN IF NOT EXISTS voided BOOLEAN NOT NULL DEFAULT false;
+-- 每人每期只有一个确认版本。员工提出的改选保存在独立字段，审批前不改原答卷或额度。
+CREATE TABLE IF NOT EXISTS monthly_awards (
+ form_id TEXT NOT NULL, user_id TEXT NOT NULL, revision BIGINT NOT NULL,
+ option_id TEXT NOT NULL DEFAULT '', entry_revision BIGINT NOT NULL DEFAULT -1,
+ policy_revision BIGINT NOT NULL DEFAULT 0, approved_by TEXT NOT NULL DEFAULT '',
+ confirmed_at TIMESTAMPTZ, applied_at TIMESTAMPTZ, period_id TEXT NOT NULL DEFAULT '',
+ requested_option TEXT NOT NULL DEFAULT '', requested_by TEXT NOT NULL DEFAULT '', request_reason TEXT NOT NULL DEFAULT '',
+ decision TEXT NOT NULL DEFAULT '', decision_reason TEXT NOT NULL DEFAULT '',
+ PRIMARY KEY (form_id,user_id),
+ FOREIGN KEY (form_id,user_id) REFERENCES monthly_entries(form_id,user_id) ON DELETE CASCADE
+);
+-- 上级额度独立申请，组织管理员只处理自己组织的待办，记录最终决定。
+CREATE TABLE IF NOT EXISTS team_limit_requests (
+ id TEXT PRIMARY KEY, organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+ team_id TEXT NOT NULL, requester TEXT NOT NULL, original NUMERIC NOT NULL, target NUMERIC NOT NULL,
+ reason TEXT NOT NULL, status TEXT NOT NULL, reviewer TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+ created_at TIMESTAMPTZ NOT NULL, decided_at TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS team_limit_open ON team_limit_requests(team_id) WHERE status='pending';

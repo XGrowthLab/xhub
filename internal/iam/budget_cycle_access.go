@@ -209,11 +209,14 @@ func (db *DB) ListBudgetCyclePeriods(ctx context.Context, by Actor, org string, 
 func (db *DB) GetBudgetCycle(ctx context.Context, by Actor, org string, now time.Time) (*BudgetCycleView, error) {
 	s := db.session(ctx)
 	defer s.Close()
-	a, _, err := budgetCycleAccess(s, by, org)
+	a, teamsForLimit, err := budgetCycleAccess(s, by, org)
 	if err != nil {
 		return nil, err
 	}
-	out := &BudgetCycleView{CanManage: a.Admin, Members: []MonthlyMember{}, Periods: []BudgetCyclePeriod{}, Warnings: []string{"budget_cycle_parent_modes"}}
+	out := &BudgetCycleView{RequestTeams: teamsForLimit, CanManage: a.Admin, Members: []MonthlyMember{}, Periods: []BudgetCyclePeriod{}, Warnings: []string{"budget_cycle_parent_modes"}}
+	if err = teamLimitView(s, a, teamsForLimit, out, now); err != nil {
+		return nil, err
+	}
 	if a.Admin {
 		var p BudgetCyclePolicy
 		ok, err := s.ID(org).Get(&p)

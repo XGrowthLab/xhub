@@ -115,9 +115,9 @@ it("reuses server dates without rewriting unrelated form inputs", () => {
   const result = applyBudgetCycleToForm({ ...draft, closes_at: "2099-02-01T00:00" }, preview(), "Asia/Shanghai");
   expect(result).toMatchObject({
     month: "2099-01",
-    period_start: "2099-01-15T01:30:00",
-    period_end: "2099-02-15T01:30:00",
-    closes_at: "2099-01-15T01:30:00",
+    period_start: "2099-01-15T09:30:00",
+    period_end: "2099-02-15T09:30:00",
+    closes_at: "2099-01-15T09:30:00",
     timezone: "Asia/Shanghai",
     title: "原文",
     opens_at: draft.opens_at,

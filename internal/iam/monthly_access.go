@@ -368,5 +368,5 @@ func monthlyVisibleForm(s *xorm.Session, f *MonthlyForm, a *monthlyAccess) error
 func monthlyDecorateEntry(f *MonthlyForm, a *monthlyAccess, e *MonthlyEntry) {
 	monthlyEffectiveEntry(f, e)
 	e.CanSubmit = e.UserID == a.UserID && monthlyFormState(f, time.Now()) == "open"
-	e.CanSupplement = f.Status == "published" && a.allows("entry.supplement", e.TeamID)
+	e.CanSupplement = !f.Voided && f.Status == "published" && a.allows("entry.supplement", e.TeamID)
 }

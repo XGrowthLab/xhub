@@ -14,11 +14,12 @@ type MonthlyError struct {
 // Error 实现 error 接口；返回机器可识别的错误码和字段，供日志和上层错误映射，无副作用。
 func (e *MonthlyError) Error() string { return fmt.Sprintf("%s: %s", e.Code, e.Field) }
 
-// MonthlyOption 是组织自定义的单选项；AmountUSD 仅为收集方案金额，不直接调整任何预算。
+// MonthlyOption 分开记录网关与报销上限，只有联动表单经管理员确认才将网关金额写到指定周期。
 type MonthlyOption struct {
-	ID        string   `json:"id"`
-	Label     string   `json:"label"`
-	AmountUSD *float64 `json:"amount_usd"`
+	Reimbursement *float64 `json:"reimbursement_usd,omitempty"`
+	ID            string   `json:"id"`
+	Label         string   `json:"label"`
+	AmountUSD     *float64 `json:"amount_usd"`
 }
 
 // MonthlyGrant 把一个动作与自己的团队范围绑定；空 TeamIDs 表示该动作的整个组织范围。
@@ -29,6 +30,7 @@ type MonthlyGrant struct {
 
 // MonthlyFormInput 是新建或修改草稿的完整输入；所有时间为绝对时刻，Timezone 用于解释展示月份。
 type MonthlyFormInput struct {
+	Linked          bool            `json:"linked"`
 	Title           string          `json:"title"`
 	Description     string          `json:"description"`
 	Month           string          `json:"month"`
@@ -46,6 +48,8 @@ type MonthlyFormInput struct {
 
 // MonthlyForm 保存草稿或已发布周期的不可变题目配置；Revision 防止旧页面覆盖草稿。
 type MonthlyForm struct {
+	Voided           bool            `json:"voided"`
+	Linked           bool            `json:"linked"`
 	ID               string          `xorm:"pk 'id'" json:"id"`
 	OrganizationID   string          `xorm:"'organization_id'" json:"organization_id"`
 	Title            string          `json:"title"`
@@ -152,6 +156,9 @@ type MonthlyContext struct {
 
 // MonthlyExportRow 是导出快照的一行，身份和答卷沿用发布时快照，用量按调用时归属统计。
 type MonthlyExportRow struct {
+	Reimbursement *float64       `json:"reimbursement_usd,omitempty"`
+	Executed      *MonthlyOption `json:"executed,omitempty"`
+	AppliedAt     *time.Time     `json:"applied_at,omitempty"`
 	MonthlyEntry
 	UsageTeamID      string  `json:"usage_team_id,omitempty"`
 	UsageTeamName    string  `json:"usage_team_name,omitempty"`

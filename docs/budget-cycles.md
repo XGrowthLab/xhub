@@ -45,3 +45,9 @@ Approval workflows, delegates and inbox notifications are configured separately 
 See the [handler index](development/en/handler-index.md) and [issue #312](https://github.com/XGrowthLab/xhub/issues/312).
 
 If usage belongs to a department after a transfer but the original allowance period belongs to an unauthorized department, this complete report explicitly refuses to omit those charges. Ask an administrator authorized for both departments to export it. Each report is limited to 10,000 periods, usage groups or adjustments; use a shorter range if exceeded. History lists explicitly reject more than 10,000 periods; the current overview is independent of history size.
+
+## Early access and team limits
+
+After saving, select newly enrolled members with no spend or holds and preview their transition period. Confirm its dates and full base allowances with a reason. No proration applies. The original renewal date and other members are unchanged.
+
+Team administrators can request an increase to a fixed team cap. A different organization or platform administrator must review it. Membership, the current cap and parent capacity are checked again. Recheck the original allocation after approval. A personal request never raises the parent budget.

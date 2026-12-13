@@ -1,6 +1,8 @@
+import { wallInput, wallISO } from "./zone";
 import type { MonthlyForm, MonthlyOption, MonthlyOrganization } from "./types";
 
 export interface FormDraft {
+  linked?: boolean;
   id?: string;
   title: string;
   description: string;
@@ -55,10 +57,10 @@ export function makeFormDraft(
       options: form.options.map((option) => ({ ...option })),
       team_ids: [...form.team_ids],
       user_ids: [...(form.user_ids ?? [])],
-      opens_at: utcInput(form.opens_at),
-      closes_at: utcInput(form.closes_at),
-      period_start: utcInput(form.period_start),
-      period_end: utcInput(form.period_end),
+      opens_at: wallInput(form.opens_at, form.timezone),
+      closes_at: wallInput(form.closes_at, form.timezone),
+      period_start: wallInput(form.period_start, form.timezone),
+      period_end: wallInput(form.period_end, form.timezone),
     };
   const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
   const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 2, 1));
@@ -89,7 +91,9 @@ export function validateFormDraft(draft: FormDraft): string {
   } catch {
     return "timezone";
   }
-  const [open, close, start, end] = [draft.opens_at, draft.closes_at, draft.period_start, draft.period_end].map(utcISO);
+  const [open, close, start, end] = [draft.opens_at, draft.closes_at, draft.period_start, draft.period_end].map(
+    (value) => wallISO(value, draft.timezone),
+  );
   if (!open || !close || !start || !end || open >= close || close > start || start >= end) return "dates";
   if (
     draft.options.length < 1 ||
@@ -97,6 +101,9 @@ export function validateFormDraft(draft: FormDraft): string {
     draft.options.some(
       (option) =>
         !option.label.trim() ||
+        (draft.linked && option.amount_usd === null) ||
+        (option.reimbursement_usd != null &&
+          (!Number.isFinite(option.reimbursement_usd) || option.reimbursement_usd < 0)) ||
         (option.amount_usd !== null && (!Number.isFinite(option.amount_usd) || option.amount_usd < 0)),
     )
   )
@@ -118,7 +125,8 @@ export function nextOptionID(options: MonthlyOption[]): string {
 
 /** 按当前绝对时刻推导表单窗口；参数为表单和毫秒时间，返回可翻译状态。
  * 页面定时刷新与测试共用；截止时刻归入关闭区间，草稿永远不可提交，后台仍独立核验。 */
-export function monthlyFormState(form: MonthlyForm, now: number): "draft" | "scheduled" | "open" | "closed" {
+export function monthlyFormState(form: MonthlyForm, now: number): "draft" | "scheduled" | "open" | "closed" | "voided" {
+  if (form.voided) return "voided";
   if (form.status === "draft") return "draft";
   if (now < Date.parse(form.opens_at)) return "scheduled";
   return now < Date.parse(form.closes_at) ? "open" : "closed";

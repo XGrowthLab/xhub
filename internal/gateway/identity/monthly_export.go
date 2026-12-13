@@ -83,6 +83,7 @@ func monthlyWorkbook(report *iam.MonthlyExport, locale string) ([]byte, error) {
 	if report.Kind == "usage" {
 		keys = append(keys, "usage_team", "requests", "prompt_tokens", "completion_tokens", "cost")
 	}
+	keys = append(keys, "benefit_reimburse", "benefit_applied", "benefit_base", "benefit_cap", "benefit_time")
 	header := make([]exportxlsx.Cell, 0, len(keys))
 	for _, key := range keys {
 		header = append(header, text(t(key)))
@@ -101,6 +102,15 @@ func monthlyWorkbook(report *iam.MonthlyExport, locale string) ([]byte, error) {
 		if report.Kind == "usage" {
 			row = append(row, text(entry.UsageTeamName), number(float64(entry.Requests)), number(float64(entry.PromptTokens)), number(float64(entry.CompletionTokens)), number(entry.CostUSD))
 		}
+		var effective iam.MonthlyOption
+		if entry.Executed != nil {
+			effective = *entry.Executed
+		}
+		applied := ""
+		if entry.AppliedAt != nil {
+			applied = entry.AppliedAt.UTC().Format(time.RFC3339)
+		}
+		row = append(row, benefitAmountCell(entry.Reimbursement), text(effective.Label), benefitAmountCell(effective.AmountUSD), benefitAmountCell(effective.Reimbursement), text(applied))
 		rows = append(rows, row)
 	}
 	sheets := []exportxlsx.Sheet{{Name: t("metadata"), Rows: meta}, {Name: t(report.Kind), Rows: rows}}
@@ -109,4 +119,12 @@ func monthlyWorkbook(report *iam.MonthlyExport, locale string) ([]byte, error) {
 		sheets = append(sheets, budgetCycleSheets(report.CycleReport, locale)...)
 	}
 	return exportxlsx.Workbook(sheets)
+}
+
+// benefitAmountCell 给财务报表区分未填和明确零，返回数值或空白，不改快照。
+func benefitAmountCell(value *float64) exportxlsx.Cell {
+	if value == nil {
+		return exportxlsx.Text("")
+	}
+	return exportxlsx.Number(*value)
 }

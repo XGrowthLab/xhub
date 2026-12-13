@@ -13,16 +13,18 @@ import { createTeamAliasMap } from "@/utils/teamUtils";
 import { BadgeLink } from "@/components/shared/BadgeLink";
 import { DateCell } from "@/components/shared/table_cells";
 import { Pencil } from "lucide-react";
-import { DirectoryDetailHeader, DirectoryEditDialog, DirectoryFacts, DirectoryPanel } from "@/components/shared/DirectoryDetail";
+import {
+  DirectoryDetailHeader,
+  DirectoryEditDialog,
+  DirectoryFacts,
+  DirectoryPanel,
+} from "@/components/shared/DirectoryDetail";
 import React, { useMemo, useState } from "react";
 import MemberTable, { type MemberTableColumn } from "../common_components/MemberTable";
 import UserSearchModal from "../common_components/user_search_modal";
 import { toast } from "@/lib/toast";
-import {
-  Member,
-  organizationMemberAddCall,
-  organizationMemberDeleteCall,
-} from "../networking";
+import { Member, organizationMemberAddCall, organizationMemberDeleteCall } from "../networking";
+import OrganizationRoles from "@/components/monthly_forms/OrganizationRoles";
 import { OrgSettingsForm, organizationBudgetLabel } from "./org-settings/OrgSettingsForm";
 import { useT } from "@/i18n";
 
@@ -64,8 +66,9 @@ const OrganizationInfoView: React.FC<OrganizationInfoProps> = ({
   const maxBudget =
     typeof orgData?.max_budget === "number" || orgData?.max_budget === null
       ? orgData.max_budget
-      : (budgetTable.max_budget ?? null);
-  const budgetLabel = maxBudget === null || maxBudget === undefined ? t("Unlimited") : `$${formatNumberWithCommas(maxBudget, 4)}`;
+      : budgetTable.max_budget ?? null;
+  const budgetLabel =
+    maxBudget === null || maxBudget === undefined ? t("Unlimited") : `$${formatNumberWithCommas(maxBudget, 4)}`;
   const models = orgData?.models ?? [];
   const showRates = typeof budgetTable.tpm_limit === "number" || typeof budgetTable.rpm_limit === "number";
   const { userId } = useAuthorized();
@@ -125,22 +128,36 @@ const OrganizationInfoView: React.FC<OrganizationInfoProps> = ({
       headerActions={<LanguageSwitcher />}
       onClose={closeEditor}
     >
-      {loading || !orgData ? (
+      {(loading || !orgData) && (
         <p role={loading ? "status" : "alert"} className="text-sm text-muted-foreground">
           {t(loading ? "Loading..." : "Organization not found")}
         </p>
-      ) : canEditOrg && accessToken ? (
-        <OrgSettingsForm canEditModels={is_proxy_admin} organizationId={organizationId} org={orgData}
-          accessToken={accessToken} onCancel={closeEditor} onSaved={closeEditor} />
-      ) : <p role="alert" className="text-sm text-muted-foreground">{t("directoryForm.editDenied")}</p>}
+      )}
+      {!loading && orgData && canEditOrg && accessToken && (
+        <OrgSettingsForm
+          canEditModels={is_proxy_admin}
+          organizationId={organizationId}
+          org={orgData}
+          accessToken={accessToken}
+          onCancel={closeEditor}
+          onSaved={closeEditor}
+        />
+      )}
+      {!loading && orgData && (!canEditOrg || !accessToken) && (
+        <p role="alert" className="text-sm text-muted-foreground">
+          {t("directoryForm.editDenied")}
+        </p>
+      )}
     </DirectoryEditDialog>
   );
 
   if (editorOnly) return editDialog;
   if (loading || !orgData) {
-    return <p role={loading ? "status" : "alert"} className="text-sm text-muted-foreground">
-      {t(loading ? "Loading..." : "Organization not found")}
-    </p>;
+    return (
+      <p role={loading ? "status" : "alert"} className="text-sm text-muted-foreground">
+        {t(loading ? "Loading..." : "Organization not found")}
+      </p>
+    );
   }
 
   const orgMemberById = new Map((orgData.members || []).map((m) => [m.user_id, m]));
@@ -164,65 +181,126 @@ const OrganizationInfoView: React.FC<OrganizationInfoProps> = ({
     },
   ];
 
-  const modelsList = models.length > 0 ? (
-    <div className="flex min-w-0 flex-wrap gap-2">
-      {models.map((model) => <BadgeLink key={model} className="max-w-full whitespace-normal [overflow-wrap:anywhere]">{model}</BadgeLink>)}
-    </div>
-  ) : <p className="text-sm text-muted-foreground">{t("organizationConfig.modelScopeInherited")}</p>;
+  const modelsList =
+    models.length > 0 ? (
+      <div className="flex min-w-0 flex-wrap gap-2">
+        {models.map((model) => (
+          <BadgeLink key={model} className="max-w-full whitespace-normal [overflow-wrap:anywhere]">
+            {model}
+          </BadgeLink>
+        ))}
+      </div>
+    ) : (
+      <p className="text-sm text-muted-foreground">{t("organizationConfig.modelScopeInherited")}</p>
+    );
 
   return (
     <div className="mx-auto w-full min-w-0 max-w-[1600px] space-y-4">
-      <DirectoryDetailHeader title={orgData.organization_alias} id={orgData.organization_id}
-        backLabel={t("Back to Organizations")} copyLabel={t("Copy organization ID")} onBack={onClose}
-        actions={canEditOrg && <Button size="sm" onClick={() => setIsEditing(true)}><Pencil />{t("Edit Settings")}</Button>} />
+      <DirectoryDetailHeader
+        title={orgData.organization_alias}
+        id={orgData.organization_id}
+        backLabel={t("Back to Organizations")}
+        copyLabel={t("Copy organization ID")}
+        onBack={onClose}
+        actions={
+          canEditOrg && (
+            <Button size="sm" onClick={() => setIsEditing(true)}>
+              <Pencil />
+              {t("Edit Settings")}
+            </Button>
+          )
+        }
+      />
       {isEditing && editDialog}
 
       <Tabs defaultValue="overview" onValueChange={onTabChange} className="min-w-0 gap-3">
         <TabsList className="h-auto max-w-full flex-wrap justify-start">
-          <TabsTrigger value="overview" className="flex-none px-3">{t("Overview")}</TabsTrigger>
-          <TabsTrigger value="members" className="flex-none px-3">{t("Organization administrators")}</TabsTrigger>
-          <TabsTrigger value="settings" className="flex-none px-3">{t("Settings")}</TabsTrigger>
+          <TabsTrigger value="overview" className="flex-none px-3">
+            {t("Overview")}
+          </TabsTrigger>
+          <TabsTrigger value="members" className="flex-none px-3">
+            {t("Organization administrators")}
+          </TabsTrigger>
+          <TabsTrigger value="settings" className="flex-none px-3">
+            {t("Settings")}
+          </TabsTrigger>
+          {canEditOrg && accessToken && (
+            <TabsTrigger value="access" className="flex-none px-3">
+              {t("monthlyForms.orgAccess")}
+            </TabsTrigger>
+          )}
         </TabsList>
+        {canEditOrg && accessToken && (
+          <TabsContent value="access">
+            <OrganizationRoles key={organizationId} organizationId={organizationId} accessToken={accessToken} />
+          </TabsContent>
+        )}
 
         <TabsContent keepMounted={hasVisited("overview")} value="overview">
           <div className="grid min-w-0 items-start gap-4 lg:grid-cols-2">
             <DirectoryPanel title={t("Budget Status")}>
-              <p className="text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{"$" + formatNumberWithCommas(orgData.spend || 0, 4)}</p>
+              <p className="text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">
+                {"$" + formatNumberWithCommas(orgData.spend || 0, 4)}
+              </p>
               <p className="mt-1 text-sm text-muted-foreground">{t("Budget cap: {value0}", { value0: budgetLabel })}</p>
-              {budgetTable.budget_duration && <p className="mt-1 text-xs text-muted-foreground">
-                {t("Reset: {value0}", { value0: organizationBudgetLabel(budgetTable.budget_duration) })}
-              </p>}
+              {budgetTable.budget_duration && (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {t("Reset: {value0}", { value0: organizationBudgetLabel(budgetTable.budget_duration) })}
+                </p>
+              )}
             </DirectoryPanel>
             <DirectoryPanel title={t("Organization Details")}>
-              <DirectoryFacts fields={[
-                { label: t("common.created"), value: <DateCell value={orgData.created_at} precision="date" fallback="common.unknown" /> },
-                { label: t("common.updated"), value: <DateCell value={orgData.updated_at} precision="date" fallback="common.unknown" /> },
-              ]} />
-              {orgData.created_by && <p className="mt-3 text-xs text-muted-foreground [overflow-wrap:anywhere]">
-                {t("Created By: {value0}", { value0: orgData.created_by })}
-              </p>}
+              <DirectoryFacts
+                fields={[
+                  {
+                    label: t("common.created"),
+                    value: <DateCell value={orgData.created_at} precision="date" fallback="common.unknown" />,
+                  },
+                  {
+                    label: t("common.updated"),
+                    value: <DateCell value={orgData.updated_at} precision="date" fallback="common.unknown" />,
+                  },
+                ]}
+              />
+              {orgData.created_by && (
+                <p className="mt-3 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                  {t("Created By: {value0}", { value0: orgData.created_by })}
+                </p>
+              )}
             </DirectoryPanel>
             <DirectoryPanel title={t("Models")}>{modelsList}</DirectoryPanel>
             <DirectoryPanel title={t("Teams")}>
               {orgData.teams?.length ? (
                 <div className="flex min-w-0 flex-wrap gap-2">
                   {orgData.teams.map((team) => (
-                    <BadgeLink key={team.team_id} href={teamDetailHref(team.team_id)} className="max-w-full whitespace-normal [overflow-wrap:anywhere]">
+                    <BadgeLink
+                      key={team.team_id}
+                      href={teamDetailHref(team.team_id)}
+                      className="max-w-full whitespace-normal [overflow-wrap:anywhere]"
+                    >
                       {teamAliasMap[team.team_id] || team.team_id}
                     </BadgeLink>
                   ))}
                 </div>
-              ) : <p className="text-sm text-muted-foreground">{t("None")}</p>}
+              ) : (
+                <p className="text-sm text-muted-foreground">{t("None")}</p>
+              )}
             </DirectoryPanel>
-            {showRates && <DirectoryPanel title={t("Rate Limits")}>
-              <DirectoryFacts fields={[
-                { label: t("Tokens per minute Limit (TPM)"), value: budgetTable.tpm_limit ?? t("Unlimited") },
-                { label: t("Requests per minute Limit (RPM)"), value: budgetTable.rpm_limit ?? t("Unlimited") },
-              ]} />
-              {budgetTable.max_parallel_requests != null && <p className="mt-2 text-xs text-muted-foreground">
-                {t("Max Parallel Requests: {value0}", { value0: budgetTable.max_parallel_requests })}
-              </p>}
-            </DirectoryPanel>}
+            {showRates && (
+              <DirectoryPanel title={t("Rate Limits")}>
+                <DirectoryFacts
+                  fields={[
+                    { label: t("Tokens per minute Limit (TPM)"), value: budgetTable.tpm_limit ?? t("Unlimited") },
+                    { label: t("Requests per minute Limit (RPM)"), value: budgetTable.rpm_limit ?? t("Unlimited") },
+                  ]}
+                />
+                {budgetTable.max_parallel_requests != null && (
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    {t("Max Parallel Requests: {value0}", { value0: budgetTable.max_parallel_requests })}
+                  </p>
+                )}
+              </DirectoryPanel>
+            )}
           </div>
         </TabsContent>
 
@@ -250,21 +328,27 @@ const OrganizationInfoView: React.FC<OrganizationInfoProps> = ({
         <TabsContent keepMounted={hasVisited("settings")} value="settings">
           <div className="grid min-w-0 items-start gap-4 lg:grid-cols-2">
             <DirectoryPanel title={t("Organization Settings")}>
-              <DirectoryFacts fields={[
-                { label: t("Organization Name"), value: orgData.organization_alias },
-                { label: t("Organization ID"), value: <code>{orgData.organization_id}</code> },
-                { label: t("Created At"), value: <DateCell value={orgData.created_at} /> },
-                { label: t("Budget"), value: budgetLabel },
-                { label: t("Reset Budget"), value: organizationBudgetLabel(budgetTable.budget_duration) },
-              ]} />
+              <DirectoryFacts
+                fields={[
+                  { label: t("Organization Name"), value: orgData.organization_alias },
+                  { label: t("Organization ID"), value: <code>{orgData.organization_id}</code> },
+                  { label: t("Created At"), value: <DateCell value={orgData.created_at} /> },
+                  { label: t("Budget"), value: budgetLabel },
+                  { label: t("Reset Budget"), value: organizationBudgetLabel(budgetTable.budget_duration) },
+                ]}
+              />
             </DirectoryPanel>
             <DirectoryPanel title={t("Models")}>{modelsList}</DirectoryPanel>
-            {showRates && <DirectoryPanel title={t("Rate Limits")}>
-              <DirectoryFacts fields={[
-                { label: t("Tokens per minute Limit (TPM)"), value: budgetTable.tpm_limit ?? t("Unlimited") },
-                { label: t("Requests per minute Limit (RPM)"), value: budgetTable.rpm_limit ?? t("Unlimited") },
-              ]} />
-            </DirectoryPanel>}
+            {showRates && (
+              <DirectoryPanel title={t("Rate Limits")}>
+                <DirectoryFacts
+                  fields={[
+                    { label: t("Tokens per minute Limit (TPM)"), value: budgetTable.tpm_limit ?? t("Unlimited") },
+                    { label: t("Requests per minute Limit (RPM)"), value: budgetTable.rpm_limit ?? t("Unlimited") },
+                  ]}
+                />
+              </DirectoryPanel>
+            )}
           </div>
         </TabsContent>
       </Tabs>
@@ -279,12 +363,13 @@ const OrganizationInfoView: React.FC<OrganizationInfoProps> = ({
           {
             label: t("Org Admin"),
             value: "org_admin",
-            description: t("An organization administrator runs this organization's teams. This is not an account role."),
+            description: t(
+              "An organization administrator runs this organization's teams. This is not an account role.",
+            ),
           },
         ]}
         defaultRole="org_admin"
       />
-
     </div>
   );
 };

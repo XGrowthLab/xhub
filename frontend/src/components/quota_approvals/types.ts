@@ -28,6 +28,7 @@ export interface QuotaContext {
   can_configure: boolean;
   can_delegate: boolean;
   can_reassign: boolean;
+  starts_at?: string;
   can_request: boolean;
   policy: QuotaPolicy | null;
   permissions: { action: string; team_ids: string[] }[];
