@@ -29,8 +29,13 @@ export function registerSessionExpiry(title: string) {
   const expiredJWT = await page.request.get(GATEWAY + "/auth/me", {headers: signed});
   requireAuthorizationError(expiredJWT.status(), await expiredJWT.json(), 401);
   expect(await count(page)).toEqual(before);
-  await page.goto(uiPath("/api-keys"));
-  await expect(page).toHaveURL(/\/login/);
+  // 过期后客户端可能在目标页提交前再次导航。只容许登录重定向打断本次导航，并独立验证最终地址。
+  try {
+    await page.goto(uiPath("/api-keys"), { waitUntil: "commit" });
+  } catch (error) {
+    if (!(error instanceof Error) || !/interrupted by another navigation to "[^"]*\/login(?:[/?#]|")/.test(error.message)) throw error;
+  }
+  await expect(page).toHaveURL(/\/login(?:[/?#]|$)/);
   await loginAdmin(page);
   expect(await sessionBearer(page)).not.toBe(session);
   expect((await page.request.get(GATEWAY + "/auth/me", {headers: {Authorization: "Bearer " + await sessionBearer(page)}})).status()).toBe(200);
