@@ -1,4 +1,12 @@
 {
+  "benefit_reimburse": "Selected reimbursement cap (USD)",
+  "benefit_applied": "Applied plan",
+  "benefit_base": "Applied base (USD)",
+  "benefit_cap": "Applied reimbursement cap (USD)",
+  "benefit_time": "Applied at (UTC)",
+  "monthly_cycle_mismatch": "The effective dates differ from the saved next cycle. Import it again.",
+  "monthly_cycle_member": "Some participants are not enrolled. Check team membership and the next cycle.",
+  "monthly_bridge_busy": "Only first-time members without overlapping periods, spending or pending holds can start early.",
   "monthly_internal": "The monthly form service is unavailable. Please try again.",
   "monthly_invalid": "A field is invalid. Check the field named in param.",
   "monthly_forbidden": "Your current permissions do not allow this operation in this scope.",

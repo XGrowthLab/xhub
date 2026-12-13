@@ -1960,6 +1960,14 @@
       "status": "peripheral-unmigrated"
     },
     {
+      "route": "GET /monthly-forms/{form_id}/benefits",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
       "route": "GET /monthly-forms/{form_id}/entries",
       "sources": [
         "internal/gateway/identity/monthly_mount.go"
@@ -4200,6 +4208,14 @@
       "status": "peripheral-unmigrated"
     },
     {
+      "route": "POST /budget-cycles/bridge",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
       "route": "POST /budget-cycles/members/{user_id}/release",
       "sources": [
         "internal/gateway/identity/monthly_mount.go"
@@ -4217,6 +4233,14 @@
     },
     {
       "route": "POST /budget-cycles/preview",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "POST /budget-cycles/team-limits",
       "sources": [
         "internal/gateway/identity/monthly_mount.go"
       ],
@@ -5189,6 +5213,22 @@
     },
     {
       "route": "POST /monthly-forms",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "POST /monthly-forms/{form_id}/benefits",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "POST /monthly-forms/{form_id}/lifecycle",
       "sources": [
         "internal/gateway/identity/monthly_mount.go"
       ],

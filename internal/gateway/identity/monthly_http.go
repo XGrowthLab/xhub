@@ -400,3 +400,21 @@ func MonthlyRoleMembers(g Gate, w http.ResponseWriter, r *http.Request) {
 	}
 	util.WriteJSON(w, http.StatusOK, map[string]any{"role": role})
 }
+
+// MonthlyLifecycle 接收带版本与原因的发布状态变更，限定真实会话，返回更新后的表单或稳定业务错误。
+func MonthlyLifecycle(g Gate, w http.ResponseWriter, r *http.Request) {
+	p, ok := monthlySession(g, w, r)
+	if !ok {
+		return
+	}
+	in, ok := monthlyBody[iam.MonthlyLifecycleInput](w, r, "revision", "action", "reason")
+	if !ok {
+		return
+	}
+	f, err := g.Identity().ChangeMonthlyLifecycle(r.Context(), actorOf(p), r.PathValue("form_id"), in)
+	if err != nil {
+		monthlyFailure(w, r, err)
+		return
+	}
+	util.WriteJSON(w, 200, map[string]any{"form": f})
+}

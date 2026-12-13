@@ -130,6 +130,7 @@ type BudgetCyclePreviewMember struct {
 
 // BudgetCyclePreview 是同一事务快照下的下一次执行估算；CanApply不是未来授权或余额保证，执行时重新校验。
 type BudgetCyclePreview struct {
+	Capacity    []CycleCapacity            `json:"capacity,omitempty"`
 	EffectiveAt time.Time                  `json:"effective_at"`
 	NextEnd     time.Time                  `json:"next_end"`
 	Members     []BudgetCyclePreviewMember `json:"members"`
@@ -140,9 +141,13 @@ type BudgetCyclePreview struct {
 
 // BudgetCycleView 是页面初始化响应；非组织管理员不返回政策名单和金额覆盖配置，成员只看到授权周期。
 type BudgetCycleView struct {
-	Policy    *BudgetCyclePolicy  `json:"policy"`
-	CanManage bool                `json:"can_manage"`
-	Members   []MonthlyMember     `json:"members"`
-	Periods   []BudgetCyclePeriod `json:"periods"`
-	Warnings  []string            `json:"warnings"`
+	StartsAt      *time.Time          `json:"starts_at,omitempty"`
+	LimitTeams    []LimitTeam         `json:"limit_teams,omitempty"`
+	LimitRequests []TeamLimitRequest  `json:"limit_requests,omitempty"`
+	RequestTeams  []string            `json:"request_teams,omitempty"`
+	Policy        *BudgetCyclePolicy  `json:"policy"`
+	CanManage     bool                `json:"can_manage"`
+	Members       []MonthlyMember     `json:"members"`
+	Periods       []BudgetCyclePeriod `json:"periods"`
+	Warnings      []string            `json:"warnings"`
 }

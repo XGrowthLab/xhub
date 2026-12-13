@@ -22,7 +22,7 @@ func (db *DB) ListMonthlyForms(ctx context.Context, by Actor, orgID string, mine
 	forms := []MonthlyForm{}
 	query := s.Where("organization_id=?", orgID)
 	if mine {
-		query.And("status='published' AND EXISTS(SELECT 1 FROM monthly_entries e WHERE e.form_id=monthly_forms.id AND e.user_id=?)", by.ID)
+		query.And("status='published' AND NOT voided AND EXISTS(SELECT 1 FROM monthly_entries e WHERE e.form_id=monthly_forms.id AND e.user_id=?)", by.ID)
 	}
 	if err := query.Desc("period_start", "created_at").Limit(1001).Find(&forms); err != nil {
 		return nil, err
@@ -96,7 +96,7 @@ func (db *DB) CreateMonthlyForm(ctx context.Context, by Actor, orgID string, in 
 		if err != nil {
 			return err
 		}
-		if !a.covers("form.write", f) {
+		if (f.Linked && !a.Admin) || !a.covers("form.write", f) {
 			return monthlyError("monthly_forbidden", "form.write")
 		}
 		if err = validateMonthlyAudience(s, f); err != nil {
@@ -126,7 +126,7 @@ func (db *DB) UpdateDraftMonthlyForm(ctx context.Context, by Actor, id string, i
 			return err
 		}
 		next.OrganizationID = cur.OrganizationID
-		if !a.covers("form.write", cur) || !a.covers("form.write", next) {
+		if ((cur.Linked || next.Linked) && !a.Admin) || !a.covers("form.write", cur) || !a.covers("form.write", next) {
 			return monthlyError("monthly_forbidden", "form.write")
 		}
 		if cur.Status != "draft" || cur.Revision != in.Revision {
@@ -158,7 +158,7 @@ func (db *DB) PublishMonthlyForm(ctx context.Context, by Actor, id string, revis
 		if err != nil {
 			return err
 		}
-		if !a.covers("form.publish", f) {
+		if (f.Linked && !a.Admin) || !a.covers("form.publish", f) {
 			return monthlyError("monthly_forbidden", "form.publish")
 		}
 		if f.Status != "draft" || f.Revision != revision {
@@ -174,13 +174,18 @@ func (db *DB) PublishMonthlyForm(ctx context.Context, by Actor, id string, revis
 		if len(members) == 0 {
 			return monthlyError("monthly_invalid", "members")
 		}
+		if f.Linked {
+			if err = checkLinkedPeriod(s, f, members, db.BudgetCycleNow()); err != nil {
+				return err
+			}
+		}
 		// 同一成员的已发布周期不得重叠；事务写锁保证两个并发发布不能都通过。
 		memberIDs := make([]string, 0, len(members))
 		for _, member := range members {
 			memberIDs = append(memberIDs, member.ID)
 		}
 		var overlaps int64
-		_, err = s.Table("monthly_entries").Alias("e").Join("INNER", "monthly_forms p", "p.id=e.form_id").Select("count(*)").Where("p.organization_id=? AND p.status='published' AND p.period_start<? AND p.period_end>?", f.OrganizationID, f.PeriodEnd, f.PeriodStart).In("e.user_id", memberIDs).Get(&overlaps)
+		_, err = s.Table("monthly_entries").Alias("e").Join("INNER", "monthly_forms p", "p.id=e.form_id").Select("count(*)").Where("p.organization_id=? AND p.status='published' AND NOT p.voided AND p.period_start<? AND p.period_end>?", f.OrganizationID, f.PeriodEnd, f.PeriodStart).In("e.user_id", memberIDs).Get(&overlaps)
 		if err != nil {
 			return err
 		}
@@ -293,7 +298,7 @@ func (db *DB) saveMonthlyEntry(ctx context.Context, by Actor, id, userID, option
 		if err != nil {
 			return err
 		}
-		if f.Status != "published" {
+		if f.Voided || f.Status != "published" {
 			return monthlyError("monthly_not_open", "status")
 		}
 		var e MonthlyEntry

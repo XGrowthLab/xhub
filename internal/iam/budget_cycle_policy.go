@@ -96,6 +96,11 @@ func budgetCyclePreview(s *xorm.Session, org string, in BudgetCycleInput, now ti
 		if err = applyBudgetHolds(s, nodes); err != nil {
 			return nil, err
 		}
+		teams := map[string]string{}
+		for _, m := range out.Members {
+			teams[m.TeamID] = m.TeamName
+		}
+		out.Capacity = cycleCapacity(nodes, org, teams)
 		if err = validateBulkUserBudgetTree(nodes, valid); err != nil {
 			if errors.Is(err, ErrQuotaAllocation) {
 				out.Issues = append(out.Issues, BudgetCycleIssue{Code: "budget_cycle_allocation"})
