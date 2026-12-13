@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { clients, period, policy, show, view } from "../../../tests/budgetCycleFixtures";
 import { BridgePanel, TeamLimits } from "../budget_cycles/Launch";
 import BenefitPanel from "./BenefitPanel";
+import { MyFormPermissions } from "./OrganizationRoles";
 import { LifecycleActions, AudiencePreview } from "./Lifecycle";
 import type { BenefitRow, MonthlyForm } from "./types";
 
@@ -252,4 +253,33 @@ it("uses a team target on request and a frozen id on approval", async () => {
     id: "r",
     reason: "Checked",
   });
+});
+
+/** 验证员工只能看到各动作自己的团队范围，缺失授权数据不升级到全组织，真实翻译和 DOM 由统一钩子清理。 */
+it("keeps personal grants scoped to their own teams", () => {
+  show(
+    <MyFormPermissions
+      organization={{
+        id: "org",
+        name: "Example",
+        can_manage_roles: false,
+        teams: [
+          { id: "a", name: "Alpha" },
+          { id: "b", name: "Beta" },
+        ],
+        permissions: ["entry.read", "usage.export", "entry.supplement"],
+        grants: [
+          { action: "entry.read", team_ids: ["a"] },
+          { action: "usage.export", team_ids: [] },
+        ],
+      }}
+    />,
+  );
+  fireEvent.click(screen.getByText("My form permissions"));
+  const descriptions = screen.getAllByRole("definition");
+  expect(descriptions).toHaveLength(3);
+  expect(descriptions[0]).toHaveTextContent("Alpha");
+  expect(descriptions[1]).toHaveTextContent(/all teams/i);
+  expect(descriptions[2]).toHaveTextContent(/Check the scope/);
+  expect(screen.queryByText("Beta")).not.toBeInTheDocument();
 });

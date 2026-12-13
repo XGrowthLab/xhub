@@ -23,7 +23,7 @@ import { MonthlyErrorNotice, MonthlySelect } from "./MonthlyControls";
 import MonthlyFormEditor from "./MonthlyFormEditor";
 import MonthlyResponse from "./MonthlyResponse";
 import MonthlyEntries from "./MonthlyEntries";
-import OrganizationRoles from "./OrganizationRoles";
+import OrganizationRoles, { MyFormPermissions } from "./OrganizationRoles";
 import QuotaApprovalsPanel from "@/components/quota_approvals/QuotaApprovalsPanel";
 import { quotaDeepLink } from "@/components/quota_approvals/state";
 import BudgetCyclesPanel from "@/components/budget_cycles/BudgetCyclesPanel";
@@ -253,6 +253,7 @@ export default function MonthlyFormsPanel({
                       </Button>
                     )}
                   </div>
+                  {tab === "mine" && <MyFormPermissions organization={organization} />}
                   <MonthlyErrorNotice error={forms.error || detail.error || (!publishing ? error : null)} />
                   {(forms.isError || detail.isError) && (
                     <Button
@@ -287,7 +288,6 @@ export default function MonthlyFormsPanel({
                     accessToken &&
                     (tab === "mine" ? (
                       <>
-                        {" "}
                         <MonthlyResponse
                           key={form.id}
                           form={form}

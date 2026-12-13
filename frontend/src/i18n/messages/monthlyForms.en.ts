@@ -1,4 +1,8 @@
 export const monthlyFormsEn = {
+  ownAccess: "My form permissions",
+  ownHelp:
+    "You can respond to forms assigned to you. To request corrections, exports or permission to apply for increases, contact your organization administrator and specify the teams you need.",
+  ownScope: "Check the scope with your organization administrator",
   benefits: {
     confirmedChoice: "Confirmed plan",
     title: "Plan delivery",

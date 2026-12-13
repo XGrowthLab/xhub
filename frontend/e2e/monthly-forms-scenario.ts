@@ -257,6 +257,10 @@ export function registerMonthlyFormsScenario(locale: Locale) {
       await login(page, worker.email, worker.password, locale);
       await expect(page.getByRole("link", { name: tr("title"), exact: true })).toBeVisible();
       await stableGoto(page, "/monthly-forms");
+      // 普通员工只查本人权限，不显示角色维护入口。两个语言版本均检查组织管理员申请指引。
+      await page.getByText(tr("ownAccess"), {exact:true}).click();
+      await expect(page.getByText(tr("ownHelp"), {exact:true})).toBeVisible();
+      await expect(page.getByRole("tab", {name:tr("roles"),exact:true})).toHaveCount(0);
       await selectForm(draft.id);
       await expect(page.getByText(title, { exact: true })).toBeVisible();
       await expect(page.getByText(description, { exact: true })).toBeVisible();

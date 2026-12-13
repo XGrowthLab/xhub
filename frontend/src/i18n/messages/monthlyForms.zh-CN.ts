@@ -1,4 +1,7 @@
 export const monthlyFormsZhCN = {
+  ownAccess: "我的填报权限",
+  ownHelp: "你可以填写发给自己的表单。如需补录、导出或申请提额等权限，请联系本组织管理员，并说明所需团队范围。",
+  ownScope: "范围由组织管理员确认",
   benefits: {
     confirmedChoice: "已确认方案",
     title: "方案发放",
