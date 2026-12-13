@@ -154,6 +154,14 @@ export function registerBudgetCyclesScenario(locale: Locale) {
       const publishing=page.getByRole("dialog");
       await expect(publishing.getByText(mt("planScope",{count:1}))).toBeVisible();
       await cycleSave(page,"/monthly-forms/"+form.id+"/publish","POST",()=>publishing.getByRole("button",{name:mt("publish"),exact:true}).click());
+      // 真实的单人发放名单须在两种语言下都能定位原组织和团队，不丢失当前的勾选与表单。
+      const budgetCheck=page.getByRole("region",{name:tr("launch.capacity"),exact:true});
+      await expect(page.getByText(mt("benefits.count",{count:1}),{exact:true}).first()).toBeVisible();
+      const orgLink=budgetCheck.getByRole("link",{name:tr("launch.orgDetail"),exact:true});
+      const teamLink=budgetCheck.getByRole("link",{name:tr("launch.teamDetail",{team:prefix+"-alpha-team"}),exact:true});
+      await expect(orgLink).toHaveAttribute("href",new RegExp("organizations\\?org="+encodeURIComponent(primary.org)+"$"));
+      await expect(teamLink).toHaveAttribute("href",new RegExp("teams\\?team="+encodeURIComponent(primary.team)+"$"));
+      await expect(teamLink).toHaveAttribute("target","_blank");
       await page.getByLabel(mt("benefits.pickAll"),{exact:true}).check();
       await page.getByRole("button",{name:new RegExp(mt("benefits.confirm"))}).click();
       const confirm=page.getByRole("dialog");

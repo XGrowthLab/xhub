@@ -2,6 +2,7 @@ import { cleanup, fireEvent, screen, within, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { clients, period, policy, show, view } from "../../../tests/budgetCycleFixtures";
 import { BridgePanel, TeamLimits } from "../budget_cycles/Launch";
+import Capacity from "../budget_cycles/Capacity";
 import BenefitPanel from "./BenefitPanel";
 import { MyFormPermissions } from "./OrganizationRoles";
 import { LifecycleActions, AudiencePreview } from "./Lifecycle";
@@ -129,6 +130,7 @@ it("confirms only eligible versions in the visible result", async () => {
   show(<BenefitPanel form={form} accessToken="session" />);
   expect(await screen.findByRole("button", { name: "Approve change" })).toBeDisabled();
   expect(screen.getByText(/Over target by/)).toBeVisible();
+  expect(screen.getByText("Members · 2")).toBeVisible();
   fireEvent.click(screen.getByLabelText("Changes only"));
   fireEvent.change(screen.getByPlaceholderText("Find a person or team"), { target: { value: "alice" } });
   expect(screen.queryByText("Bob")).not.toBeInTheDocument();
@@ -282,4 +284,27 @@ it("keeps personal grants scoped to their own teams", () => {
   expect(descriptions[1]).toHaveTextContent(/all teams/i);
   expect(descriptions[2]).toHaveTextContent(/Check the scope/);
   expect(screen.queryByText("Beta")).not.toBeInTheDocument();
+});
+
+/** 在超额预览中核对组织和团队的跳转、参数转义及缺失标识的降级；不实际打开窗口，统一卸载测试视图。 */
+it("links only known budget owners and preserves the review tab", () => {
+  const common = { gap: 10, limit: 50, available: 30, reserved: 40 };
+  show(
+    <Capacity
+      rows={[
+        { ...common, id: "org/1" },
+        { ...common, id: "team & 2", team: "研发" },
+        { ...common, id: "", team: "Missing" },
+      ]}
+    />,
+  );
+  const org = screen.getByRole("link", { name: "Open organization details in a new tab" });
+  const team = screen.getByRole("link", { name: "Open team 研发 in a new tab" });
+  expect(org).toHaveAttribute("href", "/ui/organizations?org=org%2F1");
+  expect(team).toHaveAttribute("href", "/ui/teams?team=team%20%26%202");
+  expect(team).toHaveAttribute("target", "_blank");
+  expect(org).toHaveAttribute("rel", "noopener noreferrer");
+  expect(screen.getByText("Missing")).toBeVisible();
+  expect(screen.queryByRole("link", { name: /Missing/ })).not.toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent(/affected limit/);
 });

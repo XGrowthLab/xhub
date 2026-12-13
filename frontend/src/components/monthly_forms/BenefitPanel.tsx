@@ -227,7 +227,7 @@ export default function BenefitPanel({
                 {admin && (
                   <>
                     <strong className="break-all">{r.name}</strong>
-                    <span className="text-xs text-muted-foreground">
+                    <span className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">
                       {r.team} · {t(`monthlyForms.source.${r.source}`)}
                     </span>
                   </>
@@ -249,7 +249,7 @@ export default function BenefitPanel({
                   </span>
                 )}
                 {r.effective !== target && (
-                  <span className="font-medium">
+                  <span className="min-w-0 font-medium [overflow-wrap:anywhere]">
                     {t(prefix + (r.state === "scheduled" ? "confirmedChoice" : "adjust"))} · {o?.label}
                   </span>
                 )}
@@ -270,7 +270,7 @@ export default function BenefitPanel({
                 ].map(([key, value]) => (
                   <div key={key}>
                     <dt className="text-muted-foreground">{t(prefix + key)}</dt>
-                    <dd className="mt-1 break-words text-sm font-medium">{value}</dd>
+                    <dd className="mt-1 text-sm font-medium [overflow-wrap:anywhere]">{value}</dd>
                   </div>
                 ))}
               </dl>

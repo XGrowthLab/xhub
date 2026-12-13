@@ -58,7 +58,7 @@ export const monthlyFormsZhCN = {
   linkedHint: "截止后由管理员核对确认，按已保存的周期发放。",
   collectHint: "用于登记和报表。个人额度沿用原规则。",
   enrollmentHint: "仅可发布给已纳入下一周期的成员。请用上方按钮带入下期日期，预留确认时间。",
-  optionReimburse: "报销 {index} (USD)",
+  optionReimburse: "报销上限 {index} (USD)",
   reimburseDisplay: "报销上限 {amount}",
   planScope: "预计覆盖 {count} 人",
   previewChoice: "员工将看到",
