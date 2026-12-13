@@ -72,3 +72,7 @@ sudo install -m 0644 deploy/update_manifest.py deploy/update_agent.py "$updater_
 ```
 
 The updater refresh preserves the deployed images, Compose configuration, and database. Check for the release again in the console after the service restarts.
+
+## Preloading private images
+
+Use a trusted release manifest. Preload the exact gateway and console digest references on the Docker host. The updater checks each digest, release, revision and database fingerprint before switching. If an image is missing the host must have registry read access. A tag alone is insufficient. Rollback uses local images only. Keep both current digests until the new deployment is verified. For an expansion upgrade from beta.14, install the new host updater and manifest module first. After a successful expansion, the previous version cannot be restored with the rollback button.

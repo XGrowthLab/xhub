@@ -282,12 +282,19 @@ class Compose:
         expected = (manifest["version"], manifest["revision"], manifest["database_compatibility"])
         for service in SERVICES:
             reference = manifest["images"][service]
-            pulling = pull
+            pulling = False
             try:
-                if pulling:
+                # 发布清单的摘要唯一绑定内容。已按摘要预装的私有镜像可离线复用，但仍与在线拉取走同一校验。
+                # 回退不得访问仓库；本地候选存在但标签或摘要不匹配时立即失败，不隐式替换。
+                try:
+                    image = self.image(reference)
+                except subprocess.CalledProcessError:
+                    if not pull:
+                        raise
+                    pulling = True
                     self.run("pull", reference, timeout=300)
                     pulling = False
-                image = self.image(reference)
+                    image = self.image(reference)
                 if (reference not in (image.get("RepoDigests") or [])
                         or self.release_labels(image["Config"].get("Labels")) != expected):
                     raise ImagePreparationError(service, "image_mismatch")

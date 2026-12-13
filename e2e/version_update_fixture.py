@@ -221,6 +221,10 @@ def main():
         console_url = "http://" + container_port(ids["console"], 80) + "/login"
         wait_for(lambda: endpoint(gateway_url) == base["version"] and endpoint(console_url) == base["version"])
 
+        if base_variant == 14:
+            # 正式清单已预装后停掉隔离仓库，证明两份镜像无需再次鉴权或下载即可完成扩展升级。
+            run("docker", "stop", registry_name)
+            print("Testing verified preloaded digests with the fixture registry offline", flush=True)
         ipc = directory / "ipc" / "updater.sock"
         state = directory / "state"
         out = resources.enter_context((directory / "agent.log").open("w"))
