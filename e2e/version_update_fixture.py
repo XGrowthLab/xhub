@@ -15,7 +15,9 @@ from urllib.request import urlopen
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from deploy.publish_release import Publisher
-from deploy.update_manifest import BASE_DATABASE_COMPATIBILITY, LEGACY_DATABASE_COMPATIBILITY, database_fingerprint
+from deploy.update_manifest import (
+    BASE_DATABASE_COMPATIBILITY, CYCLE_SOURCES, CYCLES_CONTRACT, LEGACY_DATABASE_COMPATIBILITY, database_fingerprint,
+)
 
 REGISTRY = os.environ.get("E2E_UPDATE_REGISTRY", "ghcr.io/distribution/distribution:3.0.0")
 NGINX = "nginx:1.28-alpine"
@@ -73,6 +75,10 @@ def make_release(directory, registry, variant, resources, update_compatibility):
         revision, compatibility = BETA_THREE_REVISION, BASE_DATABASE_COMPATIBILITY
     elif variant == 4:
         (release, revision, compatibility), = LEGACY_DATABASE_COMPATIBILITY
+    elif variant == 11:
+        release, revision, compatibility = sorted(CYCLE_SOURCES)[-1]
+    elif variant == 12:
+        revision, compatibility = "a0637fb9993b2c4190e87f9092b74baa668e7bb4", CYCLES_CONTRACT
     images = {}
     for service in ("gateway", "console"):
         config = directory / "nginx.conf"
@@ -127,6 +133,9 @@ def main():
             for script in ("update_agent.py", "update_manifest.py"):
                 (directory / script).write_text(run("git", "show", f"{BETA_THREE_REVISION}:deploy/{script}") + "\n")
             agent_path = directory / "update_agent.py"
+        expansion = os.environ.get("E2E_VERSION_EXPANSION") == "1"
+        if expansion:
+            base_variant = 11
         project = "xhub-upd-" + secrets.token_hex(4)
         registry_name = project + "-registry"
         run("docker", "run", "-d", "--name", registry_name, "-p", "127.0.0.1::5000", REGISTRY)
@@ -136,7 +145,7 @@ def main():
         registry = "localhost:" + registry_host.rsplit(":", 1)[1]
         print("Preparing versioned Compose images in a private test registry", flush=True)
         base, update, broken, incompatible = [
-            make_release(directory, registry, v, resources, update_compatibility) for v in (base_variant, 5, 6, 7)
+            make_release(directory, registry, v, resources, update_compatibility) for v in (base_variant, 12 if expansion else 5, 6, 7)
         ]
         # 在隔离 Registry 实测重跑发布重新发现同一摘要，GitHub 读写另由命令边界测试覆盖。
         publisher = Publisher("example/xhub", base["version"])
@@ -201,14 +210,18 @@ def main():
         assert run(*postgres, "-c", "SELECT label FROM rollout_marker;") == "original"
         assert run(*redis, "GET", "rollout-marker") == "original"
         saved = json.loads((state / "state.json").read_text())
-        assert saved["current"] == base and saved["error"] == "rolled_back" and not saved.get("pending")
-        assert endpoint(gateway_url) == endpoint(console_url) == base["version"]
+        expected = update if expansion else base
+        error = None if expansion else "rolled_back"
+        assert saved["current"] == expected and saved["error"] == error and not saved.get("pending")
+        if expansion:
+            assert not saved.get("previous")
+        assert endpoint(gateway_url) == endpoint(console_url) == expected["version"]
         stop(agent)
         agent = subprocess.Popen(agent_args, stdout=out, stderr=out, cwd=ROOT)
         resources.callback(stop, agent)
         status = wait_for(lambda: json.loads(run("curl", "-fsS", "--unix-socket", str(ipc), "http://localhost/status", timeout=4)))
-        assert status["current"] == base["version"] and status["error"] == "rolled_back" and status["channel"] == "beta"
-        print("Verified application rollback, durable state after updater restart, untouched PostgreSQL and Redis", flush=True)
+        assert status["current"] == expected["version"] and status["error"] == error and status["channel"] == "beta"
+        print("Verified application update, durable state after updater restart, untouched PostgreSQL and Redis", flush=True)
         return 0
 
 

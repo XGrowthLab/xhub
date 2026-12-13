@@ -25,6 +25,16 @@ LEGACY_DATABASE_COMPATIBILITY = {
      "3893505e9d4a5959e4d51abd18808a1d40dd5aed9efca13590ad8f058061a142"): BASE_DATABASE_COMPATIBILITY,
 }
 
+# 仅登记实际发布过且演练过旧库升级的来源三元组。新表可由旧版忽略，但启用新预算周期后，
+# 旧网关无法执行新规则。因此只允许前向升级，同标识回退与失败时恢复由执行器分别处理。
+BEFORE_CYCLES = "2038709c41a336fc0164f80d8bf2104f1150c600171cc5b93bb824aa40a627e7"
+CYCLES_CONTRACT = "13c61d06b4338d4a05e9f8f85012930ac127fdd7ad47989d8823d1d69bdcdb60"
+FIRST_CYCLE_RELEASE = ("v0.1.0-beta.12", "a0637fb9993b2c4190e87f9092b74baa668e7bb4")
+CYCLE_SOURCES = frozenset({
+    ("v0.1.0-beta.10", "43627211ca36293145b00abc38d37b8c96f576fb", BEFORE_CYCLES),
+    ("v0.1.0-beta.11", "664280977d81f77f213a070837ef187e53059334", BEFORE_CYCLES),
+})
+
 # 修改无法从迁移源码识别的持久化格式时递增此版本。启动和 xorm 隐式建表代码没有独立 SQL 文件，
 # 必须和显式迁移一起参与标识。普通日志查询、路由和界面代码不影响标识。
 DATABASE_FORMAT_VERSION = 1
@@ -92,13 +102,31 @@ def database_contract_fingerprint(root):
 def database_fingerprint(root):
     """生成发布清单和镜像标签使用的数据库标识；旧基线仅在 root 的兼容指纹一致时复用。"""
     contract = database_contract_fingerprint(root)
-    return BASE_DATABASE_COMPATIBILITY if contract == BASE_DATABASE_CONTRACT else contract
+    # 发布阶段只对验证过双向读写、失败重启和回退的完整源码指纹复用旧标识。
+    # 未登记的新列、迁移、依赖或格式改动均产生独立标识，无须让主机猜测 SQL 的语义。
+    reversible = {BASE_DATABASE_CONTRACT: BASE_DATABASE_COMPATIBILITY}
+    return reversible.get(contract, contract)
 
 
 def database_compatibility_key(manifest):
     """把已校验清单映射为可比较标识，供主机检查、升级和回退使用；不修改清单、摘要或镜像标签。"""
     identity = (manifest["version"], manifest["revision"], manifest["database_compatibility"])
     return LEGACY_DATABASE_COMPATIBILITY.get(identity, manifest["database_compatibility"])
+
+
+def database_transition(current, target):
+    """按已验证的运行和候选清单返回同组、单向扩展或禁止。检查和切换共用，忽略发布说明和浏览器参数。"""
+    if not current or not target:
+        return "blocked"
+    if database_compatibility_key(current) == database_compatibility_key(target):
+        return "same"
+    source = (current["version"], current["revision"], current["database_compatibility"])
+    if source not in CYCLE_SOURCES or target["database_compatibility"] != CYCLES_CONTRACT:
+        return "blocked"
+    # 首个已知标签必须匹配原提交，后续沿用相同结构的发布还要核验清单和两个镜像的摘要与标签。
+    if (target["version"], target["revision"]) == FIRST_CYCLE_RELEASE:
+        return "expand"
+    return "expand" if version_key(target["version"]) > version_key(FIRST_CYCLE_RELEASE[0]) else "blocked"
 
 
 def main():

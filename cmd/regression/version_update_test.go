@@ -36,7 +36,7 @@ func TestVersionUpdateAdminBoundary(t *testing.T) {
 				_, _ = w.Write([]byte(`{"enabled":true,"current_build":{"revision":"` + strings.Repeat("1", 40) + `","main":true,"path":"secret"}}`))
 				return
 			}
-			_, _ = w.Write([]byte("{\"enabled\":true,\"stage\":\"idle\",\"current\":\"v0.1.0-beta.1\",\"host_path\":\"secret\"}"))
+			_, _ = w.Write([]byte(`{"enabled":true,"stage":"idle","current":"v0.1.0-beta.1","host_path":"secret","candidate":{"version":"v0.1.0-beta.2","revision":"` + strings.Repeat("1", 40) + `","compatible":true,"database_expansion":true,"sql":"secret"}}`))
 		case "/apply":
 			var target map[string]string
 			if err := json.NewDecoder(r.Body).Decode(&target); err != nil {
@@ -85,6 +85,13 @@ func TestVersionUpdateAdminBoundary(t *testing.T) {
 	r := h.do("GET", versionUpdatePath, admin, nil)
 	if r.status != 200 || r.json()["current"] != "v0.1.0-beta.1" || r.json()["host_path"] != nil {
 		t.Fatalf("unexpected version state: %+v", r)
+	}
+	candidate, _ := r.json()["candidate"].(map[string]any)
+	if candidate["database_expansion"] != true || candidate["sql"] != nil {
+		t.Fatalf("管理员页面的迁移提示缺失或暴露内部指令: %+v", r)
+	}
+	if resp := h.do("POST", versionUpdatePath+"/apply", admin, map[string]any{"version": version["version"], "revision": version["revision"], "database_expansion": true}); resp.status != 400 {
+		t.Fatalf("客户端不能自行批准数据库变化: %d", resp.status)
 	}
 	sourceBuild.Store(true)
 	buildState := h.do("GET", versionUpdatePath, admin, nil)

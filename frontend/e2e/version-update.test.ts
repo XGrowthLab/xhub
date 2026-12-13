@@ -42,6 +42,26 @@ test("version update switches both application images and restores a failed rele
   await expect(page.getByRole("alert").filter({ hasText: "检查更新失败，请检查发布源和运行中的镜像。" })).toBeVisible();
   await expectRunningVersions(page, baseVersion);
   copyFileSync(join(dirname(feed), "update.json"), feed);
+  // 直接使用真实执行器批准的来源标签。取消不得换镜像，扩展成功后不提供会忽略新周期规则的回退。
+  if (process.env.E2E_VERSION_EXPANSION === "1") {
+    await page.getByRole("button", { name: "检查更新", exact: true }).click();
+    const apply = page.getByRole("button", { name: "立即更新", exact: true });
+    await expect(apply).toHaveAccessibleDescription(/自动补齐数据库结构/);
+    await apply.click();
+    await expect(page.getByRole("dialog")).toHaveAccessibleDescription(/备份/);
+    await page.getByRole("button", { name: "取消", exact: true }).click();
+    await expectRunningVersions(page, baseVersion);
+    await page.getByRole("button", { name: "English", exact: true }).click();
+    await page.getByRole("tab", { name: "Version updates", exact: true }).click();
+    const button = page.getByRole("button", { name: "Update now", exact: true });
+    await expect(button).toHaveAccessibleDescription(/cannot roll back/);
+    await button.click();
+    await page.getByRole("dialog").getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(page.getByText("Operation complete. Current version v0.1.0-beta.12.", { exact: true })).toBeVisible({ timeout: 30000 });
+    await expectRunningVersions(page, "v0.1.0-beta.12");
+    await expect(page.getByRole("button", { name: "Roll back", exact: true })).toHaveCount(0);
+    return;
+  }
   await page.getByRole("button", { name: "检查更新", exact: true }).click();
   await expect(page.getByRole("heading", { name: /可更新到 v0\.1\.0-beta\.5/ })).toBeVisible();
   await expect(page.getByText("测试版", { exact: true })).toBeVisible();
@@ -77,7 +97,7 @@ test("version update switches both application images and restores a failed rele
   const check = page.getByRole("button", { name: "Check for updates", exact: true });
   await check.click();
   await expect(page.getByRole("heading", { name: /Update to v0\.1\.0-beta\.7 available/ })).toBeVisible();
-  await expect(page.getByText(/The database compatibility identifiers differ/)).toBeVisible();
+  await expect(page.getByText(/Automatic migration has not been verified/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Update now", exact: true })).toBeDisabled();
 
   copyFileSync(join(dirname(feed), "broken.json"), feed);

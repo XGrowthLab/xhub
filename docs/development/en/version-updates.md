@@ -29,11 +29,25 @@ The updater downloads and verifies both images before the switch. Gateway shutdo
 
 The standard installation uses /opt/xhub/docker-compose.yml. For a source deployment update, rebuild both images and recreate the application services with this file. The service manages compose.override.json in its state directory after the first in-console image switch. Include this file after the base Compose file in subsequent manual Compose operations. Retain the previous images while their rollback point is in use. Keep the state.json record restricted to deployment administrators.
 
-Console updates require matching database compatibility identifiers. Release CI fingerprints table and migration SQL, Go migrations, ORM table definitions, startup code, storage formats, and dependency locks. Ordinary changes to log queries keep the same identifier. Put new migrations in a `migrations` directory or name them `*_migration.go`. Increment `DATABASE_FORMAT_VERSION` in `deploy/update_manifest.py` when introducing an incompatible stored format outside the fingerprinted sources. Use the host release procedure when the identifier changes. See [deployment backup inventory and rotation](deployment-backup-rotation.md).
+### When to use Update now
 
-### Updating from beta.3 or beta.4
+| Check result | Admin action | Rollback |
+| --- | --- | --- |
+| Same compatibility ID or an approved equivalent | Confirm in the console | Keeps the last compatible image pair |
+| Verified one-way expansion | Verify a restorable backup and confirm once | Tries to restore the original images on failure. No downgrade to old budget rules after success |
+| Unknown transition, destructive change or missing paired release | Follow the host release procedure | Verify a recovery plan first |
 
-The fixed release keeps the `beta.3` compatibility identifier. On `beta.3`, check the beta channel and select **Update now** when the fixed release appears. Installations running `beta.4` with an older host updater need a one-time updater refresh. While the updater is idle, run these commands from the fixed release source directory. With a custom installation, use the directory from the systemd unit's `ExecStart`.
+Official beta.10 and beta.11 can move to the database contract introduced in beta.12. Later releases with the same target fingerprint also qualify. Install both updated Python files on the host once using the steps below. Replacing the application images alone leaves the host process unchanged. Older consoles lack the new expansion notice. Check your backup, free space and maintenance window. Pause administrative writes and leave new cycles disabled until the switch completes.
+
+The new gateway runs its built-in idempotent migrations at startup for monthly forms, budget cycles, approvals and the nullable retry field. The agent never runs remote SQL or creates or restores backups. Table locks can delay startup. Failed switches restore application images only and retain added structures and existing records. Older gateways cannot enforce new cycle rules. Avoid manual downgrades after enabling cycles. If recovery fails, inspect the services, billing queue and database before restoring anything that might overwrite new charges.
+
+### Reviewing compatibility for a release
+
+Release CI fingerprints DDL, migrations, ORM definitions, startup code, storage formats and dependency locks. Put new migrations in a `migrations` directory or name them `*_migration.go`. Bump `DATABASE_FORMAT_VERSION` in `deploy/update_manifest.py` for incompatible format changes outside those inputs. Register a precise fingerprint in `database_fingerprint` for two-way compatibility only after testing legacy upgrades, restart, reads and writes by both versions, billing replay and rollback. This keeps existing agents usable. For one-way changes, register verified sources and target in `database_transition` and refresh the host updater. An `IF NOT EXISTS` clause cannot establish compatibility on its own. See [backup inventory and rotation](deployment-backup-rotation.md).
+
+### Refresh the host updater
+
+When the updater is idle, run these commands from a trusted source checkout containing the new updater. For a custom installation use the directory from the systemd unit’s `ExecStart`. This preserves images and data. Check for updates again after the restart. The legacy beta.3 and beta.4 mapping remains available.
 
 ```sh
 updater_dir=/opt/xhub/updater

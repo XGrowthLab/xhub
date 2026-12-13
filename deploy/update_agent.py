@@ -21,9 +21,9 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 import uuid
 
 if __package__:
-    from .update_manifest import COMPAT_LABEL, MANIFEST_NAME, NAMESPACE, REPO, REVISION, SERVICES, database_compatibility_key, validate_manifest, version_key
+    from .update_manifest import COMPAT_LABEL, MANIFEST_NAME, NAMESPACE, REPO, REVISION, SERVICES, database_transition, validate_manifest, version_key
 else:
-    from update_manifest import COMPAT_LABEL, MANIFEST_NAME, NAMESPACE, REPO, REVISION, SERVICES, database_compatibility_key, validate_manifest, version_key
+    from update_manifest import COMPAT_LABEL, MANIFEST_NAME, NAMESPACE, REPO, REVISION, SERVICES, database_transition, validate_manifest, version_key
 
 ACTIVE = {"checking", "pulling", "switching", "recovering"}
 CHANNELS = {"stable", "beta"}
@@ -347,6 +347,10 @@ class Agent:
                 prior = validate_manifest(pending["prior"], self.compose.namespace)
                 target = validate_manifest(pending["target"], self.compose.namespace)
                 action = pending.get("action")
+                mode = database_transition(prior, target)
+                if mode == "blocked" or (mode == "expand" and action != "apply"):
+                    # 持久事务缺少可信的方向或结构时不能把不兼容镜像当作恢复目标。
+                    raise ValueError("unrecognized database transition")
                 if action in {"apply", "rollback"} and self.compose.healthy(target):
                     self.complete(prior, target, action)
                 else:
@@ -360,7 +364,9 @@ class Agent:
     def complete(self, prior, target, action):
         """健康切换后同时保存当前版本、回退点并清除事务。写入失败保留现场，避免回退已经健康的新版本。"""
         try:
-            self.record(current=target, previous=prior if action == "apply" else None,
+            # 自动恢复只发生在未通过健康检查的切换期间。成功后新功能可能已写入旧版不认识的周期状态。
+            reversible = action == "apply" and database_transition(prior, target) == "same"
+            self.record(current=target, previous=prior if reversible else None,
                         pending=None, stage="succeeded", error=None)
         except Exception:
             self.log_failure("record completion")
@@ -391,6 +397,8 @@ class Agent:
         with self.lock:
             state = self.state
             current, previous = state.get("current"), state.get("previous")
+            if previous and database_transition(current, previous) != "same":
+                previous = None
             checked = state.get("checked")
             candidate = None
             checked_at = state.get("checked_at", 0)
@@ -400,10 +408,11 @@ class Agent:
                 manifest = checked["manifest"]
                 key = version_key(manifest["version"])
                 if (self.releases.beta or key[3] == 3) and (not current or key > version_key(current["version"])):
+                    mode = database_transition(current, manifest)
                     candidate = {"version": manifest["version"], "revision": manifest["revision"],
                                  "prerelease": version_key(manifest["version"])[3] < 3,
-                                 "notes": checked["notes"], "compatible": bool(current and
-                                     database_compatibility_key(current) == database_compatibility_key(manifest))}
+                                 "notes": checked["notes"], "compatible": mode != "blocked",
+                                 "database_expansion": mode == "expand"}
             return {"enabled": True, "channel": "beta" if self.releases.beta else "stable",
                     "channel_switch_enabled": self.channel_switch, "stage": state["stage"],
                     "current": current["version"] if current else None,
@@ -428,7 +437,8 @@ class Agent:
                 target = self.state["checked"]["manifest"]
             elif action == "rollback":
                 target = self.state.get("previous")
-                if not target or not current or body.get("version") != target["version"]:
+                if (database_transition(current, target) != "same"
+                        or body.get("version") != target["version"]):
                     return 409, "invalid_target"
             else:
                 target = None
@@ -481,7 +491,8 @@ class Agent:
                 self.record(current=current, current_build=build)
                 self.record(checked=self.releases.latest(), checked_at=int(time.time()), stage="idle")
                 return
-            if current != expected or database_compatibility_key(target) != database_compatibility_key(current):
+            mode = database_transition(current, target)
+            if current != expected or mode == "blocked" or (mode == "expand" and action != "apply"):
                 self.record(stage="failed", error="invalid_target")
                 return
             self.compose.prepare(target, pull=action == "apply")

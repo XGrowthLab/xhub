@@ -77,23 +77,25 @@ it("renders a blocked candidate without an actionable update", async () => {
   vi.mocked(versionUpdateStatus).mockResolvedValue(blocked);
   const user = userEvent.setup();
   render(<I18nProvider initialLocale="en"><VersionUpdates /></I18nProvider>);
-  expect(await screen.findByText(/The database compatibility identifiers differ/)).toBeVisible();
+  expect(await screen.findByText(/Automatic migration has not been verified/)).toBeVisible();
   expect(screen.getByRole("button", { name: "Update now" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Update now" })).toHaveAccessibleDescription(/The database compatibility identifiers differ/);
+  expect(screen.getByRole("button", { name: "Update now" })).toHaveAccessibleDescription(/Automatic migration has not been verified/);
   await user.click(screen.getByText("View release notes"));
   expect(screen.getByText(blocked.candidate.notes)).toBeVisible();
 });
 
 /** 有运行构建且缺发布基线时，两种语言展示最新发布和真实限制，结束后卸载并停止轮询。 */
 it.each([
-  ["zh-CN", "渠道最新发布 v0.1.0-beta.2", "立即更新", /当前部署缺少可回退的发布版本/, /数据库兼容标识不同/],
-  ["en", "Latest channel release v0.1.0-beta.2", "Update now", /needs a release to roll back to/, /database compatibility identifiers differ/],
-] as const)("shows the main commit and correct blocking reason in %s", async (locale, heading, update, reason, wrongReason) => {
+  ["zh-CN", "渠道最新发布 v0.1.0-beta.2", "立即更新", /当前部署缺少可回退的发布版本/, /尚未验证这两个版本可以自动迁移/],
+  ["en", "Latest channel release v0.1.0-beta.2", "Update now", /needs a release to roll back to/, /Automatic migration has not been verified/],
+] as const)("shows the main commit and correct blocking reason in %s", async (...scenario) => {
+  const [locale, heading, update, reason, wrongReason] = scenario;
   const revision = "e107582706b4fd37f299c48a7af0da593b2c2bfb";
-  vi.mocked(versionUpdateStatus).mockResolvedValue({
+  const untagged = {
     ...installed, current: undefined, current_build: { main: true, revision },
     candidate: { ...target, compatible: false },
-  });
+  };
+  vi.mocked(versionUpdateStatus).mockResolvedValue(untagged);
   render(<I18nProvider initialLocale={locale}><VersionUpdates /></I18nProvider>);
   expect(await screen.findByText("main · e107582")).toHaveAttribute("title", revision);
   expect(screen.getByRole("heading", { name: new RegExp(heading) })).toBeVisible();
@@ -114,4 +116,25 @@ it("prevents new operations while an incomplete deployment requires recovery", a
   for (const name of ["Check for updates", "Update now", "Roll back", "Switch to stable channel"]) {
     expect(screen.getByRole("button", { name })).toBeDisabled();
   }
+});
+
+/** 两种语言都需在提交前说明单向扩展和备份要求，取消不发请求，确认只提交已预览的版本与提交号。卸载后清除轮询。 */
+it.each([
+  ["zh-CN", "立即更新", "取消", "确认执行", /成功后无法在此回退/, /可恢复的数据库备份/],
+  ["en", "Update now", "Cancel", "Confirm", /cannot roll back/, /restorable database backup/],
+] as const)("explains the one-way expansion before confirmation in %s", async (...scenario) => {
+  const [locale, apply, cancel, confirm, limit, backup] = scenario;
+  const user = userEvent.setup();
+  vi.mocked(versionUpdateStatus).mockResolvedValue({ ...installed, candidate: { ...target, database_expansion: true } });
+  vi.mocked(submitVersionUpdate).mockResolvedValueOnce({ ...installed, stage: "pulling" });
+  render(<I18nProvider initialLocale={locale}><VersionUpdates /></I18nProvider>);
+  const update = await screen.findByRole("button", { name: apply });
+  expect(update).toHaveAccessibleDescription(limit);
+  await user.click(update);
+  expect(screen.getByRole("dialog")).toHaveAccessibleDescription(backup);
+  await user.click(screen.getByRole("button", { name: cancel }));
+  expect(submitVersionUpdate).not.toHaveBeenCalled();
+  await user.click(update);
+  await user.click(screen.getByRole("button", { name: confirm }));
+  expect(submitVersionUpdate).toHaveBeenCalledExactlyOnceWith("apply", { version: target.version, revision: target.revision });
 });
