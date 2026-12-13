@@ -8,7 +8,7 @@ import { GATEWAY, MASTER, UPSTREAM, login, loginAdmin, selectFailureSeverity, se
 
 /** 注册中英文磁盘账单恢复闭环；前置无 Redis 的真实网关、私有数据库和本地供应商，从 Playground 发起唯一推理后关闭整个IAM连接池。
  * 验证页面成功、磁盘账单恢复及正文存储失败提示，再并发发送 16 个普通与流式对话并从日志详情和监控核对费用与用量；两次准入被拒后，核对首笔恢复请求的唯一账单和个人扣费。
- * 首次恢复后重投同一证据，再验证一批并发和随后单独到达的请求各自只扣一次。finally 移除故障和模型，运行器回收账单及 schema。 */
+ * 首次恢复后重投同一证据，再验证并发、紧随流结束的请求和排空后单独到达的请求各自只扣一次。finally 移除故障和模型，运行器回收账单及 schema。 */
 export function registerUsageSpoolScenario(locale: "en" | "zh-CN") {
   test("durable disk billing recovers after database disconnect " + locale, async ({ page }) => {
     test.setTimeout(120000);
@@ -191,6 +191,15 @@ export function registerUsageSpoolScenario(locale: "en" | "zh-CN") {
           return id;
         }),
       );
+      // 流的结束帧可能先于账单提交到达。立即用同一身份追发新请求，不能等测试先轮询到队列排空。
+      const next = await page.request.post(GATEWAY + "/v1/chat/completions", {
+        headers,
+        data: { model, messages: [{ role: "user", content: "Verify billing immediately after the streaming burst." }] },
+      });
+      expect(next.status(), await next.text()).toBe(200);
+      expect((await next.json()).choices[0].message.content).toBe("e2e-ok");
+      const nextID = next.headers()["x-litellm-call-id"];
+      expect(nextID).toBeTruthy();
       // 普通与 SSE 完成后，实际扣费和本机快照确认都必须收敛，合并写盘不能遗留待确认或隔离证据。
       await expect.poll(async () => {
         const snapshot = await page.request.post(control + "/usage-spool/state", { data: { model } });
@@ -205,7 +214,7 @@ export function registerUsageSpoolScenario(locale: "en" | "zh-CN") {
       expect(single.status(), await single.text()).toBe(200);
       const singleID = single.headers()["x-litellm-call-id"];
       expect(singleID).toBeTruthy();
-      const paidIDs = [...concurrentIDs, singleID];
+      const paidIDs = [...concurrentIDs, nextID, singleID];
       const expectedCalls = 1 + paidIDs.length;
       expect(new Set([callID, ...paidIDs]).size).toBe(expectedCalls);
       await expect
