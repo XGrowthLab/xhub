@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowDownToLine, CircleCheck, RotateCcw, Server } from "lucide-react";
+import { ArrowDownToLine, CircleCheck, Database, RotateCcw, Server } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -12,7 +12,7 @@ import { submitVersionUpdate, versionUpdateStatus, type UpdateAction, type Updat
 const activeStages = new Set(["checking", "pulling", "switching", "recovering"]);
 const failures = new Set(["interrupted", "rolled_back", "recovery_required", "check_failed", "prepare_failed", "invalid_target"]);
 
-type Confirmation = { action: "apply"; version: string; revision: string } | { action: "rollback"; version: string };
+type Confirmation = { action: "apply"; version: string; revision: string; expansion?: boolean } | { action: "rollback"; version: string };
 
 /** 展示当前渠道的发布信息。存在发布基线时才显示数据库兼容判断，发布说明只按纯文本渲染。 */
 function ReleasePreview({ candidate, hasBaseline }: {
@@ -20,6 +20,7 @@ function ReleasePreview({ candidate, hasBaseline }: {
   hasBaseline: boolean;
 }) {
   const t = useT();
+  const canApply = hasBaseline && candidate.compatible;
   return (
     <section aria-label={t("versionUpdates.target")} className="space-y-2 rounded-lg border p-4">
       <h4 className="flex flex-wrap items-center gap-2 font-medium">
@@ -31,6 +32,16 @@ function ReleasePreview({ candidate, hasBaseline }: {
           {t(hasBaseline ? "versionUpdates.incompatible" : "versionUpdates.bootstrap")}
         </p>
       )}
+      {canApply && candidate.database_expansion && (
+        <div id="version-update-expansion" className="flex items-start gap-3 rounded-md border border-amber-500/30 bg-amber-500/5 p-3 text-sm">
+          <Database aria-hidden className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-400" />
+          <div className="min-w-0 space-y-1">
+            <p className="font-medium">{t("versionUpdates.expandTitle")}</p>
+            <p className="text-muted-foreground">{t("versionUpdates.expandDetails")}</p>
+            <p>{t("versionUpdates.expandLimit")}</p>
+          </div>
+        </div>
+      )}
       {candidate.notes && (
         <details>
           <summary className="cursor-pointer text-sm">{t("versionUpdates.notes")}</summary>
@@ -39,6 +50,37 @@ function ReleasePreview({ candidate, hasBaseline }: {
       )}
     </section>
   );
+}
+
+/** 根据执行器发布的候选版本渲染更新按钮。阻止不可升级的组合，点击时将预览信息交给父组件确认。 */
+function ApplyUpdate({ candidate, hasBaseline, blocked, onConfirm }: {
+  candidate: NonNullable<VersionUpdateStatus["candidate"]>;
+  hasBaseline: boolean;
+  blocked: boolean;
+  onConfirm: (target: Confirmation) => void;
+}) {
+  const t = useT();
+  const canApply = hasBaseline && candidate.compatible;
+  const expansionNote = candidate.database_expansion ? "version-update-expansion" : undefined;
+  const target: Confirmation = {
+    action: "apply", version: candidate.version, revision: candidate.revision, expansion: candidate.database_expansion,
+  };
+  return (
+    <Button type="button" disabled={blocked || !canApply}
+      aria-describedby={canApply ? expansionNote : "version-update-block-reason"}
+      onClick={() => onConfirm(target)}>
+      <ArrowDownToLine aria-hidden className="size-4" />{t("versionUpdates.apply")}
+    </Button>
+  );
+}
+
+/** 用已检查的运行信息显示发布标签或构建短提交。缺少基线时不推断版本，保留完整提交号供核对。 */
+function InstalledVersion({ current, current_build: build }: Pick<VersionUpdateStatus, "current" | "current_build">) {
+  const t = useT();
+  const fallback = build
+    ? t(build.main ? "versionUpdates.mainBuild" : "versionUpdates.commitBuild", { revision: build.revision.slice(0, 7) })
+    : t("versionUpdates.unknown");
+  return <dd className="font-medium" title={build?.revision}>{current ?? fallback}</dd>;
 }
 
 /** 显示主机状态、检查与渠道按钮，并把需确认的镜像切换交给父组件。忙或恢复时禁用操作。 */
@@ -52,15 +94,12 @@ function UpdateDetails({ status, active, busy, onCheck, onChannel, onConfirm }: 
 }) {
   const t = useT();
   const { candidate, current, current_build: build, previous, stage, error } = status;
-  const currentLabel = current ?? (build
-    ? t(build.main ? "versionUpdates.mainBuild" : "versionUpdates.commitBuild", { revision: build.revision.slice(0, 7) })
-    : t("versionUpdates.unknown"));
   const blocked = busy || status.recovery_required;
   const checkedCurrent = status.checked && !candidate && stage === "idle";
   return (
     <>
       <dl className="grid gap-3 rounded-lg border bg-muted/20 p-4 sm:grid-cols-3">
-        <div><dt className="text-sm text-muted-foreground">{t("versionUpdates.current")}</dt><dd className="font-medium" title={build?.revision}>{currentLabel}</dd></div>
+        <div><dt className="text-sm text-muted-foreground">{t("versionUpdates.current")}</dt><InstalledVersion current={current} current_build={build} /></div>
         <div><dt className="text-sm text-muted-foreground">{t("versionUpdates.channel")}</dt><dd className="font-medium">{t(status.channel === "beta" ? "versionUpdates.beta" : "versionUpdates.stable")}</dd></div>
         <div><dt className="text-sm text-muted-foreground">{t("versionUpdates.previous")}</dt><dd className="font-medium">{previous ?? t("versionUpdates.none")}</dd></div>
       </dl>
@@ -78,11 +117,7 @@ function UpdateDetails({ status, active, busy, onCheck, onChannel, onConfirm }: 
           onClick={() => onChannel(status.channel === "beta" ? "stable" : "beta")}>
           {t(status.channel === "beta" ? "versionUpdates.switchToStable" : "versionUpdates.switchToBeta")}
         </Button>}
-        {candidate && <Button type="button" disabled={blocked || !current || !candidate.compatible}
-          aria-describedby={!current || !candidate.compatible ? "version-update-block-reason" : undefined}
-          onClick={() => onConfirm({ action: "apply", version: candidate.version, revision: candidate.revision })}>
-          <ArrowDownToLine aria-hidden className="size-4" />{t("versionUpdates.apply")}
-        </Button>}
+        {candidate && <ApplyUpdate candidate={candidate} hasBaseline={Boolean(current)} blocked={Boolean(blocked)} onConfirm={onConfirm} />}
         {previous && <Button type="button" variant="outline" disabled={blocked || !current}
           onClick={() => onConfirm({ action: "rollback", version: previous })}>
           <RotateCcw aria-hidden className="size-4" />{t("versionUpdates.rollback")}
@@ -148,7 +183,8 @@ export default function VersionUpdates() {
       if (alive.current && epoch === activity.current) {
         const response = error instanceof ApiError ? error : null;
         const type = (response?.body as { error?: { type?: string } } | null)?.error?.type;
-        setRequestError(response?.status === 409 ? "conflict" : type === "update_channel_locked" ? "channelLocked" : "unavailable");
+        const fallback = type === "update_channel_locked" ? "channelLocked" : "unavailable";
+        setRequestError(response?.status === 409 ? "conflict" : fallback);
       }
     } finally {
       if (epoch === activity.current) activity.current++;
@@ -156,11 +192,11 @@ export default function VersionUpdates() {
     }
   }
 
-  /** 确认弹窗触发一次已选操作；弹窗无有效目标时直接返回。 */
+  /** 确认时仅发送原有版本参数。扩展提示来自执行器的预览，不能作为浏览器批准迁移的凭据。 */
   function confirmTarget() {
     if (!confirm) return;
-    const { action, ...target } = confirm;
-    void submit(action, target);
+    const { action, version } = confirm;
+    void submit(action, confirm.action === "apply" ? { version, revision: confirm.revision } : { version });
   }
 
   return (
@@ -183,7 +219,8 @@ export default function VersionUpdates() {
         <Dialog open={!!confirm} onOpenChange={(open) => { if (!open) setConfirm(null); }}>
           <DialogContent>
             <DialogTitle>{t(confirm?.action === "rollback" ? "versionUpdates.confirmRollback" : "versionUpdates.confirmApply", { version: confirm?.version ?? "" })}</DialogTitle>
-            <DialogDescription>{t("versionUpdates.confirmDescription")}</DialogDescription>
+            <DialogDescription>{t(confirm?.action === "apply" && confirm.expansion
+              ? "versionUpdates.confirmExpand" : "versionUpdates.confirmDescription")}</DialogDescription>
             <div className="flex justify-end gap-2">
               <Button type="button" variant="outline" onClick={() => setConfirm(null)}>{t("versionUpdates.cancel")}</Button>
               <Button disabled={busy || !confirm} type="button" onClick={confirmTarget}>{t("versionUpdates.confirm")}</Button>

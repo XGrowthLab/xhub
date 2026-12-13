@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from deploy.update_manifest import (
+    BEFORE_CYCLES, CYCLES_CONTRACT, CYCLE_SOURCES, database_transition,
     BASE_DATABASE_COMPATIBILITY, DATABASE_CONTRACT_FILES, LEGACY_DATABASE_COMPATIBILITY, MANIFEST_NAME,
     NAMESPACE, database_compatibility_key, database_contract_fingerprint, database_fingerprint, validate_manifest, version_key,
 )
@@ -137,6 +138,70 @@ class UpdateTests(unittest.TestCase):
         result = self.agent.submit("apply", {"actor": "test-admin", "version": self.next["version"],
                                              "revision": self.next["revision"]})
         self.assertEqual(result[0], 202)
+
+    def cycle_releases(self):
+        """将临时执行器指向已知来源和扩展目标，返回清单对；只写临时状态，随测试目录清理。"""
+        tag, sha, fingerprint = sorted(CYCLE_SOURCES)[-1]
+        self.base = {**manifest(1), "version": tag, "revision": sha, "database_compatibility": fingerprint}
+        self.next = {**manifest(2), "version": "v0.1.0-beta.12", "revision": "a0637fb9993b2c4190e87f9092b74baa668e7bb4",
+                     "database_compatibility": CYCLES_CONTRACT}
+        self.compose.running = self.base
+        save_json(self.source, self.next)
+        return self.base, self.next
+
+    def test_expansion_is_directional_and_requires_reviewed_contract(self):
+        """校验不同基线、错误提交、缺失来源和未登记结构，禁止通过版本号或反向匹配放行；清理临时清单。"""
+        old, new = self.cycle_releases()
+        for tag, sha, contract in CYCLE_SOURCES:
+            source = {**old, "version": tag, "revision": sha, "database_compatibility": contract}
+            self.assertEqual(database_transition(source, new), "expand")
+            self.assertEqual(database_transition(new, source), "blocked")
+        for override in ({"version": "v0.1.0-beta.9"}, {"revision": "f" * 40}, {"database_compatibility": "c" * 64}):
+            self.assertEqual(database_transition({**old, **override}, new), "blocked")
+        self.assertEqual(database_transition(None, new), "blocked")
+        self.assertEqual(database_transition(old, {**new, "revision": "e" * 40}), "blocked")
+        later = {**new, "version": "v0.1.0-beta.13", "revision": "b" * 40}
+        self.assertEqual(database_transition(old, later), "expand")
+        self.assertEqual(database_transition(new, later), "same")
+        self.assertEqual(database_transition(old, {**new, "version": old["version"]}), "blocked")
+        self.assertEqual(database_transition(old, {**new, "database_compatibility": "f" * 64}), "blocked")
+        self.assertEqual(database_transition(old, {**new, "database_compatibility": BEFORE_CYCLES}), "same")
+
+    def test_expansion_recovers_only_during_switch(self):
+        """扩展升级失败恢复，成功后重启不再回退到缺少新规则的版本；伪造旧回退状态也被拒，目录自动删除。"""
+        old, new = self.cycle_releases()
+        candidate = self.check()["candidate"]
+        self.assertTrue(candidate["compatible"] and candidate["database_expansion"])
+        self.compose.fail = new
+        self.apply()
+        self.assertEqual(self.await_idle()["error"], "rolled_back")
+        self.assertEqual(self.compose.running, old)
+        self.compose.fail = None
+        self.check()
+        self.apply()
+        status = self.await_idle()
+        self.assertEqual((status["current"], status["previous"]), (new["version"], None))
+        self.agent.record(stage="switching", pending={"prior": old, "target": new, "action": "apply"})
+        self.agent = Agent(self.root, self.compose, self.releases)
+        self.assertEqual(self.agent.status()["stage"], "succeeded")
+        self.assertIsNone(self.agent.state["previous"])
+        self.agent.record(previous=old)
+        self.assertIsNone(self.agent.status()["previous"])
+        self.assertEqual(self.agent.submit("rollback", {"actor": "admin", "version": old["version"]})[0], 409)
+        self.assertEqual(self.compose.running, new)
+
+    def test_expansion_rechecks_running_images_and_interrupted_state(self):
+        """检查后主机切换或持久事务的结构未知时停止，不覆盖运行版本；用例仅使用临时目录。"""
+        old, new = self.cycle_releases()
+        self.check()
+        self.compose.running = {**old, "revision": "f" * 40}
+        self.apply()
+        self.assertEqual(self.await_idle()["error"], "invalid_target")
+        self.agent.record(stage="switching", pending={"prior": self.compose.running, "target": new, "action": "apply"})
+        with self.assertLogs(level="ERROR"):
+            restored = Agent(self.root, self.compose, self.releases)
+        self.assertTrue(restored.status()["recovery_required"])
+        self.assertEqual(self.compose.switched, [])
 
     def test_manifest_and_channel(self):
         """合法测试版按语义排序、正式渠道忽略测试版、外部镜像和畸形标签拒绝；清理合成文件。"""

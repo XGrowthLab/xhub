@@ -75,3 +75,45 @@ func TestUsageSessionSourceUpgrade(t *testing.T) {
 		})
 	}
 }
+
+// TestCycleExpansionPreservesLedger 验证旧部署缺少周期、审批、填报表或可空重试列时，真实 Open 可重复升级。
+// 在私有 schema 创建用户和严格账单，迁移后仍可读写且重复投递不重扣。关闭连接后 testsupport 回收 schema。
+func TestCycleExpansionPreservesLedger(t *testing.T) {
+	ctx := t.Context()
+	dsn := testsupport.Postgres(t, "cycle_upgrade")
+	db, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	budget := 37.0
+	user, err := db.CreateUser(ctx, Actor{Kind: "master"}, UserInput{Email: "expansion@example.invalid", Password: "only-for-this-test", MaxBudget: &budget})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := usageRecord("before-cycles", user.ID, 1.25)
+	if err := db.RecordUsageExact(ctx, []UsageRecord{row}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Engine.Exec(`DROP TABLE quota_approval_outbox, monthly_exports, budget_cycle_enrollments;
+ ALTER TABLE budget_cycle_policies DROP COLUMN last_attempt_at`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		next, err := Open(ctx, dsn)
+		if err != nil {
+			t.Fatalf("新版本启动失败 %v", err)
+		}
+		defer next.Close()
+		if _, err := next.Engine.Exec(`SELECT p.last_attempt_at FROM budget_cycle_policies p, quota_approval_outbox, monthly_exports, budget_cycle_enrollments LIMIT 0`); err != nil {
+			t.Fatalf("扩展结构不完整 %v", err)
+		}
+		if err := next.RecordUsageExact(ctx, []UsageRecord{row}); err != nil {
+			t.Fatalf("历史账单确认失败 %v", err)
+		}
+		after, err := next.GetUser(ctx, user.ID)
+		if err != nil || after.MaxBudget == nil || *after.MaxBudget != budget || after.Spend != row.Cost || after.Role != user.Role || countEvents(t, next, row.RequestID) != 1 {
+			t.Fatalf("重复升级后权限、个人上限、已用金额或账单条数变化 %v", err)
+		}
+	}
+}

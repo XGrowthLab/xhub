@@ -18,7 +18,7 @@ export interface VersionUpdateStatus {
   current?: string;
   current_build?: { revision: string; main?: boolean };
   previous?: string;
-  candidate?: { version: string; revision: string; prerelease: boolean; compatible: boolean; notes: string };
+  candidate?: { version: string; revision: string; prerelease: boolean; compatible: boolean; database_expansion?: boolean; notes: string };
   error?: UpdateFailure;
   recovery_required?: boolean;
   checked?: number;

@@ -33,6 +33,8 @@ type candidate struct {
 	Notes      string `json:"notes"`
 	Prerelease bool   `json:"prerelease"`
 	Compatible bool   `json:"compatible"`
+	// 主机已核准单向扩展。仅作升级前提示，不从提交请求接收此标识。
+	DatabaseExpansion bool `json:"database_expansion,omitempty"`
 }
 
 // runningBuild 记录两份运行镜像共有的提交，仅供展示，不是可回退的发布。
