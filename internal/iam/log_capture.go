@@ -109,20 +109,81 @@ func (db *DB) captureTransaction(ctx context.Context, fn func(*xorm.Session) err
 	return s.Commit()
 }
 
-// captureQuota 读取当前事务中的占用字节。scope 是内部固定前缀，不含调用方提供的 SQL。
-// 缺行返回零；供已持有全局锁的保存路径使用，不修改数据。
-func captureQuota(s *xorm.Session, scope string) (int64, error) {
-	var row struct {
-		SizeBytes int64 `xorm:"'size_bytes'"`
-	}
-	_, err := s.SQL(`SELECT size_bytes FROM request_log_capture_quotas WHERE scope = ?`, scope).Get(&row)
-	return row.SizeBytes, err
+// MaxCaptureBatch 限制一次持有全局计数锁的正文数量，避免延迟到期清理和其他实例。
+const MaxCaptureBatch = 16
+
+// CaptureResult 对应输入中同位置的正文。Err 非空时该记录不能标记为已保存。
+type CaptureResult struct {
+	State string
+	Err   error
 }
 
-// SaveLogCapture 保存一份正文并原子检查容量；c 为已脱敏快照，limits 为正字节上限，now 为当前时间。
-// 返回 saved、too_large、capacity、expired 或 duplicate；数据库失败返回错误，绝不改变账单。
-// 新正文只保存一次，不通过用量队列重放；过期或容量不足均不写正文。
+// SaveLogCapture 为独立调用者按 limits 和 now 原子判重、核额并保存已脱敏的 c。
+// ctx 控制事务，返回该条的准确状态及错误，不改变账单或延长保留期限。
 func (db *DB) SaveLogCapture(ctx context.Context, c LogCapture, limits CaptureLimits, now time.Time) (string, error) {
+	r := db.SaveLogCaptures(ctx, []LogCapture{c}, limits, now)[0]
+	return r.State, r.Err
+}
+
+// SaveLogCaptures 供网关将积压的 rows 在同一事务内按顺序保存。limits 决定容量，now 用于判定到期，
+// ctx 限制整个写入。返回与输入等长同序的独立结果。事务内后续记录可见前序新增的计数，不重复占额。
+func (db *DB) SaveLogCaptures(ctx context.Context, rows []LogCapture, limits CaptureLimits, now time.Time) []CaptureResult {
+	result := make([]CaptureResult, len(rows))
+	if len(rows) == 0 {
+		return result
+	}
+	err := ctx.Err()
+	if len(rows) > MaxCaptureBatch {
+		err = ErrInvalid
+	}
+	if err != nil {
+		for i := range result {
+			result[i].Err = err
+		}
+		return result
+	}
+	pending := make([]int, 0, len(rows))
+	for i, c := range rows {
+		result[i].State, result[i].Err = validateCapture(c, limits, now)
+		if result[i].State == "" && result[i].Err == nil {
+			pending = append(pending, i)
+		}
+	}
+	if len(pending) == 0 {
+		return result
+	}
+	failedRow := false
+	err = db.captureTransaction(ctx, func(s *xorm.Session) error {
+		for _, i := range pending {
+			state, e := saveCaptureRow(s, rows[i], limits)
+			if e != nil {
+				failedRow = true
+				return e
+			}
+			result[i].State = state
+		}
+		return nil
+	})
+	if err == nil {
+		return result
+	}
+	// 仅语句失败且整批已退出事务时隔离坏记录。提交结果不明或超时从不重试，也不重放上游请求。
+	if failedRow && len(pending) > 1 && ctx.Err() == nil {
+		for _, i := range pending {
+			result[i].State, result[i].Err = db.SaveLogCapture(ctx, rows[i], limits, now)
+		}
+		return result
+	}
+	// 后续记录的判重与配额取决于同一事务的前序写入。提交失败后这些判断也不再可信。
+	for _, i := range pending {
+		result[i] = CaptureResult{Err: mapErr(err)}
+	}
+	return result
+}
+
+// validateCapture 在借连接前按 limits 和 now 筛出无效、过期及过大的 c。供单条及批量共用，
+// 返回非空状态或错误时无需落库；两者均为空才交给持锁事务。
+func validateCapture(c LogCapture, limits CaptureLimits, now time.Time) (string, error) {
 	if c.RequestID == "" || (c.Source != "personal" && c.Source != "global") || (c.Source == "personal" && c.UserID == "") || c.CreatedAt.IsZero() || c.ExpiresAt.IsZero() || limits.PerRequest <= 0 || limits.PerUser <= 0 || limits.Global <= 0 {
 		return "", ErrInvalid
 	}
@@ -133,44 +194,66 @@ func (db *DB) SaveLogCapture(ctx context.Context, c LogCapture, limits CaptureLi
 	if size > limits.PerRequest {
 		return "too_large", nil
 	}
-	state := "saved"
-	err := db.captureTransaction(ctx, func(s *xorm.Session) error {
-		var existing struct {
-			RequestID string `xorm:"'request_id'"`
-		}
-		found, err := s.SQL(`SELECT request_id FROM request_log_captures WHERE request_id = ?`, c.RequestID).Get(&existing)
-		if err != nil {
-			return err
-		}
-		if found {
-			state = "duplicate"
-			return nil
-		}
-		global, err := captureQuota(s, "global")
-		if err != nil {
-			return err
-		}
-		userScope := "user:" + c.UserID
-		user, err := captureQuota(s, userScope)
-		if err != nil {
-			return err
-		}
-		if size > limits.Global-global || (c.UserID != "" && size > limits.PerUser-user) {
-			state = "capacity"
-			return nil
-		}
-		if _, err = s.Exec(`INSERT INTO request_log_captures (request_id, user_id, source, created_at, expires_at, request_document, response_document, size_bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, c.RequestID, c.UserID, c.Source, c.CreatedAt, c.ExpiresAt, c.Request, c.Response, size); err != nil {
-			return err
-		}
-		if _, err = s.Exec(`UPDATE request_log_capture_quotas SET size_bytes = size_bytes + ? WHERE scope = 'global'`, size); err != nil {
-			return err
-		}
-		if c.UserID != "" {
-			_, err = s.Exec(`INSERT INTO request_log_capture_quotas(scope, size_bytes) VALUES (?, ?) ON CONFLICT (scope) DO UPDATE SET size_bytes = request_log_capture_quotas.size_bytes + EXCLUDED.size_bytes`, userScope, size)
-		}
-		return err
-	})
-	return state, mapErr(err)
+	return "", nil
+}
+
+// saveCaptureRow 在已持有全局计数锁的会话 s 中写入已预检的 c。limits 指定容量，
+// 返回保存、容量不足、重复状态或错误；调用方负责整批提交或回滚，失败时不留下半份计数。
+func saveCaptureRow(s *xorm.Session, c LogCapture, limits CaptureLimits) (string, error) {
+	size := int64(len(c.Request) + len(c.Response))
+	// 必须在独立语句取得全局行锁之后再读快照。合并查重与两层配额查询，
+	// 让先到的跨实例事务已经提交的增减可见；额度不足时不向数据库传输正文。
+	var quota struct {
+		Duplicate bool  `xorm:"'duplicate'"`
+		Total     int64 `xorm:"'total'"`
+		Personal  int64 `xorm:"'personal'"`
+	}
+	found, err := s.SQL(`SELECT
+				EXISTS(SELECT 1 FROM request_log_captures WHERE request_id = ?) AS duplicate,
+				g.size_bytes AS total, COALESCE(u.size_bytes, 0) AS personal
+			FROM request_log_capture_quotas g
+			LEFT JOIN request_log_capture_quotas u ON u.scope = ?
+			WHERE g.scope = 'global'`, c.RequestID, "user:"+c.UserID).Get(&quota)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", fmt.Errorf("global log capture quota missing")
+	}
+	if quota.Duplicate {
+		return "duplicate", nil
+	}
+	if size > limits.Global-quota.Total || (c.UserID != "" && size > limits.PerUser-quota.Personal) {
+		return "capacity", nil
+	}
+	// 仅为实际写入的正文增加计数。无归属的全局记录只更新总量，任一层失败即回滚整个事务。
+	result, err := s.Exec(`WITH saved AS (
+			INSERT INTO request_log_captures
+				(request_id, user_id, source, created_at, expires_at, request_document, response_document, size_bytes)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			RETURNING user_id, size_bytes
+		)
+		INSERT INTO request_log_capture_quotas(scope, size_bytes)
+			SELECT 'global', size_bytes FROM saved
+			UNION ALL
+			SELECT 'user:' || user_id, size_bytes FROM saved WHERE user_id <> ''
+		ON CONFLICT (scope) DO UPDATE SET size_bytes = request_log_capture_quotas.size_bytes + EXCLUDED.size_bytes`,
+		c.RequestID, c.UserID, c.Source, c.CreatedAt, c.ExpiresAt, c.Request, c.Response, size)
+	if err != nil {
+		return "", err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return "", err
+	}
+	want := int64(1)
+	if c.UserID != "" {
+		want++
+	}
+	if changed != want {
+		return "", fmt.Errorf("log capture quota update incomplete")
+	}
+	return "saved", nil
 }
 
 // GetLogCapture 只读取未到期正文；调用方必须先验证所属日志的访问权限。

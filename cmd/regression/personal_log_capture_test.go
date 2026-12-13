@@ -2,11 +2,14 @@ package regression
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -259,6 +262,65 @@ func TestUserContractPersonalLogCaptureInFlight(t *testing.T) {
 		h.flushSpend()
 		if got := logDetail(t, h, member.session, response.header("x-litellm-call-id")); got["body_capture_status"] != tc.want {
 			t.Fatalf("在途请求未冻结开关: initial=%t next=%t result=%v", tc.initial, tc.next, got)
+		}
+	}
+}
+
+// TestConcurrentPersonalLogCapture 通过 t 启动的真实隔离网关并发发送八笔个人密钥请求。
+// 验证开启后正文、响应、用量与各请求一一对应，关闭后不影响已保存内容。测试结束夹具回收数据库和本地上游。
+func TestConcurrentPersonalLogCapture(t *testing.T) {
+	h := openHarness(t, false)
+	admin := h.adminSession()
+	member := h.provision(t, admin, "capture-parallel")
+	const model = "capture-parallel-model"
+	addPricedModel(t, h, admin, model, tokenRates(0.000002, 0.00001), "chat")
+	h.ok(http.MethodPut, "/account/log-capture", member.session, map[string]any{"enabled": true})
+	const count = 8
+	var ids [count]string
+	var texts [count]string
+	var wg sync.WaitGroup
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	client := h.server.Client()
+	for i := range count {
+		texts[i] = fmt.Sprintf("Capture sample %02d.", i)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.server.URL+"/v1/chat/completions", bytes.NewReader(mustJSON(chatRequest(model, texts[i]))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+member.key)
+		// 每个请求只写入自己的下标。等待响应全部读完，再由主测试协程收取用量并校验正文。
+		wg.Go(func() {
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Errorf("第 %d 笔对话失败: %v", i, err)
+				return
+			}
+			defer resp.Body.Close()
+			if _, err := io.Copy(io.Discard, resp.Body); err != nil || resp.StatusCode != 200 {
+				t.Errorf("第 %d 笔对话状态 %d，读取错误 %v", i, resp.StatusCode, err)
+				return
+			}
+			ids[i] = resp.Header.Get("X-Litellm-Call-Id")
+		})
+	}
+	wg.Wait()
+	h.flushSpend()
+	h.ok(http.MethodPut, "/account/log-capture", member.session, map[string]any{"enabled": false})
+	seen := map[string]bool{}
+	for i, id := range ids {
+		if id == "" || seen[id] {
+			t.Fatalf("第 %d 笔缺失或重复请求 ID %q", i, id)
+		}
+		seen[id] = true
+		detail := logDetail(t, h, member.session, id)
+		cost, _ := detail["spend"].(float64)
+		if detail["body_capture_status"] != "saved" || !strings.Contains(string(mustJSON(detail["messages"])), texts[i]) || detail["response"] == nil || cost <= 0 {
+			t.Fatalf("第 %d 笔日志、响应或账单与请求不符: %v", i, detail)
+		}
+		if n, err := h.db.Engine.Table("usage_events").Where("request_id = ?", id).Count(); err != nil || n != 1 {
+			t.Fatalf("请求 %s 应有一条账单，实际 %d，错误 %v", id, n, err)
 		}
 	}
 }

@@ -84,8 +84,11 @@ type Server struct {
 	// callNotes 暂存供应商、首字节耗时、会话和部署；guardrailNotes 暂存触发的护栏规则。
 	exchanges       map[string]promptExchange
 	capturePolicies map[string]capturePolicy
-	callNotes       map[string]dpcontract.CallNote
-	guardrailNotes  map[string]string
+	// captureWrite 限制同时借用连接的正文事务数，capturePending 仅指向最新的等待批次，均由 mu 保护。
+	captureWrite   chan struct{}
+	capturePending *captureBatch
+	callNotes      map[string]dpcontract.CallNote
+	guardrailNotes map[string]string
 	// budgetCalls 仅保存活跃请求最新尝试；冻结价格只用于实际计费，不预占额度。
 	budgetCalls map[string]*budgetAttempt
 	// 只有显式领域时钟偏移时保存受理映射；与callID生命周期一致，真实耗时仍用单调时钟。

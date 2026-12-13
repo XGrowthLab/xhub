@@ -7,7 +7,7 @@ import { waitForLog } from "./product-fixes-scenario";
 import { storageReport } from "./storage-maintenance";
 import { translate } from "../src/i18n/translate";
 
-/** 按 locale 注册个人记录场景，无返回值；真实浏览器连接隔离网关、PostgreSQL 和本地上游，finally 关闭开关，由运行器回收独立库。 */
+/** 按 locale 注册个人记录场景并验证并发正文、关闭及过期清理，无返回值；真实浏览器连接隔离网关、PostgreSQL 和本地上游，finally 关闭开关，由运行器回收独立库。 */
 export function registerPersonalLogCapture(locale: "zh-CN" | "en") {
   test(`personal request body recording ${locale}`, async ({ page }) => {
     await loginAdmin(page);
@@ -24,15 +24,25 @@ export function registerPersonalLogCapture(locale: "zh-CN" | "en") {
       await expect(toggle).toBeChecked();
       // 只读盘点比较本次增量，不假设同一套件内的其他账号均无历史记录。
       const before = storageReport(["retention"]);
-      const call = await page.request.post(`${GATEWAY}/v1/chat/completions`, { headers, data: { model: "gpt-4o-mini", messages: [{ role: "user", content: "Synthetic capture browser request." }] } });
-      expect(call.status(), await call.text()).toBe(200);
-      const id = call.headers()["x-litellm-call-id"];
-      const detail = await waitForLog(page.request, headers, id);
-      expect(detail.body_capture_status).toBe("saved");
-      expect(JSON.stringify(detail.messages)).toContain("Synthetic capture browser request.");
-      expect(detail.response).toBeTruthy();
+      const messages = ["Synthetic capture browser request.", "First parallel message.", "Second parallel message.", "Third parallel message."];
+      // 同一身份并发写入，逐条按请求 ID 读取实际日志。确保成功返回后正文没有丢失、错配或重复计量。
+      const ids = await Promise.all(messages.map(async (content) => {
+        const call = await page.request.post(`${GATEWAY}/v1/chat/completions`, {
+          headers, data: { model: "gpt-4o-mini", messages: [{ role: "user", content }] },
+        });
+        expect(call.status(), await call.text()).toBe(200);
+        const requestID = call.headers()["x-litellm-call-id"];
+        expect(requestID).toBeTruthy();
+        const detail = await waitForLog(page.request, headers, requestID);
+        expect(detail.body_capture_status).toBe("saved");
+        expect(JSON.stringify(detail.messages)).toContain(content);
+        expect(detail.response).toBeTruthy();
+        return requestID;
+      }));
+      expect(new Set(ids).size).toBe(messages.length);
+      const [id] = ids;
       const after = storageReport(["retention"]);
-      expect(after.personal.records).toBe(before.personal.records + 1);
+      expect(after.personal.records).toBe(before.personal.records + messages.length);
       expect(after.personal.logical_bytes).toBeGreaterThan(before.personal.logical_bytes);
       expect(after.personal.term_over_30_days).toBe(before.personal.term_over_30_days);
       expect(after.all_sources_counter_bytes).toBe(after.personal.logical_bytes + after.global.logical_bytes);

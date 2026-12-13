@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"xorm.io/xorm"
 )
 
 // TestLogCapturePreferencesAndExpiry 在隔离 PostgreSQL 中验证默认关闭、个人开关及到期清理。
@@ -310,5 +312,172 @@ func TestCaptureCleanupConcurrentWriters(t *testing.T) {
 		if got, err := captureQuota(s, scope); err != nil || got != int64(len(fresh.Request)) {
 			t.Fatalf("并发清理后 %s 占用错误 %d %v", scope, got, err)
 		}
+	}
+}
+
+// captureQuota 为保存和清理测试独立读取 scope 的实际字节数。s 属于测试调用方，缺少记录返回零，读取失败返回错误。
+func captureQuota(s *xorm.Session, scope string) (int64, error) {
+	var row struct {
+		SizeBytes int64 `xorm:"'size_bytes'"`
+	}
+	_, err := s.SQL(`SELECT size_bytes FROM request_log_capture_quotas WHERE scope = ?`, scope).Get(&row)
+	return row.SizeBytes, err
+}
+
+// TestCaptureQuotaWriteRollback 用 t 提供的独立 PostgreSQL 在写入计数时跳过个人行。
+// 验证正文与计数一起回滚、重试仅占用一次、个人已满不影响匿名全局记录。夹具自动清理触发器及测试数据。
+func TestCaptureQuotaWriteRollback(t *testing.T) {
+	db := testDB(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	limits := CaptureLimits{PerRequest: 8, PerUser: 5, Global: 10}
+	c := LogCapture{RequestID: "record-1", UserID: "owner", Source: "personal", CreatedAt: now, ExpiresAt: now.Add(time.Hour), Request: "hello"}
+	for _, stmt := range []string{
+		`CREATE FUNCTION omit_personal_counter() RETURNS trigger AS $$ BEGIN IF NEW.scope = 'user:owner' THEN RETURN NULL; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql`,
+		`CREATE TRIGGER omit_counter BEFORE INSERT ON request_log_capture_quotas FOR EACH ROW EXECUTE FUNCTION omit_personal_counter()`,
+	} {
+		if _, err := db.Engine.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.SaveLogCapture(ctx, c, limits, now); err == nil {
+		t.Fatal("个人计数未写入仍报告保存成功")
+	}
+	if _, err := db.GetLogCapture(ctx, c.RequestID, now); err != ErrNotFound {
+		t.Fatalf("回滚遗留正文: %v", err)
+	}
+	s := db.Engine.NewSession()
+	defer s.Close()
+	if n, err := captureQuota(s, "global"); err != nil || n != 0 {
+		t.Fatalf("计数未回滚: %d %v", n, err)
+	}
+	if _, err := db.Engine.Exec(`DROP TRIGGER omit_counter ON request_log_capture_quotas`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ id, user, source, want string }{
+		{"record-1", "owner", "personal", "saved"},
+		{"record-1", "owner", "personal", "duplicate"},
+		{"record-2", "owner", "global", "capacity"},
+		{"record-3", "", "global", "saved"},
+		{"record-4", "", "global", "capacity"},
+	} {
+		c.RequestID, c.UserID, c.Source = tc.id, tc.user, tc.source
+		if state, err := db.SaveLogCapture(ctx, c, limits, now); state != tc.want || err != nil {
+			t.Fatalf("%s 正文状态预期 %s，实际 %s，错误 %v", tc.id, tc.want, state, err)
+		}
+	}
+	for scope, want := range map[string]int64{"global": 10, "user:owner": 5, "user:": 0} {
+		if n, err := captureQuota(s, scope); err != nil || n != want {
+			t.Fatalf("%s 占用预期 %d 实际 %d 错误 %v", scope, want, n, err)
+		}
+	}
+}
+
+// TestCaptureBatchResults 按 t 提供的私有数据库验证本批内重复、不同用户的配额、边界输入与过期。
+// 预期每条状态均与输入位置对应，拒收不占容量，取消和过大批次不访问数据库。退出时清理 schema。
+func TestCaptureBatchResults(t *testing.T) {
+	db := testDB(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	limits := CaptureLimits{PerRequest: 5, PerUser: 5, Global: 10}
+	a := LogCapture{RequestID: "batch-1", UserID: "alice", Source: "personal", Request: "hello", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
+	big, expired, full, other, blocked := a, a, a, a, a
+	big.RequestID, big.Request = "batch-big", "hello!"
+	expired.RequestID, expired.ExpiresAt = "batch-old", now
+	full.RequestID = "batch-full"
+	other.RequestID, other.UserID = "batch-other", "bob"
+	blocked.RequestID, blocked.UserID = "batch-global", "cathy"
+	rows := []LogCapture{a, a, {}, expired, big, full, other, blocked}
+	out := db.SaveLogCaptures(ctx, rows, limits, now)
+	if len(out) != len(rows) {
+		t.Fatalf("结果数量与输入不符 %d", len(out))
+	}
+	for i, want := range []string{"saved", "duplicate", "", "expired", "too_large", "capacity", "saved", "capacity"} {
+		var wantErr error
+		if i == 2 {
+			wantErr = ErrInvalid
+		}
+		if out[i].State != want || out[i].Err != wantErr {
+			t.Fatalf("第 %d 条预期 %s %v，实际 %+v", i, want, wantErr, out[i])
+		}
+	}
+	for user, want := range map[string]int64{"alice": 5, "bob": 5, "cathy": 0} {
+		if got, err := db.PersonalLogCaptureBytes(ctx, user); err != nil || got != want {
+			t.Fatalf("%s 计数预期 %d 实际 %d，错误 %v", user, want, got, err)
+		}
+	}
+	// 无连接池的空实例只允许触发本地校验，任何访问数据库的行为都会使测试失败。
+	offline := &DB{}
+	if len(offline.SaveLogCaptures(ctx, nil, limits, now)) != 0 {
+		t.Fatal("空输入出现持久化结果")
+	}
+	if got := offline.SaveLogCaptures(ctx, make([]LogCapture, MaxCaptureBatch+1), limits, now); len(got) != MaxCaptureBatch+1 || got[0].Err != ErrInvalid {
+		t.Fatalf("超长批次未被拒绝: %+v", got)
+	}
+	if state, err := offline.SaveLogCapture(ctx, expired, limits, now); state != "expired" || err != nil {
+		t.Fatalf("已过期不应借连接: %s %v", state, err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if got := offline.SaveLogCaptures(cancelled, rows, limits, now); len(got) != len(rows) || got[0].Err != context.Canceled {
+		t.Fatalf("已取消的批次未拒绝: %+v", got)
+	}
+}
+
+// TestCaptureBatchIsolatesFailedRow 在 t 提供的 PostgreSQL schema 注入单条写入异常。
+// 失败行前后的合法请求应各保存一次，失败行无正文和占额。测试退出自动回收约束及数据。
+func TestCaptureBatchIsolatesFailedRow(t *testing.T) {
+	db := testDB(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	if _, err := db.Engine.Exec(`ALTER TABLE request_log_captures ADD CONSTRAINT one_bad_capture CHECK (request_id <> 'blocked')`); err != nil {
+		t.Fatal(err)
+	}
+	var rows []LogCapture
+	for _, id := range []string{"before", "blocked", "after"} {
+		rows = append(rows, LogCapture{RequestID: id, UserID: "owner", Source: "personal", Request: "example", CreatedAt: now, ExpiresAt: now.Add(time.Hour)})
+	}
+	out := db.SaveLogCaptures(ctx, rows, CaptureLimits{PerRequest: 20, PerUser: 40, Global: 80}, now)
+	if len(out) != 3 || out[0].State != "saved" || out[0].Err != nil || out[1].Err == nil || out[1].State != "" || out[2].State != "saved" || out[2].Err != nil {
+		t.Fatalf("坏记录不应影响其他请求: %+v", out)
+	}
+	if _, err := db.GetLogCapture(ctx, "blocked", now); err != ErrNotFound {
+		t.Fatalf("失败正文被保存: %v", err)
+	}
+	if n, err := db.PersonalLogCaptureBytes(ctx, "owner"); err != nil || n != 14 {
+		t.Fatalf("回滚并隔离后应只计 14 字节: %d %v", n, err)
+	}
+}
+
+// TestCaptureBatchCommitFailure 以 t 的隔离 PostgreSQL 延迟触发器在提交时拒绝正文。
+// 会话内第二条曾命中重复，整批回滚后两条都必须返回错误且不能单条重试。夹具清理触发器、序列和数据。
+func TestCaptureBatchCommitFailure(t *testing.T) {
+	db := testDB(t)
+	now := time.Now().UTC()
+	for _, sql := range []string{
+		`CREATE SEQUENCE capture_commit_attempt`,
+		`CREATE FUNCTION reject_capture_commit() RETURNS trigger AS $$ BEGIN PERFORM nextval('capture_commit_attempt'); RAISE EXCEPTION 'synthetic commit failure'; END; $$ LANGUAGE plpgsql`,
+		`CREATE CONSTRAINT TRIGGER reject_commit AFTER INSERT ON request_log_captures DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_capture_commit()`,
+	} {
+		if _, err := db.Engine.Exec(sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := LogCapture{RequestID: "failed-commit", UserID: "owner", Source: "personal", CreatedAt: now, ExpiresAt: now.Add(time.Hour), Request: "example"}
+	expired := c
+	expired.ExpiresAt = now
+	out := db.SaveLogCaptures(t.Context(), []LogCapture{c, c, expired}, CaptureLimits{PerRequest: 20, PerUser: 40, Global: 80}, now)
+	if len(out) != 3 || out[0].State != "" || out[1].State != "" || out[0].Err == nil || out[1].Err == nil || out[2].State != "expired" || out[2].Err != nil {
+		t.Fatalf("提交失败时不能确认写入或同批判重，也不能覆盖本地过期判定: %+v", out)
+	}
+	var attempts int64
+	if _, err := db.Engine.SQL(`SELECT last_value FROM capture_commit_attempt`).Get(&attempts); err != nil || attempts != 1 {
+		t.Fatalf("提交失败不能逐条重试，实际尝试 %d 次，错误 %v", attempts, err)
+	}
+	if _, err := db.GetLogCapture(t.Context(), c.RequestID, now); err != ErrNotFound {
+		t.Fatalf("提交失败遗留正文: %v", err)
+	}
+	if n, err := db.PersonalLogCaptureBytes(t.Context(), c.UserID); err != nil || n != 0 {
+		t.Fatalf("提交失败遗留容量: %d %v", n, err)
 	}
 }
