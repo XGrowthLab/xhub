@@ -1,6 +1,9 @@
 """验证标准发布安装的默认配置、首装选择和重复运行。"""
 
 import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -27,6 +30,31 @@ class InstallTests(unittest.TestCase):
             releases.return_value.latest.return_value = None
             with self.assertRaisesRegex(ValueError, "installable manifest"):
                 first_release(True)
+
+    @unittest.skipUnless(shutil.which("docker"), "需要 Docker Compose 解析安装模板")
+    def test_compose_pool_limits_survive_install(self):
+        """验证真实单机模板展开与首装配置。覆盖未设置、空值、显式上限、禁用上限及非法值交给网关拒绝。
+        不读取本地 .env，不连接数据库，不创建容器或持久文件。两种安装方式必须保留使用者的配置。
+        """
+        template = Path(__file__).resolve().parents[1] / "docker-compose.yml"
+        opened, idle = "XHUB_DATABASE_MAX_OPEN_CONNS", "XHUB_DATABASE_MAX_IDLE_CONNS"
+        for raw, expected, keep in [(None, "25", ""), ("", "25", ""), ("0", "0", "0"),
+                                    ("12", "12", "5"), ("-1", "-1", "")]:
+            with self.subTest(raw=raw):
+                env = {k: v for k, v in os.environ.items() if not k.startswith(("COMPOSE_", "XHUB_"))}
+                if raw is not None:
+                    env[opened] = raw
+                if keep:
+                    env[idle] = keep
+                result = subprocess.run(
+                    ["docker", "compose", "--env-file", os.devnull, "-f", str(template), "config", "--format", "json"],
+                    env=env, check=True, text=True, capture_output=True, timeout=15,
+                )
+                for images in (None, manifest(2)["images"]):
+                    applied = install_config(json.loads(result.stdout), images, Path("/run/xhub-updater"))
+                    settings = applied["services"]["gateway"]["environment"]
+                    self.assertEqual(settings[opened], expected, "安装模板的每池打开连接上限错误")
+                    self.assertEqual(settings[idle], keep, "首装覆盖了显式的空闲连接策略")
 
     def test_release_config(self):
         """渲染首装的发布摘要、主机回环端口和仅网关可用的只读 IPC 挂载，无容器副作用。"""
