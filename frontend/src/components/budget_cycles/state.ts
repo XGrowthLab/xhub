@@ -14,14 +14,14 @@ export interface BudgetCycleDraft {
   revision: number;
 }
 
-/** 从已保存策略生成独立编辑态；空策略默认每月一日 UTC 零时，但不自动选择员工。
+/** 从已保存策略生成独立编辑态；空策略默认每月一日北京零时，但不自动选择员工。
  * 设置页初始化调用，返回深复制列表，保存前仍必须显式预览，无预算写入。 */
 export function makeBudgetCycleDraft(policy: BudgetCyclePolicy | null): BudgetCycleDraft {
   if (!policy)
     return {
       day: 1,
       time: "00:00",
-      timezone: "UTC",
+      timezone: "Asia/Shanghai",
       defaultBudget: "1000",
       userIDs: [],
       overrides: {},

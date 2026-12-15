@@ -9,7 +9,7 @@ import (
 	"unicode/utf8"
 )
 
-var monthlyActions = []string{"form.read", "form.write", "form.publish", "entry.read", "entry.supplement", "entry.export", "usage.export", "quota.request", "quota.review", "quota.configure", "quota.delegate", "quota.reassign"}
+var monthlyActions = []string{"form.read", "form.write", "form.publish", "entry.read", "entry.supplement", "entry.export", "usage.export", "quota.request", "quota.review", "quota.configure", "quota.delegate", "quota.reassign", "cycle.confirm", "entry.verify", "pool.request", "pool.read", "workflow.manage", "model.read"}
 var monthlyOptionID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 
 // monthlyError 创建可由 HTTP 层按 code/field 翻译的领域错误；不把用户输入拼入错误文本。
@@ -35,6 +35,9 @@ func monthlyIDs(ids []string, limit int, field string) ([]string, error) {
 // validateMonthlyForm 校验并复制草稿配置；由新建/编辑入口调用，时间使用绝对时刻，不按服务器本地时区解释。
 // 返回规范化表单或字段错误；允许历史周期，发布后不能修改，本函数不写库。
 func validateMonthlyForm(in MonthlyFormInput) (*MonthlyForm, error) {
+	if in.Studio && (in.Linked || in.Timezone != "Asia/Shanghai") {
+		return nil, monthlyError("monthly_invalid", "timezone")
+	}
 	if strings.TrimSpace(in.Title) == "" || utf8.RuneCountInString(in.Title) > 200 {
 		return nil, monthlyError("monthly_invalid", "title")
 	}
@@ -65,6 +68,9 @@ func validateMonthlyForm(in MonthlyFormInput) (*MonthlyForm, error) {
 			return nil, monthlyError("monthly_invalid", "options")
 		}
 		seen[o.ID] = true
+		if !quotaText(o.Note, 500, false) || !quotaText(o.ReimbursementText, 300, false) || (o.PoolUSD != nil && !budgetCycleAmount(*o.PoolUSD)) {
+			return nil, monthlyError("monthly_invalid", "options")
+		}
 		if in.Linked && o.AmountUSD == nil {
 			return nil, monthlyError("monthly_invalid", "amount_usd")
 		}
@@ -84,7 +90,7 @@ func validateMonthlyForm(in MonthlyFormInput) (*MonthlyForm, error) {
 		}
 		opts = append(opts, o)
 	}
-	if !seen[in.DefaultOptionID] {
+	if !seen[in.DefaultOptionID] && !(in.Studio && in.DefaultOptionID == "") {
 		return nil, monthlyError("monthly_invalid", "default_option_id")
 	}
 	teams, err := monthlyIDs(in.TeamIDs, 10000, "team_ids")
@@ -95,7 +101,7 @@ func validateMonthlyForm(in MonthlyFormInput) (*MonthlyForm, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &MonthlyForm{Linked: in.Linked, Title: in.Title, Description: in.Description, Month: in.Month, Timezone: in.Timezone, OpensAt: in.OpensAt, ClosesAt: in.ClosesAt, PeriodStart: in.PeriodStart, PeriodEnd: in.PeriodEnd, Options: opts, DefaultOptionID: in.DefaultOptionID, TeamIDs: teams, UserIDs: users}, nil
+	return &MonthlyForm{Studio: in.Studio, Linked: in.Linked, Title: in.Title, Description: in.Description, Month: in.Month, Timezone: in.Timezone, OpensAt: in.OpensAt, ClosesAt: in.ClosesAt, PeriodStart: in.PeriodStart, PeriodEnd: in.PeriodEnd, Options: opts, DefaultOptionID: in.DefaultOptionID, TeamIDs: teams, UserIDs: users}, nil
 }
 
 // validateMonthlyRole 校验自定义角色的名称及动作范围；返回独立副本，未知权限绝不降级为更宽范围。
@@ -109,7 +115,7 @@ func validateMonthlyRole(in MonthlyRoleInput) (*MonthlyRole, error) {
 	}
 	grants := make([]MonthlyGrant, 0, len(in.Grants))
 	for _, g := range in.Grants {
-		if !slices.Contains(monthlyActions, g.Action) {
+		if !slices.Contains(monthlyActions, g.Action) || (g.Action == "workflow.manage" && len(g.TeamIDs) > 0) {
 			return nil, monthlyError("monthly_invalid", "action")
 		}
 		ids, err := monthlyIDs(g.TeamIDs, 10000, "team_ids")
@@ -118,7 +124,10 @@ func validateMonthlyRole(in MonthlyRoleInput) (*MonthlyRole, error) {
 		}
 		grants = append(grants, MonthlyGrant{Action: g.Action, TeamIDs: ids})
 	}
-	return &MonthlyRole{Name: in.Name, Grants: grants}, nil
+	if in.ExpiresAt != nil && !in.ExpiresAt.After(time.Now()) {
+		return nil, monthlyError("monthly_invalid", "expires_at")
+	}
+	return &MonthlyRole{ExpiresAt: in.ExpiresAt, Name: in.Name, Grants: grants}, nil
 }
 
 // monthlyFormState 根据服务端当前时刻派生状态；截止点采用半开区间，避免定时任务延迟放行。

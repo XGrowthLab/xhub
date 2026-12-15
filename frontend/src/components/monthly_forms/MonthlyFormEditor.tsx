@@ -17,7 +17,8 @@ import {
 } from "@/components/ui/dialog";
 import FormCycleReuse from "@/components/budget_cycles/FormCycleReuse";
 import { MonthlyErrorNotice } from "./MonthlyControls";
-import { wallISO } from "./zone";
+import { collectionWindow } from "./formState";
+import { wallInput, wallISO } from "./zone";
 import { formWriteScope, makeFormDraft, nextOptionID, validateFormDraft, type FormDraft } from "./formState";
 import type { MonthlyForm, MonthlyOrganization } from "./types";
 
@@ -48,12 +49,27 @@ export default function MonthlyFormEditor({
       },
       form,
     );
+    if (!form) {
+      initial.studio = true;
+      initial.timezone = "Asia/Shanghai";
+      initial.opens_at = wallInput(new Date().toISOString(), initial.timezone);
+      const today = initial.opens_at.slice(0, 10);
+      const next = new Date(today + "T00:00:00Z");
+      next.setUTCMonth(next.getUTCMonth() + 1, 0);
+      initial.closes_at = next.toISOString().slice(0, 10) + "T23:59";
+    }
     if (!form && !scope.all) initial.team_ids = scope.teams.map((team) => team.id);
     return initial;
   });
   const [specificTeams, setSpecificTeams] = useState(Boolean(form?.team_ids.length) || !scope.all);
   const participants = (organization.members ?? []).filter(
     (person) => !specificTeams || draft.team_ids.includes(person.team_id ?? ""),
+  );
+  const [search, setSearch] = useState("");
+  const inTeam = new Set(participants.map((m) => m.id));
+  const stale = draft.user_ids?.filter((id) => !inTeam.has(id)) ?? [];
+  const matches = participants.filter((p) =>
+    [p.name, p.email, p.id].some((x) => x?.toLowerCase().includes(search.trim().toLowerCase())),
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -65,9 +81,10 @@ export default function MonthlyFormEditor({
 
   /** 提交合法草稿；无参数，返回保存 Promise。版本冲突或授权失败保留原输入，避免用户丢失编辑。 */
   const save = async () => {
+    const data = collectionWindow(draft);
     const problem =
-      validateFormDraft(draft) ||
-      (draft.linked && draft.user_ids?.some((id) => !participants.some((m) => m.id === id)) ? "teams" : "") ||
+      validateFormDraft(data) ||
+      ((draft.linked || draft.studio) && stale.length > 0 ? "teams" : "") ||
       (specificTeams && draft.team_ids.length === 0 ? "teams" : "");
     setInvalid(problem);
     setError(null);
@@ -75,13 +92,13 @@ export default function MonthlyFormEditor({
     setBusy(true);
     try {
       const result = await monthlyAPI.saveForm(accessToken, {
-        ...draft,
+        ...data,
         organization_id: organization.id,
         team_ids: specificTeams ? draft.team_ids : [],
         opens_at: wallISO(draft.opens_at, draft.timezone)!,
         closes_at: wallISO(draft.closes_at, draft.timezone)!,
-        period_start: wallISO(draft.period_start, draft.timezone)!,
-        period_end: wallISO(draft.period_end, draft.timezone)!,
+        period_start: wallISO(data.period_start, draft.timezone)!,
+        period_end: wallISO(data.period_end, draft.timezone)!,
       });
       onSaved(result.form);
     } catch (failure) {
@@ -123,52 +140,60 @@ export default function MonthlyFormEditor({
               onChange={(event) => change("description", event.target.value)}
             />
           </label>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <label className="grid gap-2 text-sm font-medium">
-              {t("monthlyForms.month")}
-              <Input type="month" value={draft.month} onChange={(event) => change("month", event.target.value)} />
-            </label>
-            <label className="grid gap-2 text-sm font-medium">
-              {t("monthlyForms.timezone")}
-              <Input value={draft.timezone} onChange={(event) => change("timezone", event.target.value)} />
-            </label>
-          </div>
-          {organization.can_manage_roles && (
-            <fieldset className="space-y-2">
-              <legend className="text-sm font-medium">{t("monthlyForms.distribution")}</legend>
-              <div className="grid gap-2 sm:grid-cols-2">
-                {[false, true].map((linked) => (
-                  <label
-                    key={String(linked)}
-                    className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 text-sm transition-colors ${Boolean(draft.linked) === linked ? "border-primary/60 bg-primary/5" : "hover:bg-muted/40"}`}
-                  >
-                    <input
-                      type="radio"
-                      name="distribution"
-                      className="mt-1 accent-primary"
-                      checked={Boolean(draft.linked) === linked}
-                      onChange={() => change("linked", linked)}
-                    />
-                    <div>
-                      <span className="font-medium">
-                        {t(linked ? "monthlyForms.linked" : "monthlyForms.collectOnly")}
-                      </span>
-                      <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                        {t(linked ? "monthlyForms.linkedHint" : "monthlyForms.collectHint")}
-                      </p>
-                    </div>
-                  </label>
-                ))}
+          {draft.studio ? (
+            <p className="rounded-lg bg-sky-50 p-3 text-sm text-sky-900 dark:bg-sky-950 dark:text-sky-100">
+              {t("monthlyForms.studio.collectionTip")}
+            </p>
+          ) : (
+            <>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <label className="grid gap-2 text-sm font-medium">
+                  {t("monthlyForms.month")}
+                  <Input type="month" value={draft.month} onChange={(event) => change("month", event.target.value)} />
+                </label>
+                <label className="grid gap-2 text-sm font-medium">
+                  {t("monthlyForms.timezone")}
+                  <Input value={draft.timezone} onChange={(event) => change("timezone", event.target.value)} />
+                </label>
               </div>
-            </fieldset>
+              {organization.can_manage_roles && (
+                <fieldset className="space-y-2">
+                  <legend className="text-sm font-medium">{t("monthlyForms.distribution")}</legend>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {[false, true].map((linked) => (
+                      <label
+                        key={String(linked)}
+                        className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 text-sm transition-colors ${Boolean(draft.linked) === linked ? "border-primary/60 bg-primary/5" : "hover:bg-muted/40"}`}
+                      >
+                        <input
+                          type="radio"
+                          name="distribution"
+                          className="mt-1 accent-primary"
+                          checked={Boolean(draft.linked) === linked}
+                          onChange={() => change("linked", linked)}
+                        />
+                        <div>
+                          <span className="font-medium">
+                            {t(linked ? "monthlyForms.linked" : "monthlyForms.collectOnly")}
+                          </span>
+                          <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                            {t(linked ? "monthlyForms.linkedHint" : "monthlyForms.collectHint")}
+                          </p>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+              )}
+              <FormCycleReuse
+                organizationID={organization.id}
+                accessToken={accessToken}
+                onChange={setDraft}
+                onBusyChange={setBusy}
+                disabled={busy}
+              />
+            </>
           )}
-          <FormCycleReuse
-            organizationID={organization.id}
-            accessToken={accessToken}
-            onChange={setDraft}
-            onBusyChange={setBusy}
-            disabled={busy}
-          />
           <div className="rounded-xl border bg-muted/20 p-4">
             <div className="grid gap-4 sm:grid-cols-2">
               {(
@@ -178,28 +203,50 @@ export default function MonthlyFormEditor({
                   ["period_start", "periodStart"],
                   ["period_end", "periodEnd"],
                 ] as const
-              ).map(([field, label]) => (
-                <label key={field} className="grid gap-2 text-sm font-medium">
-                  {t(`monthlyForms.${label}`)}
-                  <Input
-                    type="datetime-local"
-                    step="1"
-                    value={draft[field]}
-                    onChange={(event) => change(field, event.target.value)}
-                  />
-                </label>
-              ))}
+              )
+                .filter(([key]) => !draft.studio || !key.startsWith("period_"))
+                .map(([field, label]) => (
+                  <label key={field} className="grid gap-2 text-sm font-medium">
+                    {t(`monthlyForms.${label}`)}
+                    <Input
+                      type="datetime-local"
+                      step="1"
+                      value={draft[field]}
+                      onChange={(event) => change(field, event.target.value)}
+                    />
+                  </label>
+                ))}
             </div>
             <p className="mt-3 text-xs leading-5 text-muted-foreground">
-              {t("monthlyForms.utcHint", { timezone: draft.timezone })}
+              {draft.studio
+                ? t("monthlyForms.studio.beijing")
+                : t("monthlyForms.utcHint", { timezone: draft.timezone })}
             </p>
           </div>
           <fieldset className="space-y-3">
             <legend className="mb-2 text-sm font-semibold">{t("monthlyForms.options")}</legend>
-            <p className="text-xs text-muted-foreground">{t("monthlyForms.amountHint")}</p>
+            <p className="text-xs text-muted-foreground">
+              {t(draft.studio ? "monthlyForms.studio.optionTip" : "monthlyForms.amountHint")}
+            </p>
+            {draft.studio && (
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="radio"
+                  checked={!draft.default_option_id}
+                  onChange={() => change("default_option_id", "")}
+                />
+                {t("monthlyForms.studio.noDef")}
+              </label>
+            )}
             {draft.options.map((option, index) => (
               <div key={option.id} className="rounded-xl border p-3">
-                <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_140px_140px_auto]">
+                <div
+                  className={
+                    draft.studio
+                      ? "grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
+                      : "grid gap-3 sm:grid-cols-[minmax(0,1fr)_140px_140px_auto]"
+                  }
+                >
                   <label className="grid gap-2 text-sm">
                     {t("monthlyForms.optionLabel", { index: index + 1 })}
                     <Input
@@ -216,7 +263,7 @@ export default function MonthlyFormEditor({
                     />
                   </label>
                   <label className="grid gap-2 text-sm">
-                    {t("monthlyForms.optionAmount", { index: index + 1 })}
+                    {draft.studio ? t("monthlyForms.studio.usd") : t("monthlyForms.optionAmount", { index: index + 1 })}
                     <Input
                       type="number"
                       min="0"
@@ -234,33 +281,53 @@ export default function MonthlyFormEditor({
                       }
                     />
                   </label>
-                  <label className="grid gap-2 text-sm">
-                    {t("monthlyForms.optionReimburse", { index: index + 1 })}
-                    <Input
-                      type="number"
-                      min="0"
-                      step="any"
-                      value={option.reimbursement_usd ?? ""}
-                      onChange={(event) =>
-                        change(
-                          "options",
-                          draft.options.map((item) =>
-                            item.id === option.id
-                              ? {
-                                  ...item,
-                                  reimbursement_usd: event.target.value === "" ? null : Number(event.target.value),
-                                }
-                              : item,
-                          ),
-                        )
-                      }
-                    />
-                  </label>
+                  {draft.studio ? (
+                    <>
+                      {(["note", "reimbursement_text"] as const).map((field) => (
+                        <label key={field} className="grid gap-2 text-sm">
+                          {t("monthlyForms.studio." + field)}
+                          <Input
+                            value={option[field] || ""}
+                            maxLength={field === "note" ? 500 : 300}
+                            onChange={(e) =>
+                              change(
+                                "options",
+                                draft.options.map((o) => (o.id === option.id ? { ...o, [field]: e.target.value } : o)),
+                              )
+                            }
+                          />
+                        </label>
+                      ))}
+                    </>
+                  ) : (
+                    <label className="grid gap-2 text-sm">
+                      {t("monthlyForms.optionReimburse", { index: index + 1 })}
+                      <Input
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={option.reimbursement_usd ?? ""}
+                        onChange={(event) =>
+                          change(
+                            "options",
+                            draft.options.map((item) =>
+                              item.id === option.id
+                                ? {
+                                    ...item,
+                                    reimbursement_usd: event.target.value === "" ? null : Number(event.target.value),
+                                  }
+                                : item,
+                            ),
+                          )
+                        }
+                      />
+                    </label>
+                  )}
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon"
-                    className="self-end"
+                    className="self-end text-muted-foreground sm:col-start-3 sm:row-start-1 hover:text-destructive"
                     disabled={draft.options.length <= 1}
                     aria-label={t("monthlyForms.removeOption", { index: index + 1 })}
                     onClick={() => {
@@ -347,14 +414,48 @@ export default function MonthlyFormEditor({
               </div>
             )}
           </fieldset>
-          {draft.linked && participants.length > 0 && (
+          {(draft.linked || draft.studio) && stale.length > 0 && (
+            <div
+              role="alert"
+              className="rounded-lg border border-amber-400/40 bg-amber-50/60 p-3 text-sm dark:bg-amber-950/30"
+            >
+              {t("monthlyForms.studio.stalePicks", { count: stale.length })}
+              <Button
+                variant="outline"
+                type="button"
+                className="ml-2"
+                onClick={() =>
+                  change(
+                    "user_ids",
+                    (draft.user_ids ?? []).filter((id) => inTeam.has(id)),
+                  )
+                }
+              >
+                {t("monthlyForms.studio.clearStale")}
+              </Button>
+            </div>
+          )}
+          {(draft.linked || draft.studio) && participants.length > 0 && (
             <details className="rounded-lg border p-3 text-sm" open>
               <summary className="cursor-pointer font-medium">
                 {t("monthlyForms.memberScope")} · {draft.user_ids?.length || participants.length}
               </summary>
               <p className="my-2 text-xs text-muted-foreground">{t("monthlyForms.memberAll")}</p>
+              <Input
+                aria-label={t("monthlyForms.studio.searchPeople")}
+                placeholder={t("monthlyForms.studio.searchPeople")}
+                type="search"
+                className="mb-3"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+              {matches.length === 0 && (
+                <p role="status" className="text-xs text-muted-foreground">
+                  {t("monthlyForms.studio.noMatch")}
+                </p>
+              )}
               <div className="grid max-h-40 gap-2 overflow-auto sm:grid-cols-2">
-                {participants.map((person) => (
+                {matches.map((person) => (
                   <label className="flex min-w-0 items-start gap-2" key={person.id}>
                     <input
                       className="mt-1 accent-primary"
@@ -388,7 +489,7 @@ export default function MonthlyFormEditor({
           <Button variant="outline" disabled={busy} onClick={onClose}>
             {t("monthlyForms.cancel")}
           </Button>
-          <Button disabled={busy} onClick={save}>
+          <Button disabled={busy || ((draft.linked || draft.studio) && stale.length > 0)} onClick={save}>
             {t(busy ? "monthlyForms.pending" : "monthlyForms.saveDraft")}
           </Button>
         </DialogFooter>

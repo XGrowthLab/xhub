@@ -91,9 +91,9 @@ export default function PeriodTable({
                   </span>
                 </TableCell>
                 <TableCell className="text-xs @max-3xl/periods:col-span-2 @max-3xl/periods:text-muted-foreground">
-                  <span className="block">{formatBudgetCycleDate(period.start_at, locale, period.timezone)}</span>
-                  <span className="block">{formatBudgetCycleDate(period.end_at, locale, period.timezone)}</span>
-                  <span className="block text-muted-foreground">{period.timezone || "UTC"}</span>
+                  <span className="block">{formatBudgetCycleDate(period.start_at, locale, "Asia/Shanghai")}</span>
+                  <span className="block">{formatBudgetCycleDate(period.end_at, locale, "Asia/Shanghai")}</span>
+                  <span className="block text-muted-foreground">{t("monthlyForms.studio.zone")}</span>
                 </TableCell>
                 {amountColumns.map(([key, field]) => (
                   <TableCell
@@ -106,7 +106,9 @@ export default function PeriodTable({
                     >
                       {t(`budgetCycles.${key}`)}
                     </span>
-                    {formatConsoleMoney(period[field], locale)}
+                    {period.reason === "cycle_waiting" || period.reason === "cycle_failed"
+                      ? "—"
+                      : formatConsoleMoney(period[field], locale)}
                   </TableCell>
                 ))}
                 <TableCell className="whitespace-normal @max-3xl/periods:col-span-2">

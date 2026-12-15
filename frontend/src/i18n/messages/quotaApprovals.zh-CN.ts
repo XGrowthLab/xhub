@@ -81,9 +81,10 @@ export const quotaApprovals = {
   delegationTitle: "设置审批代理",
   principal: "原审批人",
   delegate: "代理人",
-  startsAt: "开始时间（UTC）",
-  endsAt: "结束时间（UTC，不含）",
-  delegationHint: "代理只在配置的团队范围和有效期内处理原审批人的待办；双方仍须有效且有相应权限。日期按 UTC 输入。",
+  startsAt: "开始时间（北京时间）",
+  endsAt: "结束时间（北京时间，不含）",
+  delegationHint:
+    "代理只在配置的团队范围和有效期内处理原审批人的待办；双方仍须有效且有相应权限。日期按 北京时间 输入。",
   allTeams: "本组织所有获授权团队",
   specificTeams: "指定团队",
   scope: "适用团队",

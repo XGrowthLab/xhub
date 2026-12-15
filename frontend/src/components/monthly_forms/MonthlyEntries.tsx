@@ -72,6 +72,7 @@ export default function MonthlyEntries({
       setEditing(null);
       setNotice("corrected");
       await entries.refetch();
+      if (form.studio) await queryClient.invalidateQueries({ queryKey: ["cycle-studio", accessToken] });
       if (form.linked) await queryClient.invalidateQueries({ queryKey: ["benefits", accessToken, form.id] });
     } catch (failure) {
       setError(failure);
@@ -179,7 +180,11 @@ export default function MonthlyEntries({
                             : "text-emerald-700 dark:text-emerald-400"
                         }
                       >
-                        {t(`monthlyForms.source.${entry.source}`)}
+                        {t(
+                          form.studio && entry.source === "unfilled" && !form.default_option_id
+                            ? "monthlyForms.studio.noDef"
+                            : `monthlyForms.source.${entry.source}`,
+                        )}
                       </span>
                       {entry.reason && (
                         <p className="mt-1 max-w-xs whitespace-pre-wrap text-xs text-muted-foreground">
@@ -188,7 +193,7 @@ export default function MonthlyEntries({
                       )}
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground">
-                      {formatMonthlyDate(entry.updated_at, locale, form.timezone)}
+                      {formatMonthlyDate(entry.updated_at, locale, "Asia/Shanghai")}
                     </TableCell>
                     {canEdit && (
                       <TableCell>
@@ -242,7 +247,9 @@ export default function MonthlyEntries({
               <DialogTitle>{t("monthlyForms.supplementTitle", { name: editing.name || editing.email })}</DialogTitle>
               <DialogDescription>
                 {t("monthlyForms.reasonHint")}
-                {form.linked && t("monthlyForms.benefits.correction")}
+                {form.studio
+                  ? t("monthlyForms.studio.correctTip")
+                  : form.linked && t("monthlyForms.benefits.correction")}
               </DialogDescription>
             </DialogHeader>
             <MonthlyErrorNotice error={error} />

@@ -1,0 +1,157 @@
+import type { MonthlyOption, MonthlyOrganization, MonthlyForm } from "./types";
+import { useI18n } from "@/i18n";
+import { formatMonthlyDate } from "./formState";
+export type Step = {
+  name: string;
+  mode: string;
+  lead: boolean;
+  reviewers: string[];
+  cc: string[];
+  notify: string;
+  threshold: number;
+  reimbursement: boolean;
+};
+export type Template = {
+  id: string;
+  name: string;
+  kind: string;
+  version: number;
+  spec: { steps?: Step[]; options?: MonthlyOption[]; default?: string };
+};
+export type Dispatch = {
+  own?: { total: number; spend: number };
+  batch_review?: string;
+  form: string;
+  title: string;
+  user: string;
+  name: string;
+  team: string;
+  team_name: string;
+  start: string;
+  month: string;
+  source: string;
+  state: string;
+  detail: string;
+  amount: number;
+  choice: string;
+  token: string;
+  verify: boolean;
+  confirm: boolean;
+  option: string;
+  linked: boolean;
+  approval: boolean;
+};
+export type Ticket = {
+  id: string;
+  kind: string;
+  team: string;
+  form: string;
+  state: string;
+  revision: number;
+  created_at: string;
+  end: string;
+  mine: boolean;
+  copied: boolean;
+  can_vote: boolean;
+  can_manage: boolean;
+  payload: {
+    size?: number;
+    title?: string;
+    template_name: string;
+    version: number;
+    index: number;
+    applicant: string;
+    reason?: string;
+    old: number;
+    delta: number;
+    accepted: number;
+    failure?: string;
+    target?: string;
+    original?: string;
+    steps?: Step[];
+    votes?: { action: string; reason: string; by: string; at: string; step: number }[];
+  };
+};
+export type Workspace = {
+  resources?: { team: string; name: string; models: string[] }[];
+  next?: string;
+  end?: string;
+  rows: Dispatch[];
+  templates: Template[];
+  links: { scope: string; trigger: string; template: string }[];
+  tickets: Ticket[];
+  history: {
+    batch: string;
+    user: string;
+    form: string;
+    actor: string;
+    amount: number;
+    updated_at: string;
+    state: string;
+    detail: string;
+    reason: string;
+  }[];
+  pools: {
+    team: string;
+    name: string;
+    count: number;
+    assigned: number;
+    base: number;
+    extra: number;
+    available: number;
+    end: string;
+  }[];
+};
+export type RouteInfo = { id: string; flow_name: string; path: { name: string; mode: string; reviewers: number }[] };
+export type Operations = {
+  accessToken: string;
+  org: MonthlyOrganization;
+  forms: MonthlyForm[];
+  data: Workspace & { observedAt: number };
+  send: (body: Record<string, unknown>) => Promise<boolean>;
+  refresh: () => Promise<void>;
+};
+/** 工作区翻译与北京时间。显示值不依赖浏览器所在时区，空值不猜测生效日期。 */
+export function useStudioText() {
+  const { t, locale } = useI18n();
+  return {
+    s: (key: string, params?: Record<string, string | number>) => t("monthlyForms.studio." + key, params),
+    date: (v?: string) => (v ? formatMonthlyDate(v, locale, "Asia/Shanghai") : "—"),
+    money: (n: number) =>
+      new Intl.NumberFormat(locale, {
+        style: "currency",
+        currency: "USD",
+        currencyDisplay: "narrowSymbol",
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 4,
+      }).format(n),
+  };
+}
+/** 取同时满足动作和范围的授权，界面过滤不替代服务器校验。空团队仅匹配组织授权。 */
+export function covers(org: MonthlyOrganization, action: string, team = "") {
+  return org.grants?.some((g) => g.action === action && (!g.team_ids.length || g.team_ids.includes(team))) ?? false;
+}
+/** 按当前状态选择唯一操作。单独归档走审批时，禁止从界面绕过审批。 */
+export function rowOperation(row: Dispatch) {
+  if (row.state === "warning" && row.verify && !row.approval) return "verify";
+  if (row.batch_review === "pending" || row.batch_review === "failed") return "";
+  if (row.batch_review === "required" && row.confirm && ["waiting", "ready", "failed"].includes(row.state))
+    return "submitBatch";
+  if (row.confirm && ["ready", "waiting"].includes(row.state)) return "confirm";
+  if (row.confirm && row.state === "failed") return "retry";
+  return "";
+}
+/** 返回筛选内允许提交的令牌，旧预检、未勾选、跨周期或不同动作的行均不纳入。 */
+export function tokensFor(rows: Dispatch[], picked: string[], operation: string) {
+  const chosen = rows.filter((r) => picked.includes(r.token) && operation && rowOperation(r) === operation);
+  if (new Set(chosen.map((r) => r.start)).size > 1 || chosen.length > 1000) return [];
+  return chosen.map((r) => r.token);
+}
+/** 定位不可变版本，改名生成新模板，原名保存仅允许从当前最新版本递增。 */
+export function versionFor(list: Template[], name: string, base?: Template) {
+  if (base?.name === name.trim()) return base.version;
+  return list.some((t) => t.name === name.trim()) ? -1 : 0;
+}
+export const column = "grid min-w-0 gap-1.5 text-sm font-medium";
+export const box = "min-w-0 space-y-4 rounded-2xl border bg-card p-4 text-sm shadow-sm sm:p-5";
+export const hint = "text-sm leading-6 text-muted-foreground";

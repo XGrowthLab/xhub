@@ -70,7 +70,7 @@ it("requires a fresh server preview and saves explicit zero overrides", async ()
   });
   fireEvent.change(screen.getByLabelText("Monthly renewal day"), { target: { value: "0" } });
   fireEvent.change(screen.getByLabelText("Renewal time"), { target: { value: "23:15" } });
-  fireEvent.change(screen.getByLabelText("IANA time zone"), { target: { value: "Asia/Shanghai" } });
+  expect(screen.getByLabelText("IANA time zone")).toHaveAttribute("readonly");
   await userEvent.click(screen.getByRole("button", { name: "Preview cycle" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Save cycle settings" })).toBeEnabled());
   expect(api.preview).toHaveBeenLastCalledWith(
@@ -129,15 +129,15 @@ it("separates history from managed periods and refreshes only the visible histor
   expect(screen.queryByText(/You have no active budget period/)).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Refresh balances" }));
   expect(api.periods).not.toHaveBeenCalled();
-  await userEvent.click(screen.getByRole("tab", { name: "Period history" }));
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: /Cycle start/ }), "*");
   expect(await screen.findByText("No periods are available in your authorized scope.")).toBeVisible();
   expect(screen.queryByText("员工 Alpha")).not.toBeInTheDocument();
   expect(api.periods).toHaveBeenCalledTimes(1);
   await userEvent.click(screen.getByRole("button", { name: "Refresh balances" }));
   await waitFor(() => expect(api.periods).toHaveBeenCalledTimes(2));
   await userEvent.click(screen.getByRole("button", { name: "中文" }));
-  expect(screen.getByRole("tab", { name: "历史周期" })).toHaveAttribute("aria-selected", "true");
-  await userEvent.click(screen.getByRole("tab", { name: "额度概览" }));
+  expect(screen.getByRole("combobox", { name: /期初时间/ })).toHaveValue("*");
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: /期初时间/ }), "");
   expect(await screen.findByText(/下次续期 .*2099/)).toBeVisible();
 });
 
@@ -161,10 +161,10 @@ it("keeps finance export separate from budget management", async () => {
   expect(screen.queryByRole("button", { name: "Adjust this period" })).not.toBeInTheDocument();
   expect(screen.getByText("Export period report")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Set up a cycle" })).not.toBeInTheDocument();
-  await userEvent.click(screen.getByRole("tab", { name: "Period history" }));
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: /Cycle start/ }), "*");
   expect(await screen.findByText("Closed")).toBeInTheDocument();
   expect(api.periods).toHaveBeenCalledWith("session", "org");
-  await userEvent.click(screen.getByRole("tab", { name: "Overview" }));
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: /Cycle start/ }), "");
   expect(screen.queryByRole("region", { name: "Period history" })).not.toBeInTheDocument();
 });
 
@@ -246,7 +246,7 @@ it("preserves drafts on preview and save failures", async () => {
   await settings();
   await userEvent.click(screen.getByRole("button", { name: "Preview cycle" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("schedule.timezone");
-  expect(screen.getByLabelText("IANA time zone")).toHaveValue("Asia/Shanghai");
+  expect(screen.getByLabelText("IANA time zone")).toHaveValue("Beijing time (UTC+8)");
   await userEvent.click(screen.getByRole("button", { name: "Preview cycle" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Save cycle settings" })).toBeEnabled());
   api.save.mockRejectedValueOnce(
@@ -256,21 +256,34 @@ it("preserves drafts on preview and save failures", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent(/policy or period changed/);
 });
 
+/** 用户尚未获得确认时只展示一处暂停说明，不能将等待写成零额度。使用本地夹具，卸载时清理组件。 */
+it("shows one confirmation notice without presenting a zero award", async () => {
+  api.view.mockResolvedValue(
+    view({
+      can_manage: false,
+      periods: [period({ status: "blocked", reason: "cycle_waiting", can_adjust: false, can_release: false })],
+    }),
+  );
+  show(<BudgetCyclesPanel accessToken="session" organizationID="org" currentUserID="u1" />);
+  expect(await screen.findAllByText(/Awaiting administrator confirmation/)).toHaveLength(1);
+  expect(screen.queryByText(/\$0\.00/)).not.toBeInTheDocument();
+});
 /** 个人余额仅来自active；历史失败不伪造空列表，重试/刷新会重新取真实快照，调整成功才显示完成。 */
 it("shows personal active balances and retries history", async () => {
   api.view.mockResolvedValue(view({ periods: [period()] }));
   api.periods.mockRejectedValueOnce(new Error("history offline"));
   show(<BudgetCyclesPanel accessToken="session" organizationID="org" currentUserID="u1" />);
-  expect(await screen.findByText(/In-flight reservations/)).toBeInTheDocument();
+  expect(await screen.findByText(/minus recorded spending/)).toBeInTheDocument();
+  expect(screen.queryByText(/In-flight reservations/i)).not.toBeInTheDocument();
   expect(screen.getByText("Requests")).toBeVisible();
   expect(screen.getByText("4")).toBeVisible();
-  await userEvent.click(screen.getByRole("tab", { name: "Period history" }));
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: /Cycle start/ }), "*");
   expect(await screen.findByRole("alert")).toHaveTextContent("history offline");
   await userEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByText("Closed")).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Refresh balances" }));
   await waitFor(() => expect(api.view).toHaveBeenCalledTimes(2));
-  await userEvent.click(screen.getByRole("tab", { name: "Overview" }));
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: /Cycle start/ }), "");
   await userEvent.click(screen.getByRole("button", { name: "Adjust this period" }));
   fireEvent.change(screen.getByRole("spinbutton", { name: "New total allowance for this period (USD)" }), {
     target: { value: "125" },

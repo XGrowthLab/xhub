@@ -23,22 +23,29 @@ export function AudiencePreview({ form, organization }: { form: MonthlyForm; org
   const money = new Intl.NumberFormat(locale, { style: "currency", currency: "USD" });
   const teams = new Set(form.team_ids),
     ids = new Set(form.user_ids);
-  const members = organization.members?.filter(
-    (m) => (!teams.size || teams.has(m.team_id ?? "")) && (!ids.size || ids.has(m.id)),
-  );
+  const members =
+    form.preview ??
+    organization.members?.filter((m) => (!teams.size || teams.has(m.team_id ?? "")) && (!ids.size || ids.has(m.id)));
   return (
     <div className="space-y-3 text-sm">
       <div className="overflow-hidden rounded-xl border">
         <div className="bg-muted/40 px-4 py-3">
           <div className="mb-1 text-xs font-medium text-muted-foreground">
-            {t("monthlyForms.previewChoice")} · {t(form.linked ? "monthlyForms.linked" : "monthlyForms.collectOnly")}
+            {t("monthlyForms.previewChoice")} · {!form.linked && t("monthlyForms.collectOnly")}
+            {form.linked && t(form.studio ? "monthlyForms.studio.bound" : "monthlyForms.linked")}
           </div>
           <h3 className="break-words font-medium">{form.title}</h3>
           {form.description && <p className="mt-1 break-words text-xs text-muted-foreground">{form.description}</p>}
         </div>
         {form.options.map((o) => (
           <div key={o.id} className="flex flex-wrap items-center gap-2 border-t px-4 py-2.5">
-            <span className="min-w-0 flex-1 break-words">{o.label}</span>
+            <span className="min-w-0 flex-1 break-words">
+              {o.label}
+              {o.note && <span className="block text-xs text-muted-foreground">{o.note}</span>}
+              {o.reimbursement_text && (
+                <span className="block text-xs text-muted-foreground">{o.reimbursement_text}</span>
+              )}
+            </span>
             {o.id === form.default_option_id && (
               <span className="rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">
                 {t("monthlyForms.defaultBadge")}
@@ -55,6 +62,37 @@ export function AudiencePreview({ form, organization }: { form: MonthlyForm; org
           </div>
         ))}
       </div>
+      {form.studio && form.linked && (
+        <div className="rounded-lg bg-muted/50 p-3">
+          <b>{t("monthlyForms.studio.timeline")}</b>
+          <div>
+            {[form.period_start, form.period_end]
+              .map((v) =>
+                new Intl.DateTimeFormat(locale, {
+                  timeZone: "Asia/Shanghai",
+                  year: "numeric",
+                  month: "2-digit",
+                  day: "2-digit",
+                  hour: "2-digit",
+                  minute: "2-digit",
+                  hourCycle: "h23",
+                }).format(new Date(v)),
+              )
+              .join(" — ")}
+          </div>
+          <p className="text-xs text-muted-foreground">{t("monthlyForms.studio.windowMsg")}</p>
+        </div>
+      )}
+      {!!form.clashes?.length && (
+        <div role="alert" className="space-y-1 rounded-lg bg-destructive/5 p-3 text-destructive">
+          <b>{t("monthlyForms.studio.conflictPeople")}</b>
+          {form.clashes.map((r, i) => (
+            <p key={i}>
+              {r.member} {r.form}
+            </p>
+          ))}
+        </div>
+      )}
       {members ? (
         <details className="rounded-lg border">
           <summary className="cursor-pointer px-3 py-2 font-medium">
@@ -64,7 +102,7 @@ export function AudiencePreview({ form, organization }: { form: MonthlyForm; org
           <ul className="max-h-36 divide-y overflow-auto border-t">
             {members.map((m) => (
               <li key={m.id} className="flex flex-wrap justify-between gap-1 px-4 py-2">
-                {m.name}
+                {m.name} · {organization.teams?.find((t) => t.id === m.team_id)?.name}
                 <span className="break-all text-xs text-muted-foreground">{m.email}</span>
               </li>
             ))}

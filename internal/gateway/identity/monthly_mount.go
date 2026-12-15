@@ -9,6 +9,8 @@ import (
 // mountMonthly 注册月度填报及组织业务角色路由；由身份模块启动时调用。
 // reg 是宿主注册器，g 提供会话和数据库；不读取或修改业务数据，所有请求由处理器实时授权。
 func mountMonthly(reg util.Registrar, g Gate) {
+	reg.Handle("GET /cycle-studio", func(w http.ResponseWriter, r *http.Request) { CycleStudio(g, w, r) })
+	reg.Handle("POST /cycle-studio", func(w http.ResponseWriter, r *http.Request) { CycleStudio(g, w, r) })
 	reg.Handle("GET /monthly-forms/{form_id}/benefits", func(w http.ResponseWriter, r *http.Request) { MonthlyBenefits(g, w, r) })
 	reg.Handle("POST /monthly-forms/{form_id}/benefits", func(w http.ResponseWriter, r *http.Request) { MonthlyBenefits(g, w, r) })
 	reg.Handle("POST /budget-cycles/bridge", func(w http.ResponseWriter, r *http.Request) { BridgeBudgetCycle(g, w, r) })

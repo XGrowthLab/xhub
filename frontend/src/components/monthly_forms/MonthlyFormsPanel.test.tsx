@@ -4,10 +4,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { I18nProvider, useI18n } from "@/i18n";
 import { ApiError } from "@/lib/http/client";
+import MonthlyRoles from "./MonthlyRoles";
 import MonthlyFormsPanel from "./MonthlyFormsPanel";
 import { monthlyActions, type MonthlyDetail, type MonthlyForm, type MonthlyOrganization } from "./types";
 
 const api = vi.hoisted(() => ({
+  studio: vi.fn(),
   context: vi.fn(),
   forms: vi.fn(),
   detail: vi.fn(),
@@ -83,14 +85,18 @@ function LanguageControls() {
 
 const clients: QueryClient[] = [];
 /** 使用真实 QueryClient 和 i18n 渲染页面；参数为初始语言，返回 testing-library 句柄，缓存由 afterEach 清理。 */
-function show(locale: "en" | "zh-CN" = "zh-CN") {
+function show(locale: "en" | "zh-CN" = "zh-CN", roles = false) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   clients.push(client);
   return render(
     <QueryClientProvider client={client}>
       <I18nProvider initialLocale={locale}>
         <LanguageControls />
-        <MonthlyFormsPanel accessToken="session" />
+        {roles ? (
+          <MonthlyRoles organization={fixtureOrganization(true)} accessToken="session" />
+        ) : (
+          <MonthlyFormsPanel accessToken="session" />
+        )}
       </I18nProvider>
     </QueryClientProvider>,
   );
@@ -98,6 +104,7 @@ function show(locale: "en" | "zh-CN" = "zh-CN") {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  api.studio.mockResolvedValue({ rows: [], pools: [], tickets: [], templates: [], links: [], history: [] });
   window.history.replaceState({}, "", "/monthly-forms");
   quotaAPI.context.mockResolvedValue({
     enabled: false,
@@ -162,7 +169,9 @@ it.each(["zh-CN", "en"] as const)("submits a real choice without translating cus
   expect(screen.getByText("原始说明 keep unchanged")).toBeVisible();
   const money = new Intl.NumberFormat(locale, { style: "currency", currency: "USD" });
   expect(screen.getByText(money.format(1000))).toBeVisible();
-  expect(screen.queryByRole("tab", { name: locale === "en" ? "Collection" : "组织收集" })).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("tab", { name: locale === "en" ? "Information collection" : "信息收集" }),
+  ).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: locale === "en" ? "Create form" : "新建表单" })).not.toBeInTheDocument();
 });
 
@@ -221,15 +230,25 @@ it("creates a draft and publishes it only after explicit confirmation", async ()
   api.saveForm.mockResolvedValue({ form: draft });
   api.publish.mockResolvedValue({ form: { ...draft, status: "published" } });
   show();
-  await userEvent.click(await screen.findByRole("tab", { name: "组织收集", exact: true }));
+  await userEvent.click(await screen.findByRole("tab", { name: "信息收集", exact: true }));
   expect(await screen.findByText(/先保存草稿/)).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "新建表单", exact: true }));
   const dialog = screen.getByRole("dialog", { name: "新建表单" });
   fireEvent.change(within(dialog).getByLabelText("问题标题"), { target: { value: "原文 Custom request" } });
-  fireEvent.change(within(dialog).getByLabelText("时区", { exact: true }), { target: { value: "invalid" } });
+  expect(within(dialog).queryByLabelText("时区", { exact: true })).not.toBeInTheDocument();
+  const query = within(dialog).getByRole("searchbox");
+  fireEvent.change(query, { target: { value: "NOBODY" } });
+  expect(within(dialog).getByText("未找到匹配的成员")).toBeVisible();
+  fireEvent.change(query, { target: { value: "ONE@EXAMPLE" } });
+  await userEvent.click(within(dialog).getByRole("checkbox", { name: /Employee One/ }));
+  await userEvent.click(within(dialog).getByText("指定团队", { exact: true }));
+  expect(within(dialog).getByRole("button", { name: "保存草稿" })).toBeDisabled();
+  await userEvent.click(within(dialog).getByRole("button", { name: "移除范围外人员" }));
+  await userEvent.click(within(dialog).getByRole("radio", { name: "本组织全部团队" }));
+  fireEvent.change(within(dialog).getByLabelText("截止时间"), { target: { value: "2000-01-01T00:00" } });
   await userEvent.click(within(dialog).getByRole("button", { name: "保存草稿" }));
   expect(api.saveForm).not.toHaveBeenCalled();
-  fireEvent.change(within(dialog).getByLabelText("时区", { exact: true }), { target: { value: "UTC" } });
+  fireEvent.change(within(dialog).getByLabelText("截止时间"), { target: { value: "2099-01-01T00:00" } });
   await userEvent.click(within(dialog).getByRole("button", { name: "保存草稿" }));
   await waitFor(() =>
     expect(api.saveForm).toHaveBeenCalledWith(
@@ -278,7 +297,7 @@ it("requires a reason before recording a correction", async () => {
   });
   api.supplement.mockResolvedValue({ entry: {} });
   show();
-  await userEvent.click(await screen.findByRole("tab", { name: "组织收集" }));
+  await userEvent.click(await screen.findByRole("tab", { name: "信息收集" }));
   await userEvent.click(await screen.findByRole("button", { name: "补录", exact: true }));
   const dialog = screen.getByRole("dialog", { name: "为 Employee One 补录" });
   await userEvent.click(within(dialog).getByRole("button", { name: "保存补录" }));
@@ -299,8 +318,8 @@ it("requires a reason before recording a correction", async () => {
 it("keeps each custom role action bound to its own team scope", async () => {
   api.context.mockResolvedValue({ organizations: [fixtureOrganization(true)] });
   api.saveRole.mockResolvedValue({ role: { id: "role-1" } });
-  show();
-  await userEvent.click(await screen.findByRole("tab", { name: "角色授权" }));
+  show("zh-CN", true);
+  await screen.findByRole("button", { name: "创建角色" });
   await userEvent.click(screen.getByRole("button", { name: "创建角色" }));
   const dialog = screen.getByRole("dialog", { name: "创建角色" });
   await userEvent.type(within(dialog).getByLabelText("角色名称"), "Finance 自定义");
@@ -345,8 +364,7 @@ it("copies roles without members and separately assigns and deletes with revisio
   api.saveRole.mockResolvedValue({ role: {} });
   api.roleMembers.mockResolvedValue({ role: {} });
   api.deleteRole.mockResolvedValue({ status: "success" });
-  show("en");
-  await userEvent.click(await screen.findByRole("tab", { name: "Roles & access" }));
+  show("en", true);
   await userEvent.click(await screen.findByRole("button", { name: "Copy role", exact: true }));
   let dialog = screen.getByRole("dialog", { name: "Create role", exact: true });
   await userEvent.click(within(dialog).getByRole("button", { name: "Save role" }));
@@ -393,7 +411,7 @@ it("gates each export separately and never downloads a failed report", async () 
       new ApiError("denied", 403, { error: { code: "monthly_forbidden", param: "entry.export" } }),
     );
   show("en");
-  await userEvent.click(await screen.findByRole("tab", { name: "Collection" }));
+  await userEvent.click(await screen.findByRole("tab", { name: "Information collection" }));
   const exportButton = await screen.findByRole("button", { name: "Export choices (.xlsx)" });
   expect(screen.queryByRole("button", { name: "Export usage (.xlsx)" })).not.toBeInTheDocument();
   expect(api.entries).not.toHaveBeenCalled();
@@ -425,7 +443,7 @@ it("edits all draft fields and keeps the draft intact after a rejected save", as
   api.detail.mockResolvedValue({ form: draft, my_entry: null, permissions: monthlyActions });
   api.saveForm.mockRejectedValue(new ApiError("conflict", 409, { error: { code: "monthly_conflict" } }));
   show("en");
-  await userEvent.click(await screen.findByRole("tab", { name: "Collection" }));
+  await userEvent.click(await screen.findByRole("tab", { name: "Information collection" }));
   await userEvent.click(await screen.findByRole("button", { name: "Edit draft" }));
   const dialog = screen.getByRole("dialog", { name: "Edit draft" });
   fireEvent.change(within(dialog).getByLabelText("Question title"), { target: { value: "Revised 自定义" } });
@@ -491,7 +509,7 @@ it("starts a delegated writer inside the allowed team scope", async () => {
   api.context.mockResolvedValue({ organizations: [organization] });
   api.saveForm.mockResolvedValue({ form: fixtureForm({ status: "draft" }) });
   show("en");
-  await userEvent.click(await screen.findByRole("tab", { name: "Collection" }));
+  await userEvent.click(await screen.findByRole("tab", { name: "Information collection" }));
   await userEvent.click(screen.getByRole("button", { name: "Create form" }));
   const dialog = screen.getByRole("dialog", { name: "Create form" });
   expect(within(dialog).getByRole("radio", { name: "All teams in this organization" })).toBeDisabled();
@@ -515,19 +533,25 @@ it("opens budget cycles independently without fetching collection forms", async 
   expect(screen.queryByRole("tab", { name: "Cycle settings" })).not.toBeInTheDocument();
 });
 
-/** 验证表单编辑通过显式点击复用后台下一周期，而不是按浏览器时间重算；只保存表单，题目、名单保留原样。 */
+/** 验证历史草稿编辑通过显式点击复用后台下一周期，而不是按浏览器时间重算；只保存表单，题目、名单保留原样。 */
 it("reuses the saved organization period inside the form editor", async () => {
   api.context.mockResolvedValue({ organizations: [fixtureOrganization(true)] });
-  api.forms.mockResolvedValue({ forms: [] });
+  const draft = fixtureForm({
+    status: "draft",
+    linked: true,
+    options: [{ id: "company", label: "Original", amount_usd: 10 }],
+  });
+  api.forms.mockResolvedValue({ forms: [draft] });
+  api.detail.mockResolvedValue({ form: draft, my_entry: null, permissions: monthlyActions });
   cycleAPI.view.mockResolvedValue({
     can_manage: true,
     policy: { enabled: true, schedule: { timezone: "Asia/Shanghai" } },
   });
   cycleAPI.preview.mockResolvedValue({ effective_at: "2099-03-14T16:00:00Z", next_end: "2099-04-14T16:00:00Z" });
   show("en");
-  await userEvent.click(await screen.findByRole("tab", { name: "Collection" }));
-  await userEvent.click(screen.getByRole("button", { name: "Create form" }));
-  const dialog = screen.getByRole("dialog", { name: "Create form" });
+  await userEvent.click(await screen.findByRole("tab", { name: "Information collection" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Edit draft" }));
+  const dialog = screen.getByRole("dialog", { name: "Edit draft" });
   fireEvent.change(within(dialog).getByLabelText("Question title"), { target: { value: "Original 原文" } });
   expect(cycleAPI.view).not.toHaveBeenCalled();
   await userEvent.click(within(dialog).getByRole("button", { name: "Use next organization period" }));
@@ -548,10 +572,16 @@ it("reuses the saved organization period inside the form editor", async () => {
   );
 });
 
-/** 复用日期的异步预览期间锁住父表单与保存，防止旧日期先被提交；完成后恢复编辑并保留原始题目。 */
+/** 历史草稿复用日期的异步预览期间锁住父表单与保存，防止旧日期先被提交；完成后恢复编辑并保留原始题目。 */
 it("locks form writes while organization dates are being reused", async () => {
   api.context.mockResolvedValue({ organizations: [fixtureOrganization(true)] });
-  api.forms.mockResolvedValue({ forms: [] });
+  const draft = fixtureForm({
+    status: "draft",
+    linked: true,
+    options: [{ id: "company", label: "Original", amount_usd: 10 }],
+  });
+  api.forms.mockResolvedValue({ forms: [draft] });
+  api.detail.mockResolvedValue({ form: draft, my_entry: null, permissions: monthlyActions });
   cycleAPI.view.mockResolvedValue({ can_manage: true, policy: { enabled: true, schedule: { timezone: "UTC" } } });
   let finish!: (result: { effective_at: string; next_end: string }) => void;
   cycleAPI.preview.mockImplementationOnce(
@@ -561,9 +591,9 @@ it("locks form writes while organization dates are being reused", async () => {
       }),
   );
   show("en");
-  await userEvent.click(await screen.findByRole("tab", { name: "Collection" }));
-  await userEvent.click(screen.getByRole("button", { name: "Create form" }));
-  const dialog = screen.getByRole("dialog", { name: "Create form" });
+  await userEvent.click(await screen.findByRole("tab", { name: "Information collection" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Edit draft" }));
+  const dialog = screen.getByRole("dialog", { name: "Edit draft" });
   await userEvent.click(within(dialog).getByRole("button", { name: "Use next organization period" }));
   expect(within(dialog).getByLabelText("Question title")).toBeDisabled();
   expect(within(dialog).getByRole("button", { name: "Saving…" })).toBeDisabled();
@@ -576,12 +606,13 @@ it("locks form writes while organization dates are being reused", async () => {
 it("exposes approvals without granting collection management", async () => {
   api.context.mockResolvedValue({ organizations: [{ ...fixtureOrganization(), permissions: ["quota.request"] }] });
   show("en");
-  await userEvent.click(await screen.findByRole("tab", { name: "Allowance requests" }));
-  expect(screen.queryByRole("tab", { name: "Collection" })).not.toBeInTheDocument();
+  await userEvent.click(await screen.findByRole("tab", { name: "Requests & approvals" }));
+  expect(screen.queryByRole("tab", { name: "Information collection" })).not.toBeInTheDocument();
+  await userEvent.click(await screen.findByText("Previous quota requests, delegation and history"));
   expect(await screen.findByText("Allowance requests are not enabled for this organization.")).toBeVisible();
   expect(quotaAPI.context).toHaveBeenCalledWith("session", "org-1");
   await userEvent.click(screen.getByRole("button", { name: "中文" }));
-  expect(screen.getByRole("tab", { name: "提额申请" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("tab", { name: "申请与审批" })).toHaveAttribute("aria-selected", "true");
 });
 
 /** 通知深链只能选择已授权组织，详情请求须重新验权；非法资源显示错误而不加载其他申请内容。 */

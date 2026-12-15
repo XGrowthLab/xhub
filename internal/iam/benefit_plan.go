@@ -102,6 +102,9 @@ func readBenefits(s *xorm.Session, by Actor, id string, now time.Time) (*benefit
 	if err != nil {
 		return nil, err
 	}
+	if f.Studio {
+		return nil, monthlyError("monthly_forbidden", "studio")
+	}
 	if !f.Linked || f.Voided || f.Status != "published" {
 		return nil, monthlyError("monthly_not_open", "form_id")
 	}
@@ -308,6 +311,9 @@ func (db *DB) ChangeBenefits(ctx context.Context, by Actor, id string, in Benefi
 		v, err := readBenefits(s, by, id, db.BudgetCycleNow())
 		if err != nil {
 			return err
+		}
+		if v.form.Studio {
+			return monthlyError("monthly_forbidden", "workflow")
 		}
 		if !v.admin && in.Action != "request" {
 			return monthlyError("monthly_forbidden", "benefits")

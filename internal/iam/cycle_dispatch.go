@@ -1,0 +1,579 @@
+package iam
+
+import (
+	"errors"
+	"slices"
+	"time"
+
+	"xorm.io/xorm"
+)
+
+// CycleDispatch 记录单个员工在一次确认中的金额与结果。重试保留原始记录，新批次另有编号。
+type CycleDispatch struct {
+	Batch     string    `json:"batch"`
+	FormID    string    `xorm:"'form_id'" json:"form"`
+	UserID    string    `xorm:"'user_id'" json:"user"`
+	Actor     string    `json:"actor"`
+	Reason    string    `json:"reason"`
+	Amount    float64   `json:"amount"`
+	State     string    `json:"state"`
+	Detail    string    `json:"detail"`
+	CreatedAt time.Time `xorm:"'created_at'" json:"created_at"`
+	UpdatedAt time.Time `xorm:"'updated_at'" json:"updated_at"`
+}
+
+// TableName 返回发放明细表。
+func (CycleDispatch) TableName() string { return "cycle_dispatches" }
+
+type DispatchRow struct {
+	Own         *planBalance `json:"own,omitempty"`
+	BatchReview string       `json:"batch_review,omitempty"`
+	proof       string
+	end         time.Time
+	Linked      bool      `json:"linked"`
+	Option      string    `json:"option"`
+	Approval    bool      `json:"approval"`
+	Form        string    `json:"form"`
+	Title       string    `json:"title"`
+	Month       string    `json:"month"`
+	Start       time.Time `json:"start"`
+	Team        string    `json:"team"`
+	TeamName    string    `json:"team_name"`
+	User        string    `json:"user"`
+	Name        string    `json:"name"`
+	Source      string    `json:"source"`
+	Choice      string    `json:"choice"`
+	Amount      float64   `json:"amount"`
+	State       string    `json:"state"`
+	Detail      string    `json:"detail"`
+	Verify      bool      `json:"verify"`
+	Confirm     bool      `json:"confirm"`
+	Token       string    `json:"token"`
+	entry       MonthlyEntry
+	award       monthlyAward
+}
+
+// planBalance 只读本人当前周期和结算额，不对人事等业务角色泄露个人用量，也不公开未完成消耗。
+type planBalance struct {
+	Total float64 `json:"total"`
+	Spend float64 `json:"spend"`
+}
+
+// dispatchView 按组织批量获取有效表单、答卷、确认和周期。每人只在本人或对应团队的授权动作范围内返回。
+// 时间、名单、策略和确认凭据在同一事务快照内计算，旧页面不能确认已改动的行。
+func dispatchView(s *xorm.Session, a *monthlyAccess, policy *BudgetCyclePolicy, now time.Time, v *CycleStudioView) error {
+	// 普通员工只读本人数据，不扫描全组织周期、成员及历史回执。
+	full, limited := a.scope("cycle.confirm")
+	verifyAll, verifyTeams := a.scope("entry.verify")
+	personal := !full && len(limited) == 0 && !verifyAll && len(verifyTeams) == 0
+	var membersOnly []string
+	if personal {
+		membersOnly = []string{a.UserID}
+	}
+	var forms []MonthlyForm
+	formQuery := s.Where("organization_id=? AND studio AND status='published' AND NOT voided", a.OrganizationID)
+	if personal {
+		formQuery.And("id IN (SELECT form_id FROM monthly_entries WHERE user_id=?)", a.UserID)
+	}
+	if err := formQuery.Desc("period_start").Find(&forms); err != nil {
+		return err
+	}
+	if len(forms) == 0 {
+		return nil
+	}
+	var self User
+	if _, err := s.ID(a.UserID).Cols("id", "spend").Get(&self); err != nil {
+		return err
+	}
+	var periods []BudgetCyclePeriod
+	periodQuery := s.Where("organization_id=? AND start_at<=? AND end_at>?", a.OrganizationID, now, now)
+	if personal {
+		periodQuery.And("user_id=?", a.UserID)
+	}
+	if err := periodQuery.Find(&periods); err != nil {
+		return err
+	}
+	current := map[string]BudgetCyclePeriod{}
+	for _, p := range periods {
+		current[p.UserID] = p
+	}
+	members, err := monthlyMembers(s, a.OrganizationID, nil, membersOnly)
+	if err != nil {
+		return err
+	}
+	teams := map[string]string{}
+	for _, m := range members {
+		teams[m.ID] = m.TeamID
+	}
+	batch, err := loadBatchChecks(s, a.OrganizationID, now)
+	if err != nil {
+		return err
+	}
+	for _, f := range forms {
+		var entries []MonthlyEntry
+		entriesQuery := s.Where("form_id=?", f.ID)
+		if personal {
+			entriesQuery.And("user_id=?", a.UserID)
+		}
+		if err := entriesQuery.Asc("team_name", "name", "user_id").Find(&entries); err != nil {
+			return err
+		}
+		awards := map[string]monthlyAward{}
+		var all []monthlyAward
+		awardQuery := s.Where("form_id=?", f.ID)
+		if personal {
+			awardQuery.And("user_id=?", a.UserID)
+		}
+		if err := awardQuery.Find(&all); err != nil {
+			return err
+		}
+		for _, r := range all {
+			awards[r.UserID] = r
+		}
+		var ds []CycleDispatch
+		historyQuery := s.Where("form_id=?", f.ID)
+		if personal {
+			historyQuery.And("user_id=?", a.UserID)
+		}
+		if err := historyQuery.Desc("created_at").Find(&ds); err != nil {
+			return err
+		}
+		latest := map[string]string{}
+		allowed := map[string]bool{}
+		for _, d := range ds {
+			if latest[d.UserID] == "" {
+				latest[d.UserID] = d.State
+			}
+		}
+		archives := map[string]bool{}
+		for _, e := range entries {
+			id := e.UserID
+			verify := a.allows("entry.verify", e.TeamID)
+			confirm := f.Linked && a.allows("cycle.confirm", e.TeamID)
+			if !verify && !confirm && id != a.UserID {
+				continue
+			}
+			allowed[id] = confirm
+			monthlyEffectiveEntry(&f, &e)
+			aw := awards[id]
+			p := current[id]
+			row := DispatchRow{Form: f.ID, Title: f.Title, Month: f.Month, Start: f.PeriodStart, Team: e.TeamID, TeamName: e.TeamName, User: id, Name: e.Name, Source: e.Source, Choice: e.OptionLabel, State: "ready", Verify: verify, Confirm: confirm, entry: e, award: aw}
+			row.Option = e.EffectiveOptionID
+			row.Linked = f.Linked
+			if !f.Linked && verify {
+				if _, ok := archives[e.TeamID]; !ok {
+					flow, er := resolveFlow(s, a.OrganizationID, "archive", f.ID, e.TeamID)
+					if er != nil {
+						return er
+					}
+					archives[e.TeamID] = flow.ID != ""
+				}
+				row.Approval = archives[e.TeamID]
+			}
+			if e.AmountUSD != nil {
+				row.Amount = *e.AmountUSD
+			}
+			switch {
+			case now.Before(f.ClosesAt):
+				row.State = "collecting"
+			case aw.AppliedAt != nil:
+				row.State = "applied"
+				if id == a.UserID && p.Status == "active" && p.StartAt.Equal(f.PeriodStart) {
+					row.Own = &planBalance{Total: p.BaseBudget + p.Adjustment, Spend: self.Spend}
+				}
+				if o := benefitOption(&f, aw.OptionID); o.AmountUSD != nil {
+					row.Amount = *o.AmountUSD
+					row.Option = o.ID
+					row.Choice = o.Label
+				}
+				if !now.Before(f.PeriodEnd) {
+					row.State = "expired"
+				}
+			case !f.Linked && e.Verified:
+				row.State = "archived"
+			case f.Linked && !now.Before(f.PeriodEnd):
+				row.State = "expired"
+			case e.Source == "unfilled" && f.DefaultOptionID == "":
+				row.State = "blocked"
+				row.Detail = "empty"
+			case f.Linked && teams[id] != e.TeamID:
+				row.State = "blocked"
+				row.Detail = "team"
+			case f.Linked && (e.AmountUSD == nil || !policy.Enabled || !slices.Contains(policy.UserIDs, id)):
+				row.State = "blocked"
+				row.Detail = "member"
+			case f.Linked && now.Before(f.PeriodStart) && !policy.NextRunAt.Equal(f.PeriodStart):
+				row.State = "blocked"
+				row.Detail = "period"
+			case f.Linked && !now.Before(f.PeriodStart) && (!p.StartAt.Equal(f.PeriodStart) || p.Status != "blocked"):
+				row.State = "blocked"
+				row.Detail = "period"
+			case !e.Verified:
+				row.State = "warning"
+				row.Detail = "review"
+				if e.Source == "unfilled" {
+					row.Detail = "default"
+				}
+				if f.Linked && !now.Before(f.PeriodStart) && !confirm && !verify {
+					row.State = "waiting"
+				}
+			case latest[id] == "failed":
+				row.State = "failed"
+				row.Detail = p.Reason
+			case f.Linked && aw.EntryRevision == e.Revision && aw.ConfirmedAt != nil && aw.PolicyRevision == dispatchRevision(p, policy, f):
+				row.State = "scheduled"
+			case !now.Before(f.PeriodStart):
+				row.State = "waiting"
+			}
+			if confirm && f.Linked && e.Verified && now.Before(f.PeriodEnd) && aw.AppliedAt == nil {
+				row.proof = batchProof(&f, e.UserID, e.TeamID, e.Revision)
+				row.end = f.PeriodEnd
+				row.BatchReview = batch.state(f.ID, e.TeamID, row.proof)
+			}
+			row.Token = quotaFingerprint("dispatch", f.ID, []any{f.Revision, id, e.Revision, e.Verified, aw.Revision, p.Revision, policy.Revision, row.State, teams[id], row.BatchReview})
+			v.Rows = append(v.Rows, row)
+		}
+		for _, d := range ds {
+			if allowed[d.UserID] {
+				v.History = append(v.History, d)
+			}
+		}
+	}
+	return nil
+}
+
+// dispatchRevision 晚到确认使用本期冻结策略，编辑下一期不得覆盖当前实际版本。
+func dispatchRevision(p BudgetCyclePeriod, policy *BudgetCyclePolicy, f MonthlyForm) int64 {
+	if p.StartAt.Equal(f.PeriodStart) {
+		return p.PolicyRevision
+	}
+	return policy.Revision
+}
+
+// dispatchCommand 在一笔串行事务中重新取行并检查摘要，支持核对默认项、分批确认及失败重试。
+// 已收到的答卷与零预算均显式保留。只收集的表只能核对，永远不产生发放行。
+func dispatchCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time.Time) (StudioResult, error) {
+	out := StudioResult{ID: newID()}
+	if len(in.Tokens) == 0 || len(in.Tokens) > 1000 || !quotaText(in.Reason, 1000, true) {
+		return out, monthlyError("monthly_invalid", "tokens")
+	}
+	var policy BudgetCyclePolicy
+	if _, err := s.ID(in.Org).Get(&policy); err != nil {
+		return out, err
+	}
+	v := CycleStudioView{}
+	if err := dispatchView(s, a, &policy, now, &v); err != nil {
+		return out, err
+	}
+	rows := map[string]DispatchRow{}
+	for _, r := range v.Rows {
+		rows[r.Token] = r
+	}
+	var start time.Time
+	var selected []DispatchRow
+	for _, token := range in.Tokens {
+		r, ok := rows[token]
+		delete(rows, token)
+		if !ok {
+			return out, monthlyError("monthly_conflict", "revision")
+		}
+		if in.Action == "verify" {
+			if !r.Verify {
+				return out, monthlyError("monthly_forbidden", "entry.verify")
+			}
+			if !r.Confirm {
+				var f MonthlyForm
+				if _, er := s.ID(r.Form).Get(&f); er != nil {
+					return out, er
+				}
+				if !f.Linked {
+					flow, er := resolveFlow(s, in.Org, "archive", r.Form, r.Team)
+					if er != nil {
+						return out, er
+					}
+					if flow.ID != "" {
+						return out, monthlyError("monthly_conflict", "workflow")
+					}
+				}
+			}
+			if r.State != "warning" {
+				return out, monthlyError("monthly_conflict", "state")
+			}
+			if _, err := s.Exec("UPDATE monthly_entries SET verified=true WHERE form_id=? AND user_id=?", r.Form, r.User); err != nil {
+				return out, err
+			}
+		} else {
+			if !r.Confirm {
+				return out, monthlyError("monthly_forbidden", "cycle.confirm")
+			}
+			if (in.Action == "retry" && r.State != "failed") || ((in.Action == "preflight" || in.Action == "confirm") && r.State != "ready" && r.State != "waiting" && !(in.Action == "preflight" && r.State == "failed" && r.BatchReview == "required")) {
+				return out, monthlyError("monthly_conflict", "state")
+			}
+			if !start.IsZero() && !r.Start.Equal(start) {
+				return out, monthlyError("monthly_conflict", "period")
+			}
+			if in.Action != "preflight" && r.BatchReview != "" && r.BatchReview != "approved" {
+				return out, monthlyError("monthly_conflict", "batch")
+			}
+			start = r.Start
+			selected = append(selected, r)
+		}
+		out.Count++
+	}
+	if in.Action == "verify" {
+		return out, writeAudit(s, Actor{Kind: "session", ID: a.UserID}, Audit{Action: "cycle.verify", ObjectType: "cycle_batch", ObjectID: out.ID, Detail: map[string]any{"organization_id": in.Org, "tokens": in.Tokens, "reason": in.Reason}})
+	}
+	if now.Before(start) || in.Action == "preflight" || in.Action == "confirm" {
+		if !now.Before(start) {
+			policy.UserIDs = nil
+		}
+		if err := checkDispatchBudget(s, policy, selected); err != nil {
+			return out, err
+		}
+	}
+	if in.Action == "preflight" {
+		out.ID = in.Receipt
+		out.selected = selected
+		return out, nil
+	}
+	// 确认只能引用本人对同一批次、同一版本做出的短期预检。上面已重算实时预算，预检本身不锁定额度。
+	if in.Action == "confirm" {
+		var receipt cycleReceipt
+		found, err := s.Where("org=? AND actor=? AND receipt=?", in.Org, a.UserID, in.Previous).Get(&receipt)
+		if err != nil {
+			return out, err
+		}
+		before := StudioCommand{Action: "preflight", Org: in.Org, Tokens: in.Tokens, Reason: in.Reason, Receipt: in.Previous}
+		if !found || receipt.Fingerprint != quotaFingerprint("preflight", a.UserID, before) || now.Sub(receipt.CreatedAt) > 15*time.Minute || now.Before(receipt.CreatedAt) {
+			return out, monthlyError("monthly_conflict", "preflight")
+		}
+	}
+	var run []BudgetCyclePeriod
+	for _, r := range selected {
+		var p BudgetCyclePeriod
+		rev := policy.Revision
+		if !now.Before(start) {
+			found, err := s.Where("organization_id=? AND user_id=? AND start_at=? AND status='blocked'", in.Org, r.User, start).Get(&p)
+			if err != nil {
+				return out, err
+			}
+			if !found {
+				return out, monthlyError("monthly_conflict", "period")
+			}
+			// 归属错位曾导致暂停的空白周期，只能在用户恢复到发布名单的原团队后补发。已发放的周期禁止回写。
+			if p.TeamID != r.Team {
+				if p.Reason != "cycle_waiting" || !p.StartAt.Equal(start) {
+					return out, monthlyError("monthly_conflict", "team")
+				}
+				p.TeamID, p.TeamName = r.Team, r.TeamName
+				if _, err := s.ID(p.ID).Cols("team_id", "team_name").Update(&p); err != nil {
+					return out, err
+				}
+			}
+			rev = p.PolicyRevision
+			run = append(run, p)
+		}
+		aw := r.award
+		aw.FormID = r.Form
+		aw.UserID = r.User
+		aw.OptionID = r.entry.EffectiveOptionID
+		aw.Revision++
+		aw.EntryRevision = r.entry.Revision
+		aw.PolicyRevision = rev
+		aw.ApprovedBy = a.UserID
+		aw.ConfirmedAt = &now
+		aw.Decision = "confirmed"
+		aw.DecisionReason = in.Reason
+		var err error
+		if aw.Revision == 1 {
+			_, err = s.Insert(&aw)
+		} else {
+			_, err = s.Where("form_id=? AND user_id=?", r.Form, r.User).AllCols().Update(&aw)
+		}
+		if err != nil {
+			return out, err
+		}
+		if _, err = s.Exec("UPDATE cycle_dispatches SET state='superseded',updated_at=? WHERE form_id=? AND user_id=? AND state='scheduled'", now, r.Form, r.User); err != nil {
+			return out, err
+		}
+		d := CycleDispatch{Batch: out.ID, FormID: r.Form, UserID: r.User, Actor: a.UserID, Reason: in.Reason, Amount: r.Amount, State: "scheduled", CreatedAt: now, UpdatedAt: now}
+		if _, err = s.Insert(&d); err != nil {
+			return out, err
+		}
+	}
+	if len(run) > 0 {
+		return out, applyCycleRows(s, run, now)
+	}
+	return out, nil
+}
+
+// checkDispatchBudget 一次性投影同一期已确认和本次所选人员，保留父级费用与其他额度约束。
+func checkDispatchBudget(s *xorm.Session, p BudgetCyclePolicy, rows []DispatchRow) error {
+	nodes, err := quotaTree(s)
+	if err != nil {
+		return err
+	}
+	if err = applyBudgetHolds(s, nodes); err != nil {
+		return err
+	}
+	var periods []BudgetCyclePeriod
+	for _, id := range p.UserIDs {
+		periods = append(periods, BudgetCyclePeriod{ID: id, OrganizationID: p.OrganizationID, UserID: id, Status: "blocked", StartAt: p.NextRunAt, PolicyRevision: p.Revision})
+	}
+	if len(periods) > 0 {
+		end, err := budgetCycleNext(p.NextRunAt, p.Schedule)
+		if err != nil {
+			return err
+		}
+		for i := range periods {
+			periods[i].EndAt = end
+		}
+		awards, err := confirmedBenefits(s, periods)
+		if err != nil {
+			return err
+		}
+		for i, r := range periods {
+			if _, ok := awards[r.ID]; ok {
+				if n := nodes["user:"+r.UserID]; n != nil {
+					n.Limit = &periods[i].BaseBudget
+					n.Spend = 0
+				}
+			}
+		}
+	}
+	ids := []string{}
+	for i, r := range rows {
+		n := nodes["user:"+r.User]
+		if n == nil || n.Parent != "team:"+r.Team {
+			return monthlyError("monthly_cycle_member", "team")
+		}
+		n.Limit = &rows[i].Amount
+		n.Spend = 0
+		ids = append(ids, r.User)
+	}
+	if err := validateBulkUserBudgetTree(nodes, ids); err != nil {
+		return monthlyError("budget_cycle_allocation", "amount")
+	}
+	return nil
+}
+
+// applyCycleRows 分离旧周期原子投影和明确关联的成员。未确认留在 blocked 台账，准入直接拒绝，不能沿用原额度。
+// 先批量写入有确认的行，容量变化导致失败才逐行隔离，故障行持久化等待人工重试。
+func applyCycleRows(s *xorm.Session, periods []BudgetCyclePeriod, now time.Time) error {
+	if len(periods) == 0 {
+		return nil
+	}
+	first := periods[0]
+	var bindings []struct {
+		UID          string `xorm:"'uid'"`
+		FID          string `xorm:"'fid'"`
+		Team         string
+		Revision     int64
+		FormRevision int64 `xorm:"'form_revision'"`
+		Template     string
+		Verified     bool
+	}
+	if err := s.SQL("SELECT e.user_id AS uid,e.form_id AS fid,e.team_id AS team,e.verified,e.revision,f.revision AS form_revision,f.template_id AS template FROM monthly_entries e JOIN monthly_forms f ON f.id=e.form_id WHERE f.studio AND f.linked AND NOT f.voided AND f.status='published' AND f.organization_id=? AND f.period_start=? AND f.period_end=?", first.OrganizationID, first.StartAt, first.EndAt).Find(&bindings); err != nil {
+		return err
+	}
+	if len(bindings) == 0 {
+		return budgetCycleApplyPeriods(s, periods)
+	}
+	idx := map[string]int{}
+	for i, b := range bindings {
+		idx[b.UID] = i
+	}
+	awards, err := confirmedBenefits(s, periods)
+	if err != nil {
+		return err
+	}
+	batch, err := loadBatchChecks(s, first.OrganizationID, now)
+	if err != nil {
+		return err
+	}
+	var legacy, approved []BudgetCyclePeriod
+	actors := map[string]*monthlyAccess{}
+	for i := range periods {
+		p := &periods[i]
+		k, ok := idx[p.UserID]
+		if !ok {
+			legacy = append(legacy, *p)
+			continue
+		}
+		b := bindings[k]
+		aw := awards[p.ID]
+		valid := false
+		proof := batchProof(&MonthlyForm{ID: b.FID, Revision: b.FormRevision, TemplateID: b.Template}, b.UID, b.Team, b.Revision)
+		check := batch.state(b.FID, b.Team, proof)
+		if b.Verified && aw.FormID == b.FID && b.Team == p.TeamID && (check == "" || check == "approved") {
+			if _, done := actors[aw.ApprovedBy]; !done {
+				a, er := monthlyAccessFor(s, Actor{Kind: "session", ID: aw.ApprovedBy}, first.OrganizationID)
+				var e *MonthlyError
+				if er != nil && !errors.As(er, &e) {
+					return er
+				}
+				actors[aw.ApprovedBy] = a
+			}
+			if a := actors[aw.ApprovedBy]; a != nil {
+				valid = a.allows("cycle.confirm", b.Team)
+			}
+		}
+		if valid {
+			approved = append(approved, *p)
+			continue
+		}
+		p.Reason = "cycle_waiting"
+		if _, err = s.ID(p.ID).Cols("reason").Update(p); err != nil {
+			return err
+		}
+		if _, err = s.Exec("UPDATE cycle_dispatches SET state='failed',detail='cycle_waiting',updated_at=? WHERE form_id=? AND user_id=? AND state='scheduled'", now, b.FID, b.UID); err != nil {
+			return err
+		}
+	}
+	if len(legacy) > 0 {
+		if err = budgetCycleApplyPeriods(s, legacy); err != nil {
+			return err
+		}
+	}
+	if len(approved) > 0 {
+		if err = budgetCycleApplyPeriods(s, approved); err != nil {
+			return err
+		}
+		for i := range approved {
+			p := &approved[i]
+			if p.Status == "blocked" && len(approved) > 1 {
+				if err = budgetCycleApplyPeriods(s, approved[i:i+1]); err != nil {
+					return err
+				}
+			}
+			state := "applied"
+			if p.Status != "active" {
+				state = "failed"
+				if _, err = s.Exec("UPDATE budget_cycle_periods SET reason='cycle_failed' WHERE id=?", p.ID); err != nil {
+					return err
+				}
+			}
+			aw := awards[p.ID]
+			if state == "applied" {
+				if _, err = s.Exec("UPDATE monthly_awards SET applied_at=? WHERE form_id=? AND user_id=?", now, aw.FormID, p.UserID); err != nil {
+					return err
+				}
+			}
+			if _, err = s.Exec("UPDATE cycle_dispatches SET state=?,detail=?,updated_at=? WHERE form_id=? AND user_id=? AND state='scheduled'", state, p.Reason, now, aw.FormID, p.UserID); err != nil {
+				return err
+			}
+		}
+	}
+	final := map[string]BudgetCyclePeriod{}
+	for _, ps := range [][]BudgetCyclePeriod{legacy, approved} {
+		for _, p := range ps {
+			final[p.ID] = p
+		}
+	}
+	for i, p := range periods {
+		if r, ok := final[p.ID]; ok {
+			periods[i] = r
+		}
+	}
+	return nil
+}

@@ -121,7 +121,14 @@ export default function BudgetCycleSettings({
           </label>
           <label className="grid gap-2 text-sm font-medium">
             {t("budgetCycles.timezone")}
-            <Input value={draft.timezone} onChange={(event) => change({ ...draft, timezone: event.target.value })} />
+            <Input
+              value={
+                draft.timezone === "Asia/Shanghai"
+                  ? t("monthlyForms.studio.zone")
+                  : t("monthlyForms.studio.historicalZone", { zone: draft.timezone })
+              }
+              readOnly
+            />
           </label>
         </div>
         <HelpDisclosure title={t("budgetCycles.calendarRules")}>

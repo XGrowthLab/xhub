@@ -90,6 +90,39 @@ func (db *DB) CreateMonthlyExport(ctx context.Context, by Actor, formID, kind st
 				r.AppliedAt = a.AppliedAt
 			}
 		}
+		if f.Studio {
+			// 比较同一导出人、同类报表的上一版；只比较本次有权导出的行，不泄露已撤销范围。
+			var last monthlyExportRecord
+			ok, er := s.Where("form_id=? AND actor_id=? AND kind=?", f.ID, by.ID, kind).Desc("version").Get(&last)
+			if er != nil {
+				return er
+			}
+			prev := map[string]MonthlyExportRow{}
+			if ok {
+				var saved MonthlyExport
+				if er = json.Unmarshal([]byte(last.Snapshot), &saved); er != nil {
+					return er
+				}
+				for _, r := range saved.Rows {
+					prev[r.UserID] = r
+				}
+			}
+			for i := range rows {
+				r := &rows[i]
+				r.OriginalLabel = benefitOption(f, r.OriginalOption).Label
+				r.ReimburseNote = benefitOption(f, r.EffectiveOptionID).ReimbursementText
+				if r.Executed != nil {
+					r.ReimburseNote = r.Executed.ReimbursementText
+				}
+				r.Change = "version_new"
+				if old, found := prev[r.UserID]; found {
+					r.Change = "version_same"
+					if old.Revision != r.Revision || old.Verified != r.Verified || old.AppliedAt == nil && r.AppliedAt != nil || old.AppliedAt != nil && (r.AppliedAt == nil || !r.AppliedAt.Equal(*old.AppliedAt)) {
+						r.Change = "version_changed"
+					}
+				}
+			}
+		}
 		var version int64
 		if _, err = s.SQL(`SELECT coalesce(max(version),0)+1 FROM monthly_exports WHERE form_id=?`, formID).Get(&version); err != nil {
 			return err

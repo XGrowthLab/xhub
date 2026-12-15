@@ -258,7 +258,7 @@ export default function BenefitPanel({
                 {[
                   [r.effective ? "previous" : "planned", money.format(r.base)],
                   ["temporary", money.format(r.extra)],
-                  ["usage", money.format(r.spend) + " / " + money.format(r.held)],
+                  ["usage", money.format(r.spend)],
                   [
                     "refund",
                     r.effective && r.effective !== target

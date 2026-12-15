@@ -51,7 +51,14 @@ export function MonthlyErrorNotice({ error }: { error: unknown }) {
   };
   const statusMessages: Record<number, string> = { 403: "forbidden", 404: "not_found", 409: "conflict" };
   const fallback = error instanceof ApiError ? statusMessages[error.status] : "";
-  const translation = known[suffix] || fallback;
+  const details: Record<string, string> = {
+    "monthly_conflict.preflight": "staleCheck",
+    "monthly_conflict.workflow": "workflowChanged",
+    "quota_approval_disabled.template": "workflowMissing",
+    "quota_approval_no_approver.reviewers": "noReviewer",
+    "budget_cycle_allocation.pool": "shortPool",
+  };
+  const translation = details[code + "." + (body?.error?.param ?? "")] || known[suffix] || fallback;
   return (
     <Alert variant="destructive">
       <AlertCircle aria-hidden />

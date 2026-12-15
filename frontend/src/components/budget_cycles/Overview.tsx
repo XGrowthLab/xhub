@@ -1,5 +1,6 @@
 "use client";
 
+import { MonthlySelect } from "@/components/monthly_forms/MonthlyControls";
 import { ArrowRight, CalendarClock, History, Users } from "lucide-react";
 import { MonthlyEmptyState, MonthlyMetrics } from "@/components/monthly_forms/MonthlyLayout";
 import { useState } from "react";
@@ -36,14 +37,15 @@ export default function BudgetCycleOverview({
   historyOnly: boolean;
   onConfigure?: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const [cycle, pickCycle] = useState(historyOnly ? "*" : "");
   const [editing, setEditing] = useState<BudgetCyclePeriod | null>(null);
   const [notice, setNotice] = useState("");
   const [releasing, setReleasing] = useState<BudgetCyclePeriod | null>(null);
   const historyOptions = {
     queryKey: ["budget-cycle-history", accessToken, organizationID],
     queryFn: () => budgetCycleAPI.periods(accessToken, organizationID),
-    enabled: historyOnly,
+    enabled: !!cycle,
     retry: false,
   };
   const history = useQuery(historyOptions);
@@ -62,16 +64,28 @@ export default function BudgetCycleOverview({
   };
 
   return (
-    <section
-      className="min-w-0 space-y-4"
-      aria-label={t(historyOnly ? "budgetCycles.history" : "budgetCycles.overview")}
-    >
+    <section className="min-w-0 space-y-4" aria-label={t(cycle ? "budgetCycles.history" : "budgetCycles.overview")}>
       {notice && (
         <p role="status" className="text-sm text-emerald-700 dark:text-emerald-400">
           {t(`budgetCycles.${notice}`)}
         </p>
       )}
-      {!historyOnly && (
+      <label className="flex flex-wrap items-center gap-3 text-sm font-medium">
+        {t("monthlyForms.studio.period")}
+        <MonthlySelect value={cycle} onChange={(e) => pickCycle(e.target.value)}>
+          <option value="">{t("monthlyForms.studio.current")}</option>
+          <option value="*">{t("budgetCycles.history")}</option>
+          {Array.from(new Set(history.data?.periods.map((x) => x.start_at) ?? []))
+            .sort()
+            .reverse()
+            .map((x) => (
+              <option value={x} key={x}>
+                {formatBudgetCycleDate(x, locale, "Asia/Shanghai")}
+              </option>
+            ))}
+        </MonthlySelect>
+      </label>
+      {!cycle && (
         <CurrentPeriods
           view={view}
           currentUserID={currentUserID}
@@ -80,7 +94,7 @@ export default function BudgetCycleOverview({
           onRelease={setReleasing}
         />
       )}
-      {historyOnly && (
+      {cycle && (
         <div className="space-y-3">
           <BudgetCycleError error={history.error} />
           {history.isPending && <p role="status">{t("budgetCycles.loading")}</p>}
@@ -94,7 +108,13 @@ export default function BudgetCycleOverview({
             (history.data.periods.length ? (
               <>
                 <p className="text-sm text-muted-foreground">{t("budgetCycles.historyHint")}</p>
-                <PeriodTable periods={history.data.periods} onAdjust={setEditing} onRelease={setReleasing} />
+                <PeriodTable
+                  periods={history.data.periods
+                    .filter((p) => cycle === "*" || cycle === p.start_at)
+                    .map((p) => ({ ...p, can_adjust: false, can_release: false }))}
+                  onAdjust={setEditing}
+                  onRelease={setReleasing}
+                />
               </>
             ) : (
               <MonthlyEmptyState icon={History} title={t("budgetCycles.noPeriods")} />
@@ -156,8 +176,8 @@ function CurrentPeriods({
             spent={active.spend}
             status={
               <span>
-                {formatBudgetCycleDate(active.start_at, locale, active.timezone)} —{" "}
-                {formatBudgetCycleDate(active.end_at, locale, active.timezone)}
+                {formatBudgetCycleDate(active.start_at, locale, "Asia/Shanghai")} —{" "}
+                {formatBudgetCycleDate(active.end_at, locale, "Asia/Shanghai")}
               </span>
             }
           />
@@ -171,7 +191,21 @@ function CurrentPeriods({
           <p className="text-sm text-muted-foreground">{t("budgetCycles.statementHint")}</p>
         </>
       )}
-      {!active && !hasManaged && (
+      {!active && !hasManaged && own?.status === "blocked" && (
+        <div
+          role="status"
+          className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100"
+        >
+          <b>{t("budgetCycles.ownTitle")}</b>
+          <p className="mt-1">
+            {t(
+              "budgetCycles.issues." +
+                (["cycle_waiting", "cycle_failed"].includes(own.reason || "") ? own.reason : "budget_cycle_not_ready"),
+            )}
+          </p>
+        </div>
+      )}
+      {!active && !hasManaged && own?.status !== "blocked" && (
         <MonthlyEmptyState
           icon={CalendarClock}
           title={t(firstSetup ? "budgetCycles.noPolicy" : "budgetCycles.noActive")}
@@ -186,7 +220,9 @@ function CurrentPeriods({
           }
         />
       )}
-      {own?.reason && <BudgetCycleIssues issues={[{ code: own.reason }]} warning />}
+      {own?.reason && (hasManaged || !["cycle_waiting", "cycle_failed"].includes(own.reason)) && (
+        <BudgetCycleIssues issues={[{ code: own.reason }]} warning />
+      )}
       {hasManaged && (
         <div className="min-w-0 space-y-3">
           <h3 className="flex items-center gap-2 font-semibold">

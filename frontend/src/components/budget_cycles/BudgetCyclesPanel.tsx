@@ -23,11 +23,13 @@ export default function BudgetCyclesPanel({
   organizationID,
   currentUserID,
   accessToken,
+  studio,
   canExport = false,
 }: {
   organizationID: string;
   currentUserID?: string | null;
   accessToken: string;
+  studio?: React.ReactNode;
   canExport?: boolean;
 }) {
   const { t } = useI18n();
@@ -42,12 +44,14 @@ export default function BudgetCyclesPanel({
   /** 保存成功后使用服务器完整视图更新缓存；参数为真实返回值，不把预览当作生效结果，保留成功提示。 */
   const saved = (next: BudgetCycleView) => {
     client.setQueryData(queryKey, next);
+    void client.invalidateQueries({ queryKey: ["cycle-studio", accessToken, organizationID] });
     setSavedNotice(true);
   };
 
   /** 刷新余额与当前打开的历史记录；没有写操作。仅标记尚未打开的历史缓存过期，不主动读取成员历史。 */
   const refresh = () => {
     void query.refetch();
+    void client.invalidateQueries({ queryKey: ["cycle-studio", accessToken, organizationID] });
     void client.invalidateQueries({ queryKey: ["budget-cycle-history", accessToken, organizationID], exact: true });
   };
 
@@ -95,33 +99,32 @@ export default function BudgetCyclesPanel({
             }
           >
             <TabsTrigger value="overview">{t("budgetCycles.overview")}</TabsTrigger>
-            <TabsTrigger value="history">{t("budgetCycles.history")}</TabsTrigger>
+            {studio && <TabsTrigger value="grants">{t("monthlyForms.studio.work")}</TabsTrigger>}
             {view.can_manage && <TabsTrigger value="settings">{t("budgetCycles.settings")}</TabsTrigger>}
           </MonthlyNavigation>
           {activeTab !== "history" && <RenewalStatus policy={view.policy} />}
           <BudgetCycleWarnings codes={view.warnings} />
-          {(["overview", "history"] as const).map((key) => (
-            <TabsContent value={key} key={key}>
-              <BudgetCycleOverview
+          {studio && <TabsContent value="grants">{studio}</TabsContent>}
+          <TabsContent value="overview">
+            <BudgetCycleOverview
+              view={view}
+              organizationID={organizationID}
+              currentUserID={currentUserID}
+              accessToken={accessToken}
+              historyOnly={false}
+              onRefresh={refresh}
+              onConfigure={view.can_manage ? () => setTab("settings") : undefined}
+            />
+            {activeTab === "overview" && (
+              <TeamLimits
                 view={view}
-                organizationID={organizationID}
                 currentUserID={currentUserID}
                 accessToken={accessToken}
-                historyOnly={key === "history"}
-                onRefresh={refresh}
-                onConfigure={view.can_manage ? () => setTab("settings") : undefined}
+                organizationID={organizationID}
+                refresh={refresh}
               />
-              {key === "overview" && (
-                <TeamLimits
-                  view={view}
-                  currentUserID={currentUserID}
-                  accessToken={accessToken}
-                  organizationID={organizationID}
-                  refresh={refresh}
-                />
-              )}
-            </TabsContent>
-          ))}
+            )}
+          </TabsContent>
           {view.can_manage && (
             <TabsContent value="settings">
               {view.policy?.enabled && (

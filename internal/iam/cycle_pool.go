@@ -1,0 +1,355 @@
+package iam
+
+import (
+	"math"
+	"time"
+	"xorm.io/xorm"
+)
+
+// CyclePool 只统计明确配置计入额的已生效方案；未填金额与显式填零严格区分。
+type CyclePool struct {
+	Team      string    `json:"team"`
+	Name      string    `json:"name"`
+	Count     int       `json:"count"`
+	Base      float64   `json:"base"`
+	Extra     float64   `json:"extra"`
+	Assigned  float64   `json:"assigned"`
+	Available float64   `json:"available"`
+	Start     time.Time `json:"start"`
+	End       time.Time `json:"end"`
+}
+
+// readCyclePool 以实际生效选项和个人周期为依据，使用去重周期编号计算本期可支配金额，不重复扣已用和预留。
+func readCyclePool(s *xorm.Session, org, team string, now time.Time) (CyclePool, error) {
+	p := CyclePool{Team: team}
+	var rows []struct {
+		PID     string          `xorm:"'pid'"`
+		Options []MonthlyOption `xorm:"json"`
+		Choice  string
+		Amount  float64
+		Begins  time.Time
+		Ends    time.Time
+	}
+	err := s.SQL(`SELECT p.id AS pid,f.options,a.option_id AS choice,p.base_budget+p.adjustment AS amount,p.start_at AS begins,p.end_at AS ends
+ FROM budget_cycle_periods p JOIN monthly_awards a ON a.period_id=p.id AND a.user_id=p.user_id
+ JOIN monthly_forms f ON f.id=a.form_id WHERE f.studio AND f.linked AND NOT f.voided AND a.applied_at IS NOT NULL
+ AND p.status='active' AND p.organization_id=? AND p.team_id=? AND p.start_at<=? AND p.end_at>?`, org, team, now, now).Find(&rows)
+	if err != nil {
+		return p, err
+	}
+	seen := map[string]bool{}
+	for _, r := range rows {
+		o := benefitOption(&MonthlyForm{Options: r.Options}, r.Choice)
+		if o.PoolUSD == nil || seen[r.PID] {
+			continue
+		}
+		seen[r.PID] = true
+		p.Start = r.Begins
+		p.End = r.Ends
+		p.Base += *o.PoolUSD
+		p.Count++
+		p.Assigned += r.Amount
+	}
+	if p.Count == 0 {
+		return p, nil
+	}
+	var extras []CycleTicket
+	if err = s.Where("org=? AND team=? AND kind='department' AND state='applied' AND start_at=? AND end_at=?", org, team, p.Start, p.End).Find(&extras); err != nil {
+		return p, err
+	}
+	for _, x := range extras {
+		p.Extra += x.Payload.Accepted
+	}
+	p.Available = p.Base + p.Extra - p.Assigned
+	return p, nil
+}
+
+// activeAward 约束当期归属和表单周期，避免通过切换表单编号使用他人的额度。
+func activeAward(s *xorm.Session, org, form, user string, now time.Time) (*MonthlyForm, *monthlyAward, *BudgetCyclePeriod, *User, error) {
+	var f MonthlyForm
+	var a monthlyAward
+	var p BudgetCyclePeriod
+	ok, err := s.Where("id=? AND organization_id=? AND linked AND studio AND NOT voided AND status='published'", form, org).Get(&f)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	if !ok {
+		return nil, nil, nil, nil, monthlyError("monthly_not_found", "form")
+	}
+	ok, err = s.Where("form_id=? AND user_id=? AND applied_at IS NOT NULL", form, user).Get(&a)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	if !ok {
+		return nil, nil, nil, nil, monthlyError("monthly_forbidden", "award")
+	}
+	ok, err = s.Where("id=? AND user_id=? AND organization_id=? AND start_at<=? AND end_at>? AND status='active'", a.PeriodID, user, org, now, now).Get(&p)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	if !ok {
+		return nil, nil, nil, nil, monthlyError("budget_cycle_not_ready", "period")
+	}
+	u, t, err := budgetCycleUserTeam(s, user, org)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	if t.ID != p.TeamID {
+		return nil, nil, nil, nil, monthlyError("monthly_cycle_member", "team")
+	}
+	return &f, &a, &p, u, nil
+}
+
+// archiveVersion 冻结单个团队的独立收集结果，审批中若有补录必须重新发起，不能让过期审核覆盖新答卷。
+func archiveVersion(s *xorm.Session, f *MonthlyForm, team string) (string, error) {
+	var entries []MonthlyEntry
+	if err := s.Where("form_id=? AND team_id=?", f.ID, team).Asc("user_id").Find(&entries); err != nil {
+		return "", err
+	}
+	if len(entries) == 0 {
+		return "", monthlyError("monthly_invalid", "members")
+	}
+	return quotaFingerprint("archive", f.ID, entries), nil
+}
+
+// newCycleTicket 创建改选、个人提额、部门提额或信息归档申请。身份与金额按当前数据库重新解析，冻结模板与节点。
+func newCycleTicket(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time.Time) (*CycleTicket, error) {
+	t := &CycleTicket{ID: newID(), Org: in.Org, Team: in.Team, Requester: a.UserID, Kind: in.Kind, FormID: in.Form, Revision: 1, State: "pending", CreatedAt: now}
+	b := &t.Payload
+	b.Reason = in.Reason
+	var person User
+	if _, err := s.ID(a.UserID).Get(&person); err != nil {
+		return nil, err
+	}
+	b.Applicant = person.Name
+	reimburse := false
+	switch in.Kind {
+	case "batch":
+		// 只接受预检通过的单团队、单表单集合。重新在事务内验证令牌和预算，审批通过仍不能直接发放。
+		trial := in
+		trial.Action = "preflight"
+		checked, er := dispatchCommand(s, a, trial, now)
+		if er != nil {
+			return nil, er
+		}
+		if len(checked.selected) == 0 {
+			return nil, monthlyError("monthly_invalid", "tokens")
+		}
+		for _, r := range checked.selected {
+			if r.Form != t.FormID || r.Team != t.Team || r.BatchReview != "required" {
+				return nil, monthlyError("monthly_conflict", "batch")
+			}
+			b.Rows = append(b.Rows, r.proof)
+			b.Delta += r.Amount
+			b.Title = r.Title
+			b.Size++
+			t.StartAt = r.Start
+			t.EndAt = r.end
+		}
+	case "archive":
+		f, _, err := monthlyReadForm(s, Actor{ID: a.UserID, Kind: "session"}, in.Form)
+		if err != nil {
+			return nil, err
+		}
+		if f.OrganizationID != in.Org || f.Status != "published" || f.Voided || f.Linked || !f.Studio || now.Before(f.ClosesAt) || !a.allows("entry.verify", t.Team) {
+			return nil, monthlyError("monthly_forbidden", "archive")
+		}
+		b.Digest, err = archiveVersion(s, f, t.Team)
+		if err != nil {
+			return nil, err
+		}
+		t.StartAt = f.ClosesAt
+		t.EndAt = now.AddDate(0, 1, 0)
+	case "department":
+		if !a.allows("pool.request", in.Team) || in.Form != "" || in.Amount <= 0 {
+			return nil, monthlyError("monthly_forbidden", "pool.request")
+		}
+		pool, err := readCyclePool(s, in.Org, in.Team, now)
+		if err != nil {
+			return nil, err
+		}
+		if pool.Count == 0 {
+			return nil, monthlyError("budget_cycle_not_ready", "pool")
+		}
+		t.StartAt = pool.Start
+		t.EndAt = pool.End
+		b.Delta = in.Amount
+		b.Old = pool.Base + pool.Extra
+	case "change", "increase":
+		f, aw, p, u, err := activeAward(s, in.Org, in.Form, a.UserID, now)
+		if err != nil {
+			return nil, err
+		}
+		t.Team = p.TeamID
+		t.StartAt = p.StartAt
+		t.EndAt = p.EndAt
+		b.Old = p.BaseBudget + p.Adjustment
+		b.Original = aw.OptionID
+		if in.Kind == "increase" {
+			// 零网关方案的例外提额规则待定，默认不开放。即使手工构造请求也必须拒绝。
+			base := benefitOption(f, aw.OptionID)
+			if base.AmountUSD == nil || *base.AmountUSD == 0 || !a.allows("quota.request", t.Team) || in.Amount <= 0 {
+				return nil, monthlyError("monthly_forbidden", "quota.request")
+			}
+			b.Delta = in.Amount
+		} else {
+			orig, target := benefitOption(f, aw.OptionID), benefitOption(f, in.Option)
+			if target.AmountUSD == nil || in.Option == aw.OptionID || orig.AmountUSD == nil {
+				return nil, monthlyError("monthly_invalid", "option")
+			}
+			if f.ChangeUntil != nil && !now.Before(*f.ChangeUntil) {
+				return nil, monthlyError("monthly_closed", "until")
+			}
+			b.Delta = *target.AmountUSD - *orig.AmountUSD
+			b.Target = in.Option
+			if u.Spend > b.Old+b.Delta+1e-9 {
+				return nil, monthlyError("budget_cycle_allocation", "amount")
+			}
+			reimburse = orig.ReimbursementText != target.ReimbursementText || orig.Reimbursement != nil || target.Reimbursement != nil
+		}
+	default:
+		return nil, monthlyError("monthly_invalid", "kind")
+	}
+	b.Until = t.EndAt
+	b.Accepted = b.Delta
+	// 批次按已核实的行指纹判重，允许同一表单不重叠的批次同时送审。
+	if t.Kind != "batch" {
+		q := s.Where("org=? AND kind=? AND start_at=? AND team=? AND form_id=?", t.Org, t.Kind, t.StartAt, t.Team, t.FormID)
+		if t.Kind == "change" || t.Kind == "increase" {
+			q = q.And("requester=?", a.UserID)
+		}
+		if t.Kind == "change" {
+			q = q.And("state IN ('applied','pending','failed')")
+		} else {
+			q = q.And("state IN ('pending','failed')")
+		}
+
+		pending, err := q.Exist(new(CycleTicket))
+		if err != nil {
+			return nil, err
+		}
+		if pending {
+			return nil, monthlyError("quota_approval_pending", "ticket")
+		}
+	}
+	flow, err := resolveFlow(s, t.Org, t.Kind, t.FormID, t.Team)
+	if err != nil {
+		return nil, err
+	}
+	if in.Template != "" && in.Template != flow.ID {
+		return nil, monthlyError("monthly_conflict", "template")
+	}
+	if err = resolveSteps(s, t, flow, reimburse); err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+// applyTicket 按审批通过时最新的团队、操作资格和已结算消费复核。业务失败上层回退到保存点并保留原因。
+func applyTicket(s *xorm.Session, by Actor, t *CycleTicket, now time.Time) error {
+	b := &t.Payload
+	applicant, err := monthlyAccessFor(s, Actor{ID: t.Requester, Kind: "session"}, t.Org)
+	if err != nil {
+		return err
+	}
+	if t.Kind == "batch" {
+		if !applicant.allows("cycle.confirm", t.Team) {
+			return monthlyError("monthly_forbidden", "cycle.confirm")
+		}
+		// 这里只写审批结果。成员指纹改变后，即使批准也不能用于变动后的发放。
+		return nil
+	}
+	if t.Kind == "archive" {
+		if !applicant.allows("entry.verify", t.Team) {
+			return monthlyError("monthly_forbidden", "archive")
+		}
+		var f MonthlyForm
+		ok, err := s.Where("id=? AND organization_id=? AND NOT linked AND NOT voided AND status='published'", t.FormID, t.Org).Get(&f)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return monthlyError("monthly_conflict", "archive")
+		}
+		digest, err := archiveVersion(s, &f, t.Team)
+		if err != nil {
+			return err
+		}
+		if digest != b.Digest {
+			return monthlyError("monthly_conflict", "revision")
+		}
+		_, err = s.Exec("UPDATE monthly_entries SET verified=true WHERE form_id=? AND team_id=?", t.FormID, t.Team)
+		return err
+	}
+	pool, err := readCyclePool(s, t.Org, t.Team, now)
+	if err != nil {
+		return err
+	}
+	if t.Kind == "department" {
+		if !applicant.allows("pool.request", t.Team) || pool.Count == 0 || !pool.Start.Equal(t.StartAt) {
+			return monthlyError("monthly_forbidden", "pool.request")
+		}
+		nodes, err := quotaTree(s)
+		if err != nil {
+			return err
+		}
+		if err = applyBudgetHolds(s, nodes); err != nil {
+			return err
+		}
+		n := nodes["team:"+t.Team]
+		if n == nil || n.Parent != "org:"+t.Org {
+			return monthlyError("monthly_cycle_member", "team")
+		}
+		target := pool.Base + pool.Extra + b.Accepted
+		if !budgetCycleAmount(target) || (n.Limit != nil && target > *n.Limit) {
+			return monthlyError("budget_cycle_allocation", "team")
+		}
+		if n.Limit == nil {
+			n.Limit = &target
+		}
+		if _, err = quotaUnused(nodes[n.Parent]); err != nil {
+			return monthlyError("budget_cycle_allocation", "organization")
+		}
+		return nil
+	}
+	f, aw, p, user, err := activeAward(s, t.Org, t.FormID, t.Requester, now)
+	if err != nil {
+		return err
+	}
+	if p.TeamID != t.Team || aw.OptionID != b.Original || !p.StartAt.Equal(t.StartAt) {
+		return monthlyError("quota_approval_stale", "period")
+	}
+	orig := benefitOption(f, aw.OptionID)
+	change := t.Kind == "change"
+	poolDelta := 0.0
+	if change {
+		target := benefitOption(f, b.Target)
+		if target.AmountUSD == nil || orig.AmountUSD == nil || math.Abs(*target.AmountUSD-*orig.AmountUSD-b.Accepted) > 1e-9 {
+			return monthlyError("monthly_conflict", "option")
+		}
+		if f.ChangeUntil != nil && !now.Before(*f.ChangeUntil) {
+			return monthlyError("quota_approval_expired", "until")
+		}
+		if orig.PoolUSD != nil && target.PoolUSD != nil {
+			poolDelta = *target.PoolUSD - *orig.PoolUSD
+		}
+	} else if !applicant.allows("quota.request", t.Team) {
+		return monthlyError("monthly_forbidden", "quota.request")
+	}
+	if orig.PoolUSD != nil && pool.Available+poolDelta+1e-9 < b.Accepted {
+		return monthlyError("budget_cycle_allocation", "pool")
+	}
+	if p.BaseBudget+p.Adjustment+b.Accepted+1e-9 < user.Spend {
+		return monthlyError("budget_cycle_allocation", "amount")
+	}
+	if b.Accepted != 0 {
+		err = applyCheckedAdjustment(s, by, t.Org, p, BudgetCycleAdjustmentInput{Revision: p.Revision, Amount: b.Accepted, Reason: b.Reason, IdempotencyKey: "studio:" + t.ID}, now, change)
+		if err != nil {
+			return err
+		}
+	}
+	if change {
+		_, err = s.Exec("UPDATE monthly_awards SET option_id=?,revision=revision+1,applied_at=?,decision_reason=? WHERE form_id=? AND user_id=?", b.Target, now, b.Reason, t.FormID, t.Requester)
+	}
+	return err
+}

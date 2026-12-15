@@ -189,6 +189,26 @@ func (db *DB) SaveBudgetCycle(ctx context.Context, by Actor, org string, input B
 			return monthlyError(preview.Issues[0].Code, "user_ids")
 		}
 		p := BudgetCyclePolicy{OrganizationID: org, Schedule: in.Schedule, DefaultBudget: in.DefaultBudget, UserIDs: in.UserIDs, Overrides: in.Overrides, Revision: in.Revision + 1, Enabled: in.Enabled, EffectiveAt: preview.EffectiveAt, NextRunAt: preview.EffectiveAt, UpdatedAt: now.UTC()}
+		// 已发布的关联表不能因改日或移除参与者而退回基础策略，避免绕过本期确认。
+		var linked []MonthlyForm
+		if err = s.Where("organization_id=? AND studio AND linked AND NOT voided AND status='published' AND period_start>?", org, now).Find(&linked); err != nil {
+			return err
+		}
+		for _, form := range linked {
+			end, er := budgetCycleNext(p.NextRunAt, p.Schedule)
+			if !p.Enabled || er != nil || !p.NextRunAt.Equal(form.PeriodStart) || !end.Equal(form.PeriodEnd) {
+				return monthlyError("monthly_cycle_mismatch", "schedule")
+			}
+			var entries []MonthlyEntry
+			if er = s.Where("form_id=?", form.ID).Find(&entries); er != nil {
+				return er
+			}
+			for _, entry := range entries {
+				if !slices.Contains(p.UserIDs, entry.UserID) {
+					return monthlyError("monthly_cycle_member", "user_ids")
+				}
+			}
+		}
 		if in.Revision == 0 {
 			_, err = s.Insert(&p)
 		} else {

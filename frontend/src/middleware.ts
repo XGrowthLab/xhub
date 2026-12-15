@@ -19,6 +19,7 @@ const APP_PAGES = new Set([
   "/usage",
   "/message-center",
   "/monthly-forms",
+  "/platform-permissions",
   "/model-monitor",
   "/logs",
   "/audit-logs",

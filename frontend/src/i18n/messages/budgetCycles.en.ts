@@ -52,6 +52,8 @@ export const budgetCyclesEn = {
   exportSaved: "Report version {version}, generated {time}.",
   exportRangeInvalid: "Enter valid dates with the start before the end.",
   issues: {
+    cycle_waiting: "Awaiting administrator confirmation. Grants are paused.",
+    cycle_failed: "Grant failed. Review and retry in Plans & grants.",
     budget_cycle_report_scope_conflict:
       "The selected range includes usage after a department transfer, but your permissions do not cover both that usage and its period allowance. Ask an administrator authorized for all related departments to export the complete report.",
     budget_cycle_scope_removed:
@@ -159,7 +161,7 @@ export const budgetCyclesEn = {
   ownTitle: "My current period",
   noActive: "You have no active budget period in this organization.",
   statementHint:
-    "The balance is the period limit minus recorded spending. In-flight reservations and parent limits may reduce the amount currently usable.",
+    "The balance is the period limit minus recorded spending. Parent limits may reduce the amount currently usable.",
   period: "Period",
   member: "Member",
   team: "Team",

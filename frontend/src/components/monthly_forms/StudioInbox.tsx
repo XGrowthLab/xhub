@@ -1,0 +1,463 @@
+"use client";
+import { useQuery } from "@tanstack/react-query";
+import { monthlyAPI } from "@/lib/http/monthlyForms";
+import { MonthlyErrorNotice } from "./MonthlyControls";
+import { useState } from "react";
+import { Inbox as InboxIcon, UsersRound } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { MonthlySelect } from "./MonthlyControls";
+import { Status } from "./DispatchBoard";
+import { box, column, hint, covers, useStudioText, type Operations, type Ticket } from "./studio";
+import type { MonthlyForm } from "./types";
+
+/** 显示本人填报到执行之间的实际状态。仅有效期内已经生效的表单提供申请，不让旧额度冒充本期额度。 */
+export function MyPlan({
+  form,
+  data,
+  user,
+  org,
+  send,
+  accessToken,
+}: Operations & { form: MonthlyForm; user?: string }) {
+  const { s, date, money } = useStudioText(),
+    [kind, setKind] = useState("change"),
+    [amount, setAmount] = useState(""),
+    [reason, setReason] = useState(""),
+    [option, setOption] = useState("");
+  const r = data.rows.find((r) => r.form === form.id && r.user === user);
+  const params = kind === "change" ? { option } : { amount: Number(amount) };
+  const route = useQuery({
+    queryKey: ["studio-route", accessToken, org.id, form.id, kind, params],
+    enabled: false,
+    retry: false,
+    queryFn: () =>
+      monthlyAPI.preview(accessToken, {
+        organization_id: org.id,
+        action: "preview",
+        receipt: crypto.randomUUID(),
+        kind,
+        form: form.id,
+        ...params,
+      }),
+  });
+  if (!r) return null;
+  const pending = data.tickets.find(
+    (t) => t.form === form.id && t.mine && t.kind === kind && ["pending", "failed"].includes(t.state),
+  );
+  const changed = data.tickets.some(
+    (t) => t.mine && t.form === form.id && t.kind === "change" && t.state === "applied",
+  );
+  const selected = form.options.find((o) => o.id === option);
+  const difference = selected?.amount_usd == null ? undefined : selected.amount_usd - r.amount;
+  const target = kind === "change" ? difference : Number(amount) || 0;
+  const remaining = r.own && target != null ? r.own.total + target - r.own.spend : undefined;
+  const over = remaining != null && remaining < -1e-9;
+  const closed = form.change_until && Date.parse(form.change_until) <= data.observedAt;
+  const limited = kind === "change" && (changed || closed);
+  const effect = r.state === "applied" ? "currentTip" : "notEffective";
+  return (
+    <section className={box}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h3 className="font-semibold">{s("result")}</h3>
+        <Status state={r.state} />
+      </div>
+      <p>
+        {r.choice ? (
+          <>
+            {r.choice} · {s(r.source)} {form.linked && r.option && money(r.amount)}
+          </>
+        ) : (
+          s("noChoice")
+        )}
+      </p>
+      <p className={hint}>{s(form.linked ? effect : "noGrant")}</p>
+      {r.state === "applied" && (
+        <details>
+          <summary className="cursor-pointer font-medium text-primary">{s("newRequest")}</summary>
+          <form
+            className="mt-4 grid gap-3 sm:grid-cols-2"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (await send({ action: "submit", kind, form: form.id, reason, template: route.data?.id, ...params })) {
+                setReason("");
+                setOption("");
+                setAmount("");
+              }
+            }}
+          >
+            <label className={column}>
+              {s("trigger")}
+              <MonthlySelect value={kind} onChange={(e) => setKind(e.target.value)}>
+                <option value="change">{s("change")}</option>
+                {covers(org, "quota.request", r.team) && r.amount > 0 && (
+                  <option value="increase">{s("increase")}</option>
+                )}
+              </MonthlySelect>
+            </label>
+            {kind === "change" ? (
+              <label className={column}>
+                {s("target")}
+                <MonthlySelect
+                  aria-label={s("target")}
+                  required
+                  value={option}
+                  onChange={(e) => setOption(e.target.value)}
+                >
+                  <option value="">{s("choose")}</option>
+                  {form.options
+                    .filter((o) => o.id !== r.option)
+                    .map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.label} · {money(o.amount_usd ?? 0)}
+                      </option>
+                    ))}
+                </MonthlySelect>
+              </label>
+            ) : (
+              <label className={column}>
+                {s("delta")}
+                <Input
+                  type="number"
+                  step="any"
+                  min="0.0001"
+                  required
+                  value={amount}
+                  onChange={(e) => setAmount(e.target.value)}
+                />
+              </label>
+            )}
+            <div className="space-y-3 sm:col-span-2">
+              {r.own && (
+                <div className="grid gap-3 rounded-xl bg-muted/40 p-3 sm:grid-cols-3">
+                  <p>
+                    {s("baseTotal")}
+                    <b className="block tabular-nums">{money(r.own.total)}</b>
+                  </p>
+                  <p>
+                    {s("spent")}
+                    <b className="block tabular-nums">{money(r.own.spend)}</b>
+                  </p>
+                  <p>
+                    {s("estimate")}
+                    <b className="block tabular-nums">{remaining != null ? money(Math.max(0, remaining)) : "—"}</b>
+                  </p>
+                </div>
+              )}
+              {over && (
+                <p role="alert" className="text-destructive">
+                  {s("overLimit")}
+                </p>
+              )}
+              {kind === "change" && selected && (
+                <p>
+                  {selected.note} {selected.reimbursement_text}
+                </p>
+              )}
+              <p className={hint}>
+                {kind === "change"
+                  ? s("changeRule", { date: date(form.change_until || form.period_end) })
+                  : s("increaseRule")}
+              </p>
+              {pending && (
+                <p>
+                  {s("hasPending")} <Status state={pending.state} />
+                </p>
+              )}
+              {!pending && limited && <p>{s(changed ? "alreadyChanged" : "ended")}</p>}
+              {!pending && !limited && (
+                <>
+                  <label className={column}>
+                    {s("reason")}
+                    <Input required maxLength={1000} value={reason} onChange={(e) => setReason(e.target.value)} />
+                  </label>
+                  <MonthlyErrorNotice error={route.error} />
+                  {route.data && (
+                    <div className="rounded-lg bg-primary/5 p-3">
+                      <b>{route.data.flow_name}</b>
+                      <p className="mt-1">
+                        {route.data.path
+                          .map((step) => step.name + " · " + s(step.mode) + " (" + step.reviewers + ")")
+                          .join(" → ")}
+                      </p>
+                    </div>
+                  )}
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => void route.refetch()}
+                      disabled={route.isFetching || over || (kind === "change" ? !selected : !(Number(amount) > 0))}
+                    >
+                      {s("flowPreview")}
+                    </Button>
+                    <Button
+                      type="submit"
+                      disabled={!reason.trim() || over || (kind === "change" ? !selected : !(Number(amount) > 0))}
+                    >
+                      {s("submit")}
+                    </Button>
+                  </div>
+                </>
+              )}
+            </div>
+          </form>
+        </details>
+      )}
+    </section>
+  );
+}
+/** 只汇总启用了部门计入规则的已生效额度；申请数额由申请人填写，提交不直接增加上限。 */
+export function PoolCards({ org, data, send }: Operations) {
+  const { s, date, money } = useStudioText();
+  if (!data.pools.length) return null;
+  /** 校验表单后发送当期部门增量。仅在服务确认后清空输入，以便失败时更正。 */
+  async function request(e: React.FormEvent<HTMLFormElement>, team: string) {
+    e.preventDefault();
+    const node = e.currentTarget,
+      fields = new FormData(node);
+    if (
+      await send({
+        action: "submit",
+        kind: "department",
+        team,
+        reason: fields.get("reason"),
+        amount: Number(fields.get("amount")),
+      })
+    )
+      node.reset();
+  }
+  return (
+    <section className={box}>
+      <h3 className="flex items-center gap-2 text-base font-semibold">
+        <UsersRound size={19} className="text-primary" />
+        {s("pools")}
+      </h3>
+      <p className={hint}>{s("poolTip")}</p>
+      <div className="grid gap-3 lg:grid-cols-2">
+        {data.pools.map((p) => (
+          <div key={p.team} className="space-y-3 rounded-xl border p-4">
+            <div className="flex justify-between">
+              <b>
+                {p.name} · {s("people", { n: p.count })}
+              </b>
+              <span className="text-muted-foreground">{date(p.end)}</span>
+            </div>
+            <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {(["base", "extra", "assigned", "available"] as const).map((k) => (
+                <div key={k}>
+                  <dt className="text-xs text-muted-foreground">{s(k)}</dt>
+                  <dd className="mt-1 font-medium tabular-nums">{money(p[k])}</dd>
+                </div>
+              ))}
+            </dl>
+            {covers(org, "pool.request", p.team) && (
+              <details>
+                <summary className="cursor-pointer font-medium text-primary">{s("department")}</summary>
+                <form className="mt-3 grid gap-3" onSubmit={(e) => request(e, p.team)}>
+                  <label className={column}>
+                    {s("delta")}
+                    <Input name="amount" required type="number" min="0.0001" step="any" />
+                  </label>
+                  <label className={column}>
+                    {s("reason")}
+                    <Input name="reason" required maxLength={1000} />
+                  </label>
+                  <Button>{s("submit")}</Button>
+                </form>
+              </details>
+            )}
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+/** 单据详情按最新权限呈现，抄送摘要没有投票入口。最终批准可明确输入部分增加额，失败只重试执行。 */
+function TicketCard({ ticket: t, ops }: { ticket: Ticket; ops: Operations }) {
+  const [reason, setReason] = useState(""),
+    [part, setPart] = useState(""),
+    [from, setFrom] = useState(""),
+    [to, setTo] = useState("");
+  const { s, date, money } = useStudioText(),
+    b = t.payload,
+    node = b.steps?.[b.index],
+    pending = t.state === "pending",
+    locked = t.state === "failed";
+  const canAssign = t.can_manage && pending && !t.mine && node;
+  const pool = ops.data.pools.find((p) => p.team === t.team);
+  /** 向后台发送当前版本的决定，冲突时保留原因，不能对旧版本重复投票。 */
+  async function act(action: string) {
+    const extra: Record<string, unknown> = {};
+    if (action === "approve" && part) extra.amount = Number(part);
+    if (action === "reassign") {
+      extra.previous = from;
+      extra.option = to;
+    }
+    if (await ops.send({ action, id: t.id, version: t.revision, reason, ...extra })) setReason("");
+  }
+  return (
+    <details open={t.can_vote} className="rounded-xl border p-4">
+      <summary className="cursor-pointer">
+        <span className="ml-1 font-semibold">
+          {b.applicant} · {s(t.kind)}
+        </span>{" "}
+        <Status state={t.state} />
+        {t.copied && <span className="ml-2 text-xs text-muted-foreground">{s("cc")}</span>}
+        <span className="float-right text-xs text-muted-foreground">{date(t.created_at)}</span>
+      </summary>
+      <div className="mt-3 space-y-3">
+        <p className={hint}>
+          {b.template_name} · v{b.version} · {s("untilShort")} {date(t.end)}
+        </p>
+        {b.steps && (
+          <>
+            <div className="flex flex-wrap gap-2">
+              {b.steps.map((step, i) => (
+                <span
+                  className={i === b.index ? "rounded-md bg-primary/10 p-2 text-primary" : "rounded-md bg-muted p-2"}
+                  key={i}
+                >
+                  {i + 1} · {step.name} · {s(step.mode)} ·{" "}
+                  {(b.votes ?? []).filter((v) => v.step === i && v.action === "approve").length}/{step.reviewers.length}
+                </span>
+              ))}
+            </div>
+            {t.kind === "batch" && (
+              <p className="font-semibold">
+                {s("batchHead", { name: b.title ?? "", n: b.size ?? 0, amount: money(b.delta) })}
+              </p>
+            )}
+            {t.kind !== "archive" && t.kind !== "batch" && (
+              <b className="block tabular-nums">
+                {money(b.old)} → {money(b.old + b.accepted)}{" "}
+                {b.delta !== b.accepted && s("requested", { amount: money(b.delta) })}
+              </b>
+            )}
+            <p className="break-words">{b.reason}</p>
+            {b.votes?.map((v, i) => (
+              <p key={i} className="break-words border-l-2 pl-3 text-sm">
+                {date(v.at)} · {ops.org.members?.find((m) => m.id === v.by)?.name || v.by.slice(0, 8)} · {s(v.action)} ·{" "}
+                {v.reason}
+              </p>
+            ))}
+          </>
+        )}
+        {locked && (
+          <p className="rounded-lg bg-destructive/5 p-3 text-destructive">
+            {s("executionError")} {b.failure}
+          </p>
+        )}
+        {(t.can_vote || canAssign || ((pending || locked) && t.mine) || (t.can_manage && locked && !t.mine)) && (
+          <label className={column}>
+            {s("reason")}
+            <Input maxLength={1000} value={reason} onChange={(e) => setReason(e.target.value)} />
+          </label>
+        )}
+        {t.can_vote && t.kind === "increase" && b.steps?.length === b.index + 1 && (
+          <div className="flex flex-wrap items-end gap-2">
+            <label className={column}>
+              {s("partial")}
+              <Input type="number" step="any" value={part} onChange={(e) => setPart(e.target.value)} />
+            </label>
+            {pool && (
+              <Button
+                variant="outline"
+                disabled={pool.available <= 0}
+                onClick={() => setPart(String(Math.min(pool.available, b.delta)))}
+              >
+                {s("grantRest", { n: money(pool.available) })}
+              </Button>
+            )}
+          </div>
+        )}
+        <div className="flex flex-wrap gap-2">
+          {t.can_vote && (
+            <>
+              <Button
+                disabled={!reason.trim() || (!!part && !(Number(part) > 0 && Number(part) <= b.delta))}
+                onClick={() => act("approve")}
+              >
+                {s("approve")}
+              </Button>
+              <Button variant="outline" disabled={!reason.trim()} onClick={() => act("reject")}>
+                {s("reject")}
+              </Button>
+            </>
+          )}
+          {t.mine && (pending || locked) && (
+            <Button variant="outline" disabled={!reason.trim()} onClick={() => act("withdraw")}>
+              {s("withdraw")}
+            </Button>
+          )}
+          {t.can_manage && locked && !t.mine && (
+            <Button onClick={() => act("resume")} disabled={!reason.trim()}>
+              {s("resume")}
+            </Button>
+          )}
+        </div>
+        {canAssign && (
+          <details>
+            <summary className="cursor-pointer">{s("reassign")}</summary>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <MonthlySelect aria-label={s("from")} value={from} onChange={(e) => setFrom(e.target.value)}>
+                <option value="">{s("from")}</option>
+                {node.reviewers.map((id) => (
+                  <option key={id} value={id}>
+                    {ops.org.members?.find((m) => m.id === id)?.name || id.slice(0, 8)}
+                  </option>
+                ))}
+              </MonthlySelect>
+              <MonthlySelect aria-label={s("to")} value={to} onChange={(e) => setTo(e.target.value)}>
+                <option value="">{s("to")}</option>
+                {ops.org.members?.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}
+                  </option>
+                ))}
+              </MonthlySelect>
+              <Button disabled={!reason.trim() || !from || !to} onClick={() => act("reassign")}>
+                {s("reassign")}
+              </Button>
+            </div>
+          </details>
+        )}
+      </div>
+    </details>
+  );
+}
+/** 汇总我的申请、待审批与只读抄送。每次切换只过滤后端明确返回的单据。 */
+export function Inbox(ops: Operations) {
+  const { s } = useStudioText(),
+    [tab, setTab] = useState("total");
+  const tickets = ops.data.tickets;
+  const list = tickets.filter(
+    (t) =>
+      tab === "total" || (tab === "vote" && t.can_vote) || (tab === "mine" && t.mine) || (tab === "cc" && t.copied),
+  );
+  return (
+    <section className={box}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="flex items-center gap-2 text-base font-semibold">
+          <InboxIcon size={19} className="text-primary" />
+          {s("requests")}
+        </h3>
+        <Button variant="outline" onClick={ops.refresh}>
+          {s("refresh")}
+        </Button>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {["total", "vote", "mine", "cc"].map((k) => (
+          <Button size="sm" key={k} variant={k === tab ? "default" : "outline"} onClick={() => setTab(k)}>
+            {s(k)}
+          </Button>
+        ))}
+      </div>
+      {list.length ? (
+        list.map((t) => <TicketCard key={t.id + t.revision} ticket={t} ops={ops} />)
+      ) : (
+        <p className="rounded-xl bg-muted/40 p-6 text-center text-muted-foreground">{s("emptyInbox")}</p>
+      )}
+    </section>
+  );
+}

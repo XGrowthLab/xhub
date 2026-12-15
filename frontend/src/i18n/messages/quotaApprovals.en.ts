@@ -88,10 +88,10 @@ export const quotaApprovals = {
   delegationTitle: "Set an approval delegation",
   principal: "Original approver",
   delegate: "Delegate",
-  startsAt: "Starts at (UTC)",
-  endsAt: "Ends at (UTC, exclusive)",
+  startsAt: "Starts at (Beijing time)",
+  endsAt: "Ends at (Beijing time, exclusive)",
   delegationHint:
-    "Delegates handle the original approver’s requests only within the chosen teams and validity period. Both people must remain active and authorized. Enter dates in UTC.",
+    "Delegates handle the original approver’s requests only within the chosen teams and validity period. Both people must remain active and authorized. Enter dates in Beijing time.",
   allTeams: "All authorized teams in this organization",
   specificTeams: "Specific teams",
   scope: "Team scope",

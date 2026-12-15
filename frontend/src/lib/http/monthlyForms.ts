@@ -30,6 +30,7 @@ type RoleSaveInput = Omit<MonthlyRole, "id" | "user_ids"> & { id?: string };
  * 保存接口调用；主动剔除 ID、状态和权限等只读字段，编辑时保留指定成员范围，不扩大参与人员。 */
 function formInput(body: FormSaveInput) {
   return {
+    ...(body.studio !== undefined ? { studio: body.studio } : {}),
     ...(body.linked !== undefined ? { linked: body.linked } : {}),
     title: body.title,
     description: body.description,
@@ -39,7 +40,9 @@ function formInput(body: FormSaveInput) {
     closes_at: body.closes_at,
     period_start: body.period_start,
     period_end: body.period_end,
-    options: body.options.map(({ id, label, amount_usd, reimbursement_usd }) => ({
+    options: body.options.map(({ id, label, amount_usd, reimbursement_usd, note, reimbursement_text }) => ({
+      ...(note ? { note } : {}),
+      ...(reimbursement_text ? { reimbursement_text } : {}),
       id,
       label,
       amount_usd,
@@ -58,6 +61,7 @@ function roleInput(body: RoleSaveInput) {
   return {
     organization_id: body.organization_id,
     name: body.name,
+    ...(body.expires_at !== undefined ? { expires_at: body.expires_at } : {}),
     grants: body.grants.map(({ action, team_ids }) => ({ action, team_ids })),
     revision: body.revision,
   };
@@ -66,6 +70,18 @@ function roleInput(body: RoleSaveInput) {
 /** 月度填报的专用接口集合；参数包含当前会话与组织/资源编号，返回后台授权后的数据。
  * 调用方为月度填报页面；所有写入由服务端复核权限和版本，失败以 ApiError 传播，不修改旧额度或权限接口。 */
 export const monthlyAPI = {
+  /** 会话和组织决定返回字段，工作区每次按实时成员及权限计算。 */
+  studio: (accessToken: string, organization_id: string) =>
+    client.get<import("@/components/monthly_forms/studio").Workspace>("/cycle-studio", {
+      accessToken,
+      query: { organization_id },
+    }),
+  /** 按当前会话预演审批路径，不发起流程，不保留员工填写的原因。 */
+  preview: (accessToken: string, body: Record<string, unknown>) =>
+    client.post<import("@/components/monthly_forms/studio").RouteInfo>("/cycle-studio", { accessToken, body }),
+  /** 同一操作的网络重试保留回执。业务冲突须重新加载后再生成回执。 */
+  operate: (accessToken: string, body: Record<string, unknown>) =>
+    client.post<{ id: string; count: number }>("/cycle-studio", { accessToken, body }),
   context: (accessToken: string) =>
     client.get<{ organizations: MonthlyOrganization[] }>("/monthly-forms/context", { accessToken }),
   forms: (accessToken: string, organization_id: string, mine: boolean) =>
@@ -131,7 +147,12 @@ export const monthlyAPI = {
   roleMembers: (
     accessToken: string,
     id: string,
-    body: { user_ids: string[]; revision: number; organization_id: string },
+    body: {
+      user_ids: string[];
+      member_expiry?: Record<string, string | null>;
+      revision: number;
+      organization_id: string;
+    },
   ) =>
     client.put<{ role: MonthlyRole }>(`/monthly-roles/${encodeURIComponent(id)}/members`, {
       accessToken,

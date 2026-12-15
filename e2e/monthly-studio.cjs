@@ -1,0 +1,979 @@
+const { chromium } = require("../frontend/node_modules/playwright");
+const fs = require("node:fs"),
+  assert = require("node:assert/strict"),
+  { randomUUID, randomBytes } = require("node:crypto");
+const lab = process.env.STUDIO_LAB,
+  url = "http://127.0.0.1:33121",
+  schema = process.env.STUDIO_EXPERIENCE === "yes" ? "studio" : "acceptance";
+assert(lab && lab.startsWith("/"));
+const root = lab + "/" + schema,
+  config = JSON.parse(fs.readFileSync(root + "/config.yaml"));
+const database = new URL(config.general_settings.database_url);
+assert.equal(database.host, "127.0.0.1:56412");
+assert.equal(database.searchParams.get("search_path"), schema);
+assert(
+  config.model_list.every(
+    (m) => new URL(m.litellm_params.api_base).host === "127.0.0.1:33123",
+  ),
+);
+const accounts = {
+  admin: { email: "admin", password: config.general_settings.admin_password },
+};
+const tokens = {},
+  ids = {},
+  teams = {},
+  checks = [],
+  screens = [];
+let org = "",
+  browser;
+const sleep = require("node:timers/promises").setTimeout;
+/** 仅调用明确的本机同源代理。检查真实响应并拒绝重定向，诊断中不打印口令或令牌。 */
+async function api(
+  who,
+  path,
+  body,
+  method = body ? "POST" : "GET",
+  negative = false,
+) {
+  const r = await fetch(url + "/gw" + path, {
+    method,
+    redirect: "error",
+    headers: {
+      "content-type": "application/json",
+      ...(who ? { Authorization: "Bearer " + tokens[who] } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (negative) {
+    assert(
+      [400, 403, 404, 409, 422, 429].includes(r.status),
+      path + " unexpected status " + r.status,
+    );
+    return r.status;
+  }
+  if (!r.ok) {
+    const x = await r.json().catch(() => ({}));
+    throw Error(
+      [method, path, r.status, x.error?.code, x.error?.param].join(" "),
+    );
+  }
+  return r.json();
+}
+/** 以本轮测试身份创建短期会话，成功后只将令牌保留在内存中。 */
+async function auth(who) {
+  const x = await api(null, "/v2/login", {
+    username: accounts[who].email,
+    password: accounts[who].password,
+  });
+  tokens[who] = x.key || x.token;
+  assert(tokens[who]);
+}
+/** 新建专属角色并绑定给给定测试人员，返回撤权时需要的修订号和路径。 */
+async function grant(name, actions, users, scope = []) {
+  const { role } = await api("admin", "/monthly-roles", {
+    organization_id: org,
+    name,
+    grants: actions.map((action) => ({ action, team_ids: scope })),
+    revision: 0,
+  });
+  const path = "/monthly-roles/" + role.id + "/members";
+  const res = await api(
+    "admin",
+    path,
+    {
+      organization_id: org,
+      revision: role.revision,
+      user_ids: users.map((u) => ids[u]),
+    },
+    "PUT",
+  );
+  return { path, revision: res.role.revision };
+}
+/** 调用工作区写接口。每次默认一个新回执，指定回执时可重放。 */
+function act(user, action, body, negative = false) {
+  return api(
+    user,
+    "/cycle-studio",
+    { organization_id: org, action, receipt: randomUUID(), ...body },
+    "POST",
+    negative,
+  );
+}
+/** 按真实会话查询当前授权快照，不使用数据库捷径。 */
+function view(user = "admin") {
+  return api(user, "/cycle-studio?organization_id=" + org);
+}
+/** 用同源登录页开独立浏览器上下文，禁止第三方网络。所有上下文在本轮结束统一关闭。 */
+async function pageAs(user, path = "monthly-forms", width = 1440) {
+  const page = await browser.newPage({
+    locale: "zh-CN",
+    timezoneId: "America/New_York",
+    viewport: { width, height: 980 },
+  });
+  await page.route("**/*", (route) =>
+    new URL(route.request().url()).origin === url
+      ? route.continue()
+      : route.abort(),
+  );
+  page.setDefaultTimeout(7000);
+  page.on("pageerror", (e) =>
+    console.error("pageerror", e.message.slice(0, 130)),
+  );
+  await page.goto(url + "/ui/login");
+  await page.getByLabel("用户名", { exact: true }).fill(accounts[user].email);
+  await page.locator("input[name=password]").fill(accounts[user].password);
+  await button(page, "登录").click();
+  await page.waitForURL((u) => !u.pathname.includes("login"));
+  await page.goto(url + "/ui/" + path);
+  if (path === "monthly-forms")
+    await page.getByRole("tab", { name: "我的填报" }).waitFor();
+  return page;
+}
+/** 定位中文按钮，避免标题或其他区域的重名误触。 */
+function button(p, name) {
+  return p.getByRole("button", { name, exact: true });
+}
+/** 按可访问名称切换页签，未授权页面没有对应页签。 */
+async function tab(p, name) {
+  await p.getByRole("tab", { name, exact: true }).click();
+}
+/** 等待真实写请求并断言状态码；返回服务端响应供后续确认。 */
+async function write(page, control, tail) {
+  const pending = page.waitForResponse(
+    (r) =>
+      new URL(r.url()).pathname.endsWith(tail) &&
+      ["POST", "PUT"].includes(r.request().method()),
+    { timeout: 8500 },
+  );
+  const [r] = await Promise.all([pending, control.click()]);
+  if (!r.ok())
+    throw Error(tail + " " + r.status() + " " + (await r.text()).slice(0, 200));
+  return r.json();
+}
+/** 记录验收点，不保存请求正文。 */
+function ok(label) {
+  checks.push(label);
+  console.log("PASS", label);
+}
+/** 只截取合成演示数据；检查窄屏不产生整页横向滚动。 */
+async function shot(p, name) {
+  await p.waitForTimeout(280);
+  assert(
+    !/(?:monthlyForms|budgetCycles|quotaApprovals)\.[a-zA-Z_]+\./.test(
+      await p.locator("body").innerText(),
+    ),
+    "翻译键泄漏 " + name,
+  );
+  await p.screenshot({ path: root + "/" + name + ".png" });
+  screens.push(name);
+  assert(
+    await p.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth + 2,
+    ),
+    "horizontal overflow " + name,
+  );
+}
+/** 建两团队、不同审批/抄送身份及预设方案。测试模式由外层脚本销毁整个独立 schema，体验模式保留合成账号。 */
+async function seed() {
+  await auth("admin");
+  assert.equal(
+    (await api("admin", "/monthly-forms/context")).organizations.length,
+    0,
+    "only use an empty test schema",
+  );
+  org = (
+    await api("admin", "/organization/new", {
+      organization_alias: "月度体验 · 沙盒",
+    })
+  ).organization_id;
+  for (const [code, name] of Object.entries({
+    dev: "研发团队",
+    ops: "运营团队",
+  }))
+    teams[code] = (
+      await api("admin", "/team/new", {
+        organization_id: org,
+        team_alias: name,
+      })
+    ).team_id;
+  for (const [code, team, name] of [
+    ["dev", "dev", "小林 · 研发"],
+    ["late", "dev", "小陈 · 待确认"],
+    ["ops", "ops", "小周 · 运营"],
+    ["lead", "ops", "陈主管"],
+    ["final", "ops", "郑经理"],
+    ["cc", "ops", "小吴 · 抄送"],
+    ["hr", "ops", "小王 · 人事"],
+    ["finance", "ops", "小张 · 财务"],
+    ["grant", "ops", "临时额度员"],
+    ["budget", "ops", "许老师 · 额度管理员"],
+  ]) {
+    const email = code + "@v2.example.invalid",
+      password = randomBytes(15).toString("base64url");
+    accounts[code] = { email, password, name };
+    ids[code] = (
+      await api("admin", "/user/new", {
+        user_alias: name,
+        user_email: email,
+        password,
+        user_role: "internal_user",
+        team_id: teams[team],
+      })
+    ).user_id;
+    await auth(code);
+  }
+  fs.writeFileSync(
+    root + "/accounts.txt",
+    Object.entries(accounts)
+      .map(([key, o]) => [o.name || key, o.email, o.password].join("\t"))
+      .join("\n"),
+    { mode: 0o600 },
+  );
+  await grant("额度管理员", ["cycle.confirm"], ["budget"]);
+  await grant("填报 · 个人提额", ["quota.request"], ["dev", "late", "ops"]);
+  await grant(
+    "人事 · 研发收集",
+    [
+      "form.read",
+      "form.write",
+      "form.publish",
+      "entry.read",
+      "entry.supplement",
+      "entry.verify",
+    ],
+    ["hr"],
+    [teams.dev],
+  );
+  await grant(
+    "财务 · 报表",
+    ["form.read", "entry.export", "usage.export"],
+    ["finance"],
+  );
+  await grant(
+    "团队负责人",
+    ["quota.review", "pool.read", "pool.request"],
+    ["lead"],
+    [teams.dev],
+  );
+  await grant("终审人", ["quota.review", "pool.read"], ["final"]);
+  const revoke = await grant(
+    "发放专员",
+    ["cycle.confirm"],
+    ["grant"],
+    [teams.ops],
+  );
+  const first = {
+      id: "A",
+      label: "A · 公司网关",
+      amount_usd: 1000,
+      note: "用于日常开发",
+      pool_usd: 1500,
+    },
+    second = {
+      id: "B",
+      label: "B · 网关与报销",
+      amount_usd: 500,
+      reimbursement_text: "每月可报销 20 美元，需提交凭证",
+      pool_usd: 1500,
+    },
+    third = {
+      id: "C",
+      label: "C · 仅报销",
+      amount_usd: 0,
+      reimbursement_text: "按部门报销制度执行",
+      pool_usd: 0,
+    };
+  const choices = {
+    dev: [first, second, third],
+    ops: [{ ...second, amount_usd: 300 }, third],
+  };
+  const plans = {};
+  for (const team of ["dev", "ops"])
+    plans[team] = (
+      await act("admin", "template", {
+        name: team === "dev" ? "研发通用" : "运营专用",
+        kind: "plan",
+        spec: { options: choices[team], default: team === "dev" ? "A" : "C" },
+      })
+    ).id;
+  const dual = {
+    name: "方案会签",
+    mode: "all",
+    reviewers: [ids.lead, ids.final],
+    cc: [ids.cc],
+    notify: "submit",
+  };
+  const flow = (
+    await act("admin", "template", {
+      kind: "flow",
+      name: "部门会签",
+      spec: { steps: [dual] },
+    })
+  ).id;
+  const single = (
+    await act("admin", "template", {
+      kind: "flow",
+      name: "负责人复核",
+      spec: {
+        steps: [
+          {
+            name: "确认本期额度",
+            mode: "single",
+            reviewers: [ids.final],
+            cc: [ids.cc],
+            notify: "finish",
+          },
+        ],
+      },
+    })
+  ).id;
+  for (const kind of ["increase", "department", "archive", "change"])
+    await act("admin", "link", { kind, template: single });
+  ok("隔离组织、两团队、最小权限及可复用审批模板");
+  return { plans, choices, flow, revoke, single };
+}
+/** 登入各角色，保存页面走查截图。在本地真实分钟边界执行发放，禁用外部通知。 */
+async function run() {
+  const { plans, choices, flow, revoke, single } = await seed();
+  const admin = await pageAs("admin");
+  await tab(admin, "信息收集");
+  await button(admin, "新建表单").click();
+  const dialog = admin.getByRole("dialog");
+  await dialog.getByLabel("问题标题").fill("研发 · 本期 AI 方案");
+  await dialog.getByText("指定团队", { exact: true }).click();
+  await dialog.getByRole("checkbox", { name: "研发团队" }).check();
+  await dialog.getByRole("checkbox", { name: /小林/ }).check();
+  await dialog.getByRole("checkbox", { name: /小陈/ }).check();
+  assert.equal(await dialog.getByText("审核确认后按期发放").count(), 0);
+  await shot(admin, "01-draft");
+  const start = Math.ceil((Date.now() + 44000) / 60000) * 60000;
+  const scheduled = new Date(start + 8 * 3600000);
+  const schedule = {
+    day: scheduled.getUTCDate(),
+    hour: scheduled.getUTCHours(),
+    minute: scheduled.getUTCMinutes(),
+    timezone: "Asia/Shanghai",
+  };
+  assert(schedule.day <= 28, "use the last-day option on dates after the 28th");
+  const input = {
+    organization_id: org,
+    user_ids: [ids.dev, ids.late, ids.ops],
+    schedule,
+    enabled: true,
+    revision: 0,
+    overrides: [],
+    default_budget: 800,
+  };
+  await api("admin", "/budget-cycles", input, "PUT");
+  const end = new Date(start - 12000).toISOString();
+  await dialog
+    .getByLabel("截止时间")
+    .fill(new Date(start - 12000 + 8 * 3600000).toISOString().slice(0, 19));
+  const draft = (
+    await write(admin, button(dialog, "保存草稿"), "/monthly-forms")
+  ).form;
+  assert(draft.studio && !draft.linked);
+  assert.equal(Date.parse(draft.closes_at), Date.parse(end));
+  const dev = draft.id;
+  await admin
+    .getByText("管理草稿关联", { exact: true })
+    .click()
+    .catch(() => {});
+  const combo = admin.getByRole("combobox", { name: "方案版本" });
+  if (!(await combo.isVisible()))
+    await admin.getByText("管理草稿关联", { exact: true }).click();
+  await combo.selectOption(plans.dev);
+  await write(admin, button(admin, "关联至下一周期"), "/cycle-studio");
+  await admin.getByText("解除关联，保留当前选项").waitFor();
+  await button(admin, "发布表单").click();
+  await shot(admin, "02-audience");
+  await write(admin, button(admin.getByRole("dialog"), "发布表单"), "/publish");
+  await act("admin", "link", { kind: "change", template: flow, form: dev });
+  const make = {
+    organization_id: org,
+    studio: true,
+    title: "运营 · 本期 AI 方案",
+    timezone: "Asia/Shanghai",
+    month: end.slice(0, 7),
+    opens_at: new Date(Date.now() - 3600000).toISOString(),
+    closes_at: end,
+    period_start: end,
+    period_end: new Date(start + 25 * 86400000).toISOString(),
+    options: [{ id: "unlinked", label: "收集原始选项", amount_usd: null }],
+    default_option_id: "unlinked",
+    revision: 0,
+    team_ids: [teams.ops],
+    user_ids: [ids.ops],
+  };
+  const ops = (await api("admin", "/monthly-forms", make)).form.id;
+  await act("admin", "bind", { template: plans.ops, form: ops, version: 1 });
+  await api("admin", "/monthly-forms/" + ops + "/publish", { revision: 2 });
+  if (schema === "acceptance") {
+    const clash = (
+      await api("admin", "/monthly-forms", {
+        ...make,
+        title: "冲突测试 · 请勿发布",
+      })
+    ).form.id;
+    await act("admin", "bind", {
+      template: plans.dev,
+      form: clash,
+      version: 1,
+    });
+    assert.equal(
+      (await api("admin", "/monthly-forms/" + clash)).form.clashes.length,
+      1,
+    );
+    await api(
+      "admin",
+      "/monthly-forms/" + clash + "/publish",
+      { revision: 2 },
+      "POST",
+      true,
+    );
+  }
+  await api(
+    "admin",
+    "/budget-cycles",
+    { ...input, revision: 1, user_ids: [ids.late] },
+    "PUT",
+    true,
+  );
+  ok("界面建表、指定成员、发布预览、北京时间、两模板关联、冲突和周期防绕过");
+  const member = await pageAs("dev"),
+    operator = await pageAs("ops", "monthly-forms", 398);
+  for (const [p, amount] of [
+    [member, 500],
+    [operator, 300],
+  ]) {
+    await p.getByRole("radio", { name: /B ·/ }).check();
+    await shot(p, amount === 500 ? "03-member" : "04-mobile");
+    await write(p, button(p, "保存选择"), "/response");
+    await p.getByText("选择已保存。").waitFor();
+  }
+  assert.equal(await operator.getByRole("radio", { name: /A ·/ }).count(), 0);
+  assert.equal(await member.getByRole("tab", { name: "信息收集" }).count(), 0);
+  await api("dev", "/monthly-forms/" + ops, undefined, "GET", true);
+  await api(
+    "dev",
+    "/monthly-roles?organization_id=" + org,
+    undefined,
+    "GET",
+    true,
+  );
+  await api("hr", "/monthly-forms/" + ops + "/entries", undefined, "GET", true);
+  for (const id of [ops, dev])
+    await api("admin", "/monthly-forms/" + id + "/lifecycle", {
+      action: "close",
+      revision: 3,
+      reason: "演练提前截止",
+    });
+  ok("不同团队填报及员工、HR 越权拒绝");
+  const rows = (await view()).rows;
+  const scoped = await view("budget");
+  assert.equal(scoped.rows.length, 3);
+  assert(scoped.rows.every((r) => r.confirm && !r.verify));
+  // 管理员可见额度摘要。原始答卷接口仍只允许读取本人，这个账号不在表内，必须精确返回空数组。
+  assert.deepEqual(
+    (await api("budget", "/monthly-forms/" + dev + "/entries")).entries,
+    [],
+  );
+  assert.deepEqual(
+    (await api("dev", "/monthly-forms/" + dev + "/entries")).entries.map(
+      (row) => row.user_id,
+    ),
+    [ids.dev],
+  );
+  await act(
+    "hr",
+    "confirm",
+    { tokens: [rows[0].token], reason: "未获发放权" },
+    true,
+  );
+  assert.equal(rows.find((r) => r.user === ids.ops).amount, 300);
+  assert.equal(rows.find((r) => r.user === ids.dev).amount, 500);
+  assert.equal(rows.find((r) => r.user === ids.late).source, "unfilled");
+  await act("hr", "verify", {
+    tokens: rows.filter((r) => r.team === teams.dev).map((r) => r.token),
+    reason: "核实含未填成员",
+  });
+  await act("admin", "verify", {
+    tokens: rows.filter((r) => r.team === teams.ops).map((r) => r.token),
+    reason: "核对运营",
+  });
+  await act("admin", "link", { kind: "batch", form: ops, template: single });
+  const trial = {
+    tokens: [(await view()).rows.find((r) => r.user === ids.ops).token],
+    reason: "运营先审再确认",
+  };
+  await act("admin", "confirm", trial, true);
+  await act("admin", "preflight", trial);
+  const batchTicket = await act("admin", "submit", {
+    ...trial,
+    kind: "batch",
+    team: teams.ops,
+    form: ops,
+  });
+  await act("final", "approve", {
+    id: batchTicket.id,
+    reason: "通过批次审核",
+    version: 1,
+  });
+  const fresh = (await view()).rows;
+  assert.equal(fresh.find((r) => r.user === ids.ops).batch_review, "approved");
+  assert.equal((await view()).history.length, 0);
+  ok("批次审核不可越过、审核通过仍不发放");
+  const late = fresh.find((r) => r.user === ids.late);
+  await api(
+    "hr",
+    "/monthly-forms/" + dev + "/entries/" + ids.late,
+    { revision: 0, option_id: "A", reason: "员工忘填，已核对" },
+    "PUT",
+  );
+  await act(
+    "admin",
+    "confirm",
+    { tokens: [late.token], reason: "过期预检" },
+    true,
+  );
+  await act("hr", "verify", {
+    tokens: [(await view()).rows.find((r) => r.user === ids.late).token],
+    reason: "核对补录",
+  });
+  await tab(admin, "额度周期");
+  await tab(admin, "方案与发放");
+  await admin.getByRole("checkbox", { name: /选择 小林/ }).check();
+  await admin
+    .locator("section")
+    .filter({
+      has: admin.getByRole("heading", { name: "批量预检与发放", exact: true }),
+    })
+    .last()
+    .getByLabel("操作说明（必填）")
+    .fill("确认本期研发方案");
+  await write(admin, button(admin, "批量预检"), "/cycle-studio");
+  assert.equal((await view()).history.length, 0);
+  await button(admin, "确认发放").scrollIntoViewIfNeeded();
+  await shot(admin, "05-preflight");
+  await write(admin, button(admin, "确认发放"), "/cycle-studio");
+  const batch = {
+    tokens: [fresh.find((r) => r.user === ids.ops).token],
+    receipt: randomUUID(),
+    reason: "运营本期确认",
+  };
+  await act("grant", "confirm", batch, true);
+  batch.previous = (
+    await act("grant", "preflight", {
+      tokens: batch.tokens,
+      reason: batch.reason,
+    })
+  ).id;
+  const one = await act("grant", "confirm", batch);
+  assert.equal((await act("grant", "confirm", batch)).id, one.id);
+  await api(
+    "admin",
+    revoke.path,
+    { organization_id: org, revision: revoke.revision, user_ids: [] },
+    "PUT",
+  );
+  ok("默认核实、补录使预检作废、批量预检无写款、确认去重、执行前撤权");
+  assert(Date.now() < start, "missed start");
+  console.log("WAIT", new Date(start).toISOString());
+  await sleep(Math.max(0, start - Date.now() + 1200));
+  let v;
+  for (let i = 0; i < 30; i++) {
+    v = await view();
+    if (v.rows.some((r) => r.state === "applied")) break;
+    await sleep(1000);
+  }
+  assert.deepEqual(v.rows.map((r) => r.state).sort(), [
+    "applied",
+    "failed",
+    "waiting",
+  ]);
+  await button(admin, "刷新状态").click();
+  await admin.getByText("等待管理员确认", { exact: true }).waitFor();
+  await shot(admin, "06-due");
+  await admin.getByRole("checkbox", { name: /选择 小周/ }).check();
+  await admin
+    .locator("section")
+    .filter({
+      has: admin.getByRole("heading", { name: "批量预检与发放", exact: true }),
+    })
+    .last()
+    .getByLabel("操作说明（必填）")
+    .fill("恢复管理员人工复核");
+  await write(admin, button(admin, "重试失败项"), "/cycle-studio");
+  await act(
+    "admin",
+    "retry",
+    {
+      tokens: [v.rows.find((r) => r.user === ids.ops).token],
+      reason: "重复重试",
+    },
+    true,
+  );
+  assert.equal(
+    (await view()).rows.filter((r) => r.state === "applied").length,
+    2,
+  );
+  ok("真实时间边界、未确认暂停、失权失败与单独重试");
+  await approvals(member, dev, ops);
+  await prepareExperience({ dev, ops, make, plans, flow, single });
+}
+/** 完成验收后模拟下期两套开放表、独立问卷和一笔待审批。验收库回收，只有体验实例保留。所有人均为合成用户，不向任何真实用户发送通知。 */
+async function prepareExperience({ dev, ops, make, plans, flow, single }) {
+  const { next, end } = await view();
+  assert(
+    Date.parse(next) > Date.now() + 86400000 &&
+      Date.parse(end) > Date.parse(next),
+  );
+  const closes = new Date(Date.parse(next) - 86400000).toISOString();
+  const upcoming = {
+    ...make,
+    closes_at: closes,
+    period_start: closes,
+    period_end: end,
+    month: new Date(Date.parse(closes) + 8 * 3600000).toISOString().slice(0, 7),
+  };
+  const open = {};
+  for (const code of ["dev", "ops"]) {
+    const rd = code === "dev";
+    const draft = {
+      ...upcoming,
+      title: rd ? "研发 · 下期 AI 方案" : "运营 · 下期 AI 方案",
+      team_ids: [teams[code]],
+      user_ids: rd ? [ids.dev, ids.late] : [ids.ops],
+    };
+    const form = (await api("admin", "/monthly-forms", draft)).form.id;
+    await act("admin", "bind", {
+      template: plans[code],
+      form,
+      version: 1,
+      until: new Date(Date.parse(next) + 12 * 86400000).toISOString(),
+    });
+    await api("admin", "/monthly-forms/" + form + "/publish", { revision: 2 });
+    await act("admin", "link", {
+      kind: rd ? "change" : "batch",
+      template: rd ? flow : single,
+      form,
+    });
+    open[code] = form;
+  }
+  const survey = {
+    ...upcoming,
+    title: "AI 工具意向 · 仅收集",
+    team_ids: [teams.dev, teams.ops],
+    user_ids: [ids.dev, ids.ops],
+    options: [
+      { id: "A", label: "代码助手", amount_usd: null },
+      { id: "B", label: "文档整理", amount_usd: null },
+    ],
+    default_option_id: "",
+  };
+  open.survey = (await api("admin", "/monthly-forms", survey)).form.id;
+  await api("admin", "/monthly-forms/" + open.survey + "/publish", {
+    revision: 1,
+  });
+  const ticket = await act("dev", "submit", {
+    form: dev,
+    kind: "increase",
+    amount: 100,
+    reason: "本期新增集成测试，申请临时增加额度",
+  });
+  assert(
+    (await view("final")).tickets.some((t) => t.id === ticket.id && t.can_vote),
+  );
+  const fresh = await view();
+  assert.equal(fresh.rows.filter((r) => r.state === "collecting").length, 5);
+  assert.equal(fresh.rows.filter((r) => r.state === "waiting").length, 1);
+  fs.writeFileSync(
+    root + "/sample.json",
+    JSON.stringify({
+      org,
+      ids,
+      teams,
+      dev,
+      ops,
+      next,
+      end,
+      closes,
+      open,
+      ticket: ticket.id,
+    }),
+    { mode: 0o600 },
+  );
+  const admin = await pageAs("admin");
+  await tab(admin, "额度周期");
+  await tab(admin, "方案与发放");
+  const diff = admin.getByText("对比同一周期的方案", { exact: true }).first();
+  await diff.click();
+  await diff.scrollIntoViewIfNeeded();
+  await shot(admin, "10-comparison");
+  const employee = await pageAs("ops");
+  await employee
+    .getByRole("combobox", { name: "表单期次" })
+    .selectOption(open.ops);
+  await employee
+    .getByRole("heading", { name: "运营 · 下期 AI 方案", exact: true })
+    .waitFor();
+  await shot(employee, "11-ready");
+  ok("体验环境保留下期两种开放表、独立问卷、等待确认及一笔待审批");
+}
+/** 在本人、两位会签人和抄送账号中核对正式投票与授权范围，校验实际周期账本。 */
+async function approvals(member, dev, ops) {
+  await member.reload();
+  await member.getByText("申请改选或提高额度", { exact: true }).click();
+  await member.getByRole("combobox", { name: /改为/ }).selectOption("A");
+  await member.getByLabel("操作说明（必填）").fill("需要开发工具");
+  await button(member, "审批路径预览").click();
+  await member.getByText("部门会签", { exact: true }).waitFor();
+  assert.equal(
+    (await view("dev")).tickets.filter((t) => t.kind === "change").length,
+    0,
+  );
+  await write(member, button(member, "提交申请"), "/cycle-studio");
+  const lead = await pageAs("lead"),
+    final = await pageAs("final");
+  const copyPage = await pageAs("cc");
+  await tab(copyPage, "申请与审批");
+  await button(copyPage, "抄送").click();
+  const incoming = (await view("cc")).tickets[0];
+  assert(incoming.copied && !incoming.can_vote && !incoming.payload.reason);
+  await act(
+    "cc",
+    "approve",
+    { id: incoming.id, version: 1, reason: "越权" },
+    true,
+  );
+  for (const [index, p] of [lead, final].entries()) {
+    await tab(p, "申请与审批");
+    await p
+      .getByLabel("操作说明（必填）")
+      .filter({ visible: true })
+      .fill("本期认可");
+    if (!index) await shot(p, "07-review");
+    await write(p, button(p, "批准"), "/cycle-studio");
+    assert.equal(
+      (await view("dev")).tickets[0].state,
+      index === 0 ? "pending" : "applied",
+    );
+  }
+  const active = (
+    await api("admin", "/budget-cycles/periods?organization_id=" + org)
+  ).periods;
+  assert.equal(active.find((r) => r.user_id === ids.dev).total_budget, 1000);
+  assert.equal(active.find((r) => r.user_id === ids.ops).total_budget, 300);
+  await act(
+    "dev",
+    "submit",
+    { form: dev, kind: "change", option: "B", reason: "再次改选" },
+    true,
+  );
+  ok("员工改选、指定表单会签、抄送摘要隔离、投票写入和每期成功一次");
+  const request = await act("dev", "submit", {
+    form: dev,
+    kind: "increase",
+    amount: 800,
+    reason: "部门额度不足",
+  });
+  await act("final", "approve", {
+    id: request.id,
+    version: 1,
+    amount: 500,
+    reason: "先给可用余额",
+  });
+  const pool = (await view("lead")).pools[0];
+  assert.equal(pool.available, 0);
+  const extra = await act("lead", "submit", {
+    team: teams.dev,
+    kind: "department",
+    amount: 300,
+    reason: "本期部门项目",
+  });
+  await act("final", "approve", {
+    id: extra.id,
+    version: 1,
+    reason: "批准当期追加",
+  });
+  assert.equal((await view("lead")).pools[0].available, 300);
+  ok("部门池、个人部分批准、部门本期追加");
+  const access = await pageAs("admin", "platform-permissions");
+  await button(access, "审批模板").click();
+  await access.getByText("关联审批流程", { exact: true }).waitFor();
+  await shot(access, "08-workflows");
+  await button(access, "English").click();
+  await access.getByText("Workflow assignments", { exact: true }).waitFor();
+  await shot(access, "09-en");
+  const hr = await pageAs("hr");
+  await tab(hr, "信息收集");
+  await hr.getByText("员工填报情况", { exact: true }).waitFor();
+  assert.equal(await hr.getByRole("button", { name: /导出选择表/ }).count(), 0);
+  const finance = await pageAs("finance");
+  await tab(finance, "信息收集");
+  const [download] = await Promise.all([
+    finance.waitForEvent("download"),
+    finance.getByRole("button", { name: /导出选择表/ }).click(),
+  ]);
+  assert(!(await download.failure()));
+  assert.equal(await finance.getByRole("button", { name: "补录" }).count(), 0);
+  ok("平台权限、模板中英文、财务下载与 HR 界面隔离");
+  fs.writeFileSync(
+    root + "/sample.json",
+    JSON.stringify({ org, ids, teams, dev, ops }),
+    { mode: 0o600 },
+  );
+}
+/** 体验数据初始化完成后，用独立浏览器会话验证每个岗位的页面和操作边界。
+ * 只在本机演示库读预置表单，不保存答卷或动用额度。每个账号完成后关闭上下文。
+ */
+async function verifyExperience() {
+  assert.equal(schema, "studio");
+  const sample = JSON.parse(fs.readFileSync(root + "/sample.json", "utf8"));
+  for (const line of fs
+    .readFileSync(root + "/accounts.txt", "utf8")
+    .trim()
+    .split("\n")) {
+    const [, email, password] = line.split("\t");
+    const code = email.split("@")[0];
+    accounts[code] = { email, password };
+    const p = await pageAs(
+      code,
+      code === "admin" ? "platform-permissions" : "monthly-forms",
+    );
+    const text = (name) => p.getByText(name, { exact: true }).first();
+    const pickForm = async (id) =>
+      p.getByRole("combobox", { name: "表单期次" }).selectOption(id);
+    if (code === "admin") {
+      await button(p, "创建角色").waitFor();
+      await text("人事 · 研发收集").waitFor();
+      await shot(p, "12-access");
+      await button(p, "审批模板").click();
+      await text("关联审批流程").waitFor();
+      await button(p, "English").click();
+      await text("Workflow assignments").waitFor();
+      assert((await p.locator("body").innerText()).includes("On completion"));
+      await shot(p, "18-flow-en");
+    } else if (code === "late") {
+      await tab(p, "额度周期");
+      await p
+        .getByText(/等待管理员确认/)
+        .first()
+        .waitFor();
+      assert(!(await p.locator("main").first().innerText()).includes("在途"));
+      await shot(p, "13-waiting");
+    } else if (["dev", "ops"].includes(code)) {
+      await pickForm(sample.open[code]);
+      await p.getByRole("radio", { name: /B ·/ }).waitFor();
+      assert.equal(await p.getByRole("radio").count(), code === "dev" ? 3 : 2);
+      await p
+        .getByText(code === "dev" ? /500\.00/ : /300\.00/)
+        .first()
+        .waitFor();
+      await shot(p, "11-ready-" + code);
+      await pickForm(sample.open.survey);
+      await text("只记录选择，不发放额度。").waitFor();
+      await shot(p, "14-survey-" + code);
+    } else if (code === "lead" || code === "budget") {
+      await tab(p, "额度周期");
+      await tab(p, "方案与发放");
+      if (code === "lead") {
+        await text("部门额度池").waitFor();
+        assert.equal(await button(p, "确认发放").count(), 0);
+      } else {
+        await text("批量预检与发放").waitFor();
+        await p
+          .getByText(/到期仍待确认/)
+          .first()
+          .waitFor();
+        assert.equal(await p.getByRole("tab", { name: "周期设置" }).count(), 0);
+      }
+      await shot(p, "15-" + code);
+    } else if (code === "cc" || code === "final") {
+      await tab(p, "申请与审批");
+      await button(p, code === "cc" ? "抄送" : "待我审批").click();
+      await p
+        .locator("details summary")
+        .filter({ hasText: /小林/ })
+        .first()
+        .waitFor();
+      if (code === "cc") assert.equal(await button(p, "批准").count(), 0);
+      else await button(p, "批准").first().waitFor();
+      await shot(p, "16-" + code);
+    } else if (code === "hr" || code === "finance") {
+      await tab(p, "信息收集");
+      await pickForm(sample.dev);
+      if (code === "hr") {
+        await text("员工填报情况").waitFor();
+        assert.equal(
+          await p.getByRole("button", { name: /导出选择表/ }).count(),
+          0,
+        );
+        assert.equal(
+          await p.locator("option[value='" + sample.ops + "']").count(),
+          0,
+        );
+        await button(p, "新建表单").waitFor();
+      } else {
+        await p.getByRole("button", { name: /导出选择表/ }).waitFor();
+        assert.equal(await button(p, "新建表单").count(), 0);
+        assert.equal(await button(p, "补录").count(), 0);
+      }
+      await shot(p, "17-" + code);
+    } else {
+      assert.equal(code, "grant");
+      await tab(p, "额度周期");
+      await text("额度概览").waitFor();
+      assert.equal(await p.getByRole("tab", { name: "方案与发放" }).count(), 0);
+      assert.equal(await p.getByRole("tab", { name: "信息收集" }).count(), 0);
+    }
+    assert.equal(await p.getByText("操作未完成", { exact: true }).count(), 0);
+    ok("体验角色 · " + code);
+    await p.context().close();
+  }
+  assert.equal(checks.length, 11);
+}
+/** 启动浏览器，失败时只在本机记录脱敏路径和测试页面；finally 始终退出浏览器。 */
+(async () => {
+  browser = await chromium.launch({ headless: true });
+  try {
+    if (process.env.STUDIO_VERIFY === "yes") await verifyExperience();
+    else await run();
+  } catch (e) {
+    console.error(
+      String(e.message).slice(0, 510),
+      e.stack
+        ?.split("\n")
+        .filter((x) => x.includes("monthly-studio"))
+        .slice(-3),
+    );
+    for (const ctx of browser.contexts()) {
+      for (const p of ctx.pages()) {
+        if (!p.url().includes("login")) {
+          console.error(
+            new URL(p.url()).pathname,
+            (
+              await p
+                .locator("body")
+                .innerText()
+                .catch(() => "")
+            ).slice(-420),
+          );
+          await p
+            .screenshot({
+              path: root + "/last-" + browser.contexts().indexOf(ctx) + ".png",
+            })
+            .catch(() => {});
+        }
+      }
+    }
+    process.exitCode = 1;
+  } finally {
+    await browser.close();
+    fs.writeFileSync(
+      root +
+        (process.env.STUDIO_VERIFY === "yes" ? "/roles.json" : "/result.json"),
+      JSON.stringify({ checks, screens }, null, 2),
+    );
+  }
+})();

@@ -66,24 +66,33 @@ func monthlyWorkbook(report *iam.MonthlyExport, locale string) ([]byte, error) {
 	t := func(key string) string { return monthlyText(locale, key) }
 	text := exportxlsx.Text
 	number := exportxlsx.Number
+	// 新工作区的报表与控制台统一显示北京时间，旧快照继续使用原有 UTC 表头与格式。
+	zone := time.UTC
+	if report.Form.Studio {
+		zone = time.FixedZone("Asia/Shanghai", 8*3600)
+	}
 	meta := [][]exportxlsx.Cell{{text(t("field")), text(t("value"))},
 		{text(t("export_id")), text(report.ID)},
 		{text(t("export_version")), number(float64(report.Version))},
-		{text(t("generated_at")), text(report.CreatedAt.UTC().Format(time.RFC3339))},
+		{text(t("generated_at")), text(report.CreatedAt.In(zone).Format(time.RFC3339))},
 		{text(t("form_id")), text(report.FormID)},
-		{text(t("period_start")), text(report.PeriodStart.UTC().Format(time.RFC3339))},
-		{text(t("period_end")), text(report.PeriodEnd.UTC().Format(time.RFC3339))},
+		{text(t("period_start")), text(report.PeriodStart.In(zone).Format(time.RFC3339))},
+		{text(t("period_end")), text(report.PeriodEnd.In(zone).Format(time.RFC3339))},
 		{text(t("note")), text(t("usage_note"))},
 	}
 	meta = append(meta, []exportxlsx.Cell{text(t("month")), text(report.Form.Month)},
 		[]exportxlsx.Cell{text(t("title")), text(report.Form.Title)},
 		[]exportxlsx.Cell{text(t("timezone")), text(report.Form.Timezone)},
-		[]exportxlsx.Cell{text(t("deadline")), text(report.Form.ClosesAt.UTC().Format(time.RFC3339))})
+		[]exportxlsx.Cell{text(t("deadline")), text(report.Form.ClosesAt.In(zone).Format(time.RFC3339))})
 	keys := []string{"user_id", "name", "email", "team", "choice", "amount", "status", "updated_at", "reason"}
 	if report.Kind == "usage" {
 		keys = append(keys, "usage_team", "requests", "prompt_tokens", "completion_tokens", "cost")
 	}
 	keys = append(keys, "benefit_reimburse", "benefit_applied", "benefit_base", "benefit_cap", "benefit_time")
+	if report.Form.Studio {
+		keys[len(keys)-1] = "studio_time"
+		keys = append(keys, "original_choice", "reimbursement_note", "diff")
+	}
 	header := make([]exportxlsx.Cell, 0, len(keys))
 	for _, key := range keys {
 		header = append(header, text(t(key)))
@@ -96,7 +105,7 @@ func monthlyWorkbook(report *iam.MonthlyExport, locale string) ([]byte, error) {
 		}
 		updated := ""
 		if entry.UpdatedAt != nil {
-			updated = entry.UpdatedAt.UTC().Format(time.RFC3339)
+			updated = entry.UpdatedAt.In(zone).Format(time.RFC3339)
 		}
 		row := []exportxlsx.Cell{text(entry.UserID), text(entry.Name), text(entry.Email), text(entry.TeamName), text(entry.OptionLabel), amount, text(t(entry.Source)), text(updated), text(entry.Reason)}
 		if report.Kind == "usage" {
@@ -108,9 +117,16 @@ func monthlyWorkbook(report *iam.MonthlyExport, locale string) ([]byte, error) {
 		}
 		applied := ""
 		if entry.AppliedAt != nil {
-			applied = entry.AppliedAt.UTC().Format(time.RFC3339)
+			applied = entry.AppliedAt.In(zone).Format(time.RFC3339)
 		}
 		row = append(row, benefitAmountCell(entry.Reimbursement), text(effective.Label), benefitAmountCell(effective.AmountUSD), benefitAmountCell(effective.Reimbursement), text(applied))
+		if report.Form.Studio {
+			diff := ""
+			if entry.Change != "" {
+				diff = t(entry.Change)
+			}
+			row = append(row, text(entry.OriginalLabel), text(entry.ReimburseNote), text(diff))
+		}
 		rows = append(rows, row)
 	}
 	sheets := []exportxlsx.Sheet{{Name: t("metadata"), Rows: meta}, {Name: t(report.Kind), Rows: rows}}

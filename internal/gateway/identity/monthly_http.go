@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sunqirui1987/xhub/internal/auth"
 	"github.com/sunqirui1987/xhub/internal/authz"
@@ -381,9 +382,10 @@ func MonthlyRoleMembers(g Gate, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, ok := monthlyBody[struct {
-		OrganizationID string   `json:"organization_id"`
-		UserIDs        []string `json:"user_ids"`
-		Revision       int64    `json:"revision"`
+		OrganizationID string                `json:"organization_id"`
+		UserIDs        []string              `json:"user_ids"`
+		Revision       int64                 `json:"revision"`
+		MemberExpiry   map[string]*time.Time `json:"member_expiry"`
 	}](w, r)
 	if !ok {
 		return
@@ -393,7 +395,7 @@ func MonthlyRoleMembers(g Gate, w http.ResponseWriter, r *http.Request) {
 		monthlyFailure(w, r, &iam.MonthlyError{Code: "monthly_invalid", Field: "user_ids"})
 		return
 	}
-	role, err := g.Identity().AssignMonthlyRole(r.Context(), actorOf(p), body.OrganizationID, r.PathValue("role_id"), body.UserIDs, body.Revision)
+	role, err := g.Identity().AssignRoleExpiries(r.Context(), actorOf(p), body.OrganizationID, r.PathValue("role_id"), body.UserIDs, body.Revision, body.MemberExpiry)
 	if err != nil {
 		monthlyFailure(w, r, err)
 		return

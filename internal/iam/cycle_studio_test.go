@@ -1,0 +1,70 @@
+package iam
+
+import (
+	"testing"
+	"time"
+)
+
+// TestStudioStepRules 逐项检验会签、或签、拒绝和跨节点隔离；仅操作内存票据，无需数据库清理。
+func TestStudioStepRules(t *testing.T) {
+	cases := []struct {
+		mode  string
+		votes []string
+		want  string
+	}{
+		{"all", []string{"approve"}, "pending"}, {"all", []string{"reject"}, "reject"}, {"all", []string{"approve", "approve"}, "approve"},
+		{"any", []string{"reject"}, "pending"}, {"any", []string{"reject", "reject"}, "reject"}, {"any", []string{"approve"}, "approve"},
+		{"single", []string{"approve"}, "approve"}}
+	for _, c := range cases {
+		reviewers := []string{"one", "two"}
+		if c.mode == "single" {
+			reviewers = reviewers[:1]
+		}
+		b := TicketBody{Steps: []StudioStep{{Mode: c.mode, Reviewers: reviewers}}, Votes: []StudioVote{{Action: "reject", Step: 1}}}
+		for i, v := range c.votes {
+			b.Votes = append(b.Votes, StudioVote{Action: v, Principal: reviewers[i]})
+		}
+		if got := stepResult(b); got != c.want {
+			t.Fatalf("模式 %s 票 %v 结果 %s 预期 %s", c.mode, c.votes, got, c.want)
+		}
+	}
+}
+
+// TestStudioValidations 限制未定义的模板和重复人员，覆盖零额、跨月、部分计入及过期角色；不写入数据库。
+func TestStudioValidations(t *testing.T) {
+	now := time.Date(2027, 1, 30, 18, 0, 0, 0, time.UTC)
+	zero := 0.0
+	plan := StudioCommand{Name: "A", Kind: "plan", Spec: TemplateSpec{Default: "c", Options: []MonthlyOption{{ID: "b", Label: "B", AmountUSD: &zero}, {ID: "c", Label: "C", AmountUSD: &zero}}}}
+	if err := validStudioSpec(plan, now); err != nil {
+		t.Fatal(err)
+	}
+	plan.Spec.Options[0].PoolUSD = &zero
+	if validStudioSpec(plan, now) == nil {
+		t.Fatal("部门池未逐项配置时不应生效")
+	}
+	for _, s := range []StudioStep{{Mode: "single", Name: "one"}, {Mode: "all", Name: "two", Reviewers: []string{"a", "a"}}, {Mode: "any", Name: "x", Reviewers: []string{"one"}}, {Name: "one", Mode: "single", Lead: true, Reviewers: []string{"a"}}, {Name: "x", Mode: "single", Lead: true, Threshold: -1}} {
+		if validStudioSteps([]StudioStep{s}) == nil {
+			t.Fatalf("错误节点通过 %v", s)
+		}
+	}
+	if validStudioSteps([]StudioStep{{Name: "one", Mode: "single", Lead: true, Notify: "finish"}}) != nil {
+		t.Fatal("有效节点被拒")
+	}
+	yesterday := time.Now().Add(-time.Hour)
+	if _, err := validateMonthlyRole(MonthlyRoleInput{Name: "Role", ExpiresAt: &yesterday, Grants: []MonthlyGrant{{Action: "cycle.confirm"}}}); err == nil {
+		t.Fatal("接受已过期的角色")
+	}
+	if _, err := validateMonthlyRole(MonthlyRoleInput{Name: "Role", Grants: []MonthlyGrant{{Action: "workflow.manage", TeamIDs: []string{"t"}}}}); err == nil {
+		t.Fatal("组织配置权限不接受团队范围")
+	}
+}
+
+// TestDispatchRevision 旧周期的确认使用冻结版本，下一期用新规则；不保留任何全局时钟。
+func TestDispatchRevision(t *testing.T) {
+	now := time.Now()
+	p := BudgetCyclePeriod{StartAt: now, PolicyRevision: 3}
+	policy := &BudgetCyclePolicy{Revision: 7}
+	if dispatchRevision(p, policy, MonthlyForm{PeriodStart: now}) != 3 || dispatchRevision(p, policy, MonthlyForm{PeriodStart: now.AddDate(0, 1, 0)}) != 7 {
+		t.Fatal("周期版本被其它期次覆盖")
+	}
+}

@@ -56,10 +56,54 @@ func (db *DB) GetMonthlyForm(ctx context.Context, by Actor, id string) (*Monthly
 	if err != nil {
 		return nil, err
 	}
+	if f.Studio && f.Status == "draft" && a.covers("form.publish", f) {
+		if err = monthlyPreviewAudience(s, f, a); err != nil {
+			return nil, err
+		}
+	}
 	if err = monthlyVisibleForm(s, f, a); err != nil {
 		return nil, err
 	}
 	return f, nil
+}
+
+// monthlyPreviewAudience 仅用于单个有发布权的草稿详情。名单按实时组织过滤，跨团队不可见的冲突只提示成员；正式发布仍在写事务里复核。
+func monthlyPreviewAudience(s *xorm.Session, f *MonthlyForm, a *monthlyAccess) error {
+	people, err := monthlyMembers(s, f.OrganizationID, f.TeamIDs, f.UserIDs)
+	if err != nil {
+		return err
+	}
+	f.Preview = people
+	if !f.Linked || len(people) == 0 {
+		return nil
+	}
+	byID := map[string]MonthlyMember{}
+	ids := []string{}
+	for _, m := range people {
+		byID[m.ID] = m
+		ids = append(ids, m.ID)
+	}
+	var clashes []struct {
+		UID   string `xorm:"'uid'"`
+		Title string
+		Team  string
+	}
+	if err = s.Table("monthly_entries").Alias("e").Join("INNER", "monthly_forms p", "p.id=e.form_id").Select("e.user_id AS uid,p.title,e.team_id AS team").Where("p.organization_id=? AND (NOT p.studio OR p.linked) AND p.status='published' AND NOT p.voided AND p.period_start<? AND p.period_end>?", f.OrganizationID, f.PeriodEnd, f.PeriodStart).In("e.user_id", ids).Asc("e.user_id").Find(&clashes); err != nil {
+		return err
+	}
+	for _, c := range clashes {
+		m := byID[c.UID]
+		name := m.Name
+		if name == "" {
+			name = m.Email
+		}
+		title := c.Title
+		if c.Team != m.TeamID || !a.allows("form.read", c.Team) {
+			title = ""
+		}
+		f.Clashes = append(f.Clashes, MonthlyClash{Member: name, Form: title})
+	}
+	return nil
 }
 
 // validateMonthlyAudience 校验配置引用的团队和指定用户均在组织适用范围；发布前再次校验避免草稿过期扩权。
@@ -126,6 +170,9 @@ func (db *DB) UpdateDraftMonthlyForm(ctx context.Context, by Actor, id string, i
 			return err
 		}
 		next.OrganizationID = cur.OrganizationID
+		if next.Studio != cur.Studio || cur.TemplateID != "" {
+			return monthlyError("monthly_conflict", "template_id")
+		}
 		if ((cur.Linked || next.Linked) && !a.Admin) || !a.covers("form.write", cur) || !a.covers("form.write", next) {
 			return monthlyError("monthly_forbidden", "form.write")
 		}
@@ -158,7 +205,7 @@ func (db *DB) PublishMonthlyForm(ctx context.Context, by Actor, id string, revis
 		if err != nil {
 			return err
 		}
-		if (f.Linked && !a.Admin) || !a.covers("form.publish", f) {
+		if (f.Linked && !f.Studio && !a.Admin) || !a.covers("form.publish", f) {
 			return monthlyError("monthly_forbidden", "form.publish")
 		}
 		if f.Status != "draft" || f.Revision != revision {
@@ -185,11 +232,11 @@ func (db *DB) PublishMonthlyForm(ctx context.Context, by Actor, id string, revis
 			memberIDs = append(memberIDs, member.ID)
 		}
 		var overlaps int64
-		_, err = s.Table("monthly_entries").Alias("e").Join("INNER", "monthly_forms p", "p.id=e.form_id").Select("count(*)").Where("p.organization_id=? AND p.status='published' AND NOT p.voided AND p.period_start<? AND p.period_end>?", f.OrganizationID, f.PeriodEnd, f.PeriodStart).In("e.user_id", memberIDs).Get(&overlaps)
+		_, err = s.Table("monthly_entries").Alias("e").Join("INNER", "monthly_forms p", "p.id=e.form_id").Select("count(*)").Where("p.organization_id=? AND (NOT p.studio OR p.linked) AND p.status='published' AND NOT p.voided AND p.period_start<? AND p.period_end>?", f.OrganizationID, f.PeriodEnd, f.PeriodStart).In("e.user_id", memberIDs).Get(&overlaps)
 		if err != nil {
 			return err
 		}
-		if overlaps > 0 {
+		if overlaps > 0 && (!f.Studio || f.Linked) {
 			return monthlyError("monthly_conflict", "participants")
 		}
 		teams := []Team{}
@@ -251,8 +298,22 @@ func monthlyEntriesFor(s *xorm.Session, f *MonthlyForm, a *monthlyAccess, action
 	if len(rows) > 10000 {
 		return nil, monthlyError("monthly_participant_limit", "members")
 	}
+	// 生效后的更正走本人改选。列表与补录接口使用相同的发放记录，避免向经办人呈现无效按钮。
+	applied := map[string]bool{}
+	if f.Studio && f.Linked && selfFallback {
+		var done []monthlyAward
+		if err := s.Where("form_id=? AND applied_at IS NOT NULL", f.ID).Find(&done); err != nil {
+			return nil, err
+		}
+		for _, aw := range done {
+			applied[aw.UserID] = true
+		}
+	}
 	for i := range rows {
 		monthlyDecorateEntry(f, a, &rows[i])
+		if f.Studio && f.Linked && applied[rows[i].UserID] {
+			rows[i].CanSupplement = false
+		}
 	}
 	return rows, nil
 }
@@ -311,6 +372,15 @@ func (db *DB) saveMonthlyEntry(ctx context.Context, by Actor, id, userID, option
 		}
 		source := "self"
 		if supplement {
+			if f.Studio && f.Linked {
+				applied, er := s.Where("form_id=? AND user_id=? AND applied_at IS NOT NULL", id, userID).Exist(&monthlyAward{})
+				if er != nil {
+					return er
+				}
+				if applied || !db.BudgetCycleNow().Before(f.PeriodEnd) {
+					return monthlyError("monthly_conflict", "period")
+				}
+			}
 			if !a.allows("entry.supplement", e.TeamID) {
 				return monthlyError("monthly_forbidden", "entry.supplement")
 			}
@@ -337,13 +407,23 @@ func (db *DB) saveMonthlyEntry(ctx context.Context, by Actor, id, userID, option
 		}
 		before := e
 		now := time.Now()
+		e.Verified = false
+		// 补录只撤销此人的待生效确认。其余人员和历史发放记录保持不变。
+		if f.Studio && f.Linked && supplement {
+			if _, err = s.Exec("UPDATE cycle_dispatches SET state='superseded',updated_at=? WHERE form_id=? AND user_id=? AND state='scheduled'", now, id, userID); err != nil {
+				return err
+			}
+		}
+		if !supplement && f.Studio {
+			e.OriginalOption = optionID
+		}
 		e.OptionID = optionID
 		e.Source = source
 		e.Reason = reason
 		e.Revision++
 		e.UpdatedBy = by.ID
 		e.UpdatedAt = &now
-		if _, err = s.Where("form_id=? AND user_id=?", id, userID).Cols("option_id", "source", "reason", "revision", "updated_by", "updated_at").Update(&e); err != nil {
+		if _, err = s.Where("form_id=? AND user_id=?", id, userID).Cols("option_id", "original_option", "verified", "source", "reason", "revision", "updated_by", "updated_at").Update(&e); err != nil {
 			return err
 		}
 		if err = writeAudit(s, by, Audit{Action: "monthly.entry." + source, ObjectType: "monthly_entry", ObjectID: id + ":" + userID, TeamID: e.TeamID, Detail: map[string]any{"organization_id": f.OrganizationID, "form_id": id, "user_id": userID, "before": before, "after": e, "reason": reason}}); err != nil {

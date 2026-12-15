@@ -16,10 +16,13 @@ func (e *MonthlyError) Error() string { return fmt.Sprintf("%s: %s", e.Code, e.F
 
 // MonthlyOption 分开记录网关与报销上限，只有联动表单经管理员确认才将网关金额写到指定周期。
 type MonthlyOption struct {
-	Reimbursement *float64 `json:"reimbursement_usd,omitempty"`
-	ID            string   `json:"id"`
-	Label         string   `json:"label"`
-	AmountUSD     *float64 `json:"amount_usd"`
+	Note              string   `json:"note,omitempty"`
+	ReimbursementText string   `json:"reimbursement_text,omitempty"`
+	PoolUSD           *float64 `json:"pool_usd,omitempty"`
+	Reimbursement     *float64 `json:"reimbursement_usd,omitempty"`
+	ID                string   `json:"id"`
+	Label             string   `json:"label"`
+	AmountUSD         *float64 `json:"amount_usd"`
 }
 
 // MonthlyGrant 把一个动作与自己的团队范围绑定；空 TeamIDs 表示该动作的整个组织范围。
@@ -30,6 +33,7 @@ type MonthlyGrant struct {
 
 // MonthlyFormInput 是新建或修改草稿的完整输入；所有时间为绝对时刻，Timezone 用于解释展示月份。
 type MonthlyFormInput struct {
+	Studio          bool            `json:"studio"`
 	Linked          bool            `json:"linked"`
 	Title           string          `json:"title"`
 	Description     string          `json:"description"`
@@ -47,7 +51,17 @@ type MonthlyFormInput struct {
 }
 
 // MonthlyForm 保存草稿或已发布周期的不可变题目配置；Revision 防止旧页面覆盖草稿。
+// MonthlyClash 只向有发布权限的草稿经办人提示其授权范围内的冲突，不显示对方完整名单。
+type MonthlyClash struct {
+	Member string `json:"member"`
+	Form   string `json:"form,omitempty"`
+}
 type MonthlyForm struct {
+	Preview          []MonthlyMember `xorm:"-" json:"preview,omitempty"`
+	Clashes          []MonthlyClash  `xorm:"-" json:"clashes,omitempty"`
+	Studio           bool            `json:"studio"`
+	TemplateID       string          `xorm:"'template_id'" json:"template_id,omitempty"`
+	ChangeUntil      *time.Time      `xorm:"'change_until'" json:"change_until,omitempty"`
 	Voided           bool            `json:"voided"`
 	Linked           bool            `json:"linked"`
 	ID               string          `xorm:"pk 'id'" json:"id"`
@@ -81,6 +95,8 @@ func (MonthlyForm) TableName() string { return "monthly_forms" }
 
 // MonthlyEntry 保存发布时的员工身份及最终答卷；未填记录仍存在，OptionID 为空时采用表单默认选项。
 type MonthlyEntry struct {
+	OriginalOption    string     `xorm:"'original_option'" json:"original_option,omitempty"`
+	Verified          bool       `json:"verified"`
 	FormID            string     `xorm:"pk 'form_id'" json:"form_id"`
 	UserID            string     `xorm:"pk 'user_id'" json:"user_id"`
 	Name              string     `json:"name"`
@@ -105,14 +121,16 @@ func (MonthlyEntry) TableName() string { return "monthly_entries" }
 
 // MonthlyRole 是组织自定义角色，权限目录仅包含本期能力，不授予旧平台权限。
 type MonthlyRole struct {
-	ID             string         `xorm:"pk 'id'" json:"id"`
-	OrganizationID string         `xorm:"'organization_id'" json:"organization_id"`
-	Name           string         `json:"name"`
-	Grants         []MonthlyGrant `xorm:"json 'grants'" json:"grants"`
-	Revision       int64          `json:"revision"`
-	CreatedAt      time.Time      `xorm:"created 'created_at'" json:"created_at"`
-	UpdatedAt      time.Time      `xorm:"updated 'updated_at'" json:"updated_at"`
-	UserIDs        []string       `xorm:"-" json:"user_ids"`
+	MemberExpiry   map[string]*time.Time `xorm:"-" json:"member_expiry,omitempty"`
+	ExpiresAt      *time.Time            `xorm:"'expires_at'" json:"expires_at,omitempty"`
+	ID             string                `xorm:"pk 'id'" json:"id"`
+	OrganizationID string                `xorm:"'organization_id'" json:"organization_id"`
+	Name           string                `json:"name"`
+	Grants         []MonthlyGrant        `xorm:"json 'grants'" json:"grants"`
+	Revision       int64                 `json:"revision"`
+	CreatedAt      time.Time             `xorm:"created 'created_at'" json:"created_at"`
+	UpdatedAt      time.Time             `xorm:"updated 'updated_at'" json:"updated_at"`
+	UserIDs        []string              `xorm:"-" json:"user_ids"`
 }
 
 // TableName 返回组织业务角色表名；由 xorm 使用，无参数、无副作用。
@@ -120,9 +138,10 @@ func (MonthlyRole) TableName() string { return "monthly_roles" }
 
 // MonthlyRoleInput 是角色完整保存输入，Revision 为创建时零、修改时的已读版本。
 type MonthlyRoleInput struct {
-	Name     string         `json:"name"`
-	Grants   []MonthlyGrant `json:"grants"`
-	Revision int64          `json:"revision"`
+	ExpiresAt *time.Time     `xorm:"'expires_at'" json:"expires_at,omitempty"`
+	Name      string         `json:"name"`
+	Grants    []MonthlyGrant `json:"grants"`
+	Revision  int64          `json:"revision"`
 }
 
 // MonthlyTeam 是权限内可选团队，不携带模型或预算信息。
@@ -156,6 +175,9 @@ type MonthlyContext struct {
 
 // MonthlyExportRow 是导出快照的一行，身份和答卷沿用发布时快照，用量按调用时归属统计。
 type MonthlyExportRow struct {
+	Change        string         `json:"change,omitempty"`
+	OriginalLabel string         `json:"original_label,omitempty"`
+	ReimburseNote string         `json:"reimburse_note,omitempty"`
 	Reimbursement *float64       `json:"reimbursement_usd,omitempty"`
 	Executed      *MonthlyOption `json:"executed,omitempty"`
 	AppliedAt     *time.Time     `json:"applied_at,omitempty"`

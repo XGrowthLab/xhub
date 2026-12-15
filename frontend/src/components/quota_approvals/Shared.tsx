@@ -20,7 +20,9 @@ export function quotaText(
 export function quotaTime(value: string, locale: string, fallback: string): string {
   const date = new Date(value);
   return Number.isFinite(date.getTime())
-    ? new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(date)
+    ? new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Shanghai" }).format(
+        date,
+      )
     : fallback;
 }
 /** 显示审批操作失败及确切字段；未知错误保留后端说明，换语言重算已知错误码。 */

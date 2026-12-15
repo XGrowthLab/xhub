@@ -1,0 +1,101 @@
+"use client";
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
+import { monthlyAPI } from "@/lib/http/monthlyForms";
+import { ConsolePageHeader } from "@/components/console/ConsolePrimitives";
+import { Button } from "@/components/ui/button";
+import { MonthlySelect, MonthlyErrorNotice } from "@/components/monthly_forms/MonthlyControls";
+import MonthlyRoles from "@/components/monthly_forms/MonthlyRoles";
+import StudioPanel from "@/components/monthly_forms/StudioPanel";
+import { useStudioText, covers } from "@/components/monthly_forms/studio";
+
+/** 平台综合权限页。使用组织授权实时限制可见范围，URL 只作初选。切换组织时卸载编辑器和选人上下文，禁止沿用上个组织的草稿。 */
+export default function Permissions() {
+  const { accessToken } = useAuthorized(),
+    { s } = useStudioText();
+  const [orgId, setId] = useState(() =>
+    typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("organization_id") || "",
+  );
+  const [tab, setTab] = useState("");
+  const context = useQuery({
+    queryKey: ["monthly-context", accessToken],
+    queryFn: () => monthlyAPI.context(accessToken!),
+    enabled: !!accessToken,
+    refetchInterval: 30000,
+    retry: false,
+  });
+  const orgs =
+    context.data?.organizations.filter(
+      (o) => o.can_manage_roles || covers(o, "workflow.manage") || o.permissions.includes("model.read"),
+    ) ?? [];
+  const org = orgs.find((o) => o.id === orgId) ?? orgs[0];
+  const tabs = [
+    ...(org?.can_manage_roles ? ["roles"] : []),
+    ...(org && covers(org, "workflow.manage") ? ["flowLibrary"] : []),
+    ...(org?.permissions.includes("model.read") ? ["catalog"] : []),
+  ];
+  const current = tabs.includes(tab) ? tab : tabs[0],
+    show = current === "flowLibrary";
+  const forms = useQuery({
+    queryKey: ["monthly-forms", accessToken, org?.id, false],
+    queryFn: () => monthlyAPI.forms(accessToken!, org!.id, false),
+    enabled: !!accessToken && show,
+    retry: false,
+  });
+  return (
+    <main className="mx-auto max-w-6xl space-y-5 p-5 sm:p-7">
+      <ConsolePageHeader
+        title={s("platform")}
+        description={s("permissionsTip")}
+        actions={
+          org && (
+            <MonthlySelect
+              aria-label={s("org")}
+              className="w-56"
+              value={org.id}
+              onChange={(e) => {
+                setId(e.target.value);
+                setTab("");
+              }}
+            >
+              {orgs.map((o) => (
+                <option value={o.id} key={o.id}>
+                  {o.name}
+                </option>
+              ))}
+            </MonthlySelect>
+          )
+        }
+      />
+      <MonthlyErrorNotice error={context.error || forms.error} />
+      {!org ? (
+        <p role="status">{s(context.isPending ? "loading" : "denied")}</p>
+      ) : (
+        accessToken && (
+          <>
+            <div className="flex flex-wrap gap-2 border-b pb-3">
+              {tabs.map((k) => (
+                <Button
+                  key={k}
+                  variant={current === k ? "default" : "outline"}
+                  onClick={() => setTab(k)}
+                  aria-pressed={current === k}
+                >
+                  {s(k)}
+                </Button>
+              ))}
+            </div>
+            {current === "catalog" && <StudioPanel mode="catalog" key={org.id} org={org} accessToken={accessToken} />}
+            {show && (
+              <StudioPanel key={org.id} mode="flow" org={org} accessToken={accessToken} forms={forms.data?.forms} />
+            )}
+            {current === "roles" && org.can_manage_roles && (
+              <MonthlyRoles key={org.id} organization={org} accessToken={accessToken} />
+            )}
+          </>
+        )
+      )}
+    </main>
+  );
+}

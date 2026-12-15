@@ -169,6 +169,12 @@ const menuGroups: MenuGroup[] = [
       { key: "audit-logs", page: "audit-logs", label: "nav.auditLogs", icon: <ScrollText {...ICON} /> },
       { key: "reconciliation", page: "reconciliation", label: "reconciliation.title", icon: <Scale {...ICON} /> },
       { key: "price-data", page: "price-data", label: "nav.priceData", icon: <Tags {...ICON} /> },
+      {
+        key: "platform-permissions",
+        page: "platform-permissions",
+        label: "monthlyForms.studio.platform",
+        icon: <Shield {...ICON} />,
+      },
       { key: "guardrails", page: "guardrails", label: "nav.guardrails", icon: <Shield {...ICON} /> },
     ],
   },

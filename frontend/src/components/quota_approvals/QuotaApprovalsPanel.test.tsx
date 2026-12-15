@@ -297,7 +297,7 @@ it("shows failed application and keeps detailed action failures", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
 });
-/** 代理创建明确UTC、范围与双方，撤销保留记录；验证拒绝不会发送残缺命令，结束仅清理模拟缓存。 */
+/** 代理创建明确北京时间、范围与双方，撤销保留记录；验证拒绝不会发送残缺命令，结束仅清理模拟缓存。 */
 it("creates scoped delegations and explicitly revokes them", async () => {
   api.delegations.mockResolvedValue({ delegations: [approvalDelegation()] });
   show(<QuotaDelegations context={approvalContext()} accessToken="s" organizationID="org" />);
@@ -306,8 +306,10 @@ it("creates scoped delegations and explicitly revokes them", async () => {
   expect(screen.getByRole("alert")).toHaveTextContent(/Choose different people/);
   fireEvent.change(screen.getByLabelText("Original approver"), { target: { value: "reviewer" } });
   fireEvent.change(screen.getByLabelText("Delegate"), { target: { value: "delegate" } });
-  fireEvent.change(screen.getByLabelText("Starts at (UTC)"), { target: { value: "2099-01-01T12:30" } });
-  fireEvent.change(screen.getByLabelText("Ends at (UTC, exclusive)"), { target: { value: "2099-02-01T12:30" } });
+  fireEvent.change(screen.getByLabelText("Starts at (Beijing time)"), { target: { value: "2099-01-01T12:30" } });
+  fireEvent.change(screen.getByLabelText("Ends at (Beijing time, exclusive)"), {
+    target: { value: "2099-02-01T12:30" },
+  });
   await userEvent.click(screen.getByRole("checkbox", { name: "All authorized teams in this organization" }));
   await userEvent.click(screen.getByRole("checkbox", { name: "Engineering" }));
   await userEvent.click(screen.getByRole("button", { name: "Save delegation" }));
@@ -316,7 +318,11 @@ it("creates scoped delegations and explicitly revokes them", async () => {
     "s",
     "org",
     null,
-    expect.objectContaining({ starts_at: "2099-01-01T12:30:00.000Z", team_ids: ["team"] }),
+    expect.objectContaining({
+      starts_at: "2099-01-01T04:30:00.000Z",
+      ends_at: "2099-02-01T04:30:00.000Z",
+      team_ids: ["team"],
+    }),
   );
   await userEvent.click(screen.getByRole("button", { name: "Edit or revoke delegation" }));
   await userEvent.click(screen.getByRole("checkbox", { name: "Enable this delegation" }));
