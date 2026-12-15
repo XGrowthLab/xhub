@@ -200,6 +200,10 @@ func newCycleTicket(s *xorm.Session, a *monthlyAccess, in StudioCommand, now tim
 			if f.ChangeUntil != nil && !now.Before(*f.ChangeUntil) {
 				return nil, monthlyError("monthly_closed", "until")
 			}
+			// 截止未完成的改选按过期处理，界面、投票及最终执行统一边界，避免展示已无法通过的待办。
+			if f.ChangeUntil != nil && f.ChangeUntil.Before(t.EndAt) {
+				t.EndAt = *f.ChangeUntil
+			}
 			b.Delta = *target.AmountUSD - *orig.AmountUSD
 			b.Target = in.Option
 			if u.Spend > b.Old+b.Delta+1e-9 {

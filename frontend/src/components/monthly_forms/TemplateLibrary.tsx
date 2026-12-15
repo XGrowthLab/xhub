@@ -4,6 +4,7 @@ import { Layers, Route, Plus, ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MonthlySelect } from "./MonthlyControls";
+import { FlowDifference } from "./FlowDifference";
 import { wallISO } from "./zone";
 import { useStudioText, versionFor, box, column, hint, type Operations, type Step, type Template } from "./studio";
 import type { MonthlyForm, MonthlyOption } from "./types";
@@ -444,6 +445,7 @@ function FlowPreview({
     </div>
   );
 }
+
 /** 为触发场景选择明确范围与版本，展示已生效映射。后端按原关联做并发检查。 */
 function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "accessToken">) {
   const { s } = useStudioText();
@@ -463,6 +465,14 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
       names["form:" + f.id] = s("form") + " · " + f.title;
     });
   const old = data.links.find((l) => l.trigger === kind && l.scope === scope)?.template ?? "";
+  /** 切换触发动作时丢弃旧目标，避免误用先前选中的表单和版本。 */
+  function changeTrigger(value: string) {
+    setKind(value);
+    setScope("org");
+    setTemplate("");
+  }
+  const before = flows.find((f) => f.id === old),
+    after = flows.find((f) => f.id === template);
   return (
     <div className="space-y-3 border-t pt-4">
       <h3 className="text-base font-semibold">{s("links")}</h3>
@@ -478,13 +488,7 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
       <div className="grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <label className={column}>
           {s("trigger")}
-          <MonthlySelect
-            value={kind}
-            onChange={(e) => {
-              setKind(e.target.value);
-              setScope("org");
-            }}
-          >
+          <MonthlySelect value={kind} onChange={(e) => changeTrigger(e.target.value)}>
             {["archive", "change", "increase", "department", "batch"].map((k) => (
               <option key={k} value={k}>
                 {s(k)}
@@ -494,7 +498,13 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
         </label>
         <label className={column}>
           {s("scope")}
-          <MonthlySelect value={scope} onChange={(e) => setScope(e.target.value)}>
+          <MonthlySelect
+            value={scope}
+            onChange={(e) => {
+              setScope(e.target.value);
+              setTemplate("");
+            }}
+          >
             {Object.entries(names)
               .filter(([k]) => kind !== "department" || !k.startsWith("form:"))
               .map(([k, n]) => (
@@ -530,6 +540,7 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
           {s("link")}
         </Button>
       </div>
+      {before && after && before.id !== after.id && <FlowDifference org={org} before={before} after={after} />}
       {flows
         .filter((t) => t.id === (template || old))
         .map((t) => (

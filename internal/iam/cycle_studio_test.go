@@ -5,6 +5,28 @@ import (
 	"time"
 )
 
+// TestStudioVoteAmount 验证首位审批人可以部分批准，后续票不能改变已签字的金额；仅使用内存票据，无需清理。
+func TestStudioVoteAmount(t *testing.T) {
+	ticket := CycleTicket{Kind: "increase", Payload: TicketBody{Delta: 800, Accepted: 800}}
+	approve := StudioCommand{Action: "approve", Amount: 300}
+	if lockVoteAmount(&ticket, approve) != nil || ticket.Payload.Accepted != 300 {
+		t.Fatal("首个赞成票没有锁定部分增额")
+	}
+	ticket.Payload.Votes = []StudioVote{{Action: "approve"}}
+	for _, value := range []float64{0, 300, 301, 900, -10} {
+		approve.Amount = value
+		err := lockVoteAmount(&ticket, approve)
+		if (err != nil) != (value != 0 && value != 300) || ticket.Payload.Accepted != 300 {
+			t.Fatalf("会签改额 %v 处理错误 %v", value, err)
+		}
+	}
+	ticket.Kind = "change"
+	approve.Amount = 1
+	if lockVoteAmount(&ticket, approve) == nil {
+		t.Fatal("不能以投票手改方案金额")
+	}
+}
+
 // TestStudioStepRules 逐项检验会签、或签、拒绝和跨节点隔离；仅操作内存票据，无需数据库清理。
 func TestStudioStepRules(t *testing.T) {
 	cases := []struct {

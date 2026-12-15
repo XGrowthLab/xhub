@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MonthlySelect } from "./MonthlyControls";
 import { Status } from "./DispatchBoard";
-import { box, column, hint, covers, useStudioText, type Operations, type Ticket } from "./studio";
+import { box, column, hint, covers, canChooseIncrease, useStudioText, type Operations, type Ticket } from "./studio";
 import type { MonthlyForm } from "./types";
 
 /** 显示本人填报到执行之间的实际状态。仅有效期内已经生效的表单提供申请，不让旧额度冒充本期额度。 */
@@ -60,7 +60,7 @@ export function MyPlan({
     <section className={box}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="font-semibold">{s("result")}</h3>
-        <Status state={r.state} />
+        <Status state={r.state === "collecting" && r.source === "self" ? "answered" : r.state} />
       </div>
       <p>
         {r.choice ? (
@@ -72,6 +72,24 @@ export function MyPlan({
         )}
       </p>
       <p className={hint}>{s(form.linked ? effect : "noGrant")}</p>
+      {r.state === "applied" && r.own && (
+        <dl className="grid grid-cols-1 gap-2 rounded-xl bg-muted/40 p-4 sm:grid-cols-3">
+          <div>
+            <dt className={hint}>{s("limitNow")}</dt>
+            <dd className="mt-1 text-xl font-semibold tabular-nums">{money(r.own.total)}</dd>
+          </div>
+          <div>
+            <dt className={hint}>{s("settled")}</dt>
+            <dd className="mt-1 text-xl font-semibold tabular-nums">{money(r.own.spend)}</dd>
+          </div>
+          <div>
+            <dt className={hint}>{s("leftNow")}</dt>
+            <dd className="mt-1 text-xl font-semibold tabular-nums text-primary">
+              {money(Math.max(0, r.own.total - r.own.spend))}
+            </dd>
+          </div>
+        </dl>
+      )}
       {r.state === "applied" && (
         <details>
           <summary className="cursor-pointer font-medium text-primary">{s("newRequest")}</summary>
@@ -289,7 +307,7 @@ function TicketCard({ ticket: t, ops }: { ticket: Ticket; ops: Operations }) {
   /** 向后台发送当前版本的决定，冲突时保留原因，不能对旧版本重复投票。 */
   async function act(action: string) {
     const extra: Record<string, unknown> = {};
-    if (action === "approve" && part) extra.amount = Number(part);
+    if (action === "approve" && part && canChooseIncrease(t)) extra.amount = Number(part);
     if (action === "reassign") {
       extra.previous = from;
       extra.option = to;
@@ -354,11 +372,21 @@ function TicketCard({ ticket: t, ops }: { ticket: Ticket; ops: Operations }) {
             <Input maxLength={1000} value={reason} onChange={(e) => setReason(e.target.value)} />
           </label>
         )}
-        {t.can_vote && t.kind === "increase" && b.steps?.length === b.index + 1 && (
+        {t.can_vote && t.kind === "increase" && (
+          <p className={hint}>{s(canChooseIncrease(t) ? "partialTip" : "amountLocked")}</p>
+        )}
+        {canChooseIncrease(t) && (
           <div className="flex flex-wrap items-end gap-2">
             <label className={column}>
               {s("partial")}
-              <Input type="number" step="any" value={part} onChange={(e) => setPart(e.target.value)} />
+              <Input
+                type="number"
+                min="0.0001"
+                max={b.delta}
+                step="any"
+                value={part}
+                onChange={(e) => setPart(e.target.value)}
+              />
             </label>
             {pool && (
               <Button

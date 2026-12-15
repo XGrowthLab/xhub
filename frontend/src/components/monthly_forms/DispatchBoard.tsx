@@ -11,7 +11,7 @@ import type { MonthlyForm } from "./types";
 export function Status({ state }: { state: string }) {
   const { s } = useStudioText();
   let tone = "bg-muted text-muted-foreground";
-  if (["applied", "archived", "ready"].includes(state))
+  if (["applied", "archived", "ready", "answered"].includes(state))
     tone = "bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200";
   if (["rejected", "blocked", "failed"].includes(state))
     tone = "bg-red-50 text-red-800 dark:bg-red-950 dark:text-red-200";

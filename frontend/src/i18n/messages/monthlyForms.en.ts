@@ -187,6 +187,18 @@ export const monthlyFormsEn = {
   permissions: "Allowed actions",
   roleHint: "Each action has its own team scope. These roles do not grant platform, model, key or conversation access.",
   studio: {
+    limitNow: "Personal limit",
+    settled: "Spent",
+    leftNow: "Remaining allowance",
+    answered: "Submitted",
+    partialTip:
+      "You can approve part of the increase. The first approval locks the amount for all remaining reviewers.",
+    amountLocked: "The amount is locked by a previous approval. Return the request to change the amount.",
+    flowDelta: "Review changes before switching",
+    oldPath: "Current",
+    newPath: "Proposed",
+    stepChanges: "Changed steps ({n})",
+    whenAtLeast: "Required for increases of at least {value}",
     back: "Previous page",
     next: "Next page",
     noChoice: "No answer or default",

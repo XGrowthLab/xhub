@@ -1,11 +1,59 @@
 import { describe, it, expect } from "vitest";
 import { collectionWindow, makeFormDraft } from "./formState";
-import { covers, rowOperation, tokensFor, versionFor, type Dispatch, type Template } from "./studio";
+import {
+  canChooseIncrease,
+  type Ticket,
+  covers,
+  rowOperation,
+  tokensFor,
+  versionFor,
+  type Dispatch,
+  type Template,
+} from "./studio";
+import { changedSteps } from "./FlowDifference";
 import { comparePlans, previewSteps } from "./TemplateLibrary";
 import { byBatch, segment } from "./DispatchBoard";
 import type { MonthlyOrganization } from "./types";
 
 describe("cycle studio", () => {
+  /** 第一票同意前方可选择提额金额。只读抄送人、改选审批和后续会签人均不可改额，不写后台。 */
+  it("locks partial increases on the first approval", () => {
+    const draft = { kind: "increase", can_vote: true, payload: {} } as Ticket;
+    expect(canChooseIncrease(draft)).toBe(true);
+    expect(canChooseIncrease({ ...draft, can_vote: false })).toBe(false);
+    expect(canChooseIncrease({ ...draft, kind: "change" })).toBe(false);
+    expect(
+      canChooseIncrease({
+        ...draft,
+        payload: { ...draft.payload, votes: [{ action: "approve", by: "A", reason: "OK", at: "", step: 0 }] },
+      }),
+    ).toBe(false);
+  });
+  /** 比较审批路径的增删与条件变化。输入固定配置，切换预览不修改原审批快照。 */
+  it("flags reviewer, threshold, CC and step changes", () => {
+    const first = {
+      mode: "all",
+      name: "First",
+      reviewers: ["1", "2"],
+      cc: [],
+      notify: "enter",
+      threshold: 0,
+      lead: false,
+      reimbursement: false,
+    };
+    expect(changedSteps([first], [{ ...first }])).toEqual([]);
+    expect(changedSteps([first, first], [first])).toEqual([1]);
+    expect(changedSteps([first], [{ ...first, cc: ["2"] }, first])).toEqual([0, 1]);
+    expect(
+      changedSteps(
+        [first, first],
+        [
+          { ...first, threshold: 42 },
+          { ...first, reviewers: ["2", "3"] },
+        ],
+      ),
+    ).toEqual([0, 1]);
+  });
   /** 检查同一人不同团队授权和过期令牌，输入均为独立只读对象，测试后自动释放。 */
   it("keeps grants scoped and filters stale selections by action", () => {
     const org = {

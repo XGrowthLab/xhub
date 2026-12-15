@@ -850,6 +850,14 @@ async function verifyExperience() {
       await shot(p, "12-access");
       await button(p, "审批模板").click();
       await text("关联审批流程").waitFor();
+      // 预览替换版本时需展示两个不同的节点配置。清除预选，不改变已存在的关联。
+      const flow = p.getByRole("combobox", { name: "模板版本", exact: true });
+      await flow.selectOption({ label: "部门会签 · v1" });
+      const difference = p.getByRole("region", { name: "切换前核对流程差异" });
+      await difference.getByText(/1 个节点有变化/).waitFor();
+      await difference.scrollIntoViewIfNeeded();
+      await shot(p, "19-flow-change");
+      await flow.selectOption("");
       await button(p, "English").click();
       await text("Workflow assignments").waitFor();
       assert((await p.locator("body").innerText()).includes("On completion"));

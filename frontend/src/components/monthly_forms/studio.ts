@@ -111,6 +111,11 @@ export type Operations = {
   send: (body: Record<string, unknown>) => Promise<boolean>;
   refresh: () => Promise<void>;
 };
+/** 发起人选定的提额上限内首位赞成者可批准部分增量，之后的会签和后续节点只能核对已签金额。 */
+export function canChooseIncrease(t: Ticket) {
+  return t.can_vote && t.kind === "increase" && !(t.payload.votes ?? []).some((v) => v.action === "approve");
+}
+
 /** 工作区翻译与北京时间。显示值不依赖浏览器所在时区，空值不猜测生效日期。 */
 export function useStudioText() {
   const { t, locale } = useI18n();

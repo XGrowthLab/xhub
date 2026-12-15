@@ -141,6 +141,9 @@ func TestCycleStudioDispatch(t *testing.T) {
 	if h.do("POST", "/cycle-studio", f.silent.session, cmd("approve", map[string]any{"id": ticket, "version": 1, "reason": "not allowed"})).status < 400 {
 		t.Fatal("抄送人可投票")
 	}
+	if h.do("POST", "/cycle-studio", f.finance.session, cmd("approve", map[string]any{"id": ticket, "version": 1, "reason": "change amount", "amount": 55})).status < 400 {
+		t.Fatal("会签中的方案改选不允许审批人自行改写金额")
+	}
 	run(f.finance.session, "approve", map[string]any{"id": ticket, "version": 1, "reason": "reviewer one"})
 	if get(f.worker.session, "tickets")[0]["state"] != "pending" {
 		t.Fatal("会签提前通过")

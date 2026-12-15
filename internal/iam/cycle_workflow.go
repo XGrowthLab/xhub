@@ -315,6 +315,25 @@ func ticketView(s *xorm.Session, a *monthlyAccess, now time.Time, v *CycleStudio
 	return nil
 }
 
+// lockVoteAmount 在首个赞成票锁定个人提额的实际增量，后续节点沿用冻结的审批路径。
+// 未指定金额即同意界面上的现值。已有人同意后改金额须撤回重提，避免复用针对另一金额的签名。
+func lockVoteAmount(t *CycleTicket, in StudioCommand) error {
+	if in.Amount == 0 {
+		return nil
+	}
+	b := &t.Payload
+	if in.Action != "approve" || t.Kind != "increase" || !budgetCycleAmount(in.Amount) || in.Amount > b.Delta {
+		return monthlyError("monthly_invalid", "amount")
+	}
+	for _, v := range b.Votes {
+		if v.Action == "approve" && in.Amount != b.Accepted {
+			return monthlyError("monthly_conflict", "amount")
+		}
+	}
+	b.Accepted = in.Amount
+	return nil
+}
+
 // ticketCommand 绑定提交时的模板，串行合并投票并在终审时复核。业务阻断保留审批及失败原因；存储故障回滚全部操作。
 func ticketCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time.Time) (string, error) {
 	if !quotaText(in.Reason, 1000, true) {
@@ -382,6 +401,9 @@ func ticketCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time
 		if principal == "" {
 			return "", monthlyError("monthly_forbidden", "reviewer")
 		}
+		if err = lockVoteAmount(&t, in); err != nil {
+			return "", err
+		}
 		vote.Principal = principal
 		vote.Delegation = d
 		b.Votes = append(b.Votes, vote)
@@ -392,12 +414,7 @@ func ticketCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time
 			b.Index++
 			if b.Index == len(b.Steps) {
 				t.State = "approved"
-				if in.Amount > 0 {
-					if t.Kind != "increase" || in.Amount > b.Delta {
-						return "", monthlyError("monthly_invalid", "amount")
-					}
-					b.Accepted = in.Amount
-				}
+
 			}
 		}
 	}
