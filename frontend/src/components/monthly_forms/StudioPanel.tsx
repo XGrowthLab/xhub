@@ -242,7 +242,7 @@ function GrantWindow({ ops, focus }: { ops: Operations; focus?: { start: string;
           </MonthlySelect>
         </label>
       )}
-      <div key={selected?.key} className="space-y-4">
+      <div key={selected?.key} className="monthly-arrival space-y-4">
         {board && (
           <DispatchBoard
             {...scoped}

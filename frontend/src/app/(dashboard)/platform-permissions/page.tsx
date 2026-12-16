@@ -44,7 +44,7 @@ export default function Permissions() {
     retry: false,
   });
   return (
-    <main className="mx-auto max-w-6xl space-y-5 p-5 sm:p-7">
+    <main className="monthly-surface mx-auto max-w-6xl space-y-5 p-5 sm:p-7">
       <ConsolePageHeader
         title={s("platform")}
         description={s("permissionsTip")}
@@ -86,13 +86,15 @@ export default function Permissions() {
                 </Button>
               ))}
             </div>
-            {current === "catalog" && <StudioPanel mode="catalog" key={org.id} org={org} accessToken={accessToken} />}
-            {show && (
-              <StudioPanel key={org.id} mode="flow" org={org} accessToken={accessToken} forms={forms.data?.forms} />
-            )}
-            {current === "roles" && org.can_manage_roles && (
-              <MonthlyRoles key={org.id} organization={org} accessToken={accessToken} />
-            )}
+            <div className="monthly-arrival space-y-5" key={current}>
+              {current === "catalog" && <StudioPanel mode="catalog" key={org.id} org={org} accessToken={accessToken} />}
+              {show && (
+                <StudioPanel key={org.id} mode="flow" org={org} accessToken={accessToken} forms={forms.data?.forms} />
+              )}
+              {current === "roles" && org.can_manage_roles && (
+                <MonthlyRoles key={org.id} organization={org} accessToken={accessToken} />
+              )}
+            </div>
           </>
         )
       )}

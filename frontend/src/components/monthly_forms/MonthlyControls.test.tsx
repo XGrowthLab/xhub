@@ -1,8 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { I18nProvider } from "@/i18n";
 import { ApiError } from "@/lib/http/client";
-import { MonthlyErrorNotice, saveMonthlyDownload } from "./MonthlyControls";
+import { MonthlyErrorNotice, MonthlySelect, saveMonthlyDownload } from "./MonthlyControls";
 
 afterEach(() => {
   cleanup();
@@ -80,4 +81,43 @@ it.each(["en", "zh-CN"] as const)("explains the correction window in %s", (local
     </I18nProvider>,
   );
   expect(screen.getByRole("alert")).toHaveTextContent(locale === "en" ? /Wait for collection to close/ : /填报截止后/);
+});
+
+/** 验证动效外壳不干预原生表单。使用禁用项和长标题，选中有效项只回调一次；
+ * 禁用后键盘和点击均不能更改提交值，测试后由 afterEach 清理 DOM。 */
+it("keeps the native picker value and disabled behavior while animating", async () => {
+  const user = userEvent.setup();
+  const onChange = vi.fn();
+  const view = render(
+    <form>
+      <label>
+        期次
+        <MonthlySelect name="period" defaultValue="first" onChange={onChange}>
+          <option value="first">本期</option>
+          <option value="disabled" disabled>
+            不可选择
+          </option>
+          <option value="next">2027-01 · 研发团队 · 下期 AI 方案 · 填写中</option>
+        </MonthlySelect>
+      </label>
+    </form>,
+  );
+  const pick = screen.getByRole("combobox", { name: "期次" });
+  await user.selectOptions(pick, "disabled");
+  expect(onChange).not.toHaveBeenCalled();
+  await user.selectOptions(pick, "next");
+  expect(onChange).toHaveBeenCalledTimes(1);
+  expect(new FormData(pick.closest("form")!).get("period")).toBe("next");
+  view.rerender(
+    <MonthlySelect aria-label="期次" disabled value="next" onChange={onChange}>
+      <option value="first">本期</option>
+      <option value="next">下期</option>
+    </MonthlySelect>,
+  );
+  const disabled = screen.getByRole("combobox", { name: "期次" });
+  await user.selectOptions(disabled, "first");
+  await user.tab();
+  expect(disabled).not.toHaveFocus();
+  expect(disabled).toHaveValue("next");
+  expect(onChange).toHaveBeenCalledTimes(1);
 });

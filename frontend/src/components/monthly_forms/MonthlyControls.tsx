@@ -6,11 +6,13 @@ import { useT } from "@/i18n";
 import { ApiError, readErrorMessage } from "@/lib/http/client";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { cn } from "@/lib/cva.config";
+import "./monthly-motion.css";
 
-/** 月度页面统一原生下拉框；参数沿用 select 属性，返回可键盘操作的选择器，只触发调用方传入的值变更。 */
+/** 月度页面统一原生下拉框；参数沿用 select 属性，返回可键盘操作的选择器，只触发调用方传入的值变更。
+ * 弹层与展开状态由浏览器维护，动效样式不拦截键盘事件，不支持自定义弹层时保留系统选择器。 */
 export function MonthlySelect({ className, children, ...props }: ComponentProps<"select">) {
   return (
-    <div className="relative min-w-0">
+    <div className="monthly-picker relative min-w-0">
       <select
         {...props}
         className={cn(

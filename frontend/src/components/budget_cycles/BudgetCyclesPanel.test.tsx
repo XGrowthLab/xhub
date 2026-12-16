@@ -393,7 +393,7 @@ it("exports Beijing ranges at exact UTC instants and reauthorizes saved snapshot
   expect(reports.fetch).toHaveBeenLastCalledWith("session", { id: "export-1" }, "en");
 });
 
-/** 可见表格分页和检索不泄漏越权操作；已关闭周期即使can_adjust错误为true也不提供当期调整。 */
+/** 已关闭的周期即使标为可调整也隐藏入口。翻页后连续搜索仍保持焦点，动效不会重建输入框；用例结束统一卸载。 */
 it("paginates and filters periods while hiding non-active adjustments", async () => {
   const rows = Array.from({ length: 21 }, (_, i) =>
     period({ id: `p${i}`, user_id: `u${i}`, name: `Member ${i}`, status: "closed", can_adjust: true }),
@@ -403,7 +403,10 @@ it("paginates and filters periods while hiding non-active adjustments", async ()
   await userEvent.click(screen.getByRole("button", { name: "Next" }));
   expect(screen.getByText("Member 20")).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Previous" }));
-  await userEvent.type(screen.getByRole("textbox", { name: "Search period members" }), "absent");
+  const filter = screen.getByRole("textbox", { name: "Search period members" });
+  await userEvent.type(filter, "absent");
+  expect(filter).toHaveFocus();
+  expect(filter).toHaveValue("absent");
   expect(screen.getByText(/No periods are available/)).toBeInTheDocument();
 });
 

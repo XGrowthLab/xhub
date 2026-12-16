@@ -136,7 +136,7 @@ export default function MonthlyFormEditor({
         if (!open && !busy) onClose();
       }}
     >
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+      <DialogContent className="monthly-surface max-h-[90vh] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>{t(form ? "monthlyForms.editForm" : "monthlyForms.newForm")}</DialogTitle>
           <DialogDescription>{t("monthlyForms.manualHint")}</DialogDescription>

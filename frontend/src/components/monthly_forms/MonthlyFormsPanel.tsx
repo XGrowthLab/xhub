@@ -171,7 +171,7 @@ export default function MonthlyFormsPanel({
   };
 
   return (
-    <div className="mx-auto w-full min-w-0 max-w-7xl space-y-4 p-4 sm:p-6">
+    <div className="monthly-surface mx-auto w-full min-w-0 max-w-7xl space-y-4 p-4 sm:p-6">
       <ConsolePageHeader
         title={t("monthlyForms.title")}
         description={t("monthlyForms.description")}
@@ -254,7 +254,7 @@ export default function MonthlyFormsPanel({
             {formViews
               .filter((tab) => tab === "mine" || canCollect)
               .map((tab) => (
-                <TabsContent key={tab} value={tab} className="min-w-0 space-y-4">
+                <TabsContent key={tab} value={tab} className="monthly-form-pane min-w-0 space-y-4">
                   <div className="flex flex-wrap items-end justify-between gap-3 empty:hidden">
                     {tab === "collection" && (!selected || selected.status === "draft") && (
                       <p

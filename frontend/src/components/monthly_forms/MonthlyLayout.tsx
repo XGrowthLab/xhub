@@ -1,5 +1,6 @@
 "use client";
 
+import { Tabs as BaseTabs } from "@base-ui/react/tabs";
 import type { ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import { cn } from "@/lib/cva.config";
@@ -7,7 +8,7 @@ import { TabsList } from "@/components/ui/tabs";
 
 /** 月度模块的页签导航。label 为当前语言的无障碍分组名，children 为按权限筛选的页签，
  * primary 决定主导航或结果导航，actions 为可选的操作区。窄屏隐藏装饰图标并按可用宽度换行，保持所选项和可操作区完整。
- * 不持有选择状态，键盘切换和面板关联由外层 Tabs 管理。 */
+ * 选中条跟随 Base UI 实测的位置和宽度，换行或切换语言后无需手算偏移。键盘切换和面板关联仍由外层 Tabs 管理。 */
 export function MonthlyNavigation({
   label,
   primary = false,
@@ -26,7 +27,7 @@ export function MonthlyNavigation({
           aria-label={label}
           variant={primary ? "line" : "default"}
           className={cn(
-            "max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto [&>button]:flex-none sm:[&>button]:text-sm",
+            "monthly-nav relative isolate max-w-full flex-wrap justify-start [&>button]:z-raised group-data-horizontal/tabs:h-auto [&>button]:flex-none sm:[&>button]:text-sm",
             primary
               ? [
                   "gap-x-3 gap-y-1 p-0 sm:gap-x-6 max-sm:[&>button>svg]:hidden",
@@ -41,6 +42,7 @@ export function MonthlyNavigation({
           )}
         >
           {children}
+          <BaseTabs.Indicator className="monthly-indicator" aria-hidden />
         </TabsList>
       </div>
       {actions && (

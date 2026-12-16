@@ -631,3 +631,22 @@ it("opens only the linked authorized approval resource", async () => {
   expect(quotaAPI.detail).toHaveBeenCalledWith("session", "org-1", "request1");
   expect(await screen.findByRole("alert")).toHaveTextContent("Your account cannot perform this action");
 });
+
+/** 有收集权限且列表已加载时，快速来回切换只保留当前可操作面板。
+ * 装饰选中条不能成为额外标签，切换不产生写入；每例卸载后销毁本地查询缓存。 */
+it("keeps one accessible panel and one active tab after repeated navigation", async () => {
+  api.context.mockResolvedValue({ organizations: [fixtureOrganization(true)] });
+  show("zh-CN");
+  const nav = await screen.findByRole("tablist", { name: "月度填报" });
+  const own = within(nav).getByRole("tab", { name: "我的填报" });
+  const collect = within(nav).getByRole("tab", { name: "信息收集" });
+  for (const target of [collect, own, collect]) {
+    fireEvent.click(target);
+    expect(within(nav).getAllByRole("tab", { selected: true })).toEqual([target]);
+    expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
+    expect(screen.getByRole("tabpanel")).toHaveAccessibleName(target.textContent!);
+  }
+  expect(await screen.findByRole("combobox", { name: "表单期次" })).toHaveValue("form-1");
+  expect(api.respond).not.toHaveBeenCalled();
+  expect(api.publish).not.toHaveBeenCalled();
+});

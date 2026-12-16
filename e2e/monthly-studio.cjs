@@ -888,11 +888,175 @@ async function approvals(member, dev, ops) {
     { mode: 0o600 },
   );
 }
+/** 在指定控件真正获得输入后按帧读取原生弹层或折叠区。入参为控件、交互类型和减弱动效偏好；
+ * 这些伪元素不会把过渡事件传给 document，直接核实中间帧与最终可见状态，采样在结束或超时后停止。 */
+async function measureOpen(control, kind, reduced) {
+  await control.evaluate((el, mode) => {
+    const picker = mode === "picker";
+    const target = picker ? el : el.parentElement;
+    const pseudo = picker ? "::picker(select)" : "::details-content";
+    el.motionFrames = new Promise((resolve) => {
+      const samples = [];
+      const started = performance.now();
+      function readFrame() {
+        const opacity = Number(getComputedStyle(target, pseudo).opacity);
+        samples.push(opacity);
+        if (opacity === 1 || performance.now() - started > 1200)
+          resolve(samples);
+        else requestAnimationFrame(readFrame);
+      }
+      el.addEventListener(
+        picker ? "pointerdown" : "keydown",
+        () => requestAnimationFrame(readFrame),
+        { once: true },
+      );
+    });
+  }, kind);
+  if (kind === "picker") await control.click();
+  else await control.press("Enter");
+  const values = await control.evaluate(async (el) => {
+    const result = await el.motionFrames;
+    delete el.motionFrames;
+    return result;
+  });
+  assert.equal(values.at(-1), 1, kind + " 未正常显示");
+  const intermediate = values.filter((x) => x > 0 && x < 1).length;
+  console.log("FRAMES", kind, reduced ? "reduce" : "normal", intermediate);
+  assert.equal(intermediate > 0, !reduced, kind + " 过渡与系统偏好不一致");
+}
+/** 通过真实浏览器观察页签、选单及折叠区的过渡。参数为已登录的管理员页面及测试表单编号。
+ * 以浏览器实际过渡事件和最终状态判断，不依赖定时截图；仅在当前页面监听事件，结束后清除并恢复媒体设置。 */
+async function checkMonthlyMotion(p, sample) {
+  await p.emulateMedia({ reducedMotion: "no-preference" });
+  await p.evaluate(() => {
+    const events = [];
+    const tracker = new AbortController();
+    for (const type of ["transitionrun", "animationstart"]) {
+      document.addEventListener(
+        type,
+        (e) => {
+          events.push(
+            [
+              e.target.tagName,
+              e.pseudoElement,
+              e.propertyName || e.animationName,
+            ].join("/"),
+          );
+        },
+        { signal: tracker.signal },
+      );
+    }
+    window.monthlyMotionTest = { events, tracker };
+  });
+  await tab(p, "信息收集");
+  const pick = p.getByRole("combobox", { name: "表单期次" });
+  await pick.selectOption(sample.open.ops);
+  const summary = p.getByText(/^查看选项（/);
+  await summary.waitFor();
+  await p.getByRole("row").filter({ hasText: "小周" }).waitFor();
+  const supported = await pick.evaluate((select) => ({
+    picker: getComputedStyle(select).appearance === "base-select",
+    details:
+      CSS.supports("selector(details::details-content)") &&
+      CSS.supports("interpolate-size: allow-keywords") &&
+      CSS.supports("transition-behavior: allow-discrete"),
+  }));
+  if (supported.picker) {
+    await measureOpen(pick, "picker", false);
+    await p.waitForFunction(() => document.querySelector("select:open"));
+    await shot(p, "27-picker");
+    await p.keyboard.press("Escape");
+    await p.waitForFunction(() => !document.querySelector("select:open"));
+    assert.equal(
+      await pick.inputValue(),
+      sample.open.ops,
+      "取消下拉不得修改当前期次",
+    );
+    assert(
+      await pick.evaluate((el) => el === document.activeElement),
+      "取消后焦点应留在选择器",
+    );
+  }
+  if (supported.details) await measureOpen(summary, "details", false);
+  else await summary.press("Enter");
+  assert(
+    await summary.evaluate((el) => el.parentElement.open),
+    "回车应能展开选项",
+  );
+  await summary.evaluate(async (el) => {
+    await Promise.allSettled(
+      el.parentElement.getAnimations({ subtree: true }).map((a) => a.finished),
+    );
+  });
+  await summary.press("Enter");
+  assert(
+    !(await summary.evaluate((el) => el.parentElement.open)),
+    "回车应能收起选项",
+  );
+  // 使用真实菜单项确认，而非直接改 value，避免有动画时选项被遮挡或误触。
+  if (supported.picker) {
+    await pick.click();
+    await p.getByRole("option", { name: /研发 · 下期 AI 方案/ }).click();
+    assert.equal(
+      await pick.inputValue(),
+      sample.open.dev,
+      "点选后表单期次没有更新",
+    );
+    await p.getByRole("row").filter({ hasText: "小陈" }).waitFor();
+  }
+  const transitions = await p.evaluate(() => [
+    ...new Set(window.monthlyMotionTest.events),
+  ]);
+  console.log("MOTION", JSON.stringify({ supported, transitions }));
+  assert(transitions.includes("SPAN//transform"), "切页时选中条没有滑动");
+  assert(
+    transitions.some((x) => x.endsWith("/monthly-content-in")),
+    "切表没有内容进场",
+  );
+  assert(
+    transitions.some((x) => x.endsWith("/monthly-panel-in")),
+    "切页没有过渡",
+  );
+
+  await p.emulateMedia({ reducedMotion: "reduce" });
+  await p.evaluate(() => {
+    window.monthlyMotionTest.events.length = 0;
+  });
+  await tab(p, "额度周期");
+  await tab(p, "信息收集");
+  await pick.selectOption(sample.open.dev);
+  await p.getByRole("row").filter({ hasText: "小陈" }).waitFor();
+  if (supported.picker) {
+    await measureOpen(pick, "picker", true);
+    await p.keyboard.press("Escape");
+    assert.equal(
+      await pick.inputValue(),
+      sample.open.dev,
+      "减弱动效时取消选择应保持期次",
+    );
+  }
+  if (supported.details) await measureOpen(summary, "details", true);
+  else await summary.click();
+  const unwanted = await p.evaluate(() => {
+    const { events, tracker } = window.monthlyMotionTest;
+    tracker.abort();
+    delete window.monthlyMotionTest;
+    return events.filter(
+      (x) =>
+        x.includes("monthly-") ||
+        x.includes("::details-content") ||
+        x === "SPAN//transform",
+    );
+  });
+  assert.deepEqual(unwanted, [], "降低动态效果时仍有月度动画");
+  await p.emulateMedia({ reducedMotion: "no-preference" });
+  console.log("PASS 页签滑动、菜单取消、折叠与减少动态效果");
+}
 /** 管理员只读复现连续切表、查找与切期。传入当前库的样本编号，断言名单、操作、提醒与导出范围；
  * 除登录和下载筛选报表外不提交业务写入。截图供交付走查，关闭浏览器回收下载和独立会话。 */
 async function checkReviewUI(sample) {
   const p = await pageAs("admin");
-  await tab(p, "信息收集");
+  await checkMonthlyMotion(p, sample);
   const pick = p.getByRole("combobox", { name: "表单期次" });
   const list = p.getByRole("region", { name: "员工填报情况" });
   const row = (who) => list.getByRole("row").filter({ hasText: who });
@@ -940,6 +1104,30 @@ async function checkReviewUI(sample) {
   );
   await shot(p, "21-collecting");
   await p.setViewportSize({ width: 390, height: 940 });
+  // 窄屏发生换行时，选中条的边界必须随实际按钮重新测量，不能沿用桌面坐标。
+  await tab(p, "额度周期");
+  await tab(p, "信息收集");
+  await row("小周").waitFor();
+  const nav = p.getByRole("tablist", { name: "月度填报", exact: true });
+  await nav.evaluate(async (list) => {
+    await Promise.allSettled(
+      list.getAnimations({ subtree: true }).map((a) => a.finished),
+    );
+  });
+  const offset = await nav.evaluate((list) => {
+    const selected = list
+      .querySelector('[role="tab"][aria-selected="true"]')
+      .getBoundingClientRect();
+    const indicator = list
+      .querySelector('[role="presentation"]')
+      .getBoundingClientRect();
+    return Math.max(
+      ...["left", "right", "top", "bottom"].map((edge) =>
+        Math.abs(selected[edge] - indicator[edge]),
+      ),
+    );
+  });
+  assert(offset < 2, "窄屏切换后选中条未对齐，偏差 " + offset + "px");
   await row("小周").scrollIntoViewIfNeeded();
   await shot(p, "22-small");
   assert(

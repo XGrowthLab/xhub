@@ -54,7 +54,7 @@ export default function PeriodTable({
   const pages = Math.max(1, Math.ceil(filtered.length / 20));
   const current = Math.min(page, pages - 1);
   return (
-    <div className="min-w-0 space-y-3">
+    <div className="monthly-arrival min-w-0 space-y-3">
       {periods.length > 1 && (
         <Input
           aria-label={t("budgetCycles.searchPeriods")}
