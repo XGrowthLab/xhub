@@ -33,6 +33,13 @@ export default function MonthlyResponse({
   const [saved, setSaved] = useState(false);
   const state = monthlyFormState(form, now);
   const canSubmit = Boolean(entry?.can_submit) && state === "open";
+  // 只显示已保存答卷。点选中的草稿、截止时的默认项都不能充当本人已答或已生效额度。
+  const recorded = entry?.source !== "unfilled" && form.options.find((o) => o.id === entry?.option_id);
+  const fallback = form.options.find((o) => o.id === form.default_option_id);
+  const blankHint = fallback
+    ? t("monthlyForms.studio.awaitingDefault", { plan: fallback.label })
+    : t("monthlyForms.studio.noDefaultYet");
+  const changed = !!choice && choice !== entry?.option_id;
 
   useEffect(() => {
     const boundary = [Date.parse(form.opens_at), Date.parse(form.closes_at)]
@@ -136,7 +143,29 @@ export default function MonthlyResponse({
       </dl>
       <p className="text-xs text-muted-foreground">{t("monthlyForms.studio.zone")}</p>
       <MonthlyErrorNotice error={error} />
-      {saved && (
+      {form.studio && entry && (
+        <div
+          role="status"
+          className={`flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border px-4 py-3 text-sm ${recorded ? "border-emerald-500/20 bg-emerald-500/5" : "border-amber-500/25 bg-amber-500/5"}`}
+        >
+          <strong
+            className={recorded ? "text-emerald-700 dark:text-emerald-300" : "text-amber-800 dark:text-amber-300"}
+          >
+            {saved && <CheckCircle2 className="mr-1 inline size-4" aria-hidden />}
+            {recorded
+              ? t(entry.source === "supplement" ? "monthlyForms.studio.onBehalf" : "monthlyForms.studio.youSelected", {
+                  plan: recorded.label,
+                })
+              : t("monthlyForms.studio.noReply")}
+          </strong>
+          <span>
+            {!recorded
+              ? blankHint
+              : t(form.linked ? "monthlyForms.studio.recordedOnly" : "monthlyForms.studio.surveySaved")}
+          </span>
+        </div>
+      )}
+      {saved && !form.studio && (
         <p role="status" className="flex items-center gap-2 text-sm text-emerald-700 dark:text-emerald-400">
           <CheckCircle2 className="size-4" aria-hidden />
           {t("monthlyForms.savedChoice")}
@@ -195,13 +224,7 @@ export default function MonthlyResponse({
             ))}
           </fieldset>
           <div className="space-y-2 text-sm text-muted-foreground">
-            <p>
-              {t(
-                form.studio && entry.source === "unfilled"
-                  ? "monthlyForms.studio.noReply"
-                  : `monthlyForms.source.${entry.source}`,
-              )}
-            </p>
+            {!form.studio && <p>{t(`monthlyForms.source.${entry.source}`)}</p>}
             {entry.updated_at && (
               <p>
                 {t("monthlyForms.lastUpdated")}: {formatMonthlyDate(entry.updated_at, locale, "Asia/Shanghai")}
@@ -211,7 +234,7 @@ export default function MonthlyResponse({
               <p>{t(form.studio && form.linked ? "monthlyForms.studio.actual" : "monthlyForms.lockedHint")}</p>
             )}
             {state === "scheduled" && <p>{t("monthlyForms.notOpenHint")}</p>}
-            {state === "open" && entry.source === "unfilled" && (
+            {!form.studio && state === "open" && entry.source === "unfilled" && (
               <p>
                 {t(
                   form.studio && !form.default_option_id
@@ -222,9 +245,16 @@ export default function MonthlyResponse({
             )}
           </div>
           {canSubmit && (
-            <Button disabled={busy || !choice} onClick={save}>
-              {t(busy ? "monthlyForms.pending" : "monthlyForms.saveChoice")}
-            </Button>
+            <div className="flex flex-wrap items-center gap-3">
+              <Button disabled={busy || !choice || (form.studio && !changed)} onClick={save}>
+                {t(busy ? "monthlyForms.pending" : "monthlyForms.saveChoice")}
+              </Button>
+              {form.studio && changed && (
+                <span className="text-sm font-medium text-amber-800 dark:text-amber-300">
+                  {t("monthlyForms.studio.pendingChoice")}
+                </span>
+              )}
+            </div>
           )}
         </>
       )}

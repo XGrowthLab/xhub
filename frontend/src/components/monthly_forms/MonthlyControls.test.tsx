@@ -83,6 +83,21 @@ it.each(["en", "zh-CN"] as const)("explains the correction window in %s", (local
   expect(screen.getByRole("alert")).toHaveTextContent(locale === "en" ? /Wait for collection to close/ : /填报截止后/);
 });
 
+/** 验证无有效负责人、本人审批以及无适用节点分别给出可操作提示，原始错误不透出。由 afterEach 清理渲染。 */
+it.each([
+  ["quota_approval_no_approver", "reviewers", "团队负责人"],
+  ["quota_approval_no_approver", "steps", "触发条件"],
+  ["quota_approval_self_review", "reviewers", "不能审批自己的申请"],
+])("explains workflow setup failures %s.%s", (code, param, expected) => {
+  localStorage.clear();
+  document.cookie = "xhub_locale=; max-age=0; path=/";
+  render(
+    <I18nProvider initialLocale="zh-CN">
+      <MonthlyErrorNotice error={new ApiError("raw", 409, { error: { code, param } })} />
+    </I18nProvider>,
+  );
+  expect(screen.getByRole("alert")).toHaveTextContent(expected);
+});
 /** 验证动效外壳不干预原生表单。使用禁用项和长标题，选中有效项只回调一次；
  * 禁用后键盘和点击均不能更改提交值，测试后由 afterEach 清理 DOM。 */
 it("keeps the native picker value and disabled behavior while animating", async () => {

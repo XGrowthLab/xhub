@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { collectionWindow, makeFormDraft } from "./formState";
 import {
+  awaitingVotes,
+  inboxStart,
   canChooseIncrease,
   reviewAmount,
   reviewerNames,
@@ -15,14 +17,60 @@ import {
 import { changedSteps } from "./FlowDifference";
 import { comparePlans, groupPeriodForms } from "./TeamPlans";
 import { libraryPage, previewSteps } from "./TemplateLibrary";
-import { byBatch, segment, grantSource, originalChoice } from "./DispatchBoard";
-import { rosterFor, answerSource, collectionState } from "./CollectionRoster";
+import { answerDelta, issueReason, byBatch, segment, grantSource, originalChoice } from "./DispatchBoard";
+import { rosterFor, answerSource, collectionState, responsesBySource } from "./CollectionRoster";
 import { grantWindows, windowLabel, scopedPeriods } from "./StudioPanel";
 import type { MonthlyForm, MonthlyEntry } from "./types";
 import type { Operations } from "./studio";
 import type { MonthlyOrganization } from "./types";
 
 describe("cycle studio", () => {
+  /** 验证收件箱的首屏选择只依据后台授权的单据，自己的申请、抄送均不能伪装成待审批。数据全部为内存快照。 */
+  it("prioritizes actual votes then active requests and distinguishes read-only copies", () => {
+    const own = { state: "pending", mine: true, payload: {} } as Ticket;
+    const copy = { copied: true, payload: {} } as Ticket;
+    expect(inboxStart([], false)).toBe("total");
+    expect(inboxStart([], true)).toBe("vote");
+    expect(inboxStart([copy], false)).toBe("cc");
+    expect(inboxStart([copy, own], true)).toBe("mine");
+    expect(inboxStart([copy, own, { ...copy, can_vote: true }], true)).toBe("vote");
+    expect(inboxStart([{ ...copy, copied: false }], true)).toBe("total");
+  });
+  /** 构造会签代投和或签拒绝，验证按授权主体扣减已表决人员，改派、前一节点不影响当前待处理人。无需数据库清理。 */
+  it("does not ask a principal who voted by proxy or declined to act twice", () => {
+    const request = {
+      state: "pending",
+      payload: {
+        index: 1,
+        steps: [{}, { reviewers: ["a", "b", "c", "d"] }],
+        votes: [
+          { step: 1, principal: "a", by: "proxy", action: "approve" },
+          { step: 1, by: "b", action: "reject" },
+          { step: 0, by: "c", action: "approve" },
+          { step: 1, by: "d", action: "reassign" },
+        ],
+      },
+    } as Ticket;
+    expect(awaitingVotes(request)).toEqual(["c", "d"]);
+    expect(awaitingVotes({ ...request, state: "rejected" })).toEqual([]);
+    expect(awaitingVotes({ state: "pending", payload: {} } as Ticket)).toEqual([]);
+  });
+  /** 补录前的未填不等同于零，原答卷有数值才算差额。只检查 UI 计算和失败文案白名单，不读真实名单。 */
+  it("compares answer values without inventing a previous grant or exposing a failure string", () => {
+    const form = {
+      options: [
+        { id: "C", amount_usd: 0 },
+        { id: "A", amount_usd: 1000 },
+      ],
+    } as MonthlyForm;
+    const entry = { source: "supplement", revision: 1 } as MonthlyEntry;
+    expect(answerDelta(entry, form, 1000)).toBeNull();
+    expect(answerDelta({ ...entry, original_option: "C" }, form, 1000)).toBe(1000);
+    expect(answerDelta({ ...entry, original_option: "A" }, form, 500)).toBe(-500);
+    expect(answerDelta({ ...entry, original_option: "removed" }, form, 500)).toBeNull();
+    expect(issueReason("cycle_waiting")).toBe("why_cycle_waiting");
+    expect(issueReason("raw log")).toBe("why_failure");
+  });
   /** 第一票同意前方可选择提额金额。只读抄送人、改选审批和后续会签人均不可改额，不写后台。 */
   it("locks partial increases on the first approval", () => {
     const draft = { kind: "increase", can_vote: true, payload: {} } as Ticket;
@@ -179,6 +227,22 @@ it("merges only verified-scope rows from the same form and separates applied cho
   expect(review.choice).toBe("B");
   expect(rosterFor(form, [], [{ ...d, form: "other" }])).toEqual([]);
 });
+/** 同一授权名单有改选、默认、补录三种来源，核实来源筛选不重复且异常筛选不扩大导出；纯内存，无需清理。 */
+it("separates staff replies, corrections and untouched defaults for export", () => {
+  const p = { id: "U", name: "Member", team: "T", teamName: "Test", choice: "B" };
+  const entries = [
+    { ...p, source: "self", actual: "A" },
+    { ...p, id: "V", source: "unfilled" },
+    { ...p, id: "W", source: "supplement" },
+  ];
+  expect(responsesBySource(entries, "allEntries")).toEqual(entries);
+  expect(responsesBySource(entries, "self")).toEqual([entries[0]]);
+  expect(responsesBySource(entries, "unanswered")).toEqual([entries[1]]);
+  expect(responsesBySource(entries, "supplement")).toEqual([entries[2]]);
+  expect(responsesBySource(entries, "invalid")).toEqual([]);
+  expect(responsesBySource([], "self")).toEqual([]);
+});
+
 /** 在开放中、截止和过期三个时点核对默认、未答及暂停状态，确认不把预设金额显示为已发放；内存样本无需清理。 */
 it("keeps unanswered defaults, blocked records and approval groups distinct", () => {
   const row = { form: "F", user: "U", verify: true, source: "unfilled", state: "collecting", option: "A" } as Dispatch;

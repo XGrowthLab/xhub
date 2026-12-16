@@ -28,6 +28,7 @@ export function comparePlans(left: MonthlyForm, right: MonthlyForm) {
         before.pool_usd !== after.pool_usd ||
         before.note !== after.note ||
         before.reimbursement_text !== after.reimbursement_text ||
+        before.reimbursement_usd !== after.reimbursement_usd ||
         (left.default_option_id === id) !== (right.default_option_id === id),
     };
   });
@@ -88,7 +89,12 @@ function PlanComparison({ forms }: { forms: MonthlyForm[] }) {
                   {o.id === (i ? b : a).default_option_id && (
                     <span className="text-xs text-primary">{translate("def")}</span>
                   )}
-                  <b className="block tabular-nums">{money(o.amount_usd ?? 0)}</b>
+                  <b className="block tabular-nums">{o.amount_usd == null ? "—" : money(o.amount_usd)}</b>
+                  {o.reimbursement_usd != null && (
+                    <small>
+                      {translate("reimbursement_text")} · {money(o.reimbursement_usd)}
+                    </small>
+                  )}
                   <p className="text-xs text-muted-foreground">
                     {o.reimbursement_text} {o.note}
                   </p>
@@ -116,6 +122,45 @@ export function groupPeriodForms(forms: MonthlyForm[]) {
     drafts: valid.filter((f) => f.status === "draft"),
   };
 }
+/** 以已发布表单或模板快照展示真实选项。金额缺失、金额为零、默认项各自独立，备注和报销要求保留原文。
+ * 总览与关联草稿共用；不将报销上限并入网关额度，也不修改表单。
+ */
+export function PlanOptions({ options, defaultID }: { options: MonthlyForm["options"]; defaultID?: string }) {
+  const { s: translate, money } = useStudioText();
+  const { t } = useI18n();
+  return (
+    <ul className="divide-y rounded-lg border bg-background/60">
+      {options.map((o) => (
+        <li key={o.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 px-3 py-2 text-sm">
+          <div className="flex flex-wrap items-center gap-1.5 break-words [overflow-wrap:anywhere]">
+            <span className="font-medium">{o.label}</span>
+            {o.id === defaultID && (
+              <span className="rounded-md bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">
+                {translate("def")}
+              </span>
+            )}
+          </div>
+          <span className="font-semibold tabular-nums">{o.amount_usd == null ? "—" : money(o.amount_usd)}</span>
+          {(o.note || o.reimbursement_text || o.reimbursement_usd != null) && (
+            <div className="col-span-2 space-y-0.5 whitespace-pre-wrap text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
+              {o.note && <p>{o.note}</p>}
+              {o.reimbursement_usd != null && (
+                <p>{t("monthlyForms.reimburseDisplay", { amount: money(o.reimbursement_usd) })}</p>
+              )}
+              {o.reimbursement_text && (
+                <p>
+                  {translate("reimbursement_text")} · {o.reimbursement_text}
+                </p>
+              )}
+            </div>
+          )}
+        </li>
+      ))}
+      {!defaultID && <li className="px-3 py-2 text-xs text-muted-foreground">{translate("noDef")}</li>}
+    </ul>
+  );
+}
+
 /** 对照同一周期中各范围、选项和默认值。只允许关联未发布草稿，发布后保留版本快照。 */
 export function Binding({
   org,
@@ -125,7 +170,7 @@ export function Binding({
   send,
   openForm,
 }: Operations & { form?: MonthlyForm; openForm?: (id: string) => void }) {
-  const { s: translate, date, money } = useStudioText();
+  const { s: translate, date } = useStudioText();
   const [id, setID] = useState(""),
     [tpl, setTpl] = useState(""),
     [until, setUntil] = useState("");
@@ -138,6 +183,11 @@ export function Binding({
   const range = data.next ? date(data.next) + " — " + date(data.end) : translate("noCycle");
   const emptyTarget = pending.length > 0 ? "draftReady" : "noDraft";
   const plan = plans.find((t) => t.id === tpl);
+  // 下一步优先显示未关联草稿，再看待发布和开放表，关联表全部截止后才转到发放。
+  let current = 3;
+  if (!pending.length && !published.length) current = 0;
+  else if (pending.some((f) => !f.linked)) current = 1;
+  else if (pending.length || published.some((f) => monthlyFormState(f, data.observedAt) !== "closed")) current = 2;
   /** 切换目标草稿后清空上一份的版本和截止日，防止误绑。 */
   function selectDraft(value: string) {
     setID(value);
@@ -156,24 +206,29 @@ export function Binding({
       ) : (
         <div className="space-y-1">
           <h3 className="text-base font-semibold">{translate("periodForms", { n: linked.length })}</h3>
-          {data.next ? (
-            <ol aria-label={translate("setupSteps")} className="flex flex-wrap items-center gap-2 pt-2 text-sm">
-              {["planDraftStep", "planBindStep", "planCollectStep", "planIssueStep"].map((key, i) => (
-                <li key={key} className="inline-flex items-center gap-2 text-muted-foreground">
-                  {i > 0 && (
-                    <span aria-hidden className="text-muted-foreground/50">
-                      →
+          <p className={hint}>{translate("scopeHint")}</p>
+          {data.next && (
+            <ol aria-label={translate("setupSteps")} className="grid gap-2 pt-2 sm:grid-cols-2 lg:grid-cols-4">
+              {["planDraftStep", "planBindStep", "planCollectStep", "planIssueStep"].map((key, i) => {
+                return (
+                  <li
+                    key={key}
+                    aria-current={i === current ? "step" : undefined}
+                    className="rounded-lg border bg-muted/15 p-3 aria-[current=step]:border-primary/40 aria-[current=step]:bg-primary/5"
+                  >
+                    <span className="flex items-center gap-2 font-medium">
+                      <span
+                        className={`inline-flex size-5 items-center justify-center rounded-full text-xs ${i === current ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}
+                      >
+                        {i + 1}
+                      </span>
+                      {translate(key)}
                     </span>
-                  )}
-                  <span className="inline-flex size-5 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary">
-                    {i + 1}
-                  </span>
-                  {translate(key)}
-                </li>
-              ))}
+                    <p className="mt-1 text-xs leading-5 text-muted-foreground">{translate(key + "Hint")}</p>
+                  </li>
+                );
+              })}
             </ol>
-          ) : (
-            <p className={hint}>{translate("planIntro")}</p>
           )}
         </div>
       )}
@@ -202,27 +257,16 @@ export function Binding({
               <span className="inline-flex rounded-md bg-muted/75 px-1.5 py-0.5 text-xs text-muted-foreground">
                 {t(`monthlyForms.status.${monthlyFormState(f, data.observedAt)}`)}
               </span>
+              <div className="mt-2 space-y-1 text-xs text-muted-foreground">
+                <p>{translate("closeAtLabel", { date: date(f.closes_at) })}</p>
+                <p>{translate("effectiveAtLabel", { date: date(f.period_start) })}</p>
+              </div>
             </div>
             <div className="min-w-0 space-y-2">
               <p className="font-medium">
                 {p ? translate("versionLabel", { name: p.name, version: p.version }) : translate("lockedOptions")}
               </p>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {f.options.map((o) => (
-                  <span
-                    className={
-                      o.id === f.default_option_id
-                        ? "rounded-md bg-primary/10 px-2 py-1 text-xs text-primary"
-                        : "rounded-md bg-muted px-2 py-1 text-xs"
-                    }
-                    key={o.id}
-                  >
-                    {o.label} {o.amount_usd != null && money(o.amount_usd)}{" "}
-                    {f.default_option_id === o.id && translate("def")}
-                  </span>
-                ))}
-                {!f.default_option_id && <span className="text-xs text-muted-foreground">{translate("noDef")}</span>}
-              </div>
+              <PlanOptions options={f.options} defaultID={f.default_option_id} />
             </div>
             {openForm && (
               <Button size="sm" variant="outline" onClick={() => openForm(f.id)}>
@@ -321,10 +365,10 @@ export function Binding({
             <p className="mt-2 text-destructive">{translate("tooLate")}</p>
           )}
           {plan && !target.linked && (
-            <p className="mt-3 rounded-lg bg-sky-50 p-3 dark:bg-sky-950">
-              {translate("replace")}{" "}
-              {plan.spec.options?.map((o) => o.label + " " + money(o.amount_usd ?? 0)).join(" · ")}
-            </p>
+            <div className="mt-3 space-y-2 rounded-lg bg-primary/5 p-3">
+              <p>{translate("replace")}</p>
+              <PlanOptions options={plan.spec.options ?? []} defaultID={plan.spec.default} />
+            </div>
           )}
         </details>
       )}

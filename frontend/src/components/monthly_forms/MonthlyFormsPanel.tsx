@@ -30,7 +30,36 @@ import QuotaApprovalsPanel from "@/components/quota_approvals/QuotaApprovalsPane
 import { quotaDeepLink } from "@/components/quota_approvals/state";
 import BudgetCyclesPanel from "@/components/budget_cycles/BudgetCyclesPanel";
 import { formatMonthlyDate, monthlyFormState } from "./formState";
-import type { MonthlyForm } from "./types";
+import type { MonthlyForm, MonthlyOrganization } from "./types";
+
+/** 为刚进入组织的用户选择首个任务。只读取后端授予的动作，不根据岗位名称扩大权限。
+ * 显式点击和审批深链优先，组织管理员可从收集页开始，只有发放权限的专员直达周期。
+ */
+export function initialMonthlyTask(org?: MonthlyOrganization) {
+  if (!org) return "mine";
+  const permissions = org.permissions;
+  if (!org.can_manage_roles && permissions.includes("quota.review")) return "approvals";
+  if (permissions.some((p) => p.startsWith("entry.") || p.startsWith("form.") || p === "usage.export"))
+    return "collection";
+  if (permissions.includes("cycle.confirm")) return "budget-cycles";
+  return "mine";
+}
+
+/** 从员工本人可见的已发布表单定位正在填写和当期申请的入口。按截止先后排序，保留手动选择，过期或作废表不可跳转。 */
+export function employeeTasks(forms: MonthlyForm[], now: number) {
+  const active = forms.filter((f) => f.studio && !f.voided && f.status === "published");
+  const open = active
+    .filter((f) => monthlyFormState(f, now) === "open")
+    .sort((a, b) => Date.parse(a.closes_at) - Date.parse(b.closes_at) || Number(!!b.linked) - Number(!!a.linked));
+  const period = active.find(
+    (f) =>
+      f.linked &&
+      monthlyFormState(f, now) === "closed" &&
+      Date.parse(f.period_start) <= now &&
+      now < Date.parse(f.period_end),
+  );
+  return { open, period };
+}
 
 const formViews = ["mine", "collection"] as const;
 
@@ -54,12 +83,12 @@ export default function MonthlyFormsPanel({
   );
   const [organizationID, setOrganizationID] = useState(link.organizationID);
   const [legacyOrg, setLegacyOrg] = useState(link.approvals ? link.organizationID : "");
-  const [view, setView] = useState(link.approvals ? "approvals" : "mine");
+  const [view, setView] = useState(link.approvals ? "approvals" : "");
   const [selection, setSelection] = useState<Record<string, string>>({});
-  const selectedID = selection[organizationID + ":" + view] ?? "";
+
   const [focus, setFocus] = useState<{ start: string; form: string; team: string }>();
   /** 按组织和页签记录所选表单，切回后仍须在已授权列表中命中。 */
-  const setSelectedID = (id: string) => setSelection((prev) => ({ ...prev, [organizationID + ":" + view]: id }));
+
   const [editor, setEditor] = useState<MonthlyForm | "new" | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -90,7 +119,23 @@ export default function MonthlyFormsPanel({
     ),
   );
   const viewAllowed = (view !== "roles" || organization?.can_manage_roles) && (view !== "collection" || canCollect);
-  const activeView = viewAllowed ? view : "mine";
+  const activeView = viewAllowed && view ? view : initialMonthlyTask(organization);
+  const selectionKey = organization?.id + ":" + activeView;
+  const selectedID = selection[selectionKey] ?? "";
+  const setSelectedID = (id: string) => setSelection((prev) => ({ ...prev, [selectionKey]: id }));
+  const canCreate = organization?.permissions.includes("form.write");
+  let taskHint = "employeeTask";
+  if (activeView === "approvals")
+    taskHint = organization?.permissions.includes("quota.review") ? "reviewTask" : "requestTask";
+  if (activeView === "budget-cycles")
+    taskHint = organization?.permissions.includes("cycle.confirm") ? "periodTask" : "balanceTask";
+  if (activeView === "collection") {
+    taskHint = "readTask";
+    if (canCreate) taskHint = "manageTask";
+    else if (organization?.permissions.includes("entry.verify")) taskHint = "checkTask";
+    else if (organization?.permissions.includes("entry.export") || organization?.permissions.includes("usage.export"))
+      taskHint = "downloadTask";
+  }
   const forms = useQuery({
     queryKey: ["monthly-forms", accessToken, organization?.id, activeView === "mine"],
     queryFn: () => monthlyAPI.forms(accessToken!, organization!.id, activeView === "mine"),
@@ -101,7 +146,9 @@ export default function MonthlyFormsPanel({
     ),
     retry: false,
   });
-  const selected = forms.data?.forms.find((form) => form.id === selectedID) ?? forms.data?.forms[0];
+  const tasks = employeeTasks(activeView === "mine" ? forms.data?.forms ?? [] : [], now);
+  const selected =
+    forms.data?.forms.find((form) => form.id === selectedID) ?? tasks.open[0] ?? tasks.period ?? forms.data?.forms[0];
   const detail = useQuery({
     queryKey: ["monthly-detail", accessToken, selected?.id],
     queryFn: () => monthlyAPI.detail(accessToken!, selected!.id),
@@ -176,7 +223,7 @@ export default function MonthlyFormsPanel({
     <div className="monthly-surface mx-auto w-full min-w-0 max-w-7xl space-y-4 p-4 sm:p-6">
       <ConsolePageHeader
         title={t("monthlyForms.title")}
-        description={t("monthlyForms.description")}
+        description={organization ? t(`monthlyForms.studio.${taskHint}`) : t("monthlyForms.description")}
         actions={
           !loadingContext &&
           organization && (
@@ -193,7 +240,7 @@ export default function MonthlyFormsPanel({
                   className="w-44 max-w-full truncate bg-card sm:w-52"
                   onChange={(event) => {
                     setOrganizationID(event.target.value);
-                    changeView("mine");
+                    changeView("");
                   }}
                 >
                   {organizations.map((item) => (
@@ -262,7 +309,7 @@ export default function MonthlyFormsPanel({
               .map((tab) => (
                 <TabsContent key={tab} value={tab} className="monthly-form-pane min-w-0 space-y-4">
                   <div className="flex flex-wrap items-end justify-between gap-3 empty:hidden">
-                    {tab === "collection" && (!selected || selected.status === "draft") && (
+                    {tab === "collection" && canCreate && (!selected || selected.status === "draft") && (
                       <p
                         className={`text-sm leading-6 text-muted-foreground ${selected ? "order-last basis-full" : "max-w-2xl flex-1 basis-64 self-center"}`}
                       >
@@ -298,6 +345,28 @@ export default function MonthlyFormsPanel({
                     )}
                   </div>
 
+                  {tab === "mine" && tasks.period && tasks.open.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        size="sm"
+                        variant={selected?.id === tasks.period.id ? "default" : "outline"}
+                        onClick={() => selectForm(tasks.period!.id)}
+                      >
+                        {t("monthlyForms.studio.currentAction")}
+                      </Button>
+                      {tasks.open.map((item) => (
+                        <Button
+                          key={item.id}
+                          size="sm"
+                          variant={selected?.id === item.id ? "default" : "outline"}
+                          className="h-auto max-w-full whitespace-normal text-left [overflow-wrap:anywhere]"
+                          onClick={() => selectForm(item.id)}
+                        >
+                          {t("monthlyForms.studio.openAction", { title: item.title })}
+                        </Button>
+                      ))}
+                    </div>
+                  )}
                   <MonthlyErrorNotice error={forms.error || detail.error || (!publishing ? error : null)} />
                   {(forms.isError || detail.isError) && (
                     <Button
@@ -569,7 +638,7 @@ export default function MonthlyFormsPanel({
                       focus,
                       openForm: (id) => {
                         changeView("collection");
-                        if (id) setSelection((prev) => ({ ...prev, [organizationID + ":collection"]: id }));
+                        if (id) setSelection((prev) => ({ ...prev, [organization.id + ":collection"]: id }));
                         else if (organization.permissions.includes("form.write")) setEditor("new");
                       },
                     }}

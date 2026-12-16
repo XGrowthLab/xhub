@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { monthlyAPI } from "@/lib/http/monthlyForms";
 import type { MonthlyEntry, MonthlyForm } from "./types";
@@ -46,7 +46,21 @@ export function originalChoice(entry?: MonthlyEntry, form?: MonthlyForm) {
   return form?.options.find((option) => option.id === entry.original_option);
 }
 
-/** 仅对勾选的单条补录且有明细权限时读取原始选项。读失败不猜原值，预检始终使用服务端行令牌。 */
+/** 只比较原始答卷和补录方案。接收可见答卷、模板与新额度，无答卷、无金额或版本不明时不计算差额，避免把未填当成零。 */
+export function answerDelta(entry: MonthlyEntry | undefined, form: MonthlyForm, amount: number) {
+  const original = originalChoice(entry, form);
+  if (!original || original.amount_usd == null) return null;
+  return amount - original.amount_usd;
+}
+
+/** 将服务端阻断代码限定为有对应文案的原因，未识别值使用通用核查提示，防止显示内部字段。 */
+export function issueReason(code?: string) {
+  return code && ["review", "default", "period", "team", "member", "cycle_waiting", "empty"].includes(code)
+    ? "why_" + code
+    : "why_failure";
+}
+
+/** 仅对勾选的单条补录且有明细权限时读取原始选项与差额。读失败不猜原值，预检始终使用服务端行令牌。 */
 function OriginalAnswer({ token, form, row }: { token: string; form: MonthlyForm; row: Dispatch }) {
   const { s: translate, money } = useStudioText();
   const list = useQuery({
@@ -57,6 +71,7 @@ function OriginalAnswer({ token, form, row }: { token: string; form: MonthlyForm
   });
   const entry = list.data?.entries.find((e) => e.user_id === row.user && e.option_id === row.option);
   const before = originalChoice(entry, form);
+  const delta = answerDelta(entry, form, row.amount);
   if (list.isFetching) return <span role="status">{translate("loading")}</span>;
   if (list.isError || before === undefined) return <span>{translate("priorMissing")}</span>;
   return (
@@ -67,6 +82,11 @@ function OriginalAnswer({ token, form, row }: { token: string; form: MonthlyForm
       ) : (
         <>
           {before.label} {before.amount_usd != null && money(before.amount_usd)}
+          {delta !== null && (
+            <span className="ml-2 font-medium">
+              {translate("answerDifference", { amount: (delta > 0 ? "+" : "") + money(delta) })}
+            </span>
+          )}
         </>
       )}
     </span>
@@ -189,10 +209,31 @@ export function DispatchBoard({
     single?.source === "supplement" && covers(org, "entry.read", single.team)
       ? formList.find((f) => f.id === single.form)
       : undefined;
-  const key = tokens.length ? JSON.stringify([tokens, reason]) : "";
-  const ready = key !== "" && preview === key;
   const observedAt = data.observedAt;
-  const passTiming = Date.parse(start) <= observedAt ? "passedLate" : "passed";
+  const due = Date.parse(start) <= observedAt;
+  const key = tokens.length ? JSON.stringify([operation, tokens, reason, due]) : "";
+  const ready = key !== "" && preview === key;
+  const total = selection.reduce((v, r) => v + r.amount, 0);
+  let timing = "futureIssue";
+  if (due) {
+    timing = "lateIssue";
+    if (operation === "submitBatch") timing = "lateReview";
+    if (operation === "retry") timing = "lateRetry";
+  }
+  const [expires, setExpires] = useState(0);
+  // 只要跨过生效时刻或预检有效期，就必须重新看到新的风险提示。后台仍独立校验回执及行版本。
+  useEffect(() => {
+    if (!preview || !expires) return;
+    const cutoff = due ? expires : Math.min(expires, Date.parse(start));
+    const timer = setTimeout(
+      () => {
+        setPreview("");
+        void refresh();
+      },
+      Math.max(0, cutoff - new Date().getTime()),
+    );
+    return () => clearTimeout(timer);
+  }, [preview, expires, due, start, refresh]);
   const waiting = rows.filter(
     (r) => r.state === "waiting" || (r.linked && r.state === "warning" && Date.parse(r.start) <= observedAt),
   ).length;
@@ -212,18 +253,29 @@ export function DispatchBoard({
     setPicked([]);
     setReason("");
     setPreview("");
+    setExpires(0);
     setPage(0);
   }
   /** 明确分两步复核权限和预算；任何一个人员的版本变化均使之前的预检失效。 */
   async function commit(action: string) {
     if (!tokens.length || !reason.trim()) return;
+    const requestedAt = new Date().getTime();
+    if (action === "confirm" || action === "submitBatch") {
+      if (!ready || requestedAt >= expires || (!due && requestedAt >= Date.parse(start))) {
+        setPreview("");
+        void refresh();
+        return;
+      }
+    }
     const request =
       action === "submitBatch"
         ? { action: "submit", kind: "batch", form: reference.form, team: reference.team, tokens, reason }
         : { action, tokens, reason };
     if (await send(request)) {
-      if (action === "preflight") setPreview(key);
-      else {
+      if (action === "preflight") {
+        setPreview(key);
+        setExpires(requestedAt + 15 * 60 * 1000);
+      } else {
         reset();
         setReason("");
       }
@@ -376,7 +428,7 @@ export function DispatchBoard({
                       </th>
                     )}
                     {["person", "choice", "source", "state"].map((k) => (
-                      <th key={k} className="px-2 py-3 font-medium">
+                      <th key={k} className="px-2 py-3 text-left font-medium">
                         {translate(k)}
                       </th>
                     ))}
@@ -437,16 +489,7 @@ export function DispatchBoard({
                           <p className="mt-1 text-xs text-primary">{translate(r.batch_review)}</p>
                         )}
                         {r.detail && (
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            {translate(
-                              "why_" +
-                                (["review", "default", "period", "team", "member", "cycle_waiting", "empty"].includes(
-                                  r.detail,
-                                )
-                                  ? r.detail
-                                  : "failure"),
-                            )}
-                          </p>
+                          <p className="mt-1 text-xs text-muted-foreground">{translate(issueReason(r.detail))}</p>
                         )}
                       </td>
                     </tr>
@@ -475,46 +518,106 @@ export function DispatchBoard({
             <div className="space-y-2 rounded-xl bg-muted/40 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <b>{translate("selected", { n: tokens.length })}</b>
-                {operation && <span>{translate("selectHint", { op: translate(operation) })}</span>}
+                {operation && available.length > 1 && (
+                  <span>
+                    {translate("selectHint", { op: translate(operation === "confirm" ? "preflight" : operation) })}
+                  </span>
+                )}
               </div>
-              {needsCheck && tokens.length > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/20 bg-card p-3">
-                  <div className="space-y-1">
-                    <b className="block text-sm">
-                      {single
-                        ? single.name + " · " + translate(grantSource(single))
-                        : translate("selected", { n: tokens.length })}
-                    </b>
-                    <div className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
-                      {single && originalForm && (
-                        <OriginalAnswer token={accessToken} form={originalForm} row={single} />
-                      )}
-                      {single && (
-                        <span className="font-medium text-foreground">
-                          {originalForm && <span aria-hidden>→ </span>}
-                          {single.choice}
-                        </span>
-                      )}
+              {(needsCheck || operation === "retry") && (
+                <section aria-label={translate("impact")} className="min-w-0 space-y-3 rounded-xl border bg-card p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1 break-words">
+                      <h4 className="font-semibold">
+                        {single ? single.name + " · " + translate(grantSource(single)) : translate("impact")}
+                      </h4>
+                      <p className="text-xs text-muted-foreground">
+                        {org.name} · {Array.from(new Set(selection.map((r) => r.title))).join(" / ")}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-lg font-semibold tabular-nums text-primary">
+                        {translate("plannedAmount", { amount: money(total) })}
+                      </p>
+                      <p className="text-xs text-muted-foreground">{translate("unissuedPlan")}</p>
                     </div>
                   </div>
-                  <div className="text-right">
-                    <p className="text-lg font-semibold tabular-nums text-primary">
-                      {translate("plannedAmount", { amount: money(selection.reduce((sum, r) => sum + r.amount, 0)) })}
+                  {single && (
+                    <div className="flex flex-wrap items-center gap-2 break-words text-sm">
+                      {originalForm ? (
+                        <OriginalAnswer token={accessToken} form={originalForm} row={single} />
+                      ) : (
+                        <span className="text-muted-foreground">
+                          {translate(single.source === "supplement" ? "priorMissing" : "notIssuedYet")}
+                        </span>
+                      )}
+                      <span aria-hidden>→</span>
+                      <strong>
+                        {single.choice} · {money(single.amount)}
+                      </strong>
+                    </div>
+                  )}
+                  {!single && (
+                    <>
+                      <TeamRollup rows={selection} preview={ready} />
+                      <details>
+                        <summary className="cursor-pointer text-sm text-primary">
+                          {translate("impactRows", { n: selection.length })}
+                        </summary>
+                        <ul className="mt-2 max-h-56 divide-y overflow-y-auto">
+                          {selection.map((r) => (
+                            <li key={r.token} className="flex flex-wrap justify-between gap-1 py-2 text-sm">
+                              <span>
+                                {r.name} · {r.team_name} · {translate(grantSource(r))}
+                              </span>
+                              <span className="tabular-nums">
+                                {translate("notIssuedYet")} → {r.choice} · {money(r.amount)}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    </>
+                  )}
+                  <p
+                    className={
+                      due
+                        ? "rounded-lg bg-amber-500/10 p-3 text-sm font-medium text-amber-900 dark:text-amber-200"
+                        : "text-sm text-muted-foreground"
+                    }
+                  >
+                    {translate(timing, { date: date(start) })}
+                  </p>
+                  {ready && (
+                    <p role="status" className="text-sm font-medium text-emerald-700 dark:text-emerald-400">
+                      {translate(operation === "submitBatch" ? "passedReview" : "passed", {
+                        n: tokens.length,
+                        amount: money(total),
+                      })}
                     </p>
-                    <p className="text-xs text-muted-foreground">
-                      {translate(single?.source === "supplement" ? "checkOnly" : "checkGeneral")}
-                    </p>
-                  </div>
-                </div>
+                  )}
+                </section>
+              )}
+              {expires > 0 && !ready && needsCheck && (
+                <p role="status" className="text-sm text-amber-800 dark:text-amber-300">
+                  {translate("checkAgain")}
+                </p>
               )}
               <div className="flex flex-wrap items-end gap-2">
                 <label className={column + " flex-1 basis-48"}>
                   {translate("reason")}
-                  <Input maxLength={1000} value={reason} onChange={(e) => setReason(e.target.value)} />
+                  <Input
+                    maxLength={1000}
+                    value={reason}
+                    onChange={(e) => {
+                      setReason(e.target.value);
+                      setPreview("");
+                    }}
+                  />
                 </label>
                 {needsCheck && (
                   <Button
-                    variant="outline"
+                    variant={ready ? "outline" : "default"}
                     disabled={!tokens.length || !reason.trim()}
                     onClick={() => commit("preflight")}
                   >
@@ -531,23 +634,6 @@ export function DispatchBoard({
                 )}
               </div>
               {operation === "submitBatch" && <p className={hint}>{translate("batchExplanation")}</p>}
-              {ready && !single && (
-                <>
-                  <p className="text-sm font-medium break-words">
-                    {org.name} · {Array.from(new Set(selection.map((r) => r.title))).join(" / ")}
-                  </p>
-                  <TeamRollup rows={selection} preview />
-                </>
-              )}
-              {ready && (
-                <p className="text-sm font-medium text-emerald-700 dark:text-emerald-400">
-                  {translate(operation === "submitBatch" ? "passedReview" : passTiming, {
-                    n: tokens.length,
-                    amount: money(selection.reduce((v, r) => v + r.amount, 0)),
-                    date: date(start),
-                  })}
-                </p>
-              )}
             </div>
           )}
           {history.length > 0 && (
@@ -606,6 +692,9 @@ export function DispatchBoard({
                               </span>
                               <div>
                                 <Status state={d.state} />
+                                {d.state === "failed" && (
+                                  <p className="mt-1 text-xs text-destructive">{translate(issueReason(d.detail))}</p>
+                                )}
                                 {d.state === "failed" && row?.state === "applied" && (
                                   <span className="ml-2 text-xs text-muted-foreground">{translate("laterIssued")}</span>
                                 )}

@@ -48,7 +48,9 @@ export default function BudgetCyclesPanel({
   const canPlan = !!studio?.org.permissions.includes("cycle.confirm");
   const canGrant = canPlan || !!studio?.org.permissions.includes("entry.verify");
   const canPool = !!studio?.org.permissions.some((p) => p === "pool.read" || p === "pool.request");
-  const [tab, setTab] = useState(studio?.focus && canGrant ? "grants" : "overview");
+  // 专职发放人员直接进入待办，管理员仍先看总览。入口选择始终服从服务端任务授权。
+  const issuer = canPlan && !studio?.org.can_manage_roles && !studio?.org.permissions.includes("form.write");
+  const [tab, setTab] = useState((studio?.focus && canGrant) || issuer ? "grants" : "overview");
   const [windowKey, chooseWindow] = useState("");
   const [focus, setFocus] = useState(studio?.focus);
   /** 仅在主动导航时携带目标时段或表单，离开发放面板后不保留上一张名单条件。 */
@@ -114,45 +116,9 @@ export default function BudgetCyclesPanel({
             }
           >
             <TabsTrigger value="overview">{t("budgetCycles.overview")}</TabsTrigger>
-            {view.can_manage && (
-              <TabsTrigger value="settings">
-                {guided && (
-                  <span
-                    aria-hidden
-                    className="mr-1 inline-flex size-4 items-center justify-center rounded-full border border-current text-[10px] tabular-nums opacity-80"
-                  >
-                    1
-                  </span>
-                )}
-                {t("budgetCycles.settings")}
-              </TabsTrigger>
-            )}
-            {canPlan && (
-              <TabsTrigger value="plans">
-                {guided && (
-                  <span
-                    aria-hidden
-                    className="mr-1 inline-flex size-4 items-center justify-center rounded-full border border-current text-[10px] tabular-nums opacity-80"
-                  >
-                    2
-                  </span>
-                )}
-                {t("monthlyForms.studio.teamPlans")}
-              </TabsTrigger>
-            )}
-            {canGrant && (
-              <TabsTrigger value="grants">
-                {guided && (
-                  <span
-                    aria-hidden
-                    className="mr-1 inline-flex size-4 items-center justify-center rounded-full border border-current text-[10px] tabular-nums opacity-80"
-                  >
-                    3
-                  </span>
-                )}
-                {t("monthlyForms.studio.issueTab")}
-              </TabsTrigger>
-            )}
+            {view.can_manage && <TabsTrigger value="settings">{t("budgetCycles.settings")}</TabsTrigger>}
+            {canPlan && <TabsTrigger value="plans">{t("monthlyForms.studio.teamPlans")}</TabsTrigger>}
+            {canGrant && <TabsTrigger value="grants">{t("monthlyForms.studio.issueTab")}</TabsTrigger>}
             {canPool && <TabsTrigger value="pools">{t("monthlyForms.studio.pools")}</TabsTrigger>}
           </MonthlyNavigation>
           {activeTab === "overview" && <RenewalStatus policy={view.policy} />}
@@ -183,7 +149,25 @@ export default function BudgetCyclesPanel({
                   )}
                 </TabsContent>
               ))}
-          <TabsContent value="overview">
+          <TabsContent value="overview" className="space-y-3">
+            {guided && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3">
+                <div className="min-w-0 flex-1 basis-60">
+                  <h3 className="text-sm font-semibold">{t("monthlyForms.studio.setupPeriod")}</h3>
+                  <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                    {t("monthlyForms.studio.setupPeriodHelp")}
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant={view.policy?.enabled ? "outline" : "default"}
+                  onClick={() => (view.policy?.enabled ? navigate("plans", "next") : navigate("settings"))}
+                >
+                  {t(view.policy?.enabled ? "monthlyForms.studio.configureNext" : "budgetCycles.settings")}
+                  <ArrowRight aria-hidden size={15} />
+                </Button>
+              </div>
+            )}
             <BudgetCycleOverview
               view={view}
               organizationID={organizationID}

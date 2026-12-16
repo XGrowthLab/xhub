@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { I18nProvider, useI18n } from "@/i18n";
 import { ApiError } from "@/lib/http/client";
 import MonthlyRoles from "./MonthlyRoles";
-import MonthlyFormsPanel from "./MonthlyFormsPanel";
+import MonthlyFormsPanel, { employeeTasks, initialMonthlyTask } from "./MonthlyFormsPanel";
+import { PlanOptions } from "./TeamPlans";
 import { monthlyActions, type MonthlyDetail, type MonthlyForm, type MonthlyOrganization } from "./types";
 
 const api = vi.hoisted(() => ({
@@ -173,6 +174,83 @@ it.each(["zh-CN", "en"] as const)("submits a real choice without translating cus
     screen.queryByRole("tab", { name: locale === "en" ? "Information collection" : "信息收集" }),
   ).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: locale === "en" ? "Create form" : "新建表单" })).not.toBeInTheDocument();
+});
+
+/** 给定同一组织不同授权，检查各角色入口；无授权退回个人页，不根据名字推断。仅使用内存夹具。 */
+it("chooses the first task by scope without granting access", () => {
+  const org = fixtureOrganization();
+  expect(initialMonthlyTask()).toBe("mine");
+  expect(initialMonthlyTask({ ...org, permissions: ["quota.request"] })).toBe("mine");
+  expect(initialMonthlyTask({ ...org, permissions: ["quota.review", "entry.read"] })).toBe("approvals");
+  expect(initialMonthlyTask({ ...org, permissions: ["usage.export"] })).toBe("collection");
+  expect(initialMonthlyTask({ ...org, permissions: ["entry.supplement"] })).toBe("collection");
+  expect(initialMonthlyTask({ ...org, permissions: ["cycle.confirm"] })).toBe("budget-cycles");
+  expect(initialMonthlyTask(fixtureOrganization(true))).toBe("collection");
+});
+/** 模拟下期开放与本期申请并存，只允许进入本人有效关联期。重叠截止时优先额度表，过期或作废表从候选移除。 */
+it("separates open surveys from current applications at the exact period boundary", () => {
+  const open = fixtureForm({ studio: true, linked: true });
+  const current = {
+    ...open,
+    id: "current",
+    closes_at: "2025-11-20",
+    period_start: "2025-12-01",
+    period_end: "2026-01-01",
+  };
+  const survey = { ...open, id: "survey", linked: false };
+  const tasks = employeeTasks(
+    [{ ...current, id: "bad", voided: true }, survey, current, open],
+    Date.parse("2025-12-01"),
+  );
+  expect(tasks.open).toEqual([open, survey]);
+  expect(tasks.period).toBe(current);
+  expect(employeeTasks([current], Date.parse(current.period_end)).period).toBeUndefined();
+});
+/** 在无门槛、零额度和未提供金额并存时展示团队方案，切换语言后仍保留原始凭证说明。组件由 afterEach 卸载。 */
+it("renders the default, receipts and zero separately from a missing value", async () => {
+  render(
+    <I18nProvider initialLocale="zh-CN">
+      <LanguageControls />
+      <PlanOptions
+        defaultID="free"
+        options={[
+          { id: "free", label: "C only", amount_usd: 0, reimbursement_text: "Receipt 原文" },
+          { id: "na", label: "No amount", amount_usd: null },
+        ]}
+      />
+    </I18nProvider>,
+  );
+  expect(screen.getByText("默认项")).toBeVisible();
+  expect(screen.getByText("$0")).toBeVisible();
+  expect(screen.getByText("—")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "English" }));
+  expect(screen.getByText(/Receipt 原文/)).toBeVisible();
+  expect(screen.queryByText("默认项")).not.toBeInTheDocument();
+});
+/** 员工从未填切到已保存，区分默认值和记录值。模拟真实刷新返回的答卷，中文和英文都要说明影响；测试后销毁缓存。 */
+it.each([true, false])("separates saved choices from grants for linked=%s", async (linked) => {
+  const f = fixtureForm({ studio: true, linked });
+  const empty = {
+    form: f,
+    permissions: [],
+    my_entry: { form_id: f.id, user_id: "worker", option_id: "", can_submit: true, source: "unfilled", revision: 0 },
+  };
+  api.forms.mockResolvedValue({ forms: [f] });
+  api.detail.mockResolvedValueOnce(empty).mockResolvedValue({
+    ...empty,
+    my_entry: { ...empty.my_entry, source: "self", option_id: "company", revision: 1 },
+  });
+  show();
+  const option = await screen.findByRole("radio", { name: "公司 Gateway" });
+  expect(option).not.toBeChecked();
+  expect(screen.getByText("暂未提交")).toBeVisible();
+  await userEvent.click(option);
+  expect(screen.getByText("新选择尚未保存")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "保存选择" }));
+  expect(await screen.findByText(linked ? /当前额度未变/ : /这份问卷不影响额度/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "保存选择" })).toBeDisabled();
+  await userEvent.click(screen.getByRole("button", { name: "English" }));
+  expect(await screen.findByText(linked ? /current limit is unchanged/ : /does not affect your limit/)).toBeVisible();
 });
 
 /** 验证切换语言后标签、动态参数和错误即时变化且未保存选择保留；清理组件会取消边界计时器。 */

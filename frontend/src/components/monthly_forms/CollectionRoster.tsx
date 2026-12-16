@@ -149,6 +149,15 @@ function ArchiveGroup({
   );
 }
 
+/** 用答卷来源筛选当前授权名单，不改写答卷。传入查询后的人员与选中的来源，返回可展示与导出的子集。
+ * 默认方案与改选结果不改变原始提交来源。未知筛选项返回空集，避免导出范围意外扩大。 */
+export function responsesBySource(people: Person[], filter: string) {
+  if (filter === "allEntries") return people;
+  if (filter === "unanswered") return people.filter((p) => p.source === "unfilled");
+  if (filter === "self" || filter === "supplement") return people.filter((p) => p.source === filter);
+  return [];
+}
+
 /** 以当前表单为唯一上下文，开放期查看进度，截止后才开放批量核对及按人更正。
  * 导出按独立权限执行，筛选、分页和操作共用同一名单；跳转时只传当前团队，不跨页保存任何预检令牌。 */
 export default function CollectionRoster({
@@ -179,15 +188,15 @@ export default function CollectionRoster({
       (!team || p.team === team) &&
       [p.name, p.teamName, p.entry?.email].some((v) => v?.toLowerCase().includes(queryText)),
   );
-  const pending = inScope.filter((p) => p.source === "unfilled").length;
+  const pending = responsesBySource(inScope, "unanswered").length;
+  // 以答卷来源区分员工填写、授权补录与未填。默认项不会改变填写状态，额度改选另在行内展示。
   const filters = [
     ["allEntries", inScope.length],
-    ["submitted", inScope.length - pending],
+    ["self", responsesBySource(inScope, "self").length],
+    ["supplement", responsesBySource(inScope, "supplement").length],
     ["unanswered", pending],
   ] as const;
-  const visible = inScope.filter(
-    (p) => filter === "allEntries" || (filter === "unanswered") === (p.source === "unfilled"),
-  );
+  const visible = responsesBySource(inScope, filter);
   const pages = Math.max(1, Math.ceil(visible.length / 25)),
     current = Math.min(page, pages - 1);
   const filtered = !!team || !!queryText || filter !== "allEntries";
@@ -320,30 +329,41 @@ export default function CollectionRoster({
               ))}
             </div>
           </div>
+          {pending > 0 && (
+            <p className="text-xs text-muted-foreground">
+              {form.default_option_id
+                ? translate(closed ? "defaultAfter" : "defaultBefore", {
+                    plan: plans.get(form.default_option_id)?.label ?? "—",
+                  })
+                : translate("noDefaultYet")}
+            </p>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex flex-wrap gap-0.5 rounded-lg bg-muted/60 p-1">
-              {filters.map(([key, n]) => (
-                <button
-                  key={key}
-                  aria-pressed={filter === key}
-                  className="rounded-md px-2.5 py-1.5 text-sm text-muted-foreground transition hover:text-foreground aria-pressed:bg-card aria-pressed:font-semibold aria-pressed:text-foreground aria-pressed:shadow-sm"
-                  onClick={() => {
-                    pick(key);
-                    clear();
-                  }}
-                >
-                  {translate(key)}{" "}
-                  <span
-                    className={
-                      filter === key
-                        ? "ml-1 rounded-full bg-primary/10 px-1.5 text-xs tabular-nums text-primary"
-                        : "ml-1 text-xs tabular-nums"
-                    }
+              {filters
+                .filter(([key]) => key !== "supplement" || closed)
+                .map(([key, n]) => (
+                  <button
+                    key={key}
+                    aria-pressed={filter === key}
+                    className="rounded-md px-2.5 py-1.5 text-sm text-muted-foreground transition hover:text-foreground aria-pressed:bg-card aria-pressed:font-semibold aria-pressed:text-foreground aria-pressed:shadow-sm"
+                    onClick={() => {
+                      pick(key);
+                      clear();
+                    }}
                   >
-                    {n}
-                  </span>
-                </button>
-              ))}
+                    {translate(key === "supplement" ? "supplemented" : key)}{" "}
+                    <span
+                      className={
+                        filter === key
+                          ? "ml-1 rounded-full bg-primary/10 px-1.5 text-xs tabular-nums text-primary"
+                          : "ml-1 text-xs tabular-nums"
+                      }
+                    >
+                      {n}
+                    </span>
+                  </button>
+                ))}
             </div>
             {teams.size > 1 && (
               <MonthlySelect
@@ -416,6 +436,10 @@ export default function CollectionRoster({
                       fallback = blank && !closed;
                     const choice = plans.get(p.actual || p.choice || "");
                     const changed = p.actual && p.actual !== p.choice;
+                    const answeredTone =
+                      p.source === "supplement"
+                        ? "bg-primary/10 text-primary"
+                        : "bg-emerald-500/10 text-emerald-800 dark:text-emerald-300";
                     const state = collectionState(p);
                     return (
                       <tr
@@ -483,7 +507,9 @@ export default function CollectionRoster({
                           )}
                         </td>
                         <td className="p-3">
-                          <span className={blank ? "text-muted-foreground" : "text-emerald-700 dark:text-emerald-400"}>
+                          <span
+                            className={`inline-block rounded-md px-2 py-1 text-xs font-medium ${blank ? "bg-amber-500/10 text-amber-800 dark:text-amber-300" : answeredTone}`}
+                          >
                             {translate(answerSource(p, closed))}
                           </span>
                           {!changed && e?.updated_at && (

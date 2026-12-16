@@ -79,7 +79,7 @@ export type Ticket = {
     target?: string;
     original?: string;
     steps?: Step[];
-    votes?: { action: string; reason: string; by: string; at: string; step: number }[];
+    votes?: { principal?: string; action: string; reason: string; by: string; at: string; step: number }[];
   };
 };
 export type Workspace = {
@@ -137,6 +137,26 @@ export function reviewAmount(ticket: Ticket, part: string) {
 export function reviewerNames(org: MonthlyOrganization, ids: string[], fallback: string) {
   const people = new Map(org.members?.map((m) => [m.id, m.name]));
   return ids.map((id) => people.get(id) || fallback).join(" · ");
+}
+
+/** 从服务端可见单据中选入口。待投票优先，申请和抄送只在自己的范围内排队，空收件箱保留角色入口。 */
+export function inboxStart(tickets: Ticket[], reviewer: boolean) {
+  if (tickets.some((t) => t.can_vote)) return "vote";
+  if (tickets.some((t) => t.mine && (t.state === "pending" || t.state === "failed"))) return "mine";
+  if (tickets.length && tickets.every((t) => t.copied && !t.payload.steps?.length)) return "cc";
+  if (!tickets.length && reviewer) return "vote";
+  return tickets.length && tickets.every((t) => t.mine) ? "mine" : "total";
+}
+
+/** 列出当前节点中仍需表决的授权主体。代办使用被代理人，或签已拒绝与会签已批准均扣除，改派不统计为投票。 */
+export function awaitingVotes(t: Ticket) {
+  const b = t.payload;
+  const acted = new Set(
+    (b.votes ?? [])
+      .filter((v) => v.step === b.index && (v.action === "approve" || v.action === "reject"))
+      .map((v) => v.principal || v.by),
+  );
+  return t.state === "pending" ? (b.steps?.[b.index]?.reviewers ?? []).filter((id) => !acted.has(id)) : [];
 }
 
 /** 工作区翻译与北京时间。显示值不依赖浏览器所在时区，空值不猜测生效日期。 */

@@ -56,9 +56,12 @@ export function MonthlyErrorNotice({ error }: { error: unknown }) {
   const fallback = error instanceof ApiError ? statusMessages[error.status] : "";
   const details: Record<string, string> = {
     "monthly_conflict.preflight": "staleCheck",
+    "monthly_conflict.revision": "revisionUpdated",
     "monthly_conflict.workflow": "workflowChanged",
     "quota_approval_disabled.template": "workflowMissing",
     "quota_approval_no_approver.reviewers": "noReviewer",
+    "quota_approval_no_approver.steps": "noSteps",
+    "quota_approval_self_review.reviewers": "selfExcluded",
     "budget_cycle_allocation.pool": "shortPool",
   };
   const translation = details[code + "." + (body?.error?.param ?? "")] || known[suffix] || fallback;

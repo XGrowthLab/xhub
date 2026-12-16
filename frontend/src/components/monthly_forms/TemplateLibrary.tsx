@@ -529,6 +529,14 @@ function FlowPreview({
                 ? translate("lead")
                 : reviewerNames(org, step.reviewers, translate("hiddenReviewer")) || translate("choose")}
             </p>
+            {step.lead && (
+              <p className="mt-1 text-xs leading-5 text-amber-800 dark:text-amber-300">{translate("leadRequired")}</p>
+            )}
+            {step.mode !== "single" && (
+              <p className="mt-1 text-xs text-muted-foreground">
+                {translate(step.mode === "all" ? "allTrial" : "anyTrial")}
+              </p>
+            )}
             {step.cc?.length > 0 && (
               <p className="mt-1 break-words text-xs text-muted-foreground">
                 {translate("at_" + (step.notify || "enter"))} · {translate("cc")} ·{" "}
@@ -538,7 +546,12 @@ function FlowPreview({
           </li>
         ))}
       </ol>
-      <p className={hint}>{translate(visible.length ? "flowMemo" : "noRoute")}</p>
+      {visible.some((step) => step.cc?.length > 0) && (
+        <p className="text-xs text-muted-foreground">{translate("ccNoVote")}</p>
+      )}
+      <p className={visible.length ? hint : "text-sm font-medium text-amber-800 dark:text-amber-300"}>
+        {translate(visible.length ? "flowMemo" : "noRoute")}
+      </p>
     </div>
   );
 }
