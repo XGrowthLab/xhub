@@ -49,7 +49,7 @@ export const budgetCyclesZhCN = {
   exportRangeInvalid: "请输入有效日期，开始日期须早于结束日期。",
   issues: {
     cycle_waiting: "等待管理员确认，已暂停发放。",
-    cycle_failed: "发放失败，请到方案与发放核对并重试。",
+    cycle_failed: "发放失败，请到「预检与发放」核对并重试。",
     budget_cycle_report_scope_conflict:
       "所选区间含跨部门调岗消费，当前权限不能同时覆盖对应周期额度；请由获授权覆盖相关部门的管理员导出完整报表。",
     budget_cycle_scope_removed: "管理员已将此成员移出整批受阻的名单，本期待发额度已取消。",

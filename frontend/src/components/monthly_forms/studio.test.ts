@@ -2,6 +2,8 @@ import { describe, it, expect } from "vitest";
 import { collectionWindow, makeFormDraft } from "./formState";
 import {
   canChooseIncrease,
+  reviewAmount,
+  reviewerNames,
   type Ticket,
   covers,
   rowOperation,
@@ -11,10 +13,11 @@ import {
   type Template,
 } from "./studio";
 import { changedSteps } from "./FlowDifference";
-import { comparePlans, previewSteps } from "./TemplateLibrary";
-import { byBatch, segment, grantSource } from "./DispatchBoard";
+import { comparePlans, groupPeriodForms } from "./TeamPlans";
+import { libraryPage, previewSteps } from "./TemplateLibrary";
+import { byBatch, segment, grantSource, originalChoice } from "./DispatchBoard";
 import { rosterFor, answerSource, collectionState } from "./CollectionRoster";
-import { grantWindows, windowLabel } from "./StudioPanel";
+import { grantWindows, windowLabel, scopedPeriods } from "./StudioPanel";
 import type { MonthlyForm, MonthlyEntry } from "./types";
 import type { Operations } from "./studio";
 import type { MonthlyOrganization } from "./types";
@@ -215,4 +218,77 @@ it("separates overlapping grant windows and restores legacy ends only from the m
   expect(windowLabel(windows[0], Date.parse(start) - 1)).toBe("upcomingPeriod");
   expect(windowLabel(windows[0], Date.parse(start))).toBe("nowPeriod");
   expect(windowLabel(windows[0], Date.parse(end))).toBe("pastPeriod");
+});
+
+/** 用两个不同时段验证概览选空历史期仍精确定位，错误键不污染有效期次。仅使用临时数组，由测试进程释放。 */
+it("keeps the exact unlinked period without inventing dates for invalid keys", () => {
+  const ops = {
+    forms: [],
+    data: { rows: [], next: "2027-01-01T00:00:00Z", end: "2027-02-01T00:00:00Z" },
+  } as unknown as Operations;
+  const earlier = "1735689600000/1738368000000";
+  expect(scopedPeriods(ops, earlier).map((p) => p.key)).toEqual([grantWindows(ops)[0].key, earlier]);
+  for (const key of ["next", "1/0", "1/99999999999999999999", "bad", grantWindows(ops)[0].key])
+    expect(scopedPeriods(ops, key)).toHaveLength(1);
+});
+/** 模板库跨版本分页，按审批节点或选项过滤，非法页码和无结果均安全返回，内存数据随用例释放。 */
+it("filters the version library, bounds page indexes and handles no matches", () => {
+  const items = Array.from(
+    { length: 6 },
+    (_, i) =>
+      ({
+        name: "Template " + i,
+        spec: i % 2 ? { steps: [{ name: "Review " + i }] } : { options: [{ label: "Only " + i }] },
+      }) as Template,
+  );
+  expect(libraryPage(items, "", 8).items).toEqual(items.slice(4));
+  expect(libraryPage(items, " review 5 ", 1).items).toEqual([items[5]]);
+  expect(libraryPage(items, "Only", NaN).items).toHaveLength(3);
+  expect(libraryPage(items, "missing", -2).items).toEqual([]);
+});
+/** 用匿名补录条目区分未作答、显式零额度和无法核实的旧记录，不跨表推断。无外部写入。 */
+it("does not treat an unanswered original as a zero-dollar option", () => {
+  const form = { options: [{ id: "C", label: "Reimburse", amount_usd: 0 }] } as MonthlyForm;
+  const blank = { source: "supplement", revision: 1 } as MonthlyEntry;
+  expect(originalChoice(blank, form)).toBeNull();
+  expect(originalChoice({ ...blank, original_option: "C" }, form)?.amount_usd).toBe(0);
+  expect(originalChoice({ ...blank, original_option: "X" }, form)).toBeUndefined();
+  expect(originalChoice({ ...blank, revision: 2 }, form)).toBeUndefined();
+  expect(originalChoice()).toBeUndefined();
+});
+
+/** 一个周期有冲突草稿、只收集问卷和已发布表单，验证仅已发布的有效关联进入对比。内存样本不留副作用。 */
+it("keeps a linked draft out of published plan comparisons", () => {
+  const active = { id: "active", studio: true, linked: true, status: "published" } as MonthlyForm;
+  const draft = { ...active, id: "draft", status: "draft" as const };
+  expect(
+    groupPeriodForms([
+      draft,
+      active,
+      { ...active, voided: true },
+      { ...active, studio: false },
+      { ...active, linked: false },
+    ]),
+  ).toEqual({ published: [active], drafts: [draft] });
+  expect(groupPeriodForms([])).toEqual({ published: [], drafts: [] });
+});
+
+/** 单人提额首票可修改增量。空输入恢复申请值、超额与负数不允许批准、后续票沿用已核定额。使用本地对象，无需清理。 */
+it("previews partial approvals without allowing invalid limits", () => {
+  const request = {
+    can_vote: true,
+    kind: "increase",
+    payload: { delta: 100, accepted: 100, votes: [] },
+  } as unknown as Ticket;
+  expect(reviewAmount(request, "")).toBe(100);
+  expect(reviewAmount(request, "40")).toBe(40);
+  for (const input of ["150", "0", "-1", "Infinity", "NaN"]) expect(reviewAmount(request, input)).toBeNull();
+  expect(reviewAmount({ ...request, can_vote: false }, "40")).toBe(100);
+});
+/** 角色只能看到组织中可读取的姓名。不可见时用占位提示，不回退到人员 ID 或节点名。测试内存成员表随用例释放。 */
+it("uses only visible member names in route summaries", () => {
+  const org = { members: [{ id: "a", name: "Ann" }] } as MonthlyOrganization;
+  expect(reviewerNames(org, ["a", "unknown"], "-")).toBe("Ann · -");
+  expect(reviewerNames({ ...org, members: undefined }, ["a"], "-")).toBe("-");
+  expect(reviewerNames(org, [], "-")).toBe("");
 });

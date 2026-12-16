@@ -53,6 +53,7 @@ export default function MonthlyFormsPanel({
     quotaDeepLink(initialSearch ?? (typeof window === "undefined" ? "" : window.location.search)),
   );
   const [organizationID, setOrganizationID] = useState(link.organizationID);
+  const [legacyOrg, setLegacyOrg] = useState(link.approvals ? link.organizationID : "");
   const [view, setView] = useState(link.approvals ? "approvals" : "mine");
   const [selection, setSelection] = useState<Record<string, string>>({});
   const selectedID = selection[organizationID + ":" + view] ?? "";
@@ -136,6 +137,7 @@ export default function MonthlyFormsPanel({
 
   /** 切换组织或视图前清理当前资源引用；参数为目标视图，避免另一组织的旧草稿或错误短暂出现在新页面。 */
   const changeView = (next: string) => {
+    if (next !== "approvals") setLegacyOrg("");
     setView(next);
     setFocus(undefined);
     setEditor(null);
@@ -183,20 +185,24 @@ export default function MonthlyFormsPanel({
                 <Building2 aria-hidden className="size-4" />
                 {t("monthlyForms.organization")}
               </span>
-              <MonthlySelect
-                value={organization.id}
-                className="w-44 max-w-full truncate bg-card sm:w-52"
-                onChange={(event) => {
-                  setOrganizationID(event.target.value);
-                  changeView("mine");
-                }}
-              >
-                {organizations.map((item) => (
-                  <option value={item.id} key={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-              </MonthlySelect>
+              {organizations.length === 1 ? (
+                <strong className="rounded-lg border bg-card px-3 py-2 font-medium">{organization.name}</strong>
+              ) : (
+                <MonthlySelect
+                  value={organization.id}
+                  className="w-44 max-w-full truncate bg-card sm:w-52"
+                  onChange={(event) => {
+                    setOrganizationID(event.target.value);
+                    changeView("mine");
+                  }}
+                >
+                  {organizations.map((item) => (
+                    <option value={item.id} key={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </MonthlySelect>
+              )}
             </label>
           )
         }
@@ -523,20 +529,31 @@ export default function MonthlyFormsPanel({
             {accessToken && (
               <>
                 <TabsContent value="approvals" className="min-w-0 space-y-4">
-                  <StudioPanel key={organization.id} mode="approvals" org={organization} accessToken={accessToken} />
-                  <details open={link.approvals} className="rounded-xl border bg-card p-4">
-                    <summary className="mb-3 cursor-pointer text-sm font-semibold">
-                      {t("monthlyForms.studio.legacy")}
-                    </summary>
-                    {accessToken && (
+                  {legacyOrg !== organization.id ? (
+                    <>
+                      <StudioPanel
+                        key={organization.id}
+                        mode="approvals"
+                        org={organization}
+                        accessToken={accessToken}
+                      />
+                      <Button variant="ghost" size="sm" onClick={() => setLegacyOrg(organization.id)}>
+                        {t("monthlyForms.studio.legacy")} →
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <Button variant="outline" size="sm" onClick={() => setLegacyOrg("")}>
+                        ← {t("monthlyForms.studio.backInbox")}
+                      </Button>
                       <QuotaApprovalsPanel
                         key={`${accessToken}:${organization.id}`}
                         accessToken={accessToken}
                         organizationID={organization.id}
                         initialRequestID={link.organizationID === organization.id ? link.requestID : ""}
                       />
-                    )}
-                  </details>
+                    </>
+                  )}
                 </TabsContent>
                 <TabsContent value="budget-cycles" className="min-w-0">
                   <BudgetCyclesPanel
@@ -544,22 +561,18 @@ export default function MonthlyFormsPanel({
                     organizationID={organization.id}
                     currentUserID={currentUserID}
                     accessToken={accessToken}
-                    openGrants={!!focus}
                     teamNames={organization.teams}
                     canExport={organization.permissions.includes("usage.export")}
-                    studio={
-                      organization.permissions.some((p) =>
-                        ["pool.read", "pool.request", "entry.verify", "cycle.confirm"].includes(p),
-                      ) ? (
-                        <StudioPanel
-                          mode="cycles"
-                          focus={focus}
-                          org={organization}
-                          accessToken={accessToken}
-                          forms={forms.data?.forms}
-                        />
-                      ) : null
-                    }
+                    studio={{
+                      org: organization,
+                      forms: forms.data?.forms ?? [],
+                      focus,
+                      openForm: (id) => {
+                        changeView("collection");
+                        if (id) setSelection((prev) => ({ ...prev, [organizationID + ":collection"]: id }));
+                        else if (organization.permissions.includes("form.write")) setEditor("new");
+                      },
+                    }}
                   />
                 </TabsContent>
               </>

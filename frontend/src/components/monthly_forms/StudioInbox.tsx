@@ -8,7 +8,18 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MonthlySelect } from "./MonthlyControls";
 import { Status } from "./DispatchBoard";
-import { box, column, hint, covers, canChooseIncrease, useStudioText, type Operations, type Ticket } from "./studio";
+import {
+  box,
+  column,
+  hint,
+  covers,
+  canChooseIncrease,
+  reviewAmount,
+  reviewerNames,
+  useStudioText,
+  type Operations,
+  type Ticket,
+} from "./studio";
 import type { MonthlyForm } from "./types";
 
 /** 显示本人填报到执行之间的实际状态。仅有效期内已经生效的表单提供申请，不让旧额度冒充本期额度。 */
@@ -302,10 +313,12 @@ function TicketCard({ ticket: t, ops }: { ticket: Ticket; ops: Operations }) {
     node = b.steps?.[b.index],
     pending = t.state === "pending",
     locked = t.state === "failed";
+  const proposed = reviewAmount(t, part);
   const canAssign = t.can_manage && pending && !t.mine && node;
   const pool = ops.data.pools.find((p) => p.team === t.team);
   /** 向后台发送当前版本的决定，冲突时保留原因，不能对旧版本重复投票。 */
   async function act(action: string) {
+    if (action === "approve" && proposed === null) return;
     const extra: Record<string, unknown> = {};
     if (action === "approve" && part && canChooseIncrease(t)) extra.amount = Number(part);
     if (action === "reassign") {
@@ -330,6 +343,34 @@ function TicketCard({ ticket: t, ops }: { ticket: Ticket; ops: Operations }) {
         </p>
         {b.steps && (
           <>
+            {t.kind !== "archive" && t.kind !== "batch" && (
+              <div className="rounded-xl border border-primary/20 bg-primary/5 p-3">
+                <dl className="grid grid-cols-1 gap-2 min-[460px]:grid-cols-3">
+                  <div>
+                    <dt className="text-xs text-muted-foreground">{translate("oldLimit")}</dt>
+                    <dd className="mt-1 text-base font-medium tabular-nums">{money(b.old)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-muted-foreground">{translate("changeAmount")}</dt>
+                    <dd className="mt-1 text-lg font-semibold tabular-nums text-primary">
+                      {proposed !== null && proposed > 0 ? "+" : ""}
+                      {proposed === null ? "—" : money(proposed)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-muted-foreground">
+                      {translate(pending ? "targetPreview" : "newLimit")}
+                    </dt>
+                    <dd className="mt-1 text-lg font-semibold tabular-nums">
+                      {proposed === null ? "—" : money(b.old + proposed)}
+                    </dd>
+                  </div>
+                </dl>
+                {proposed !== null && b.delta !== proposed && (
+                  <p className="mt-2 text-sm">{translate("requested", { amount: money(b.delta) })}</p>
+                )}
+              </div>
+            )}
             <p className="text-sm text-muted-foreground">
               {ops.org.teams.find((team) => team.id === t.team)?.name}{" "}
               {t.start && (
@@ -384,12 +425,13 @@ function TicketCard({ ticket: t, ops }: { ticket: Ticket; ops: Operations }) {
             {pending && node && (
               <p className={hint}>
                 {translate("assignees")} ·{" "}
-                {node.reviewers
-                  .filter(
+                {reviewerNames(
+                  ops.org,
+                  node.reviewers.filter(
                     (id) => !(b.votes ?? []).some((v) => v.step === b.index && v.by === id && v.action === "approve"),
-                  )
-                  .map((id) => ops.org.members?.find((m) => m.id === id)?.name || node.name)
-                  .join(" · ")}
+                  ),
+                  translate("hiddenReviewer"),
+                )}
               </p>
             )}
             <div className="flex flex-wrap gap-2">
@@ -407,12 +449,6 @@ function TicketCard({ ticket: t, ops }: { ticket: Ticket; ops: Operations }) {
               <p className="font-semibold">
                 {translate("batchHead", { name: b.title ?? "", n: b.size ?? 0, amount: money(b.delta) })}
               </p>
-            )}
-            {t.kind !== "archive" && t.kind !== "batch" && (
-              <b className="block tabular-nums">
-                {money(b.old)} → {money(b.old + b.accepted)}{" "}
-                {b.delta !== b.accepted && translate("requested", { amount: money(b.delta) })}
-              </b>
             )}
             <p className="break-words">{b.reason}</p>
             {b.votes?.map((v, i) => (
@@ -442,6 +478,7 @@ function TicketCard({ ticket: t, ops }: { ticket: Ticket; ops: Operations }) {
             <label className={column}>
               {translate("partial")}
               <Input
+                aria-invalid={proposed === null}
                 type="number"
                 min="0.0001"
                 max={b.delta}
@@ -450,7 +487,7 @@ function TicketCard({ ticket: t, ops }: { ticket: Ticket; ops: Operations }) {
                 onChange={(e) => setPart(e.target.value)}
               />
             </label>
-            {pool && (
+            {pool && pool.available < b.delta && (
               <Button
                 variant="outline"
                 disabled={pool.available <= 0}
@@ -461,13 +498,15 @@ function TicketCard({ ticket: t, ops }: { ticket: Ticket; ops: Operations }) {
             )}
           </div>
         )}
+        {proposed === null && canChooseIncrease(t) && (
+          <p role="alert" className="text-sm text-destructive">
+            {translate("invalidIncrease", { max: money(b.delta) })}
+          </p>
+        )}
         <div className="flex flex-wrap gap-2">
           {t.can_vote && (
             <>
-              <Button
-                disabled={!reason.trim() || (!!part && !(Number(part) > 0 && Number(part) <= b.delta))}
-                onClick={() => act("approve")}
-              >
+              <Button disabled={!reason.trim() || proposed === null} onClick={() => act("approve")}>
                 {translate("approve")}
               </Button>
               <Button variant="outline" disabled={!reason.trim()} onClick={() => act("reject")}>

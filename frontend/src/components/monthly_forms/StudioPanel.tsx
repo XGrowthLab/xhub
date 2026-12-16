@@ -7,10 +7,20 @@ import { MonthlySelect, MonthlyErrorNotice } from "./MonthlyControls";
 import { Button } from "@/components/ui/button";
 import { useStudioText, box, hint, covers, type Operations } from "./studio";
 import type { MonthlyAction, MonthlyForm, MonthlyOrganization } from "./types";
-import { Binding, TemplateLibrary } from "./TemplateLibrary";
+import { TemplateLibrary } from "./TemplateLibrary";
+import { Binding } from "./TeamPlans";
 import { DispatchBoard } from "./DispatchBoard";
 import { MyPlan, Inbox, PoolCards } from "./StudioInbox";
 import { LoaderCircle, CheckCircle2 } from "lucide-react";
+
+/** 由额度周期页持有当前时间段。切换任务共用所选起止时间，跨页操作只传表单 ID，不共享勾选记录。 */
+type CycleNavigation = {
+  task: "plans" | "grants" | "pools";
+  windowKey: string;
+  select: (key: string) => void;
+  navigate: (tab: string, period?: string) => void;
+  openForm: (id?: string) => void;
+};
 
 /** 单组织工作区。表单、批次与审批共享同一份即时快照；刷新失败时收起写入口。回执与参数绑定，防止网络重试重复扣发。 */
 export default function StudioPanel({
@@ -23,6 +33,7 @@ export default function StudioPanel({
   closed,
   go,
   focus,
+  navigation,
   user,
 }: {
   org: MonthlyOrganization;
@@ -34,6 +45,7 @@ export default function StudioPanel({
   permissions?: MonthlyAction[];
   closed?: boolean;
   go?: (team: string) => void;
+  navigation?: CycleNavigation;
   focus?: { start: string; form: string; team: string };
 }) {
   const { s: translate } = useStudioText(),
@@ -143,7 +155,7 @@ export default function StudioPanel({
         </section>
       )}
       {mode === "flow" && <TemplateLibrary {...ops} kind="flow" />}
-      {mode === "cycles" && <GrantWindow ops={ops} focus={focus} />}
+      {mode === "cycles" && navigation && <GrantWindow ops={ops} focus={focus} navigation={navigation} />}
       {mode === "collection" && form?.studio && (
         <>
           {form.status === "draft" && form.permissions?.includes("cycle.confirm") && <Binding {...ops} form={form} />}
@@ -193,22 +205,58 @@ export function windowLabel(p: { start: string; end?: string }, now: number) {
   return !p.end || Date.parse(p.end) > now ? "nowPeriod" : "pastPeriod";
 }
 
-/** 同一周期内查看团队方案、批次和额度池。切期时通过独立键销毁旧选择及预检，未关联草稿只在下期展示。
- * 从信息收集跳转时使用传入的团队和表单；管理部门池的单一权限角色仍可直接办理本期申请。 */
-function GrantWindow({ ops, focus }: { ops: Operations; focus?: { start: string; form: string; team: string } }) {
+/** 概览可以包含没有关联表单的历史周期。接受精确的起止键并保留空周期，避免静默切换到有发放记录的其他月份。 */
+export function scopedPeriods(ops: Operations, choice: string) {
+  const periods = grantWindows(ops);
+  if (!periods.some((p) => p.key === choice) && /^\d+\/\d+$/.test(choice)) {
+    const [start, end] = choice.split("/").map(Number);
+    if (start < end && Number.isFinite(new Date(end).getTime())) {
+      periods.push({ key: choice, start: new Date(start).toISOString(), end: new Date(end).toISOString() });
+      periods.sort((a, b) => Date.parse(b.start) - Date.parse(a.start));
+    }
+  }
+  return periods;
+}
+
+/** 根据上层任务与时段显示一项操作。未绑定草稿仅可用于下期，切换时段重置预检回执的界面状态，部门池独立展示。 */
+function GrantWindow({
+  ops,
+  focus,
+  navigation,
+}: {
+  ops: Operations;
+  focus?: { start: string; form: string; team: string };
+  navigation: CycleNavigation;
+}) {
   const { org, data } = ops,
     { date, s: translate } = useStudioText(),
     now = data.observedAt;
+  const [library, setLibrary] = useState(false);
+  const { task, select, navigate, windowKey, openForm } = navigation;
+  if (task === "pools")
+    return data.pools.length ? <PoolCards {...ops} /> : <p className={box}>{translate("emptyPools")}</p>;
+  const plans = task === "plans";
+  const canEdit = plans && covers(org, "cycle.confirm");
+  if (canEdit && library)
+    return (
+      <>
+        <Button variant="ghost" onClick={() => setLibrary(false)}>
+          ← {translate("backToPlans")}
+        </Button>
+        <TemplateLibrary {...ops} kind="plan" />
+      </>
+    );
   const ends = new Map(ops.forms.filter((f) => f.linked && !f.voided).map((f) => [f.id, f.period_end]));
-  const [choice, choose] = useState(
-    focus ? grantKey(focus.start, ends.get(focus.form) || data.rows.find((r) => r.form === focus.form)?.end) : "",
-  );
-  const periods = grantWindows(ops);
-  const board = org.permissions.some((p) => p === "entry.verify" || p === "cycle.confirm");
-  const current = periods.find((p) => Date.parse(p.start) <= now && (!p.end || Date.parse(p.end) > now));
   const nextKey = data.next ? grantKey(data.next, data.end) : "";
-  const selected =
-    periods.find((p) => p.key === choice) ?? current ?? periods.find((p) => p.key === nextKey) ?? periods[0];
+  const desired = windowKey === "next" ? nextKey : windowKey;
+  const choice = focus
+    ? grantKey(focus.start, ends.get(focus.form) || data.rows.find((r) => r.form === focus.form)?.end)
+    : desired;
+  const periods = scopedPeriods(ops, choice);
+  const current = periods.find((p) => Date.parse(p.start) <= now && (!p.end || Date.parse(p.end) > now));
+  const selected = choice
+    ? periods.find((p) => p.key === choice)
+    : current ?? periods.find((p) => p.key === nextKey) ?? periods[0];
   const next = !!selected && selected.key === nextKey;
   const scoped = {
     ...ops,
@@ -222,45 +270,68 @@ function GrantWindow({ ops, focus }: { ops: Operations; focus?: { start: string;
       rows: data.rows.filter((r) => r.linked && grantKey(r.start, r.end || ends.get(r.form)) === selected?.key),
       next: next ? data.next : undefined,
       end: next ? data.end : undefined,
-      // 仅有部门池权限的负责人不显示周期选择器，不能用不可见的下一期过滤其当前部门池。
-      pools: data.pools.filter(
-        (p) => !board || !selected || (!!selected.end && Date.parse(p.end) === Date.parse(selected.end)),
-      ),
     },
   };
   return (
     <>
-      {board && selected && (
-        <label className="flex flex-wrap items-center gap-3 text-sm font-medium">
-          {translate("periodRange")}
-          <MonthlySelect className="max-w-full truncate" value={selected.key} onChange={(e) => choose(e.target.value)}>
-            {periods.map((p) => (
-              <option key={p.key} value={p.key}>
-                {translate(windowLabel(p, now))} · {date(p.start)} — {date(p.end)}
-              </option>
-            ))}
-          </MonthlySelect>
-        </label>
-      )}
-      <div key={selected?.key} className="monthly-arrival space-y-4">
-        {board && (
-          <DispatchBoard
-            {...scoped}
-            focus={focus && scoped.data.rows.some((row) => row.form === focus.form) ? focus : undefined}
-          />
-        )}
-        {org.permissions.includes("cycle.confirm") && <Binding {...scoped} />}
-        {scoped.data.pools.length > 0 ? (
-          <PoolCards {...scoped} />
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        {selected ? (
+          <label className="grid min-w-0 gap-1.5 text-sm font-medium">
+            {translate("periodRange")}
+            <MonthlySelect
+              className="max-w-full truncate"
+              value={selected.key}
+              onChange={(e) => select(e.target.value)}
+            >
+              {periods.map((p) => (
+                <option key={p.key} value={p.key}>
+                  {translate(windowLabel(p, now))} · {date(p.start)} — {date(p.end)}
+                </option>
+              ))}
+            </MonthlySelect>
+          </label>
         ) : (
-          data.pools.length > 0 && <p className={hint}>{translate("poolTime")}</p>
+          <p className={hint}>{translate(choice ? "periodUnavailable" : "noCycle")}</p>
         )}
+        <div className="flex flex-wrap gap-2">
+          {canEdit && (
+            <Button variant="outline" size="sm" onClick={() => setLibrary(true)}>
+              {translate("planLibrary")}
+            </Button>
+          )}
+          {plans && nextKey && !next && (
+            <Button size="sm" variant="outline" onClick={() => select(nextKey)}>
+              {translate("configureNext")}
+            </Button>
+          )}
+          {plans && next && org.permissions.includes("form.write") && (
+            <Button size="sm" onClick={() => openForm()}>
+              {translate("createDraft")}
+            </Button>
+          )}
+          {plans && selected && scoped.data.rows.some((r) => r.state !== "collecting") && (
+            <Button size="sm" onClick={() => navigate("grants", selected.key)}>
+              {translate("toDispatch")} →
+            </Button>
+          )}
+          {!plans && selected && org.permissions.includes("cycle.confirm") && (
+            <Button size="sm" variant="outline" onClick={() => navigate("plans", selected.key)}>
+              {translate("viewPlans")}
+            </Button>
+          )}
+        </div>
       </div>
-      {covers(org, "cycle.confirm") && (
-        <details className="space-y-3">
-          <summary className="cursor-pointer text-sm font-semibold">{translate("planLibrary")}</summary>
-          <TemplateLibrary {...ops} kind="plan" />
-        </details>
+      {selected && (
+        <div key={selected.key} className="monthly-arrival space-y-4">
+          {plans ? (
+            <Binding {...scoped} openForm={openForm} />
+          ) : (
+            <DispatchBoard
+              {...scoped}
+              focus={focus && scoped.data.rows.some((row) => row.form === focus.form) ? focus : undefined}
+            />
+          )}
+        </div>
       )}
     </>
   );

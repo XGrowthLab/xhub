@@ -65,6 +65,7 @@ export default function BudgetCycleOverview({
   onRefresh,
   canExport,
   onConfigure,
+  onPlans,
 }: {
   view: BudgetCycleView;
   organizationID: string;
@@ -73,6 +74,7 @@ export default function BudgetCycleOverview({
   onRefresh: () => void;
   canExport?: boolean;
   onConfigure?: () => void;
+  onPlans?: (key: string) => void;
 }) {
   const { t, locale } = useI18n();
   const [cycle, pickCycle] = useState("");
@@ -119,7 +121,7 @@ export default function BudgetCycleOverview({
           {t(`budgetCycles.${notice}`)}
         </p>
       )}
-      <div className="flex flex-wrap items-end justify-between gap-3">
+      <div className="flex flex-wrap items-end gap-3">
         {!!periods.length && (
           <label className="grid min-w-0 max-w-full gap-1.5 text-sm font-medium">
             {t("monthlyForms.studio.periodRange")}
@@ -138,6 +140,13 @@ export default function BudgetCycleOverview({
             </MonthlySelect>
           </label>
         )}
+        {selected && onPlans && (
+          <Button variant="outline" onClick={() => onPlans(selected.key)}>
+            {t("monthlyForms.studio.viewPlans")}
+            <ArrowRight aria-hidden size={15} />
+          </Button>
+        )}
+        <span className="flex-1" />
         {canExport && (
           <BudgetCycleExport
             key={selected?.key ?? "custom"}

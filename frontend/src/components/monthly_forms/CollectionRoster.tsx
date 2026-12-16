@@ -220,6 +220,13 @@ export default function CollectionRoster({
     write("");
     setFull(false);
   }
+  /** 空结果页恢复完整授权名单，同时丢弃全量导出选择与已有核对说明。 */
+  function resetFilters() {
+    filterTeam("");
+    search("");
+    pick("allEntries");
+    clear();
+  }
   if (!readable && !exports.length && !go) return null;
   return (
     <section aria-label={t("monthlyForms.entries")} className={box + " @container/roster"}>
@@ -239,7 +246,7 @@ export default function CollectionRoster({
               {translate("refreshRoster")}
             </Button>
           )}
-          {filtered && !!exports.length && (
+          {filtered && visible.length > 0 && !!exports.length && (
             <MonthlySelect
               aria-label={translate("exportSubset", { n: visible.length })}
               value={full ? "all" : "scope"}
@@ -249,18 +256,19 @@ export default function CollectionRoster({
               <option value="all">{translate("exportFull")}</option>
             </MonthlySelect>
           )}
-          {exports.map((kind) => (
-            <Button
-              key={kind}
-              variant="outline"
-              size="sm"
-              disabled={limit}
-              onClick={() => download(kind, subset ? visible.map((p) => p.id) : undefined)}
-            >
-              <Download size={15} />
-              {t(kind === "choices" ? "monthlyForms.exportChoices" : "monthlyForms.exportUsage")}
-            </Button>
-          ))}
+          {(!filtered || visible.length > 0) &&
+            exports.map((kind) => (
+              <Button
+                key={kind}
+                variant="outline"
+                size="sm"
+                disabled={limit}
+                onClick={() => download(kind, subset ? visible.map((p) => p.id) : undefined)}
+              >
+                <Download size={15} />
+                {t(kind === "choices" ? "monthlyForms.exportChoices" : "monthlyForms.exportUsage")}
+              </Button>
+            ))}
           {closed && go && (
             <Button size="sm" onClick={() => go(team)}>
               {translate(
@@ -324,7 +332,16 @@ export default function CollectionRoster({
                     clear();
                   }}
                 >
-                  {translate(key)} <span className="ml-1 text-xs tabular-nums">{n}</span>
+                  {translate(key)}{" "}
+                  <span
+                    className={
+                      filter === key
+                        ? "ml-1 rounded-full bg-primary/10 px-1.5 text-xs tabular-nums text-primary"
+                        : "ml-1 text-xs tabular-nums"
+                    }
+                  >
+                    {n}
+                  </span>
                 </button>
               ))}
             </div>
@@ -361,9 +378,14 @@ export default function CollectionRoster({
             </div>
           </div>
           {visible.length === 0 ? (
-            <p className="rounded-xl border border-dashed py-7 text-center text-muted-foreground">
-              {translate("emptySearch")}
-            </p>
+            <div className="rounded-xl border border-dashed py-6 text-center text-muted-foreground">
+              <p>{translate(filtered ? "emptySearch" : "emptyRoster")}</p>
+              {filtered && (
+                <Button className="mt-2" size="sm" variant="outline" onClick={resetFilters}>
+                  {translate("clearRoster")}
+                </Button>
+              )}
+            </div>
           ) : (
             <div className="overflow-hidden rounded-xl border">
               <table className="w-full text-left text-sm @max-2xl/roster:block">

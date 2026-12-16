@@ -53,7 +53,7 @@ export const budgetCyclesEn = {
   exportRangeInvalid: "Enter valid dates with the start before the end.",
   issues: {
     cycle_waiting: "Awaiting administrator confirmation. Grants are paused.",
-    cycle_failed: "Grant failed. Review and retry in Plans & grants.",
+    cycle_failed: "Grant failed. Review and retry in Check & issue.",
     budget_cycle_report_scope_conflict:
       "The selected range includes usage after a department transfer, but your permissions do not cover both that usage and its period allowance. Ask an administrator authorized for all related departments to export the complete report.",
     budget_cycle_scope_removed:

@@ -1,12 +1,21 @@
 "use client";
 import { useState } from "react";
-import { Layers, Route, Plus, ChevronDown } from "lucide-react";
+import { Layers, Route, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MonthlySelect } from "./MonthlyControls";
 import { FlowDifference } from "./FlowDifference";
-import { wallISO } from "./zone";
-import { useStudioText, versionFor, box, column, hint, type Operations, type Step, type Template } from "./studio";
+import {
+  useStudioText,
+  reviewerNames,
+  versionFor,
+  box,
+  column,
+  hint,
+  type Operations,
+  type Step,
+  type Template,
+} from "./studio";
 import type { MonthlyForm, MonthlyOption } from "./types";
 
 /** 新空节点按单人审批，提交前必须明确选择人员或负责人，禁止无节点通过。 */
@@ -157,11 +166,27 @@ function StepEditor({
     </>
   );
 }
+/** 在当前有权查看的模板中按名称、节点或选项查找，每页展示四个版本。过滤或刷新后将页码限制在有效范围内，不修改源数组。 */
+export function libraryPage(list: Template[], term: string, page: number) {
+  const query = term.trim().toLowerCase();
+  const matches = list.filter((t) =>
+    [t.name, ...(t.spec.steps ?? []).map((n) => n.name), ...(t.spec.options ?? []).map((o) => o.label)].some((text) =>
+      text.toLowerCase().includes(query),
+    ),
+  );
+  const count = Math.max(1, Math.ceil(matches.length / 4));
+  const current = Number.isInteger(page) ? Math.max(0, Math.min(page, count - 1)) : 0;
+  return { items: matches.slice(current * 4, current * 4 + 4), count, current };
+}
+
 /** 编辑可复制方案或审批模板。模板只保存字段和配置，需通过关联面板显式采用版本。 */
 export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan" | "flow" } & Operations) {
   const { s: translate, money } = useStudioText(),
     plan = kind === "plan";
   const list = data.templates.filter((t) => t.kind === kind);
+  const [term, search] = useState(""),
+    [page, move] = useState(0);
+  const slice = libraryPage(list, term, page);
   const [editing, edit] = useState(false),
     [base, pick] = useState<Template>(),
     [name, rename] = useState("");
@@ -204,7 +229,7 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="flex items-center gap-2 text-base font-semibold">
           {plan ? <Layers size={19} className="text-primary" /> : <Route size={19} className="text-primary" />}
-          {translate(kind + "Library")}
+          {translate(plan ? "planLibrary" : "flowStepOne")}
           <span className="text-xs text-muted-foreground">{list.length}</span>
         </h3>
         <Button variant="outline" onClick={() => begin()}>
@@ -236,37 +261,77 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
           </MonthlySelect>
         </label>
       )}
-      <div className="grid gap-3 md:grid-cols-2">
-        {list.map((t) => (
-          <div key={t.id} className="min-w-0 rounded-xl border bg-muted/15 p-3">
-            <div className="flex items-center gap-2">
-              <b className="min-w-0 flex-1 break-words">
-                {translate("versionLabel", { name: t.name, version: t.version })}
-              </b>
-              <Button size="sm" variant="ghost" onClick={() => begin(t)}>
-                {translate("copy")}
-              </Button>
+      {!editing && (
+        <>
+          {!!list.length && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Input
+                className="max-w-sm"
+                type="search"
+                value={term}
+                placeholder={translate(plan ? "findPlan" : "findFlow")}
+                aria-label={translate(plan ? "findPlan" : "findFlow")}
+                onChange={(e) => {
+                  search(e.target.value);
+                  move(0);
+                }}
+              />
+              {slice.count > 1 && (
+                <div className="flex items-center gap-2 text-xs">
+                  <Button size="sm" variant="outline" disabled={!slice.current} onClick={() => move(slice.current - 1)}>
+                    {translate("previousPage")}
+                  </Button>
+                  {slice.current + 1} / {slice.count}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={slice.current + 1 >= slice.count}
+                    onClick={() => move(slice.current + 1)}
+                  >
+                    {translate("nextPage")}
+                  </Button>
+                </div>
+              )}
             </div>
-            {plan ? (
-              t.spec.options?.map((o) => (
-                <p key={o.id} className="flex flex-wrap justify-between gap-1 py-1 text-muted-foreground">
-                  <span>
-                    {o.label} {o.id === t.spec.default && translate("def")}
-                  </span>
-                  <span className="font-medium tabular-nums text-foreground">
-                    {money(o.amount_usd ?? 0)}{" "}
-                    {o.pool_usd != null && " · " + translate("pool") + " " + money(o.pool_usd)}
-                  </span>
-                </p>
-              ))
-            ) : (
-              <p className={hint}>
-                {t.spec.steps?.map((node) => node.name + " · " + translate(node.mode)).join(" → ")}
-              </p>
-            )}
+          )}
+          {list.length > 0 && !slice.items.length && (
+            <p role="status" className={hint}>
+              {translate("emptySearch")}
+            </p>
+          )}
+          <div className="grid gap-3 md:grid-cols-2">
+            {slice.items.map((t) => (
+              <div key={t.id} className="min-w-0 rounded-xl border bg-muted/15 p-3">
+                <div className="flex items-center gap-2">
+                  <b className="min-w-0 flex-1 break-words">
+                    {translate("versionLabel", { name: t.name, version: t.version })}
+                  </b>
+                  <Button size="sm" variant="ghost" onClick={() => begin(t)}>
+                    {translate("copy")}
+                  </Button>
+                </div>
+                {plan ? (
+                  t.spec.options?.map((o) => (
+                    <p key={o.id} className="flex flex-wrap justify-between gap-1 py-1 text-muted-foreground">
+                      <span>
+                        {o.label} {o.id === t.spec.default && translate("def")}
+                      </span>
+                      <span className="font-medium tabular-nums text-foreground">
+                        {money(o.amount_usd ?? 0)}{" "}
+                        {o.pool_usd != null && " · " + translate("pool") + " " + money(o.pool_usd)}
+                      </span>
+                    </p>
+                  ))
+                ) : (
+                  <p className={hint}>
+                    {t.spec.steps?.map((node) => node.name + " · " + translate(node.mode)).join(" → ")}
+                  </p>
+                )}
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
+        </>
+      )}
       {editing && (
         <form className="space-y-4 rounded-xl border border-primary/30 p-4" onSubmit={saveTemplate}>
           <label className={column}>
@@ -389,7 +454,14 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
             </>
           )}
           {!plan && (
-            <FlowPreview amount={trial} steps={steps} price={setTrial} reimburse={expense} toggle={setExpense} />
+            <FlowPreview
+              org={org}
+              amount={trial}
+              steps={steps}
+              price={setTrial}
+              reimburse={expense}
+              toggle={setExpense}
+            />
           )}
           {invalid && <p className={hint}>{translate(plan ? "missingChoice" : "missingStep")}</p>}
           <div className="flex justify-end gap-2">
@@ -402,7 +474,7 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
           </div>
         </form>
       )}
-      {!plan && <LinkFlow org={org} data={data} send={send} forms={forms} />}
+      {!plan && !editing && list.length > 0 && <LinkFlow org={org} data={data} send={send} forms={forms} />}
     </section>
   );
 }
@@ -412,12 +484,14 @@ export function previewSteps(steps: Step[], amount: number, reimburse: boolean) 
 }
 /** 编辑或切换流程前查看条件路径和抄送时点；人员资格由后端提交时核定。 */
 function FlowPreview({
+  org,
   steps,
   amount,
   price,
   reimburse,
   toggle,
 }: {
+  org: Operations["org"];
   steps: Step[];
   amount: string;
   price: (v: string) => void;
@@ -430,30 +504,37 @@ function FlowPreview({
     <div className="space-y-3 rounded-lg bg-muted/40 p-3">
       <div className="flex flex-wrap items-center gap-4">
         <b>{translate("flowPreview")}</b>
-        <label className="flex flex-wrap items-center gap-2">
-          {translate("flowTrial")}
-          <Input type="number" className="w-28" value={amount} onChange={(e) => price(e.target.value)} />
-        </label>
-        <label>
-          <input type="checkbox" checked={reimburse} onChange={(e) => toggle(e.target.checked)} />{" "}
-          {translate("reimbursement")}
-        </label>
+        {steps.some((n) => n.threshold > 0) && (
+          <label className="flex flex-wrap items-center gap-2">
+            {translate("flowTrial")}
+            <Input type="number" className="w-28" value={amount} onChange={(e) => price(e.target.value)} />
+          </label>
+        )}
+        {steps.some((n) => n.reimbursement) && (
+          <label>
+            <input type="checkbox" checked={reimburse} onChange={(e) => toggle(e.target.checked)} />{" "}
+            {translate("reimbursement")}
+          </label>
+        )}
       </div>
       <ol className="flex flex-wrap gap-2">
         {visible.map((step, i) => (
-          <li key={i} className="rounded-lg border bg-card px-3 py-2">
+          <li key={i} className="min-w-0 break-words rounded-lg border bg-card px-3 py-2">
             <b>
               {i + 1} · {step.name}
             </b>
-            <p className="text-xs text-muted-foreground">
+            <p className="mt-1 text-sm text-muted-foreground">
               {translate(step.mode)} ·{" "}
-              {step.lead ? translate("lead") : translate("people", { n: step.reviewers.length })}{" "}
-              {step.cc?.length > 0 &&
-                " · " +
-                  translate("flowCopy", { n: step.cc.length }) +
-                  " · " +
-                  translate("at_" + (step.notify || "enter"))}
+              {step.lead
+                ? translate("lead")
+                : reviewerNames(org, step.reviewers, translate("hiddenReviewer")) || translate("choose")}
             </p>
+            {step.cc?.length > 0 && (
+              <p className="mt-1 break-words text-xs text-muted-foreground">
+                {translate("at_" + (step.notify || "enter"))} · {translate("cc")} ·{" "}
+                {reviewerNames(org, step.cc, translate("hiddenReviewer"))}
+              </p>
+            )}
           </li>
         ))}
       </ol>
@@ -486,22 +567,36 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
     setKind(value);
     setScope("org");
     setTemplate("");
+    price("0");
+    toggle(false);
   }
+  /** 变更范围或版本时清除之前试填的金额和报销条件，不保存规则。 */
+  function previewVersion(id: string) {
+    setTemplate(id);
+    price("0");
+    toggle(false);
+  }
+  /** 从下拉框或已有规则选择范围，撤销旧范围的未保存版本。 */
+  function selectScope(value: string) {
+    setScope(value);
+    previewVersion("");
+  }
+  const fallback = scope === "org" ? "noDefaultFlow" : "inheritFlow";
   const before = flows.find((f) => f.id === old),
     after = flows.find((f) => f.id === template);
   return (
     <div className="space-y-3 border-t pt-4">
-      <h3 className="text-base font-semibold">{translate("links")}</h3>
-      <p className={hint}>{translate("priority")}</p>
-      {data.links.map((l) => (
-        <div className="flex flex-wrap justify-between gap-1 rounded-md bg-muted/40 p-2" key={l.trigger + l.scope}>
-          <span>
-            {names[l.scope] ?? translate("unavailable")} · {translate(l.trigger)}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-base font-semibold">
+          <span aria-hidden className="mr-2 text-primary">
+            2
           </span>
-          <strong>{flows.filter((t) => l.template === t.id).map((t) => t.name + " · v" + t.version)}</strong>
-        </div>
-      ))}
-      <div className="grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <span>{translate("links")}</span>
+        </h3>
+        <span className="text-xs text-muted-foreground">{translate("newOnly")}</span>
+      </div>
+      <p className={hint}>{translate("assignHelp")}</p>
+      <div className="grid items-end gap-3 md:grid-cols-3">
         <label className={column}>
           {translate("trigger")}
           <MonthlySelect value={kind} onChange={(e) => changeTrigger(e.target.value)}>
@@ -514,13 +609,7 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
         </label>
         <label className={column}>
           {translate("scope")}
-          <MonthlySelect
-            value={scope}
-            onChange={(e) => {
-              setScope(e.target.value);
-              setTemplate("");
-            }}
-          >
+          <MonthlySelect value={scope} onChange={(e) => selectScope(e.target.value)}>
             {Object.entries(names)
               .filter(
                 ([k]) =>
@@ -537,7 +626,7 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
         </label>
         <label className={column}>
           {translate("flow")}
-          <MonthlySelect value={template} onChange={(e) => setTemplate(e.target.value)}>
+          <MonthlySelect value={template} onChange={(e) => previewVersion(e.target.value)}>
             <option value="">{translate("choose")}</option>
             {flows.map((t) => (
               <option key={t.id} value={t.id}>
@@ -546,26 +635,31 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
             ))}
           </MonthlySelect>
         </label>
-        <Button
-          disabled={!template || template === old || !names[scope]}
-          onClick={() =>
-            send({
-              action: "link",
-              kind,
-              template,
-              previous: old,
-              ...(scope === "org" ? {} : { [scope.split(":")[0]]: scope.split(":")[1] }),
-            })
-          }
-        >
-          {translate("link")}
-        </Button>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-primary/5 px-3 py-2 text-sm">
+        <span className="text-muted-foreground">{translate("directLink")}</span>
+        <b>
+          {names[scope] ?? translate("unavailable")} · {translate(kind)}
+        </b>{" "}
+        →{" "}
+        <span>
+          {before
+            ? translate("versionLabel", { name: before.name, version: before.version })
+            : translate(old ? "unavailable" : fallback)}
+        </span>
       </div>
       {before && after && before.id !== after.id && <FlowDifference org={org} before={before} after={after} />}
+      {(after || before) && (
+        <h4 className="pt-1 font-semibold">
+          <span className="mr-2 text-primary">3</span>
+          {translate(after && after.id !== old ? "trialNew" : "trialActive")}
+        </h4>
+      )}
       {flows
         .filter((t) => t.id === (template || old))
         .map((t) => (
           <FlowPreview
+            org={org}
             key={t.id}
             steps={t.spec.steps ?? []}
             amount={amount}
@@ -574,237 +668,57 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
             toggle={toggle}
           />
         ))}
-    </div>
-  );
-}
-/** 按同一个选项编号比较差异，不用标签猜测同名福利。缺少项目与 0 美元分开显示。 */
-export function comparePlans(left: MonthlyForm, right: MonthlyForm) {
-  const ids = Array.from(new Set([...left.options, ...right.options].map((o) => o.id)));
-  return ids.map((id) => {
-    const before = left.options.find((o) => o.id === id),
-      after = right.options.find((o) => o.id === id);
-    return {
-      id,
-      before,
-      after,
-      changed:
-        !before ||
-        !after ||
-        before.label !== after.label ||
-        before.amount_usd !== after.amount_usd ||
-        before.pool_usd !== after.pool_usd ||
-        before.note !== after.note ||
-        before.reimbursement_text !== after.reimbursement_text ||
-        (left.default_option_id === id) !== (right.default_option_id === id),
-    };
-  });
-}
-/** 只比较起止时刻完全相同且已绑定的两张表。多周期并存时切换基准后自动收窄候选范围。 */
-function PlanComparison({ forms }: { forms: MonthlyForm[] }) {
-  const { s: translate, money } = useStudioText(),
-    [base, setBase] = useState(""),
-    [other, setOther] = useState("");
-  const same = (a: MonthlyForm, b: MonthlyForm) =>
-    a.id !== b.id && a.period_start === b.period_start && a.period_end === b.period_end;
-  const candidates = forms.filter((f) => forms.some((g) => same(f, g)));
-  const a = candidates.find((f) => f.id === base) ?? candidates[0];
-  if (!a) return null;
-  const peers = candidates.filter((f) => same(a, f)),
-    b = peers.find((f) => f.id === other) ?? peers[0];
-  return (
-    <details className="rounded-xl border bg-muted/20 p-3">
-      <summary className="cursor-pointer font-medium text-primary">{translate("diffPlan")}</summary>
-      <div className="mt-3 grid gap-2 sm:grid-cols-2">
-        <label className={column}>
-          {translate("baseline")}
-          <MonthlySelect
-            value={a.id}
-            onChange={(e) => {
-              setBase(e.target.value);
-              setOther("");
-            }}
+      {after && after.id !== old && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+          <span className="text-sm font-medium">
+            {names[scope] || translate("unavailable")} · {translate(kind)} →{" "}
+            {translate("versionLabel", { name: after.name, version: after.version })}
+          </span>
+          <Button
+            disabled={!after || template === old || !names[scope]}
+            onClick={() =>
+              send({
+                action: "link",
+                kind,
+                template,
+                previous: old,
+                ...(scope === "org" ? {} : { [scope.split(":")[0]]: scope.split(":")[1] }),
+              })
+            }
           >
-            {candidates.map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.month} · {f.title}
-              </option>
-            ))}
-          </MonthlySelect>
-        </label>
-        <label className={column}>
-          {translate("comparePlan")}
-          <MonthlySelect value={b.id} onChange={(e) => setOther(e.target.value)}>
-            {peers.map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.title}
-              </option>
-            ))}
-          </MonthlySelect>
-        </label>
-      </div>
-      {comparePlans(a, b).map(({ id, before, after, changed }) => (
-        <div
-          key={id}
-          className={"mt-2 grid grid-cols-2 gap-2 rounded-lg p-2 " + (changed ? "bg-primary/5" : "bg-card")}
-        >
-          {[before, after].map((o, i) => (
-            <div key={i} className="break-words">
-              {o ? (
-                <>
-                  <span>{o.label}</span>{" "}
-                  {o.id === (i ? b : a).default_option_id && (
-                    <span className="text-xs text-primary">{translate("def")}</span>
-                  )}
-                  <b className="block tabular-nums">{money(o.amount_usd ?? 0)}</b>
-                  <p className="text-xs text-muted-foreground">
-                    {o.reimbursement_text} {o.note}
-                  </p>
-                  {o.pool_usd != null && (
-                    <small>
-                      {translate("pool")} {money(o.pool_usd)}
-                    </small>
-                  )}
-                </>
-              ) : (
-                <span className="text-muted-foreground">{translate("invalidCountry")}</span>
-              )}
-            </div>
-          ))}
+            {translate("link")}
+          </Button>
         </div>
-      ))}
-    </details>
-  );
-}
-/** 对照同一周期中各范围、选项和默认值。只允许关联未发布草稿，发布后保留版本快照。 */
-export function Binding({ org, data, forms, form, send }: Operations & { form?: MonthlyForm }) {
-  const { s: translate, date, money } = useStudioText();
-  const [id, setID] = useState(""),
-    [tpl, setTpl] = useState(""),
-    [until, setUntil] = useState("");
-  const plans = data.templates.filter((t) => t.kind === "plan");
-  const list = (form ? [form] : forms).filter((f) => f.studio && !f.voided && (f.status === "draft" || f.linked));
-  const target = list.find((f) => f.id === (form?.id || id)) ?? list.find((f) => f.status === "draft");
-  const plan = plans.find((t) => t.id === tpl);
-  /** 切换目标草稿后清空上一份的版本和截止日，防止误绑。 */
-  function selectDraft(value: string) {
-    setID(value);
-    setTpl("");
-    setUntil("");
-  }
-  return (
-    <section className={box}>
-      <div className="flex flex-wrap justify-between gap-2">
-        <h3 className="text-base font-semibold">{translate("mapping")}</h3>
-        <span className="text-sm font-medium text-primary">
-          {data.next && (
-            <>
-              {date(data.next)} — {date(data.end)}
-            </>
-          )}
-          {!data.next && !list.some((f) => f.linked) && translate("noCycle")}
-        </span>
-      </div>
-      <p className={hint}>{translate("mapTip")}</p>
-      {!list.length && <p className="rounded-lg bg-muted/50 p-4">{translate("noDraft")}</p>}
-      {list.map((f) => {
-        const p = plans.find((t) => t.id === f.template_id);
-        return (
-          <div key={f.id} className="grid gap-2 rounded-xl border p-3 md:grid-cols-[1fr_1fr_2fr]">
-            <div>
-              <b>{f.title}</b>
-              <p className="mt-1 text-xs text-muted-foreground">
-                {f.team_ids?.length
-                  ? f.team_ids.map((id) => org.teams.find((t) => t.id === id)?.name).join(" · ")
-                  : translate("org")}{" "}
-                {f.user_ids?.length ? translate("people", { n: f.user_ids.length }) : ""}
-              </p>
-            </div>
-            <div>
-              {p ? p.name + " · v" + p.version : translate("standalone")}
-              {f.linked && !f.default_option_id && (
-                <p className="text-xs text-muted-foreground">{translate("noDef")}</p>
-              )}
-              <p className="text-xs text-muted-foreground">{f.linked ? date(f.period_start) : translate("noGrant")}</p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {f.options.map((o) => (
-                <span className="rounded-md bg-muted px-2 py-1 text-xs" key={o.id}>
-                  {o.label} {o.amount_usd != null && money(o.amount_usd)}{" "}
-                  {f.default_option_id === o.id && translate("def")}
-                </span>
-              ))}
-            </div>
-          </div>
-        );
-      })}
-      {!form && <PlanComparison forms={list.filter((f) => f.linked)} />}
-      {target && target.status === "draft" && (
-        <details open={Boolean(form)}>
-          <summary className="flex cursor-pointer items-center gap-2 font-medium text-primary">
-            <ChevronDown size={16} />
-            {translate("bindTitle")}
-          </summary>
-          <div className="mt-4 grid items-end gap-3 sm:grid-cols-2">
-            {!form && (
-              <label className={column}>
-                {translate("draft")}
-                <MonthlySelect value={target.id} onChange={(e) => selectDraft(e.target.value)}>
-                  {list
-                    .filter((f) => f.status === "draft")
-                    .map((f) => (
-                      <option value={f.id} key={f.id}>
-                        {f.title}
-                      </option>
-                    ))}
-                </MonthlySelect>
-              </label>
-            )}
-            {!target.linked && (
-              <>
-                <label className={column}>
-                  {translate("plan")}
-                  <MonthlySelect value={tpl} onChange={(e) => setTpl(e.target.value)}>
-                    <option value="">{translate("choose")}</option>
-                    {plans.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {translate("versionLabel", { name: p.name, version: p.version })}
-                      </option>
-                    ))}
-                  </MonthlySelect>
-                </label>
-                <label className={column}>
-                  {translate("until")}
-                  <Input type="datetime-local" value={until} onChange={(e) => setUntil(e.target.value)} />
-                </label>
-              </>
-            )}
-            <Button
-              variant={target.linked ? "outline" : "default"}
-              disabled={!target.linked && (!plan || !data.next || Date.parse(target.closes_at) > Date.parse(data.next))}
-              onClick={() =>
-                send({
-                  action: target.linked ? "unbind" : "bind",
-                  form: target.id,
-                  template: tpl,
-                  version: target.revision,
-                  until: until ? wallISO(until, "Asia/Shanghai") : null,
-                })
-              }
-            >
-              {translate(target.linked ? "unbind" : "bind")}
-            </Button>
-          </div>
-          {data.next && !target.linked && Date.parse(target.closes_at) > Date.parse(data.next) && (
-            <p className="mt-2 text-destructive">{translate("tooLate")}</p>
-          )}
-          {plan && !target.linked && (
-            <p className="mt-3 rounded-lg bg-sky-50 p-3 dark:bg-sky-950">
-              {translate("replace")}{" "}
-              {plan.spec.options?.map((o) => o.label + " " + money(o.amount_usd ?? 0)).join(" · ")}
-            </p>
-          )}
-        </details>
       )}
-    </section>
+      <details key={kind} className="rounded-lg border px-3 py-2">
+        <summary className="cursor-pointer text-sm font-medium">
+          {translate("relatedRules", { type: translate(kind), n: data.links.filter((l) => l.trigger === kind).length })}
+        </summary>
+        <p className={hint + " my-2"}>{translate("priority")}</p>
+        <div className="max-h-60 divide-y overflow-y-auto">
+          {data.links
+            .filter((l) => l.trigger === kind)
+            .map((l) => {
+              const used = flows.find((t) => t.id === l.template);
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-2 py-2" key={l.scope}>
+                  <span className="min-w-0 break-words">{names[l.scope] ?? translate("unavailable")}</span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={!names[l.scope] || !used}
+                    onClick={() => selectScope(l.scope)}
+                  >
+                    {used
+                      ? translate("versionLabel", { name: used.name, version: used.version })
+                      : translate("unavailable")}{" "}
+                    →
+                  </Button>
+                </div>
+              );
+            })}
+        </div>
+      </details>
+    </div>
   );
 }

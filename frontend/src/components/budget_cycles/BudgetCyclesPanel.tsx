@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarClock, Info, RefreshCw } from "lucide-react";
+import { ArrowRight, CalendarClock, Info, RefreshCw } from "lucide-react";
 import { useI18n } from "@/i18n";
 import { budgetCycleAPI } from "@/lib/http/budgetCycles";
 import { Button } from "@/components/ui/button";
@@ -12,6 +12,8 @@ import { BudgetCycleError, BudgetCycleWarnings } from "./Feedback";
 import { BridgePanel, TeamLimits } from "./Launch";
 import BudgetCycleSettings from "./Settings";
 import BudgetCycleOverview from "./Overview";
+import StudioPanel from "@/components/monthly_forms/StudioPanel";
+import type { MonthlyOrganization, MonthlyForm } from "@/components/monthly_forms/types";
 
 import { formatBudgetCycleDate } from "./state";
 import type { BudgetCyclePolicy, BudgetCycleView } from "./types";
@@ -25,25 +27,42 @@ export default function BudgetCyclesPanel({
   accessToken,
   studio,
   canExport = false,
-  openGrants = false,
   teamNames = [],
 }: {
   organizationID: string;
   currentUserID?: string | null;
   accessToken: string;
-  studio?: React.ReactNode;
+  studio?: {
+    org: MonthlyOrganization;
+    forms: MonthlyForm[];
+    focus?: { start: string; form: string; team: string };
+    openForm: (id?: string) => void;
+  };
   canExport?: boolean;
-  openGrants?: boolean;
   teamNames?: { id: string; name: string }[];
 }) {
   const { t } = useI18n();
   const client = useQueryClient();
   const queryKey = ["budget-cycles", accessToken, organizationID];
   const query = useQuery({ queryKey, queryFn: () => budgetCycleAPI.view(accessToken, organizationID), retry: false });
-  const [tab, setTab] = useState(openGrants && studio ? "grants" : "overview");
+  const canPlan = !!studio?.org.permissions.includes("cycle.confirm");
+  const canGrant = canPlan || !!studio?.org.permissions.includes("entry.verify");
+  const canPool = !!studio?.org.permissions.some((p) => p === "pool.read" || p === "pool.request");
+  const [tab, setTab] = useState(studio?.focus && canGrant ? "grants" : "overview");
+  const [windowKey, chooseWindow] = useState("");
+  const [focus, setFocus] = useState(studio?.focus);
+  /** 仅在主动导航时携带目标时段或表单，离开发放面板后不保留上一张名单条件。 */
+  function navigate(next: string, period?: string) {
+    setTab(next);
+    setFocus(undefined);
+    if (period !== undefined) chooseWindow(period);
+    setSavedNotice(false);
+  }
   const [savedNotice, setSavedNotice] = useState(false);
   const view = query.data;
-  const activeTab = tab === "settings" && !view?.can_manage ? "overview" : tab;
+  const guided = view?.can_manage && canPlan;
+  const allowed = { overview: true, settings: view?.can_manage, plans: canPlan, grants: canGrant, pools: canPool };
+  const activeTab = allowed[tab as keyof typeof allowed] ? tab : "overview";
 
   /** 保存成功后使用服务器完整视图更新缓存；参数为真实返回值，不把预览当作生效结果，保留成功提示。 */
   const saved = (next: BudgetCycleView) => {
@@ -74,14 +93,7 @@ export default function BudgetCyclesPanel({
         </p>
       )}
       {view && !query.isError && (
-        <Tabs
-          className="min-w-0 gap-4"
-          value={activeTab}
-          onValueChange={(value) => {
-            setTab(String(value));
-            setSavedNotice(false);
-          }}
-        >
+        <Tabs className="min-w-0 gap-4" value={activeTab} onValueChange={(value) => navigate(String(value))}>
           <MonthlyNavigation
             label={t("budgetCycles.title")}
             actions={
@@ -102,12 +114,75 @@ export default function BudgetCyclesPanel({
             }
           >
             <TabsTrigger value="overview">{t("budgetCycles.overview")}</TabsTrigger>
-            {studio && <TabsTrigger value="grants">{t("monthlyForms.studio.work")}</TabsTrigger>}
-            {view.can_manage && <TabsTrigger value="settings">{t("budgetCycles.settings")}</TabsTrigger>}
+            {view.can_manage && (
+              <TabsTrigger value="settings">
+                {guided && (
+                  <span
+                    aria-hidden
+                    className="mr-1 inline-flex size-4 items-center justify-center rounded-full border border-current text-[10px] tabular-nums opacity-80"
+                  >
+                    1
+                  </span>
+                )}
+                {t("budgetCycles.settings")}
+              </TabsTrigger>
+            )}
+            {canPlan && (
+              <TabsTrigger value="plans">
+                {guided && (
+                  <span
+                    aria-hidden
+                    className="mr-1 inline-flex size-4 items-center justify-center rounded-full border border-current text-[10px] tabular-nums opacity-80"
+                  >
+                    2
+                  </span>
+                )}
+                {t("monthlyForms.studio.teamPlans")}
+              </TabsTrigger>
+            )}
+            {canGrant && (
+              <TabsTrigger value="grants">
+                {guided && (
+                  <span
+                    aria-hidden
+                    className="mr-1 inline-flex size-4 items-center justify-center rounded-full border border-current text-[10px] tabular-nums opacity-80"
+                  >
+                    3
+                  </span>
+                )}
+                {t("monthlyForms.studio.issueTab")}
+              </TabsTrigger>
+            )}
+            {canPool && <TabsTrigger value="pools">{t("monthlyForms.studio.pools")}</TabsTrigger>}
           </MonthlyNavigation>
-          {activeTab !== "grants" && <RenewalStatus policy={view.policy} />}
-          <BudgetCycleWarnings codes={view.warnings} />
-          {studio && <TabsContent value="grants">{studio}</TabsContent>}
+          {activeTab === "overview" && <RenewalStatus policy={view.policy} />}
+          {["overview", "settings"].includes(activeTab) && <BudgetCycleWarnings codes={view.warnings} />}
+          {studio &&
+            (["plans", "grants", "pools"] as const)
+              .filter((task) => allowed[task])
+              .map((task) => (
+                <TabsContent key={task} value={task}>
+                  {activeTab === task && (
+                    <StudioPanel
+                      mode="cycles"
+                      accessToken={accessToken}
+                      org={studio.org}
+                      forms={studio.forms}
+                      focus={focus}
+                      navigation={{
+                        task,
+                        windowKey,
+                        select: (key) => {
+                          chooseWindow(key);
+                          setFocus(undefined);
+                        },
+                        navigate,
+                        openForm: studio.openForm,
+                      }}
+                    />
+                  )}
+                </TabsContent>
+              ))}
           <TabsContent value="overview">
             <BudgetCycleOverview
               view={view}
@@ -116,7 +191,8 @@ export default function BudgetCyclesPanel({
               accessToken={accessToken}
               canExport={canExport}
               onRefresh={refresh}
-              onConfigure={view.can_manage ? () => setTab("settings") : undefined}
+              onConfigure={view.can_manage ? () => navigate("settings") : undefined}
+              onPlans={canPlan ? (key) => navigate("plans", key) : undefined}
             />
             {activeTab === "overview" && (
               <TeamLimits
@@ -129,7 +205,20 @@ export default function BudgetCyclesPanel({
             )}
           </TabsContent>
           {view.can_manage && (
-            <TabsContent value="settings">
+            <TabsContent value="settings" className="space-y-4">
+              {view.policy && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4">
+                  <div className="space-y-1.5">
+                    <RenewalStatus policy={view.policy} />
+                  </div>
+                  {canPlan && view.policy?.enabled && (
+                    <Button variant="outline" size="sm" onClick={() => navigate("plans", "next")}>
+                      {t("monthlyForms.studio.configureNext")}
+                      <ArrowRight aria-hidden size={15} />
+                    </Button>
+                  )}
+                </div>
+              )}
               {view.policy?.enabled && (
                 <BridgePanel
                   key={"launch" + view.policy.revision}
@@ -154,10 +243,12 @@ export default function BudgetCyclesPanel({
               />
             </TabsContent>
           )}
-          <p className="flex items-start gap-2 text-xs leading-5 text-muted-foreground">
-            <Info aria-hidden className="mt-0.5 size-4 shrink-0" />
-            {t("budgetCycles.parentHint")}
-          </p>
+          {activeTab === "overview" && (
+            <p className="flex items-start gap-2 text-xs leading-5 text-muted-foreground">
+              <Info aria-hidden className="mt-0.5 size-4 shrink-0" />
+              {t("budgetCycles.parentHint")}
+            </p>
+          )}
         </Tabs>
       )}
     </div>

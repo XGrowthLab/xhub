@@ -581,7 +581,7 @@ async function run() {
     reason: "核对补录",
   });
   await tab(admin, "额度周期");
-  await tab(admin, "方案与发放");
+  await tab(admin, "预检与发放");
   await admin.getByRole("checkbox", { name: /选择 小林/ }).check();
   await admin
     .locator("section")
@@ -755,7 +755,7 @@ async function prepareExperience({ dev, ops, make, plans, flow, single }) {
   );
   const admin = await pageAs("admin");
   await tab(admin, "额度周期");
-  await tab(admin, "方案与发放");
+  await tab(admin, "团队方案");
   const diff = admin.getByText("对比同一周期的方案", { exact: true }).first();
   await diff.click();
   await diff.scrollIntoViewIfNeeded();
@@ -1080,6 +1080,16 @@ async function checkReviewUI(sample) {
   await shot(p, "20-survey");
   await pick.selectOption(sample.open.dev);
   await row("小陈").waitFor();
+  // 筛选空结果不能将全员误当成当前导出范围，清空筛选后应恢复原始授权名单。
+  await list.getByRole("button", { name: /^已填/ }).click();
+  await button(list, "清除筛选").waitFor();
+  assert.equal(await list.getByLabel(/导出当前筛选/).count(), 0);
+  assert.equal(
+    await list.getByRole("button", { name: /导出选择表/ }).count(),
+    0,
+  );
+  await button(list, "清除筛选").click();
+  await row("小陈").waitFor();
   await list.getByLabel("搜索姓名、邮箱或团队").fill("小林");
   assert.equal(await row("小陈").count(), 0);
   await list.getByLabel(/导出当前筛选（1 人）/).waitFor();
@@ -1169,7 +1179,33 @@ async function checkReviewUI(sample) {
   assert.equal(new Date(until + "+08:00").getTime(), Date.parse(sample.next));
   assert(Date.parse(from + "+08:00") < Date.now());
   await p.keyboard.press("Escape");
-  await tab(p, "方案与发放");
+  await button(p, "查看本周期方案").click();
+  const selectedPeriod = await period.inputValue();
+  await p.getByText("已关联 2 张表单", { exact: true }).waitFor();
+  assert.equal(await p.getByText("批量预检与发放").count(), 0);
+  const comparison = p.getByText("对比同一周期的方案", { exact: true }).first();
+  await comparison.click();
+  assert.equal(
+    await p.getByRole("option", { name: /冲突测试/ }).count(),
+    0,
+    "未发布的冲突草稿不进入对比",
+  );
+  await shot(p, "30-plans");
+  await button(p, "方案模板").click();
+  await p.getByLabel("搜索模板名或选项").fill("研发通用");
+  assert.equal(await p.getByText("对比同一周期的方案").count(), 0);
+  await p.getByRole("button", { name: /返回团队方案/ }).click();
+  await button(p, "设置下期方案").click();
+  await p
+    .getByText(/研发 · 下期 AI 方案/)
+    .first()
+    .waitFor();
+  assert.notEqual(await period.inputValue(), selectedPeriod);
+  await shot(p, "31-upcoming");
+  await period.selectOption(selectedPeriod);
+  await p.getByRole("button", { name: /查看发放名单/ }).click();
+  assert.equal(await period.inputValue(), selectedPeriod);
+  assert.equal(await button(p, "方案模板").count(), 0);
   const board = p
     .locator("section")
     .filter({
@@ -1177,6 +1213,34 @@ async function checkReviewUI(sample) {
     })
     .last();
   await board.getByText(/到期仍待确认/).waitFor();
+  assert.equal(
+    await board.getByRole("checkbox", { name: /选择 小林/ }).count(),
+    0,
+    "不能再勾选已生效人员",
+  );
+  // 勾选补录人员只读核实首次选择，待确认金额与已发放分开，体验库不执行预检或确认。
+  const lateCheck = board.getByRole("checkbox", { name: /选择 小陈/ });
+  await lateCheck.check();
+  await board.getByText(/未填写，未选择任何额度/).waitFor();
+  await board
+    .getByText(/拟发.*1,000/)
+    .first()
+    .waitFor();
+  assert.equal(await button(board, "确认发放").count(), 0);
+  await lateCheck.scrollIntoViewIfNeeded();
+  await shot(p, "32-supplement");
+  await lateCheck.uncheck();
+  await board
+    .getByText(/发放批次记录/)
+    .first()
+    .click();
+  await board
+    .getByText(/失败 1 人/)
+    .first()
+    .click();
+  await board.getByText("当前已发放", { exact: true }).waitFor();
+  await board.getByText("当前已发放", { exact: true }).scrollIntoViewIfNeeded();
+  await shot(p, "33-history");
   await board
     .getByRole("combobox", { name: "团队", exact: true })
     .selectOption(sample.teams.ops);
@@ -1193,6 +1257,22 @@ async function checkReviewUI(sample) {
   assert.equal(await board.getByText(/到期仍待确认/).count(), 0);
   assert.equal(await button(board, "确认发放").count(), 0);
   await shot(p, "26-next");
+  await tab(p, "周期设置");
+  await p.getByText(/设置续期时间/).waitFor();
+  assert.equal(await p.getByText(/本期全员暂停/).count(), 0);
+  await shot(p, "34-settings");
+  // 在设置进入下期后打开运营表。上次选择过的研发名单不应被带到运营表上。
+  await button(p, "设置下期方案").click();
+  await p.getByText("运营 · 下期 AI 方案", { exact: true }).first().waitFor();
+  const opsCard = p
+    .locator("div")
+    .filter({ has: p.getByText("运营 · 下期 AI 方案", { exact: true }) })
+    .filter({ has: button(p, "查看填报情况") })
+    .last();
+  await button(opsCard, "查看填报情况").click();
+  await row("小周").waitFor();
+  assert.equal(await pick.inputValue(), sample.open.ops);
+  assert.equal(await row("小陈").count(), 0);
   await p.context().close();
   console.log("PASS 十次切表、名单与筛选、390px、周期起止和发放范围");
 }
@@ -1220,13 +1300,31 @@ async function verifyExperience() {
       await button(p, "创建角色").waitFor();
       await text("人事 · 研发收集").waitFor();
       await shot(p, "12-access");
+      await p
+        .getByText(/^当前组织/)
+        .first()
+        .waitFor();
+      assert.equal(
+        await p.getByRole("combobox", { name: "当前组织" }).count(),
+        0,
+      );
+      await button(p, "团队模型（只读）").click();
+      await text("团队未单独指定模型").waitFor();
       await button(p, "审批模板").click();
+      await p.getByLabel("搜索模板名或审批节点").fill("部门会签");
+      await text("部门会签 · v1").waitFor();
+      await p.getByLabel("搜索模板名或审批节点").fill("");
+      await shot(p, "35-rules");
+      assert.equal(await p.getByLabel("试算增加金额（美元）").count(), 0);
+      assert.equal(await button(p, "保存关联").count(), 0);
       await text("关联审批流程").waitFor();
       // 预览替换版本时需展示两个不同的节点配置。清除预选，不改变已存在的关联。
       const flow = p.getByRole("combobox", { name: "模板版本", exact: true });
       await flow.selectOption({ label: "部门会签 · v1" });
       const difference = p.getByRole("region", { name: "切换前核对流程差异" });
       await difference.getByText(/1 个节点有变化/).waitFor();
+      await button(p, "保存关联").waitFor();
+      assert(await button(p, "保存关联").isEnabled());
       await difference.scrollIntoViewIfNeeded();
       await shot(p, "19-flow-change");
       await flow.selectOption("");
@@ -1256,7 +1354,7 @@ async function verifyExperience() {
       await shot(p, "14-survey-" + code);
     } else if (code === "lead" || code === "budget") {
       await tab(p, "额度周期");
-      await tab(p, "方案与发放");
+      await tab(p, code === "lead" ? "部门额度池" : "预检与发放");
       if (code === "lead") {
         await text("部门额度池").waitFor();
         assert.equal(await button(p, "确认发放").count(), 0);
@@ -1278,7 +1376,33 @@ async function verifyExperience() {
         .first()
         .waitFor();
       if (code === "cc") assert.equal(await button(p, "批准").count(), 0);
-      else await button(p, "批准").first().waitFor();
+      else {
+        await button(p, "批准").first().waitFor();
+        await text("变动金额").waitFor();
+        await text("+$100").waitFor();
+        // 调整示例只在当前页面预览，错误金额保持不可批准。最后清空，任何角色都不提交。
+        const amount = p
+          .getByRole("spinbutton", { name: /实际批准增加额/ })
+          .first();
+        const note = p
+          .getByRole("textbox", { name: "操作说明（必填）" })
+          .first();
+        await note.fill("仅预览，不提交");
+        await amount.fill("50");
+        await text("+$50").waitFor();
+        await text("$1,550").waitFor();
+        assert(await button(p, "批准").first().isEnabled());
+        await amount.fill("110");
+        await p
+          .getByRole("alert")
+          .filter({ hasText: /增加额/ })
+          .first()
+          .waitFor();
+        assert(await button(p, "批准").first().isDisabled());
+        await note.fill("");
+        await amount.fill("");
+        await text("+$100").waitFor();
+      }
       await shot(p, "16-" + code);
     } else if (code === "hr" || code === "finance") {
       await tab(p, "信息收集");
@@ -1304,7 +1428,8 @@ async function verifyExperience() {
       assert.equal(code, "grant");
       await tab(p, "额度周期");
       await text("额度概览").waitFor();
-      assert.equal(await p.getByRole("tab", { name: "方案与发放" }).count(), 0);
+      for (const name of ["预检与发放", "团队方案", "部门额度池"])
+        assert.equal(await p.getByRole("tab", { name }).count(), 0);
       assert.equal(await p.getByRole("tab", { name: "信息收集" }).count(), 0);
     }
     assert.equal(await p.getByText("操作未完成", { exact: true }).count(), 0);

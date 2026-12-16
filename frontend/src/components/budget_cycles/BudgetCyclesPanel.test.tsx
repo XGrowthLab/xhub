@@ -174,11 +174,14 @@ it("recovers view failures without showing success or empty balances", async () 
   expect(await screen.findByRole("tab", { name: "Cycle settings" })).toBeInTheDocument();
 });
 
-/** 存在受阻成员时显示移除影响，切换到设置后保留成员勾选且不触发保存。使用独立视图，公共钩子回收缓存。 */
+/** 整批受阻时按需展开移除影响，切换到设置后保留成员勾选且不触发保存。使用独立视图，公共钩子回收缓存。 */
 it("shows the blocking note when the current view includes a blocked member", async () => {
   api.view.mockResolvedValue(view({ policy: policy(), periods: [period({ status: "blocked" })] }));
   await settings();
-  expect(screen.getByText(/If every member in the current batch is blocked/)).toBeVisible();
+  const explanation = screen.getByText(/If every member in the current batch is blocked/);
+  expect(explanation).not.toBeVisible();
+  await userEvent.click(screen.getByText("What happens if the whole batch is blocked?"));
+  expect(explanation).toBeVisible();
   expect(screen.getByRole("checkbox", { name: "Include 员工 Alpha" })).toBeChecked();
   expect(api.save).not.toHaveBeenCalled();
 });

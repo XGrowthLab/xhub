@@ -613,9 +613,10 @@ it("exposes approvals without granting collection management", async () => {
   show("en");
   await userEvent.click(await screen.findByRole("tab", { name: "Requests & approvals" }));
   expect(screen.queryByRole("tab", { name: "Information collection" })).not.toBeInTheDocument();
-  await userEvent.click(await screen.findByText("Previous quota requests, delegation and history"));
+  expect(screen.queryByText(/The legacy workflow is off/)).not.toBeInTheDocument();
+  await userEvent.click(await screen.findByRole("button", { name: /Previous quota requests, delegation and history/ }));
   expect(
-    await screen.findByText("The legacy request workflow is off. Use the list above for requests in the new workflow."),
+    await screen.findByText("The legacy workflow is off. Return to Requests & approvals to manage new requests."),
   ).toBeVisible();
   expect(quotaAPI.context).toHaveBeenCalledWith("session", "org-1");
   await userEvent.click(screen.getByRole("button", { name: "中文" }));

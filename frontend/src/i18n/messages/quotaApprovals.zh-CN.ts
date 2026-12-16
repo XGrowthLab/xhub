@@ -22,7 +22,7 @@ export const quotaApprovals = {
   empty: "暂无申请。",
   emptyInbox: "目前没有待你处理的申请。",
   noPeriod: "当前没有可申请的有效额度周期。",
-  disabled: "旧版提额流程未开启。新流程的申请和审批在上方列表中办理。",
+  disabled: "旧版提额流程未开启。请返回「申请与审批」办理新申请。",
   requestPermission: "你尚未获授提额申请权限，请联系组织管理员分配对应角色。",
   details: "查看申请",
   detailTitle: "申请详情",

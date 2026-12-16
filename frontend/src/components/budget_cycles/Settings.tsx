@@ -68,14 +68,6 @@ export default function BudgetCycleSettings({
 
   return (
     <section className="space-y-5" aria-label={t("budgetCycles.settings")}>
-      <div className="space-y-1 text-sm leading-6">
-        <p>{t(view.policy ? "budgetCycles.editHint" : "budgetCycles.firstHint")}</p>
-      </div>
-      {view.periods.some((period) => period.status === "blocked") && (
-        <p className="rounded-lg bg-amber-500/10 px-4 py-3 text-sm leading-6 text-amber-800 dark:text-amber-300">
-          {t("budgetCycles.blockedScopeHint")}
-        </p>
-      )}
       <BudgetCycleError error={error} />
       {invalid && (
         <p role="alert" className="text-sm text-destructive">
@@ -83,6 +75,17 @@ export default function BudgetCycleSettings({
         </p>
       )}
       <fieldset disabled={busy} className="space-y-5 rounded-xl border bg-card p-4 sm:p-5">
+        <div className="space-y-1">
+          <h3 className="font-semibold">{t("monthlyForms.studio.scheduleStep")}</h3>
+          <p className="text-sm text-muted-foreground">
+            {t(view.policy ? "budgetCycles.editHint" : "budgetCycles.firstHint")}
+          </p>
+        </div>
+        {view.periods.length > 0 && view.periods.every((period) => period.status === "blocked") && (
+          <HelpDisclosure title={t("monthlyForms.studio.blockedRules")}>
+            <p>{t("budgetCycles.blockedScopeHint")}</p>
+          </HelpDisclosure>
+        )}
         <label className="flex items-center gap-3 text-sm font-semibold">
           <input
             type="checkbox"
@@ -135,6 +138,7 @@ export default function BudgetCycleSettings({
           <p>{t("budgetCycles.calendarHint")}</p>
           <p>{t("budgetCycles.formHint")}</p>
         </HelpDisclosure>
+        <h3 className="border-t pt-4 font-semibold">{t("monthlyForms.studio.membersStep")}</h3>
         <label className="grid max-w-md gap-2 text-sm font-medium">
           {t("budgetCycles.defaultBudget")}
           <Input

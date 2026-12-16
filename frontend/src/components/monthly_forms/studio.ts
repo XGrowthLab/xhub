@@ -126,6 +126,19 @@ export function canChooseIncrease(t: Ticket) {
   return t.can_vote && t.kind === "increase" && !(t.payload.votes ?? []).some((v) => v.action === "approve");
 }
 
+/** 审批表单展示的拟变动额。首次审批可改为部分金额，空输入沿用服务端金额，超出请求范围返回空以阻止批准。后续审批只读，忽略残留输入。 */
+export function reviewAmount(ticket: Ticket, part: string) {
+  if (!canChooseIncrease(ticket) || !part.trim()) return ticket.payload.accepted;
+  const value = Number(part);
+  return Number.isFinite(value) && value > 0 && value <= ticket.payload.delta ? value : null;
+}
+
+/** 根据有权查看的成员表显示审批人和抄送人。未返回的成员只显示调用方提供的占位名，不用节点名或用户编号代替。 */
+export function reviewerNames(org: MonthlyOrganization, ids: string[], fallback: string) {
+  const people = new Map(org.members?.map((m) => [m.id, m.name]));
+  return ids.map((id) => people.get(id) || fallback).join(" · ");
+}
+
 /** 工作区翻译与北京时间。显示值不依赖浏览器所在时区，空值不猜测生效日期。 */
 export function useStudioText() {
   const { t, locale } = useI18n();

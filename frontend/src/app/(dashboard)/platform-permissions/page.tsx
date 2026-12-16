@@ -1,6 +1,8 @@
 "use client";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useSessionIdentity, CAPABILITIES } from "@/app/(dashboard)/hooks/sessionIdentity/useSessionIdentity";
+import { uiHref } from "@/utils/uiHref";
 import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
 import { monthlyAPI } from "@/lib/http/monthlyForms";
 import { ConsolePageHeader } from "@/components/console/ConsolePrimitives";
@@ -14,6 +16,9 @@ import { useStudioText, covers } from "@/components/monthly_forms/studio";
 export default function Permissions() {
   const { accessToken } = useAuthorized(),
     { s } = useStudioText();
+  // 模型列表的可见范围来自组织授权，只有平台管理员才额外展示前往团队配置页的入口。
+  const { data: session } = useSessionIdentity();
+  const admin = session?.capabilities?.includes(CAPABILITIES.platformAdmin);
   const [orgId, setId] = useState(() =>
     typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("organization_id") || "",
   );
@@ -50,21 +55,28 @@ export default function Permissions() {
         description={s("permissionsTip")}
         actions={
           org && (
-            <MonthlySelect
-              aria-label={s("org")}
-              className="w-56"
-              value={org.id}
-              onChange={(e) => {
-                setId(e.target.value);
-                setTab("");
-              }}
-            >
-              {orgs.map((o) => (
-                <option value={o.id} key={o.id}>
-                  {o.name}
-                </option>
-              ))}
-            </MonthlySelect>
+            <label className="flex min-w-0 flex-wrap items-center gap-2 text-sm text-muted-foreground">
+              {s("scopeOrg")}
+              {orgs.length === 1 ? (
+                <strong className="rounded-lg border bg-card px-3 py-2 font-medium text-foreground">{org.name}</strong>
+              ) : (
+                <MonthlySelect
+                  aria-label={s("scopeOrg")}
+                  className="w-56"
+                  value={org.id}
+                  onChange={(e) => {
+                    setId(e.target.value);
+                    setTab("");
+                  }}
+                >
+                  {orgs.map((o) => (
+                    <option value={o.id} key={o.id}>
+                      {o.name}
+                    </option>
+                  ))}
+                </MonthlySelect>
+              )}
+            </label>
           )
         }
       />
@@ -88,6 +100,14 @@ export default function Permissions() {
             </div>
             <div className="monthly-arrival space-y-5" key={current}>
               {current === "catalog" && <StudioPanel mode="catalog" key={org.id} org={org} accessToken={accessToken} />}
+              {current === "catalog" && admin && (
+                <a
+                  className="inline-flex items-center text-sm font-medium text-primary hover:underline"
+                  href={uiHref("teams")}
+                >
+                  {s("teamSettings")} →
+                </a>
+              )}
               {show && (
                 <StudioPanel key={org.id} mode="flow" org={org} accessToken={accessToken} forms={forms.data?.forms} />
               )}
