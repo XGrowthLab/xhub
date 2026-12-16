@@ -12,7 +12,11 @@ import {
 } from "./studio";
 import { changedSteps } from "./FlowDifference";
 import { comparePlans, previewSteps } from "./TemplateLibrary";
-import { byBatch, segment } from "./DispatchBoard";
+import { byBatch, segment, grantSource } from "./DispatchBoard";
+import { rosterFor, answerSource, collectionState } from "./CollectionRoster";
+import { grantWindows, windowLabel } from "./StudioPanel";
+import type { MonthlyForm, MonthlyEntry } from "./types";
+import type { Operations } from "./studio";
 import type { MonthlyOrganization } from "./types";
 
 describe("cycle studio", () => {
@@ -141,4 +145,74 @@ describe("cycle studio", () => {
     expect(next.month).toBe("2026-12");
     expect(next.period_end).toBe("2027-01-31T18:00:00");
   });
+});
+
+/** 复现切表后员工重复与审批改选的错位。输入混合授权摘要，校验单表单行、不放大授权且原答卷仍可追溯；无持久化。 */
+it("merges only verified-scope rows from the same form and separates applied choices", () => {
+  const form = { id: "F" } as MonthlyForm;
+  const e = { form_id: "F", user_id: "U", source: "self", effective_option_id: "B" } as MonthlyEntry;
+  const d = {
+    form: "F",
+    user: "U",
+    verify: true,
+    source: "self",
+    state: "applied",
+    granted: true,
+    answered: "B",
+    option: "A",
+  } as Dispatch;
+  const people = rosterFor(
+    form,
+    [e, { ...e, form_id: "X", user_id: "Y" }],
+    [d, { ...d, form: "X" }, { ...d, verify: false, user: "no-access" }],
+  );
+  expect(people).toHaveLength(1);
+  expect(people[0]).toMatchObject({ id: "U", choice: "B", actual: "A" });
+  expect(answerSource(people[0], true)).toBe("changeSource");
+  expect(collectionState(people[0])).toBe("applied");
+  expect(grantSource(d)).toBe("changeSource");
+  const review = rosterFor(form, [], [d])[0];
+  expect(review.entry).toBeUndefined();
+  expect(review.choice).toBe("B");
+  expect(rosterFor(form, [], [{ ...d, form: "other" }])).toEqual([]);
+});
+/** 在开放中、截止和过期三个时点核对默认、未答及暂停状态，确认不把预设金额显示为已发放；内存样本无需清理。 */
+it("keeps unanswered defaults, blocked records and approval groups distinct", () => {
+  const row = { form: "F", user: "U", verify: true, source: "unfilled", state: "collecting", option: "A" } as Dispatch;
+  const user = rosterFor({ id: "F" } as MonthlyForm, [], [row])[0];
+  expect(answerSource(user, false)).toBe("unanswered");
+  expect(answerSource(user, true)).toBe("atClose");
+  expect(grantSource(row)).toBe("unanswered");
+  expect(grantSource({ ...row, state: "blocked", option: "" })).toBe("noChoice");
+  expect(collectionState({ ...user, dispatch: { ...row, state: "waiting" } })).toBe("waiting");
+  expect(collectionState({ ...user, dispatch: undefined, choice: undefined })).toBe("noResponse");
+  expect(rosterFor({ id: "F" } as MonthlyForm, [], [{ ...row, state: "expired" }])[0].actual).toBeUndefined();
+  expect(segment({ ...row, state: "ready", confirm: false })).toBe("cannotIssue");
+  expect(segment({ ...row, state: "ready", confirm: true, batch_review: "pending" })).toBe("pending");
+  expect(segment({ ...row, state: "ready", confirm: true, batch_review: "required" })).toBe("batchGroup");
+  expect(collectionState({ ...user, choice: undefined, dispatch: { ...row, state: "warning", linked: false } })).toBe(
+    "noResponse",
+  );
+  expect(segment(row)).toBe("collecting");
+});
+/** 组装旧行缺少结束时间、同时段多个表单和失效配置，校验完整区间去重和边界；不发送请求。 */
+it("separates overlapping grant windows and restores legacy ends only from the matching form", () => {
+  const start = "2026-12-31T16:00:00Z",
+    end = "2027-01-31T16:00:00Z";
+  const form = { id: "F", studio: true, linked: true, period_start: start, period_end: end };
+  const windows = grantWindows({
+    forms: [form, { ...form, id: "V", voided: true, period_end: "2027-01-29T00:00:00Z" }],
+    data: {
+      rows: [
+        { form: "F", linked: true, start: "2027-01-01T00:00:00+08:00" },
+        { linked: true, start: "bad" },
+      ],
+      next: start,
+      end: "2027-01-30T16:00:00Z",
+    },
+  } as unknown as Operations);
+  expect(windows).toHaveLength(2);
+  expect(windowLabel(windows[0], Date.parse(start) - 1)).toBe("upcomingPeriod");
+  expect(windowLabel(windows[0], Date.parse(start))).toBe("nowPeriod");
+  expect(windowLabel(windows[0], Date.parse(end))).toBe("pastPeriod");
 });

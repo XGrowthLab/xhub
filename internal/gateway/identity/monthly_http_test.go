@@ -217,3 +217,26 @@ func TestMonthlyWorkbookSnapshot(t *testing.T) {
 		}
 	}
 }
+
+// TestMonthlySheetResponse 检查导出对未提交、截止默认、明确为零和历史问卷的处理。样本只在内存中构造，不产生下载文件。
+func TestMonthlySheetResponse(t *testing.T) {
+	now := time.Now()
+	zero := float64(0)
+	entry := iam.MonthlyExportRow{MonthlyEntry: iam.MonthlyEntry{Source: "unfilled", OptionLabel: "C", AmountUSD: &zero}}
+	report := iam.MonthlyExport{CreatedAt: now, Form: iam.MonthlyForm{Studio: true, DefaultOptionID: "C", ClosesAt: now.Add(time.Minute)}}
+	if x := monthlySheetEntry(&report, entry); x.Source != "unanswered" || x.AmountUSD != nil || x.OptionLabel != "" {
+		t.Fatal("收集中将默认值当作真实选择")
+	}
+	report.Form.ClosesAt = now
+	if x := monthlySheetEntry(&report, entry); x.Source != "unfilled" || x.AmountUSD == nil || *x.AmountUSD != 0 {
+		t.Fatal("截止时明确的默认零值丢失")
+	}
+	report.Form.DefaultOptionID = ""
+	if x := monthlySheetEntry(&report, entry); x.Source != "unanswered" {
+		t.Fatal("无默认时错误标为默认")
+	}
+	report.Form.Studio = false
+	if x := monthlySheetEntry(&report, entry); x.Source != entry.Source || x.AmountUSD == nil {
+		t.Fatal("历史快照被更改")
+	}
+}

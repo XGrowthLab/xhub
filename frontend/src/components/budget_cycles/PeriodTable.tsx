@@ -26,6 +26,13 @@ const statusStyles: Record<BudgetCyclePeriod["status"], string> = {
   stopped: "bg-muted text-muted-foreground",
 };
 
+/** 将到期未确认与执行失败显式分开。输入已授权的单行账期，返回状态文案键，其他状态沿用原枚举。 */
+export function statusKey(period: BudgetCyclePeriod) {
+  if (period.reason === "cycle_waiting") return "monthlyForms.studio.waiting";
+  if (period.reason === "cycle_failed") return "monthlyForms.studio.failed";
+  return "budgetCycles.status." + period.status;
+}
+
 /** 已授权周期表格；接收当前或历史快照及调整回调，返回可筛选分页列表。
  * 金额右对齐。窄容器用同一份数据纵向显示成员和周期，保留表头供读屏使用，金额带可见标签。状态和能否调整由服务器提供；金额保留正负调整与真实消费，不把已结束的余额当成可用余额。 */
 export default function PeriodTable({
@@ -115,9 +122,9 @@ export default function PeriodTable({
                   <span
                     className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ${statusStyles[period.status]}`}
                   >
-                    {t(`budgetCycles.status.${period.status}`)}
+                    {t(statusKey(period))}
                   </span>
-                  {period.reason && (
+                  {period.reason && period.reason !== "cycle_waiting" && (
                     <p className="mt-1 max-w-xs text-xs text-muted-foreground">
                       {budgetCycleIssueText(period.reason, t)}
                     </p>

@@ -1,7 +1,8 @@
 "use client";
 
+import BudgetCycleExport from "./Export";
 import { MonthlySelect } from "@/components/monthly_forms/MonthlyControls";
-import { ArrowRight, CalendarClock, History, Users } from "lucide-react";
+import { ArrowRight, CalendarClock, Users } from "lucide-react";
 import { MonthlyEmptyState, MonthlyMetrics } from "@/components/monthly_forms/MonthlyLayout";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -17,8 +18,44 @@ import PeriodTable from "./PeriodTable";
 import { formatBudgetCycleDate } from "./state";
 import type { BudgetCyclePeriod, BudgetCycleView } from "./types";
 
+/** 以绝对起止时刻聚合同一期的成员，保留服务端当前行授权。历史接口也返回当期，不覆盖实时数据，
+ * 已结束的行只读，当前已停用成员仅保留服务端明确允许的退出操作。无权限、空历史和失败时都只使用实际取得的行。 */
+export function periodWindows(current: BudgetCyclePeriod[], history: BudgetCyclePeriod[]) {
+  const windows = new Map<
+    string,
+    { key: string; start: string; end: string; current: boolean; rows: BudgetCyclePeriod[] }
+  >();
+  const activeRows = new Set(current);
+  const seen = new Set<string>();
+  for (const p of [...current, ...history]) {
+    const key = Date.parse(p.start_at) + "/" + Date.parse(p.end_at);
+    if (seen.has(p.id)) continue;
+    seen.add(p.id);
+    const live =
+      activeRows.has(p) &&
+      (p.status === "active" || p.status === "blocked" || (p.status === "stopped" && !!p.can_release));
+    const group = windows.get(key) ?? {
+      key,
+      start: p.start_at,
+      end: p.end_at,
+      current: false,
+      rows: [] as BudgetCyclePeriod[],
+    };
+    group.current ||= live;
+    group.rows.push(
+      live
+        ? { ...p, can_adjust: p.status === "active" && p.can_adjust }
+        : { ...p, can_adjust: false, can_release: false },
+    );
+    windows.set(key, group);
+  }
+  return [...windows.values()].sort(
+    (a, b) => Number(b.current) - Number(a.current) || Date.parse(b.start) - Date.parse(a.start),
+  );
+}
+
 /** 个人当期额度、授权成员及历史；输入为已授权快照、当前身份、会话和刷新回调。
- * historyOnly 仅在进入历史页签时读取记录，onConfigure 只由管理员空态使用，不写入配置。
+ * 同一时段优先采用当前授权快照，onConfigure 只由管理员空态使用，不写入配置。
  * 只有本人进行中的周期显示余额卡，调整仍要求后台逐行授权，失败时不显示虚假成功。 */
 export default function BudgetCycleOverview({
   view,
@@ -26,7 +63,7 @@ export default function BudgetCycleOverview({
   currentUserID,
   accessToken,
   onRefresh,
-  historyOnly,
+  canExport,
   onConfigure,
 }: {
   view: BudgetCycleView;
@@ -34,21 +71,33 @@ export default function BudgetCycleOverview({
   currentUserID?: string | null;
   accessToken: string;
   onRefresh: () => void;
-  historyOnly: boolean;
+  canExport?: boolean;
   onConfigure?: () => void;
 }) {
   const { t, locale } = useI18n();
-  const [cycle, pickCycle] = useState(historyOnly ? "*" : "");
+  const [cycle, pickCycle] = useState("");
   const [editing, setEditing] = useState<BudgetCyclePeriod | null>(null);
   const [notice, setNotice] = useState("");
   const [releasing, setReleasing] = useState<BudgetCyclePeriod | null>(null);
   const historyOptions = {
     queryKey: ["budget-cycle-history", accessToken, organizationID],
     queryFn: () => budgetCycleAPI.periods(accessToken, organizationID),
-    enabled: !!cycle,
+
     retry: false,
   };
   const history = useQuery(historyOptions);
+  const periods = periodWindows(view.periods, history.data?.periods ?? []);
+  const selected = periods.find((p) => p.key === cycle) ?? periods[0];
+  const live = selected?.current ?? true;
+  const loading = history.isPending && !view.periods.length;
+  /** 按选中的起止时间切换周期，关闭旧周期的提示与弹窗，不触发任何写入。 */
+  function selectPeriod(key: string) {
+    pickCycle(key);
+    setNotice("");
+    setEditing(null);
+    setReleasing(null);
+  }
+  const subset = selected?.rows ?? [];
   /** 调整成功后关闭窗口并刷新真实账本；参数为服务端周期，不在本地推算剩余额度或伪造审计记录。 */
   const saved = (_period: BudgetCyclePeriod) => {
     setEditing(null);
@@ -64,63 +113,63 @@ export default function BudgetCycleOverview({
   };
 
   return (
-    <section className="min-w-0 space-y-4" aria-label={t(cycle ? "budgetCycles.history" : "budgetCycles.overview")}>
+    <section className="min-w-0 space-y-4" aria-label={t(!live ? "budgetCycles.history" : "budgetCycles.overview")}>
       {notice && (
         <p role="status" className="text-sm text-emerald-700 dark:text-emerald-400">
           {t(`budgetCycles.${notice}`)}
         </p>
       )}
-      <label className="flex flex-wrap items-center gap-3 text-sm font-medium">
-        {t("monthlyForms.studio.period")}
-        <MonthlySelect value={cycle} onChange={(e) => pickCycle(e.target.value)}>
-          <option value="">{t("monthlyForms.studio.current")}</option>
-          <option value="*">{t("budgetCycles.history")}</option>
-          {Array.from(new Set(history.data?.periods.map((x) => x.start_at) ?? []))
-            .sort()
-            .reverse()
-            .map((x) => (
-              <option value={x} key={x}>
-                {formatBudgetCycleDate(x, locale, "Asia/Shanghai")}
-              </option>
-            ))}
-        </MonthlySelect>
-      </label>
-      {!cycle && (
-        <CurrentPeriods
-          view={view}
-          currentUserID={currentUserID}
-          onConfigure={onConfigure}
-          onAdjust={setEditing}
-          onRelease={setReleasing}
-        />
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        {!!periods.length && (
+          <label className="grid min-w-0 max-w-full gap-1.5 text-sm font-medium">
+            {t("monthlyForms.studio.periodRange")}
+            <MonthlySelect
+              className="max-w-full truncate"
+              value={selected.key}
+              onChange={(e) => selectPeriod(e.target.value)}
+            >
+              {periods.map((p) => (
+                <option key={p.key} value={p.key}>
+                  {t(p.current ? "monthlyForms.studio.nowPeriod" : "monthlyForms.studio.pastPeriod")} ·{" "}
+                  {formatBudgetCycleDate(p.start, locale, "Asia/Shanghai")} —{" "}
+                  {formatBudgetCycleDate(p.end, locale, "Asia/Shanghai")}
+                </option>
+              ))}
+            </MonthlySelect>
+          </label>
+        )}
+        {canExport && (
+          <BudgetCycleExport
+            key={selected?.key ?? "custom"}
+            accessToken={accessToken}
+            organizationID={organizationID}
+            period={selected}
+          />
+        )}
+      </div>
+      <BudgetCycleError error={history.error} />
+      {history.isError && (
+        <Button variant="outline" onClick={() => history.refetch()}>
+          {t("budgetCycles.retry")}
+        </Button>
       )}
-      {cycle && (
-        <div className="space-y-3">
-          <BudgetCycleError error={history.error} />
-          {history.isPending && <p role="status">{t("budgetCycles.loading")}</p>}
-          {history.isError && (
-            <Button variant="outline" onClick={() => history.refetch()}>
-              {t("budgetCycles.retry")}
-            </Button>
-          )}
-          {history.data &&
-            !history.isError &&
-            (history.data.periods.length ? (
-              <>
-                <p className="text-sm text-muted-foreground">{t("budgetCycles.historyHint")}</p>
-                <PeriodTable
-                  periods={history.data.periods
-                    .filter((p) => cycle === "*" || cycle === p.start_at)
-                    .map((p) => ({ ...p, can_adjust: false, can_release: false }))}
-                  onAdjust={setEditing}
-                  onRelease={setReleasing}
-                />
-              </>
-            ) : (
-              <MonthlyEmptyState icon={History} title={t("budgetCycles.noPeriods")} />
-            ))}
-        </div>
-      )}
+      {loading && <p role="status">{t("budgetCycles.loading")}</p>}
+      {!loading &&
+        (live ? (
+          <CurrentPeriods
+            key={selected?.key}
+            view={{ ...view, periods: subset }}
+            currentUserID={currentUserID}
+            onConfigure={onConfigure}
+            onAdjust={setEditing}
+            onRelease={setReleasing}
+          />
+        ) : (
+          <>
+            <p className="text-sm text-muted-foreground">{t("budgetCycles.historyHint")}</p>
+            <PeriodTable key={selected.key} periods={subset} onAdjust={setEditing} />
+          </>
+        ))}
       {releasing && (
         <ReleaseDialog
           period={releasing}

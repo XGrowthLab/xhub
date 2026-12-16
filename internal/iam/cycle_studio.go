@@ -318,7 +318,8 @@ func templateCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now ti
 			if err != nil {
 				return "", err
 			}
-			if !ok || in.Team != "" {
+			// 独立收集只关联归档，额度流程须有周期，禁止保存永远无法触发的组合。
+			if !ok || in.Team != "" || (in.Kind == "archive") == f.Linked {
 				return "", monthlyError("monthly_invalid", "form")
 			}
 			scope = "form:" + in.Form

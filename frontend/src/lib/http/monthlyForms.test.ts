@@ -208,3 +208,17 @@ it.each([
     expect((error as ApiError).body).toEqual(raw.startsWith("{") ? JSON.parse(raw) : raw);
   }
 });
+
+/** 筛选导出以 POST 正文传名单，空范围也不应降级为全量 GET。校验失败保留服务端错误，测试后统一回收模拟请求。 */
+it("does not expose filtered member IDs in the URL or fall back to a full export", async () => {
+  request.mockResolvedValueOnce(new Response("file"));
+  await fetchMonthlyReport("session", "f", "choices", { locale: "zh-CN", members: ["limited-id"] });
+  expect(lastRequest().url).not.toContain("limited-id");
+  expect(lastRequest()).toMatchObject({ method: "POST", body: { user_ids: ["limited-id"] } });
+  request.mockResolvedValueOnce(new Response("denied", { status: 403 }));
+  await expect(fetchMonthlyReport("session", "f", "choices", { locale: "en", members: [] })).rejects.toBeInstanceOf(
+    ApiError,
+  );
+  expect(lastRequest()).toMatchObject({ method: "POST", body: { user_ids: [] } });
+  expect(request).toHaveBeenCalledTimes(2);
+});

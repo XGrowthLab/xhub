@@ -1,5 +1,7 @@
 "use client";
 
+import CollectionRoster from "./CollectionRoster";
+import { type Operations, useStudioText } from "./studio";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download } from "lucide-react";
@@ -26,16 +28,24 @@ export default function MonthlyEntries({
   form,
   permissions,
   accessToken,
+  ops,
+  closed = false,
+  go,
 }: {
   form: MonthlyForm;
   permissions: MonthlyAction[];
   accessToken: string;
+  ops?: Operations;
+  closed?: boolean;
+  go?: (team: string) => void;
 }) {
   const { t, locale } = useI18n();
+  const { s, money } = useStudioText();
   const queryClient = useQueryClient();
   const readable = permissions.includes("entry.read");
   const entries = useQuery({
-    queryKey: ["monthly-entries", accessToken, form.id],
+    queryKey: ["monthly-entries", accessToken, form.id, closed],
+    refetchInterval: ops ? 30000 : false,
     queryFn: () => monthlyAPI.entries(accessToken, form.id),
     enabled: readable,
     retry: false,
@@ -51,6 +61,14 @@ export default function MonthlyEntries({
   const rows = entries.data?.entries ?? [];
   const canExport = permissions.includes("entry.export") || permissions.includes("usage.export");
   const canEdit = permissions.includes("entry.supplement") && rows.some((row) => row.can_supplement);
+  const legacyColumns = [
+    "employee",
+    "team",
+    "choice",
+    "submissionStatus",
+    "lastUpdated",
+    ...(canEdit ? ["actions"] : []),
+  ];
   const pages = Math.max(1, Math.ceil(rows.length / 25));
   const pageIndex = Math.min(page, pages - 1);
 
@@ -82,12 +100,12 @@ export default function MonthlyEntries({
   };
 
   /** 导出指定报表；参数为选择/用量类型，成功保存后给出提示，失败展示错误且不产生下载。 */
-  const exportReport = async (kind: "choices" | "usage") => {
+  const exportReport = async (kind: "choices" | "usage", members?: string[]) => {
     setBusy(true);
     setError(null);
     setNotice("");
     try {
-      saveMonthlyDownload(await fetchMonthlyReport(accessToken, form.id, kind, locale));
+      saveMonthlyDownload(await fetchMonthlyReport(accessToken, form.id, kind, members ? { locale, members } : locale));
       setNotice("exported");
     } catch (failure) {
       setError(failure);
@@ -105,29 +123,35 @@ export default function MonthlyEntries({
     setInvalid("");
   };
 
+  const correcting = ops && editing && editing.source !== "unfilled";
+  const unchanged = !!correcting && option === editing?.option_id;
   return (
-    <section className="space-y-4" aria-label={t("monthlyForms.entries")}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h3 className="font-semibold">{t("monthlyForms.entries")}</h3>
-        <div className="flex flex-wrap gap-2">
-          {permissions.includes("entry.export") && (
-            <Button variant="outline" disabled={busy} onClick={() => exportReport("choices")}>
-              <Download aria-hidden className="size-4" />
-              {t("monthlyForms.exportChoices")}
-            </Button>
+    <section className="space-y-4" aria-label={ops ? undefined : t("monthlyForms.entries")}>
+      {!ops && (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="font-semibold">{t("monthlyForms.entries")}</h3>
+            <div className="flex flex-wrap gap-2">
+              {permissions.includes("entry.export") && (
+                <Button variant="outline" disabled={busy} onClick={() => exportReport("choices")}>
+                  <Download aria-hidden className="size-4" />
+                  {t("monthlyForms.exportChoices")}
+                </Button>
+              )}
+              {permissions.includes("usage.export") && (
+                <Button variant="outline" disabled={busy} onClick={() => exportReport("usage")}>
+                  <Download aria-hidden className="size-4" />
+                  {t("monthlyForms.exportUsage")}
+                </Button>
+              )}
+            </div>
+          </div>
+          {canExport && (
+            <p className="text-xs text-muted-foreground">
+              {t(readable ? "monthlyForms.exportHint" : "monthlyForms.exportOnly")}
+            </p>
           )}
-          {permissions.includes("usage.export") && (
-            <Button variant="outline" disabled={busy} onClick={() => exportReport("usage")}>
-              <Download aria-hidden className="size-4" />
-              {t("monthlyForms.exportUsage")}
-            </Button>
-          )}
-        </div>
-      </div>
-      {canExport && (
-        <p className="text-xs text-muted-foreground">
-          {t(readable ? "monthlyForms.exportHint" : "monthlyForms.exportOnly")}
-        </p>
+        </>
       )}
       <MonthlyErrorNotice error={entries.error || (!editing ? error : null)} />
       {notice && (
@@ -135,7 +159,34 @@ export default function MonthlyEntries({
           {t(`monthlyForms.${notice}`)}
         </p>
       )}
-      {readable &&
+      {ops && (
+        <fieldset disabled={busy} className="min-w-0">
+          {readable && entries.isPending && <p role="status">{t("monthlyForms.loading")}</p>}
+          {entries.isError && (
+            <Button variant="outline" onClick={() => entries.refetch()}>
+              {t("monthlyForms.retry")}
+            </Button>
+          )}
+          {!entries.isError && (!readable || !entries.isPending) && (
+            <CollectionRoster
+              ops={ops}
+              form={form}
+              entries={readable ? rows : []}
+              closed={closed}
+              permissions={permissions}
+              edit={editEntry}
+              download={exportReport}
+              go={go}
+              reload={() => {
+                if (readable) void entries.refetch();
+                void ops.refresh();
+              }}
+            />
+          )}
+        </fieldset>
+      )}
+      {!ops &&
+        readable &&
         !entries.isError &&
         (entries.isPending ? (
           <p role="status">{t("monthlyForms.loading")}</p>
@@ -144,14 +195,7 @@ export default function MonthlyEntries({
             <Table className="min-w-[640px] table-fixed [&_td]:whitespace-normal [&_td]:break-words [&_th]:whitespace-normal">
               <TableHeader>
                 <TableRow>
-                  {[
-                    "employee",
-                    "team",
-                    "choice",
-                    "submissionStatus",
-                    "lastUpdated",
-                    ...(canEdit ? ["actions"] : []),
-                  ].map((key) => (
+                  {legacyColumns.map((key) => (
                     <TableHead
                       key={key}
                       className={({ employee: "w-[22%]", actions: "w-[14%]" } as Record<string, string>)[key]}
@@ -244,11 +288,15 @@ export default function MonthlyEntries({
         >
           <DialogContent>
             <DialogHeader>
-              <DialogTitle>{t("monthlyForms.supplementTitle", { name: editing.name || editing.email })}</DialogTitle>
+              <DialogTitle>
+                {correcting
+                  ? s("editTitle", { name: editing.name || editing.email })
+                  : t("monthlyForms.supplementTitle", { name: editing.name || editing.email })}
+              </DialogTitle>
               <DialogDescription>
                 {t("monthlyForms.reasonHint")}
                 {form.studio
-                  ? t("monthlyForms.studio.correctTip")
+                  ? s(form.linked ? "verifyAgain" : "correctArchive")
                   : form.linked && t("monthlyForms.benefits.correction")}
               </DialogDescription>
             </DialogHeader>
@@ -259,12 +307,26 @@ export default function MonthlyEntries({
               </p>
             )}
             <fieldset disabled={busy} className="space-y-4">
+              {ops && (
+                <div className="rounded-lg bg-muted/40 p-3 text-sm">
+                  <p>
+                    {editing.team_name} · {editing.email}
+                  </p>
+                  <p>
+                    {s("beforeChoice")} ·{" "}
+                    {editing.source === "unfilled"
+                      ? s("unanswered")
+                      : form.options.find((o) => o.id === editing.option_id)?.label}
+                  </p>
+                </div>
+              )}
               <label className="grid gap-2 text-sm font-medium">
-                {t("monthlyForms.choice")}
+                {ops ? s("afterChoice") : t("monthlyForms.choice")}
                 <MonthlySelect value={option} onChange={(event) => setOption(event.target.value)}>
                   {form.options.map((item) => (
                     <option key={item.id} value={item.id}>
                       {item.label}
+                      {ops && form.linked && item.amount_usd != null ? " · " + money(item.amount_usd) : ""}
                     </option>
                   ))}
                 </MonthlySelect>
@@ -279,12 +341,19 @@ export default function MonthlyEntries({
                 />
               </label>
             </fieldset>
+            {unchanged && (
+              <p role="status" className="text-sm text-muted-foreground">
+                {s("keepEntry")}
+              </p>
+            )}
             <DialogFooter>
               <Button variant="outline" disabled={busy} onClick={() => setEditing(null)}>
                 {t("monthlyForms.cancel")}
               </Button>
-              <Button disabled={busy} onClick={save}>
-                {t(busy ? "monthlyForms.pending" : "monthlyForms.saveCorrection")}
+              <Button disabled={busy || unchanged} onClick={save}>
+                {correcting && !busy
+                  ? s("editEntry")
+                  : t(busy ? "monthlyForms.pending" : "monthlyForms.saveCorrection")}
               </Button>
             </DialogFooter>
           </DialogContent>

@@ -193,8 +193,12 @@ export default function MonthlyRoles({
           return type ? [{ ...m, type }] : [];
         })
       : [];
+  const teamNames = new Map(organization.teams.map((t) => [t.id, t.name]));
+  const memberNames = new Map(organization.members?.map((m) => [m.id, m.name || m.email]));
   const visibleMembers = (organization.members ?? []).filter((member) =>
-    `${member.name} ${member.email}`.toLocaleLowerCase().includes(search.toLocaleLowerCase()),
+    `${member.name} ${member.email} ${member.id} ${teamNames.get(member.team_id ?? "") ?? ""}`
+      .toLocaleLowerCase()
+      .includes(search.toLocaleLowerCase()),
   );
 
   /** 打开独立成员授权窗口；参数为已读角色，复制成员列表并清理筛选和错误，不直接修改后台授权。 */
@@ -243,13 +247,23 @@ export default function MonthlyRoles({
                   {t("monthlyForms.memberCount", { count: role.user_ids.length })}
                 </span>
               </div>
+              {role.user_ids.length > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  {role.user_ids
+                    .map((id) => memberNames.get(id))
+                    .filter(Boolean)
+                    .slice(0, 5)
+                    .join(" · ")}
+                  {role.user_ids.length > 5 && " …"}
+                </p>
+              )}
               <ul className="space-y-2 text-sm">
                 {role.grants.map((grant) => (
                   <li key={grant.action} className="flex justify-between gap-3">
                     <span>{t(`monthlyForms.permission.${grant.action.replace(".", "_")}`)}</span>
                     <span className="text-muted-foreground">
                       {grant.team_ids.length
-                        ? t("monthlyForms.teamCount", { count: grant.team_ids.length })
+                        ? grant.team_ids.map((id) => teamNames.get(id) || t("budgetCycles.unknownTeam")).join(" · ")
                         : t("monthlyForms.allScope")}
                     </span>
                   </li>
@@ -319,6 +333,7 @@ export default function MonthlyRoles({
               </label>
               <fieldset className="space-y-3">
                 <legend className="mb-3 text-sm font-semibold">{t("monthlyForms.permissions")}</legend>
+                <p className="text-xs text-muted-foreground">{t("monthlyForms.studio.scopeWarning")}</p>
                 {monthlyActions
                   .slice()
                   .sort(
@@ -355,7 +370,10 @@ export default function MonthlyRoles({
                                 setEditor({
                                   ...editor,
                                   grants: event.target.checked
-                                    ? [...editor.grants, { action, team_ids: [] }]
+                                    ? [
+                                        ...editor.grants,
+                                        { action, team_ids: action === "workflow.manage" ? [] : ["__select_team__"] },
+                                      ]
                                     : editor.grants.filter((item) => item.action !== action),
                                 })
                               }
@@ -364,6 +382,14 @@ export default function MonthlyRoles({
                           </label>
                           {grant && action === "workflow.manage" && (
                             <p className="mt-2 text-xs text-muted-foreground">{t("monthlyForms.studio.org")}</p>
+                          )}
+                          {grant && action === "entry.supplement" && (
+                            <p className="ml-6 text-sm text-muted-foreground">
+                              {t("monthlyForms.studio.requiresRead")}
+                            </p>
+                          )}
+                          {grant && action === "cycle.confirm" && (
+                            <p className="ml-6 text-sm text-muted-foreground">{t("monthlyForms.studio.grantHint")}</p>
                           )}
                           {grant && action !== "workflow.manage" && (
                             <GrantScope
@@ -434,7 +460,10 @@ export default function MonthlyRoles({
                       }
                     />
                     <span className="min-w-0">
-                      <span className="block font-medium">{member.name || member.email}</span>
+                      <span className="block font-medium">
+                        {member.name || member.email} ·{" "}
+                        {teamNames.get(member.team_id ?? "") || t("budgetCycles.unknownTeam")}
+                      </span>
                       <span className="block break-all text-xs text-muted-foreground">{member.email}</span>
                     </span>
                   </label>

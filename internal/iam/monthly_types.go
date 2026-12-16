@@ -96,6 +96,7 @@ func (MonthlyForm) TableName() string { return "monthly_forms" }
 // MonthlyEntry 保存发布时的员工身份及最终答卷；未填记录仍存在，OptionID 为空时采用表单默认选项。
 type MonthlyEntry struct {
 	OriginalOption    string     `xorm:"'original_option'" json:"original_option,omitempty"`
+	AppliedOptionID   string     `xorm:"-" json:"applied_option_id,omitempty"`
 	Verified          bool       `json:"verified"`
 	FormID            string     `xorm:"pk 'form_id'" json:"form_id"`
 	UserID            string     `xorm:"pk 'user_id'" json:"user_id"`

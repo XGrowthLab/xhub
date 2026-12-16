@@ -41,6 +41,22 @@ func monthlyExportAction(kind string) (string, error) {
 // CreateMonthlyExport 按实时权限产生完整且不可变的报表快照；选择表和用量表使用各自动作，不沿用查看权限。
 // 返回版本化 JSON 数据供 HTTP 编码为 XLSX；包含未填与零用量员工，记录审计但不修改任何预算。
 func (db *DB) CreateMonthlyExport(ctx context.Context, by Actor, formID, kind string) (*MonthlyExport, error) {
+	return db.createMonthlySnapshot(ctx, by, formID, kind, nil)
+}
+
+// CreateFilteredMonthlyExport 按前台当前筛选到的人员生成独立快照，调用者仍需独立导出权限。
+// 拒绝空列表和重复编号，不能让一次范围错误降级成导出全员。
+func (db *DB) CreateFilteredMonthlyExport(ctx context.Context, by Actor, formID, kind string, ids []string) (*MonthlyExport, error) {
+	valid, err := monthlyIDs(ids, 1000, "user_ids")
+	if err != nil || len(valid) == 0 {
+		return nil, monthlyError("monthly_invalid", "user_ids")
+	}
+	return db.createMonthlySnapshot(ctx, by, formID, kind, valid)
+}
+
+// createMonthlySnapshot 在同一事务内重读导出范围并构造选择或用量快照。
+// ids 为 nil 仅用于原有全量路径，指定员工有任意一人越权或已不在名单则整次拒绝。
+func (db *DB) createMonthlySnapshot(ctx context.Context, by Actor, formID, kind string, ids []string) (*MonthlyExport, error) {
 	action, err := monthlyExportAction(kind)
 	if err != nil {
 		return nil, err
@@ -57,6 +73,22 @@ func (db *DB) CreateMonthlyExport(ctx context.Context, by Actor, formID, kind st
 		entries, err := monthlyEntriesFor(s, f, a, action, false)
 		if err != nil {
 			return err
+		}
+		if ids != nil {
+			people := map[string]bool{}
+			for _, id := range ids {
+				people[id] = true
+			}
+			filtered := make([]MonthlyEntry, 0, len(ids))
+			for _, e := range entries {
+				if people[e.UserID] {
+					filtered = append(filtered, e)
+				}
+			}
+			if len(filtered) != len(ids) {
+				return monthlyError("monthly_forbidden", action)
+			}
+			entries = filtered
 		}
 		rows := make([]MonthlyExportRow, 0, len(entries))
 		for _, e := range entries {

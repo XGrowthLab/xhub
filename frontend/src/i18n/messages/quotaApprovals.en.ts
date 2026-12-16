@@ -24,7 +24,7 @@ export const quotaApprovals = {
   empty: "No requests yet.",
   emptyInbox: "No requests currently need your attention.",
   noPeriod: "There is no active allowance period available for a request.",
-  disabled: "Allowance requests are not enabled for this organization.",
+  disabled: "The legacy request workflow is off. Use the list above for requests in the new workflow.",
   requestPermission:
     "You do not have permission to request an increase. Ask an organization administrator to assign the appropriate role.",
   details: "View request",

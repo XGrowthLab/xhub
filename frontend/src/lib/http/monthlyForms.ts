@@ -40,7 +40,8 @@ function formInput(body: FormSaveInput) {
     closes_at: body.closes_at,
     period_start: body.period_start,
     period_end: body.period_end,
-    options: body.options.map(({ id, label, amount_usd, reimbursement_usd, note, reimbursement_text }) => ({
+    options: body.options.map(({ id, label, amount_usd, reimbursement_usd, note, reimbursement_text, pool_usd }) => ({
+      ...(pool_usd != null ? { pool_usd } : {}),
       ...(note ? { note } : {}),
       ...(reimbursement_text ? { reimbursement_text } : {}),
       id,
@@ -162,16 +163,23 @@ export const monthlyAPI = {
     client.delete(`/monthly-roles/${encodeURIComponent(id)}`, { accessToken, query: { organization_id, revision } }),
 };
 
-/** 获取后台生成的 Excel；参数为会话、期次、报表类型和界面语言，返回文件内容与安全文件名。
+/** 获取后台生成的 Excel；参数为会话、期次、报表类型和语言或带成员筛选的导出范围，返回文件内容与安全文件名。
  * 月度导出按钮调用；保留服务端错误详情，失败不产生空下载文件，不通过查询参数发送凭据。 */
 export async function fetchMonthlyReport(
   accessToken: string,
   id: string,
   kind: "choices" | "usage",
-  locale: string,
+  scope: string | { locale: string; members: string[] },
 ): Promise<{ blob: Blob; filename: string }> {
+  const { locale, members } = typeof scope === "string" ? { locale: scope, members: undefined } : scope;
   const url = `${getRequestBaseUrl()}/monthly-forms/${encodeURIComponent(id)}/export?${new URLSearchParams({ kind, locale })}`;
-  const response = await fetch(url, { headers: { [getAuthHeaderName()]: `Bearer ${accessToken}` } });
+  const response = await fetch(url, {
+    headers: {
+      [getAuthHeaderName()]: `Bearer ${accessToken}`,
+      ...(members ? { "Content-Type": "application/json" } : {}),
+    },
+    ...(members ? { method: "POST", body: JSON.stringify({ user_ids: members }) } : {}),
+  });
   if (!response.ok) {
     const raw = await response.text();
     let body: unknown = raw;

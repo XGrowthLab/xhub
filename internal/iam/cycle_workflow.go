@@ -48,23 +48,39 @@ type TicketBody struct {
 	Until        time.Time    `json:"until"`
 	Digest       string       `json:"digest,omitempty"`
 }
+
+// batchOutcome 是当前查看者有权看见的批次执行摘要。仅用于读取，不参与审批和发放决策。
+type batchOutcome struct {
+	Expired   int      `json:"expired"`
+	Applied   int      `json:"applied"`
+	Scheduled int      `json:"scheduled"`
+	Failed    int      `json:"failed"`
+	Batches   []string `json:"batches"`
+}
+
+// CycleTicket 记录冻结的审批节点和投票。展示字段按实时授权生成，不写入表。
 type CycleTicket struct {
-	ID        string     `xorm:"pk 'id'" json:"id"`
-	Org       string     `json:"-"`
-	Requester string     `json:"requester"`
-	Team      string     `json:"team"`
-	Kind      string     `json:"kind"`
-	FormID    string     `xorm:"'form_id'" json:"form"`
-	State     string     `json:"state"`
-	Revision  int64      `json:"revision"`
-	StartAt   time.Time  `xorm:"'start_at'" json:"start"`
-	EndAt     time.Time  `xorm:"'end_at'" json:"end"`
-	CreatedAt time.Time  `xorm:"'created_at'" json:"created_at"`
-	Payload   TicketBody `xorm:"json" json:"payload"`
-	CanVote   bool       `xorm:"-" json:"can_vote"`
-	CanManage bool       `xorm:"-" json:"can_manage"`
-	Copied    bool       `xorm:"-" json:"copied"`
-	Mine      bool       `xorm:"-" json:"mine"`
+	Execution  *batchOutcome `xorm:"-" json:"execution,omitempty"`
+	BeforePlan string        `xorm:"-" json:"before_plan,omitempty"`
+	AfterPlan  string        `xorm:"-" json:"after_plan,omitempty"`
+	BeforeNote string        `xorm:"-" json:"before_note,omitempty"`
+	AfterNote  string        `xorm:"-" json:"after_note,omitempty"`
+	ID         string        `xorm:"pk 'id'" json:"id"`
+	Org        string        `json:"-"`
+	Requester  string        `json:"requester"`
+	Team       string        `json:"team"`
+	Kind       string        `json:"kind"`
+	FormID     string        `xorm:"'form_id'" json:"form"`
+	State      string        `json:"state"`
+	Revision   int64         `json:"revision"`
+	StartAt    time.Time     `xorm:"'start_at'" json:"start"`
+	EndAt      time.Time     `xorm:"'end_at'" json:"end"`
+	CreatedAt  time.Time     `xorm:"'created_at'" json:"created_at"`
+	Payload    TicketBody    `xorm:"json" json:"payload"`
+	CanVote    bool          `xorm:"-" json:"can_vote"`
+	CanManage  bool          `xorm:"-" json:"can_manage"`
+	Copied     bool          `xorm:"-" json:"copied"`
+	Mine       bool          `xorm:"-" json:"mine"`
 }
 
 // TableName 返回固定表名，不依赖租户输入。
@@ -277,18 +293,86 @@ func ticketVisible(s *xorm.Session, a *monthlyAccess, t *CycleTicket, now time.T
 	return false, nil
 }
 
+// batchOutcomeFor 按审批冻结指纹匹配当前有发放权的成员。范围缩小或答卷被替换时不猜测结果。
+// 批次编号只取提交后的真实尝试，失败和重试指向同一审批，成功人数只按当前行计一次。
+func batchOutcomeFor(t CycleTicket, rows map[string]DispatchRow, history map[[2]string][]CycleDispatch) *batchOutcome {
+	if t.Kind != "batch" || t.State != "approved" || len(t.Payload.Rows) == 0 {
+		return nil
+	}
+	out := &batchOutcome{}
+	seen := map[string]bool{}
+	for _, proof := range t.Payload.Rows {
+		r, ok := rows[proof]
+		if !ok || !r.Confirm || r.Team != t.Team || r.Form != t.FormID {
+			return nil
+		}
+		switch r.State {
+		case "applied":
+			out.Applied++
+		case "expired":
+			// 期末同时可能存在未确认与已发放两类记录，只有发放凭据才能证明执行成功。
+			if r.Granted {
+				out.Applied++
+			} else {
+				out.Expired++
+			}
+		case "scheduled":
+			out.Scheduled++
+		case "failed":
+			out.Failed++
+		}
+		for _, d := range history[[2]string{r.Form, r.User}] {
+			if !d.CreatedAt.Before(t.CreatedAt) && !seen[d.Batch] {
+				out.Batches = append(out.Batches, d.Batch)
+				seen[d.Batch] = true
+			}
+		}
+	}
+	return out
+}
+
 // ticketView 只向匹配角色返回单据和部门汇总，按组织约束，实时验证被撤销的授权。
 func ticketView(s *xorm.Session, a *monthlyAccess, now time.Time, v *CycleStudioView) error {
 	var tickets []CycleTicket
 	if err := s.Where("org=?", a.OrganizationID).Desc("created_at").Find(&tickets); err != nil {
 		return err
 	}
+	byProof := map[string]DispatchRow{}
+	for _, r := range v.Rows {
+		if r.proof != "" && r.Confirm {
+			byProof[r.proof] = r
+		}
+	}
+	history := map[[2]string][]CycleDispatch{}
+	for _, d := range v.History {
+		k := [2]string{d.FormID, d.UserID}
+		history[k] = append(history[k], d)
+	}
+	// 变更详情只对可见完整单据返回两个涉审选项，抄送摘要不读取原方案或报销信息。
+	choices := map[string]MonthlyForm{}
 	for _, t := range tickets {
+		frozen := t
 		ok, err := ticketVisible(s, a, &t, now)
 		if err != nil {
 			return err
 		}
 		if ok {
+			if len(t.Payload.Steps) > 0 {
+				t.Execution = batchOutcomeFor(frozen, byProof, history)
+				if t.Kind == "change" {
+					f, found := choices[t.FormID]
+					if !found {
+						if _, e := s.Where("organization_id=? AND id=?", a.OrganizationID, t.FormID).Cols("options", "title").Get(&f); e != nil {
+							return e
+						}
+						choices[t.FormID] = f
+					}
+					orig, target := benefitOption(&f, t.Payload.Original), benefitOption(&f, t.Payload.Target)
+					t.BeforePlan, t.AfterPlan = orig.Label, target.Label
+					t.BeforeNote, t.AfterNote = orig.ReimbursementText, target.ReimbursementText
+					t.Payload.Title = f.Title
+				}
+			}
 			v.Tickets = append(v.Tickets, t)
 		}
 	}

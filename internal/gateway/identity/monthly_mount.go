@@ -33,6 +33,7 @@ func mountMonthly(reg util.Registrar, g Gate) {
 	reg.Handle("GET /monthly-forms/{form_id}/entries", func(w http.ResponseWriter, r *http.Request) { MonthlyEntries(g, w, r) })
 	reg.Handle("PUT /monthly-forms/{form_id}/response", func(w http.ResponseWriter, r *http.Request) { MonthlyResponse(g, w, r) })
 	reg.Handle("PUT /monthly-forms/{form_id}/entries/{user_id}", func(w http.ResponseWriter, r *http.Request) { MonthlySupplement(g, w, r) })
+	reg.Handle("POST /monthly-forms/{form_id}/export", func(w http.ResponseWriter, r *http.Request) { MonthlyExport(g, w, r) })
 	reg.Handle("GET /monthly-forms/{form_id}/export", func(w http.ResponseWriter, r *http.Request) { MonthlyExport(g, w, r) })
 	reg.Handle("GET /monthly-exports/{export_id}", func(w http.ResponseWriter, r *http.Request) { MonthlyExportDownload(g, w, r) })
 	reg.Handle("GET /monthly-roles", func(w http.ResponseWriter, r *http.Request) { MonthlyRoles(g, w, r) })

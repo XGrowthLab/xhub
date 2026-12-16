@@ -39,7 +39,7 @@ function People({
   label: string;
 }) {
   const [query, setQuery] = useState("");
-  const { s } = useStudioText();
+  const { s: translate } = useStudioText();
   return (
     <fieldset className="space-y-2 rounded-lg border p-3">
       <legend className="px-1 font-medium">
@@ -47,14 +47,18 @@ function People({
       </legend>
       <Input
         type="search"
-        placeholder={s("find")}
-        aria-label={label + " · " + s("find")}
+        placeholder={translate("find")}
+        aria-label={label + " · " + translate("find")}
         value={query}
         onChange={(e) => setQuery(e.target.value)}
       />
       <div className="grid max-h-36 gap-1 overflow-auto">
         {org.members
-          ?.filter((m) => (m.name + " " + m.email).toLowerCase().includes(query.trim().toLowerCase()))
+          ?.filter((m) =>
+            (m.name + " " + m.email + " " + m.id + " " + (org.teams.find((t) => t.id === m.team_id)?.name ?? ""))
+              .toLowerCase()
+              .includes(query.trim().toLowerCase()),
+          )
           .map((m) => (
             <label key={m.id} className="flex items-center gap-2 rounded-md px-1 py-1.5 hover:bg-muted">
               <input
@@ -63,7 +67,10 @@ function People({
                 onChange={(e) => select(e.target.checked ? [...ids, m.id] : ids.filter((id) => id !== m.id))}
               />
               <span className="break-all">
-                {m.name} <small className="text-muted-foreground">{m.email}</small>
+                {m.name}{" "}
+                <small className="text-muted-foreground">
+                  {org.teams.find((t) => t.id === m.team_id)?.name} · {m.email}
+                </small>
               </span>
             </label>
           ))}
@@ -81,26 +88,26 @@ function StepEditor({
   org: Operations["org"];
   onEdit: (patch: Partial<Step>) => void;
 }) {
-  const { s } = useStudioText();
+  const { s: translate } = useStudioText();
   return (
     <>
       <div className="grid gap-3 sm:grid-cols-2">
         <label className={column}>
-          {s("node")}
+          {translate("node")}
           <Input required maxLength={80} value={step.name} onChange={(e) => onEdit({ name: e.target.value })} />
         </label>
         <label className={column}>
-          {s("mode")}
+          {translate("mode")}
           <MonthlySelect value={step.mode} onChange={(e) => onEdit({ mode: e.target.value })}>
             {["single", "all", "any"].map((mode) => (
               <option value={mode} key={mode}>
-                {s(mode)}
+                {translate(mode)}
               </option>
             ))}
           </MonthlySelect>
         </label>
         <label className={column}>
-          {s("threshold")}
+          {translate("threshold")}
           <Input
             type="number"
             min={0}
@@ -110,11 +117,11 @@ function StepEditor({
           />
         </label>
         <label className={column}>
-          {s("notify")}
+          {translate("notify")}
           <MonthlySelect value={step.notify} onChange={(e) => onEdit({ notify: e.target.value })}>
             {["submit", "enter", "finish"].map((id) => (
               <option value={id} key={id}>
-                {s("at_" + id)}
+                {translate("at_" + id)}
               </option>
             ))}
           </MonthlySelect>
@@ -125,7 +132,7 @@ function StepEditor({
             checked={step.lead}
             onChange={(e) => onEdit({ lead: e.target.checked, reviewers: [] })}
           />{" "}
-          {s("lead")}
+          {translate("lead")}
         </label>
         <label>
           <input
@@ -133,26 +140,26 @@ function StepEditor({
             checked={step.reimbursement}
             onChange={(e) => onEdit({ reimbursement: e.target.checked })}
           />{" "}
-          {s("reimbursement")}
+          {translate("reimbursement")}
         </label>
       </div>
       <div className="grid gap-3 md:grid-cols-2">
         {!step.lead && (
           <People
-            label={s("reviewers")}
+            label={translate("reviewers")}
             org={org}
             ids={step.reviewers ?? []}
             select={(reviewers) => onEdit({ reviewers })}
           />
         )}
-        <People label={s("cc")} org={org} ids={step.cc ?? []} select={(cc) => onEdit({ cc })} />
+        <People label={translate("cc")} org={org} ids={step.cc ?? []} select={(cc) => onEdit({ cc })} />
       </div>
     </>
   );
 }
 /** 编辑可复制方案或审批模板。模板只保存字段和配置，需通过关联面板显式采用版本。 */
 export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan" | "flow" } & Operations) {
-  const { s, money } = useStudioText(),
+  const { s: translate, money } = useStudioText(),
     plan = kind === "plan";
   const list = data.templates.filter((t) => t.kind === kind);
   const [editing, edit] = useState(false),
@@ -197,18 +204,18 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="flex items-center gap-2 text-base font-semibold">
           {plan ? <Layers size={19} className="text-primary" /> : <Route size={19} className="text-primary" />}
-          {s(kind + "Library")}
+          {translate(kind + "Library")}
           <span className="text-xs text-muted-foreground">{list.length}</span>
         </h3>
         <Button variant="outline" onClick={() => begin()}>
           <Plus size={16} />
-          {s("new" + kind)}
+          {translate("new" + kind)}
         </Button>
       </div>
-      <p className={hint}>{s(kind + "Tip")}</p>
+      <p className={hint}>{translate(kind + "Tip")}</p>
       {plan && drafts.length > 0 && (
         <label className={column}>
-          {s("import")}
+          {translate("import")}
           <MonthlySelect
             value=""
             onChange={(e) =>
@@ -219,7 +226,7 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
             }
           >
             <option disabled value="">
-              {s("choose")}
+              {translate("choose")}
             </option>
             {drafts.map((d) => (
               <option key={d.id} value={d.id}>
@@ -234,25 +241,28 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
           <div key={t.id} className="min-w-0 rounded-xl border bg-muted/15 p-3">
             <div className="flex items-center gap-2">
               <b className="min-w-0 flex-1 break-words">
-                {t.name} · v{t.version}
+                {translate("versionLabel", { name: t.name, version: t.version })}
               </b>
               <Button size="sm" variant="ghost" onClick={() => begin(t)}>
-                {s("copy")}
+                {translate("copy")}
               </Button>
             </div>
             {plan ? (
               t.spec.options?.map((o) => (
                 <p key={o.id} className="flex flex-wrap justify-between gap-1 py-1 text-muted-foreground">
                   <span>
-                    {o.label} {o.id === t.spec.default && s("def")}
+                    {o.label} {o.id === t.spec.default && translate("def")}
                   </span>
                   <span className="font-medium tabular-nums text-foreground">
-                    {money(o.amount_usd ?? 0)} {o.pool_usd != null && " · " + s("pool") + " " + money(o.pool_usd)}
+                    {money(o.amount_usd ?? 0)}{" "}
+                    {o.pool_usd != null && " · " + translate("pool") + " " + money(o.pool_usd)}
                   </span>
                 </p>
               ))
             ) : (
-              <p className={hint}>{t.spec.steps?.map((node) => node.name + " · " + s(node.mode)).join(" → ")}</p>
+              <p className={hint}>
+                {t.spec.steps?.map((node) => node.name + " · " + translate(node.mode)).join(" → ")}
+              </p>
             )}
           </div>
         ))}
@@ -260,18 +270,19 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
       {editing && (
         <form className="space-y-4 rounded-xl border border-primary/30 p-4" onSubmit={saveTemplate}>
           <label className={column}>
-            {s("name")}
+            {translate("name")}
             <Input required autoFocus value={name} maxLength={80} onChange={(e) => rename(e.target.value)} />
           </label>
-          {base && <p className={hint}>{s("versionTip")}</p>}
-          {version < 0 && <p role="alert">{s("duplicate")}</p>}
+          {base && <p className={hint}>{translate("versionTip")}</p>}
+          {version < 0 && <p role="alert">{translate("duplicate")}</p>}
           {plan ? (
             <>
               <label className="mr-5">
-                <input type="radio" checked={!def} onChange={() => setDefault("")} /> {s("noDef")}
+                <input type="radio" checked={!def} onChange={() => setDefault("")} /> {translate("noDef")}
               </label>
               <label>
-                <input type="checkbox" checked={pool} onChange={(e) => setPool(e.target.checked)} /> {s("poolOpt")}
+                <input type="checkbox" checked={pool} onChange={(e) => setPool(e.target.checked)} />{" "}
+                {translate("poolOpt")}
               </label>
               {options.map((o, i) => {
                 /** 仅替换当前选项；数字空值保留为空，避免误设为零。 */
@@ -280,11 +291,11 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
                 return (
                   <div key={o.id} className="grid gap-3 rounded-xl bg-muted/40 p-3 sm:grid-cols-2 lg:grid-cols-3">
                     <label className={column}>
-                      {s("label")} {i + 1}
+                      {translate("label")} {i + 1}
                       <Input required value={o.label} onChange={(e) => patch({ label: e.target.value })} />
                     </label>
                     <label className={column}>
-                      {s("usd")}
+                      {translate("usd")}
                       <Input
                         required
                         type="number"
@@ -296,7 +307,7 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
                     </label>
                     {pool && (
                       <label className={column}>
-                        {s("poolAmount")}
+                        {translate("poolAmount")}
                         <Input
                           required
                           type="number"
@@ -309,7 +320,7 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
                     )}
                     {(["note", "reimbursement_text"] as const).map((k) => (
                       <label key={k} className={column}>
-                        {s(k)}
+                        {translate(k)}
                         <Input value={o[k] ?? ""} maxLength={300} onChange={(e) => patch({ [k]: e.target.value })} />
                       </label>
                     ))}
@@ -321,7 +332,7 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
                           checked={def === o.id}
                           onChange={() => setDefault(o.id)}
                         />{" "}
-                        {s("def")}
+                        {translate("def")}
                       </label>
                       <Button
                         type="button"
@@ -329,7 +340,7 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
                         disabled={def === o.id}
                         onClick={() => setOptions(options.filter((x) => x.id !== o.id))}
                       >
-                        {s("remove")}
+                        {translate("remove")}
                       </Button>
                     </div>
                   </div>
@@ -341,16 +352,16 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
                 disabled={options.length >= 20}
                 onClick={() => setOptions([...options, blankOption(crypto.randomUUID())])}
               >
-                {s("addOption")}
+                {translate("addOption")}
               </Button>
             </>
           ) : (
             <>
-              <p className={hint}>{s("flowRule")}</p>
+              <p className={hint}>{translate("flowRule")}</p>
               {steps.map((st, i) => (
                 <fieldset className="space-y-3 rounded-xl border p-4" key={i}>
                   <legend className="px-1 text-sm font-semibold">
-                    {s("step")} {i + 1}
+                    {translate("step")} {i + 1}
                   </legend>
                   <StepEditor
                     org={org}
@@ -363,7 +374,7 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
                     disabled={steps.length === 1}
                     onClick={() => setSteps(steps.filter((_, k) => k !== i))}
                   >
-                    {s("remove")}
+                    {translate("remove")}
                   </Button>
                 </fieldset>
               ))}
@@ -373,20 +384,20 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
                 disabled={steps.length >= 12}
                 onClick={() => setSteps([...steps, blankStep()])}
               >
-                {s("addStep")}
+                {translate("addStep")}
               </Button>
             </>
           )}
           {!plan && (
             <FlowPreview amount={trial} steps={steps} price={setTrial} reimburse={expense} toggle={setExpense} />
           )}
-          {invalid && <p className={hint}>{s(plan ? "missingChoice" : "missingStep")}</p>}
+          {invalid && <p className={hint}>{translate(plan ? "missingChoice" : "missingStep")}</p>}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={() => edit(false)}>
-              {s("cancel")}
+              {translate("cancel")}
             </Button>
             <Button type="submit" disabled={invalid || version < 0 || !name.trim()}>
-              {s("saveVersion")} · v{Math.max(1, version + 1)}
+              {translate("versionLabel", { name: translate("saveVersion"), version: Math.max(1, version + 1) })}
             </Button>
           </div>
         </form>
@@ -413,18 +424,19 @@ function FlowPreview({
   reimburse: boolean;
   toggle: (v: boolean) => void;
 }) {
-  const { s } = useStudioText();
+  const { s: translate } = useStudioText();
   const visible = previewSteps(steps, Number(amount), reimburse);
   return (
     <div className="space-y-3 rounded-lg bg-muted/40 p-3">
       <div className="flex flex-wrap items-center gap-4">
-        <b>{s("flowPreview")}</b>
+        <b>{translate("flowPreview")}</b>
         <label className="flex flex-wrap items-center gap-2">
-          {s("flowTrial")}
+          {translate("flowTrial")}
           <Input type="number" className="w-28" value={amount} onChange={(e) => price(e.target.value)} />
         </label>
         <label>
-          <input type="checkbox" checked={reimburse} onChange={(e) => toggle(e.target.checked)} /> {s("reimbursement")}
+          <input type="checkbox" checked={reimburse} onChange={(e) => toggle(e.target.checked)} />{" "}
+          {translate("reimbursement")}
         </label>
       </div>
       <ol className="flex flex-wrap gap-2">
@@ -434,35 +446,39 @@ function FlowPreview({
               {i + 1} · {step.name}
             </b>
             <p className="text-xs text-muted-foreground">
-              {s(step.mode)} · {step.lead ? s("lead") : s("people", { n: step.reviewers.length })}{" "}
+              {translate(step.mode)} ·{" "}
+              {step.lead ? translate("lead") : translate("people", { n: step.reviewers.length })}{" "}
               {step.cc?.length > 0 &&
-                " · " + s("flowCopy", { n: step.cc.length }) + " · " + s("at_" + (step.notify || "enter"))}
+                " · " +
+                  translate("flowCopy", { n: step.cc.length }) +
+                  " · " +
+                  translate("at_" + (step.notify || "enter"))}
             </p>
           </li>
         ))}
       </ol>
-      <p className={hint}>{s(visible.length ? "flowMemo" : "noRoute")}</p>
+      <p className={hint}>{translate(visible.length ? "flowMemo" : "noRoute")}</p>
     </div>
   );
 }
 
 /** 为触发场景选择明确范围与版本，展示已生效映射。后端按原关联做并发检查。 */
 function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "accessToken">) {
-  const { s } = useStudioText();
+  const { s: translate } = useStudioText();
   const [kind, setKind] = useState("change"),
     [scope, setScope] = useState("org"),
     [template, setTemplate] = useState("");
   const flows = data.templates.filter((t) => t.kind === "flow");
   const [amount, price] = useState("0"),
     [reimburse, toggle] = useState(false);
-  const names: Record<string, string> = { org: s("org") };
+  const names: Record<string, string> = { org: translate("org") };
   org.teams.forEach((t) => {
-    names["team:" + t.id] = s("team") + " · " + t.name;
+    names["team:" + t.id] = translate("team") + " · " + t.name;
   });
   forms
     .filter((f) => f.studio && !f.voided)
     .forEach((f) => {
-      names["form:" + f.id] = s("form") + " · " + f.title;
+      names["form:" + f.id] = translate("form") + " · " + f.month + " · " + f.title;
     });
   const old = data.links.find((l) => l.trigger === kind && l.scope === scope)?.template ?? "";
   /** 切换触发动作时丢弃旧目标，避免误用先前选中的表单和版本。 */
@@ -475,29 +491,29 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
     after = flows.find((f) => f.id === template);
   return (
     <div className="space-y-3 border-t pt-4">
-      <h3 className="text-base font-semibold">{s("links")}</h3>
-      <p className={hint}>{s("priority")}</p>
+      <h3 className="text-base font-semibold">{translate("links")}</h3>
+      <p className={hint}>{translate("priority")}</p>
       {data.links.map((l) => (
         <div className="flex flex-wrap justify-between gap-1 rounded-md bg-muted/40 p-2" key={l.trigger + l.scope}>
           <span>
-            {names[l.scope] ?? s("unavailable")} · {s(l.trigger)}
+            {names[l.scope] ?? translate("unavailable")} · {translate(l.trigger)}
           </span>
           <strong>{flows.filter((t) => l.template === t.id).map((t) => t.name + " · v" + t.version)}</strong>
         </div>
       ))}
       <div className="grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <label className={column}>
-          {s("trigger")}
+          {translate("trigger")}
           <MonthlySelect value={kind} onChange={(e) => changeTrigger(e.target.value)}>
             {["archive", "change", "increase", "department", "batch"].map((k) => (
               <option key={k} value={k}>
-                {s(k)}
+                {translate(k)}
               </option>
             ))}
           </MonthlySelect>
         </label>
         <label className={column}>
-          {s("scope")}
+          {translate("scope")}
           <MonthlySelect
             value={scope}
             onChange={(e) => {
@@ -506,7 +522,12 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
             }}
           >
             {Object.entries(names)
-              .filter(([k]) => kind !== "department" || !k.startsWith("form:"))
+              .filter(
+                ([k]) =>
+                  !k.startsWith("form:") ||
+                  (kind !== "department" &&
+                    forms.some((f) => "form:" + f.id === k && Boolean(f.linked) !== (kind === "archive"))),
+              )
               .map(([k, n]) => (
                 <option key={k} value={k}>
                   {n}
@@ -515,12 +536,12 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
           </MonthlySelect>
         </label>
         <label className={column}>
-          {s("flow")}
+          {translate("flow")}
           <MonthlySelect value={template} onChange={(e) => setTemplate(e.target.value)}>
-            <option value="">{s("choose")}</option>
+            <option value="">{translate("choose")}</option>
             {flows.map((t) => (
               <option key={t.id} value={t.id}>
-                {t.name} · v{t.version}
+                {translate("versionLabel", { name: t.name, version: t.version })}
               </option>
             ))}
           </MonthlySelect>
@@ -537,7 +558,7 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
             })
           }
         >
-          {s("link")}
+          {translate("link")}
         </Button>
       </div>
       {before && after && before.id !== after.id && <FlowDifference org={org} before={before} after={after} />}
@@ -580,7 +601,7 @@ export function comparePlans(left: MonthlyForm, right: MonthlyForm) {
 }
 /** 只比较起止时刻完全相同且已绑定的两张表。多周期并存时切换基准后自动收窄候选范围。 */
 function PlanComparison({ forms }: { forms: MonthlyForm[] }) {
-  const { s, money } = useStudioText(),
+  const { s: translate, money } = useStudioText(),
     [base, setBase] = useState(""),
     [other, setOther] = useState("");
   const same = (a: MonthlyForm, b: MonthlyForm) =>
@@ -592,10 +613,10 @@ function PlanComparison({ forms }: { forms: MonthlyForm[] }) {
     b = peers.find((f) => f.id === other) ?? peers[0];
   return (
     <details className="rounded-xl border bg-muted/20 p-3">
-      <summary className="cursor-pointer font-medium text-primary">{s("diffPlan")}</summary>
+      <summary className="cursor-pointer font-medium text-primary">{translate("diffPlan")}</summary>
       <div className="mt-3 grid gap-2 sm:grid-cols-2">
         <label className={column}>
-          {s("baseline")}
+          {translate("baseline")}
           <MonthlySelect
             value={a.id}
             onChange={(e) => {
@@ -611,7 +632,7 @@ function PlanComparison({ forms }: { forms: MonthlyForm[] }) {
           </MonthlySelect>
         </label>
         <label className={column}>
-          {s("comparePlan")}
+          {translate("comparePlan")}
           <MonthlySelect value={b.id} onChange={(e) => setOther(e.target.value)}>
             {peers.map((f) => (
               <option key={f.id} value={f.id}>
@@ -631,19 +652,21 @@ function PlanComparison({ forms }: { forms: MonthlyForm[] }) {
               {o ? (
                 <>
                   <span>{o.label}</span>{" "}
-                  {o.id === (i ? b : a).default_option_id && <span className="text-xs text-primary">{s("def")}</span>}
+                  {o.id === (i ? b : a).default_option_id && (
+                    <span className="text-xs text-primary">{translate("def")}</span>
+                  )}
                   <b className="block tabular-nums">{money(o.amount_usd ?? 0)}</b>
                   <p className="text-xs text-muted-foreground">
                     {o.reimbursement_text} {o.note}
                   </p>
                   {o.pool_usd != null && (
                     <small>
-                      {s("pool")} {money(o.pool_usd)}
+                      {translate("pool")} {money(o.pool_usd)}
                     </small>
                   )}
                 </>
               ) : (
-                <span className="text-muted-foreground">{s("invalidCountry")}</span>
+                <span className="text-muted-foreground">{translate("invalidCountry")}</span>
               )}
             </div>
           ))}
@@ -654,7 +677,7 @@ function PlanComparison({ forms }: { forms: MonthlyForm[] }) {
 }
 /** 对照同一周期中各范围、选项和默认值。只允许关联未发布草稿，发布后保留版本快照。 */
 export function Binding({ org, data, forms, form, send }: Operations & { form?: MonthlyForm }) {
-  const { s, date, money } = useStudioText();
+  const { s: translate, date, money } = useStudioText();
   const [id, setID] = useState(""),
     [tpl, setTpl] = useState(""),
     [until, setUntil] = useState("");
@@ -671,13 +694,18 @@ export function Binding({ org, data, forms, form, send }: Operations & { form?: 
   return (
     <section className={box}>
       <div className="flex flex-wrap justify-between gap-2">
-        <h3 className="text-base font-semibold">{s("mapping")}</h3>
+        <h3 className="text-base font-semibold">{translate("mapping")}</h3>
         <span className="text-sm font-medium text-primary">
-          {data.next ? date(data.next) + " — " + date(data.end) : s("noCycle")}
+          {data.next && (
+            <>
+              {date(data.next)} — {date(data.end)}
+            </>
+          )}
+          {!data.next && !list.some((f) => f.linked) && translate("noCycle")}
         </span>
       </div>
-      <p className={hint}>{s("mapTip")}</p>
-      {!list.length && <p className="rounded-lg bg-muted/50 p-4">{s("noDraft")}</p>}
+      <p className={hint}>{translate("mapTip")}</p>
+      {!list.length && <p className="rounded-lg bg-muted/50 p-4">{translate("noDraft")}</p>}
       {list.map((f) => {
         const p = plans.find((t) => t.id === f.template_id);
         return (
@@ -687,19 +715,22 @@ export function Binding({ org, data, forms, form, send }: Operations & { form?: 
               <p className="mt-1 text-xs text-muted-foreground">
                 {f.team_ids?.length
                   ? f.team_ids.map((id) => org.teams.find((t) => t.id === id)?.name).join(" · ")
-                  : s("org")}{" "}
-                {f.user_ids?.length ? s("people", { n: f.user_ids.length }) : ""}
+                  : translate("org")}{" "}
+                {f.user_ids?.length ? translate("people", { n: f.user_ids.length }) : ""}
               </p>
             </div>
             <div>
-              {p ? p.name + " · v" + p.version : s("standalone")}
-              {f.linked && !f.default_option_id && <p className="text-xs text-muted-foreground">{s("noDef")}</p>}
-              <p className="text-xs text-muted-foreground">{f.linked ? date(f.period_start) : s("noGrant")}</p>
+              {p ? p.name + " · v" + p.version : translate("standalone")}
+              {f.linked && !f.default_option_id && (
+                <p className="text-xs text-muted-foreground">{translate("noDef")}</p>
+              )}
+              <p className="text-xs text-muted-foreground">{f.linked ? date(f.period_start) : translate("noGrant")}</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {f.options.map((o) => (
                 <span className="rounded-md bg-muted px-2 py-1 text-xs" key={o.id}>
-                  {o.label} {o.amount_usd != null && money(o.amount_usd)} {f.default_option_id === o.id && s("def")}
+                  {o.label} {o.amount_usd != null && money(o.amount_usd)}{" "}
+                  {f.default_option_id === o.id && translate("def")}
                 </span>
               ))}
             </div>
@@ -711,12 +742,12 @@ export function Binding({ org, data, forms, form, send }: Operations & { form?: 
         <details open={Boolean(form)}>
           <summary className="flex cursor-pointer items-center gap-2 font-medium text-primary">
             <ChevronDown size={16} />
-            {s("bindTitle")}
+            {translate("bindTitle")}
           </summary>
           <div className="mt-4 grid items-end gap-3 sm:grid-cols-2">
             {!form && (
               <label className={column}>
-                {s("draft")}
+                {translate("draft")}
                 <MonthlySelect value={target.id} onChange={(e) => selectDraft(e.target.value)}>
                   {list
                     .filter((f) => f.status === "draft")
@@ -731,18 +762,18 @@ export function Binding({ org, data, forms, form, send }: Operations & { form?: 
             {!target.linked && (
               <>
                 <label className={column}>
-                  {s("plan")}
+                  {translate("plan")}
                   <MonthlySelect value={tpl} onChange={(e) => setTpl(e.target.value)}>
-                    <option value="">{s("choose")}</option>
+                    <option value="">{translate("choose")}</option>
                     {plans.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.name} · v{p.version}
+                        {translate("versionLabel", { name: p.name, version: p.version })}
                       </option>
                     ))}
                   </MonthlySelect>
                 </label>
                 <label className={column}>
-                  {s("until")}
+                  {translate("until")}
                   <Input type="datetime-local" value={until} onChange={(e) => setUntil(e.target.value)} />
                 </label>
               </>
@@ -760,15 +791,16 @@ export function Binding({ org, data, forms, form, send }: Operations & { form?: 
                 })
               }
             >
-              {s(target.linked ? "unbind" : "bind")}
+              {translate(target.linked ? "unbind" : "bind")}
             </Button>
           </div>
           {data.next && !target.linked && Date.parse(target.closes_at) > Date.parse(data.next) && (
-            <p className="mt-2 text-destructive">{s("tooLate")}</p>
+            <p className="mt-2 text-destructive">{translate("tooLate")}</p>
           )}
           {plan && !target.linked && (
             <p className="mt-3 rounded-lg bg-sky-50 p-3 dark:bg-sky-950">
-              {s("replace")} {plan.spec.options?.map((o) => o.label + " " + money(o.amount_usd ?? 0)).join(" · ")}
+              {translate("replace")}{" "}
+              {plan.spec.options?.map((o) => o.label + " " + money(o.amount_usd ?? 0)).join(" · ")}
             </p>
           )}
         </details>

@@ -30,27 +30,32 @@ type DispatchRow struct {
 	BatchReview string       `json:"batch_review,omitempty"`
 	proof       string
 	end         time.Time
-	Linked      bool      `json:"linked"`
-	Option      string    `json:"option"`
-	Approval    bool      `json:"approval"`
-	Form        string    `json:"form"`
-	Title       string    `json:"title"`
-	Month       string    `json:"month"`
-	Start       time.Time `json:"start"`
-	Team        string    `json:"team"`
-	TeamName    string    `json:"team_name"`
-	User        string    `json:"user"`
-	Name        string    `json:"name"`
-	Source      string    `json:"source"`
-	Choice      string    `json:"choice"`
-	Amount      float64   `json:"amount"`
-	State       string    `json:"state"`
-	Detail      string    `json:"detail"`
-	Verify      bool      `json:"verify"`
-	Confirm     bool      `json:"confirm"`
-	Token       string    `json:"token"`
-	entry       MonthlyEntry
-	award       monthlyAward
+	Linked      bool   `json:"linked"`
+	Option      string `json:"option"`
+	// 答卷和实际生效选项分开保存。额度上限仅向本人及预算管理员显示，避免把用量或调整详情带给收表人。
+	Answered  string    `json:"answered,omitempty"`
+	Granted   bool      `json:"granted,omitempty"`
+	Limit     *float64  `json:"limit,omitempty"`
+	Approval  bool      `json:"approval"`
+	Form      string    `json:"form"`
+	Title     string    `json:"title"`
+	Month     string    `json:"month"`
+	Start     time.Time `json:"start"`
+	PeriodEnd time.Time `json:"end"`
+	Team      string    `json:"team"`
+	TeamName  string    `json:"team_name"`
+	User      string    `json:"user"`
+	Name      string    `json:"name"`
+	Source    string    `json:"source"`
+	Choice    string    `json:"choice"`
+	Amount    float64   `json:"amount"`
+	State     string    `json:"state"`
+	Detail    string    `json:"detail"`
+	Verify    bool      `json:"verify"`
+	Confirm   bool      `json:"confirm"`
+	Token     string    `json:"token"`
+	entry     MonthlyEntry
+	award     monthlyAward
 }
 
 // planBalance 只读本人当前周期和结算额，不对人事等业务角色泄露个人用量，也不公开未完成消耗。
@@ -157,7 +162,7 @@ func dispatchView(s *xorm.Session, a *monthlyAccess, policy *BudgetCyclePolicy, 
 			monthlyEffectiveEntry(&f, &e)
 			aw := awards[id]
 			p := current[id]
-			row := DispatchRow{Form: f.ID, Title: f.Title, Month: f.Month, Start: f.PeriodStart, Team: e.TeamID, TeamName: e.TeamName, User: id, Name: e.Name, Source: e.Source, Choice: e.OptionLabel, State: "ready", Verify: verify, Confirm: confirm, entry: e, award: aw}
+			row := DispatchRow{Form: f.ID, Title: f.Title, Month: f.Month, Start: f.PeriodStart, PeriodEnd: f.PeriodEnd, Team: e.TeamID, TeamName: e.TeamName, User: id, Name: e.Name, Source: e.Source, Choice: e.OptionLabel, State: "ready", Verify: verify, Confirm: confirm, entry: e, award: aw}
 			row.Option = e.EffectiveOptionID
 			row.Linked = f.Linked
 			if !f.Linked && verify {
@@ -178,6 +183,12 @@ func dispatchView(s *xorm.Session, a *monthlyAccess, policy *BudgetCyclePolicy, 
 				row.State = "collecting"
 			case aw.AppliedAt != nil:
 				row.State = "applied"
+				row.Granted = true
+				row.Answered = e.EffectiveOptionID
+				if (id == a.UserID || a.Admin) && p.Status == "active" && p.StartAt.Equal(f.PeriodStart) && p.EndAt.Equal(f.PeriodEnd) {
+					total := p.BaseBudget + p.Adjustment
+					row.Limit = &total
+				}
 				if id == a.UserID && p.Status == "active" && p.StartAt.Equal(f.PeriodStart) {
 					row.Own = &planBalance{Total: p.BaseBudget + p.Adjustment, Spend: self.Spend}
 				}
@@ -193,7 +204,8 @@ func dispatchView(s *xorm.Session, a *monthlyAccess, policy *BudgetCyclePolicy, 
 				row.State = "archived"
 			case f.Linked && !now.Before(f.PeriodEnd):
 				row.State = "expired"
-			case e.Source == "unfilled" && f.DefaultOptionID == "":
+			// 只有关联发放且找不到目标方案时才需要阻断。独立问卷可明确保留未答后核对归档。
+			case f.Linked && e.Source == "unfilled" && f.DefaultOptionID == "":
 				row.State = "blocked"
 				row.Detail = "empty"
 			case f.Linked && teams[id] != e.TeamID:
@@ -225,10 +237,12 @@ func dispatchView(s *xorm.Session, a *monthlyAccess, policy *BudgetCyclePolicy, 
 			case !now.Before(f.PeriodStart):
 				row.State = "waiting"
 			}
-			if confirm && f.Linked && e.Verified && now.Before(f.PeriodEnd) && aw.AppliedAt == nil {
+			if confirm && f.Linked && e.Verified {
 				row.proof = batchProof(&f, e.UserID, e.TeamID, e.Revision)
 				row.end = f.PeriodEnd
-				row.BatchReview = batch.state(f.ID, e.TeamID, row.proof)
+				if now.Before(f.PeriodEnd) && aw.AppliedAt == nil {
+					row.BatchReview = batch.state(f.ID, e.TeamID, row.proof)
+				}
 			}
 			row.Token = quotaFingerprint("dispatch", f.ID, []any{f.Revision, id, e.Revision, e.Verified, aw.Revision, p.Revision, policy.Revision, row.State, teams[id], row.BatchReview})
 			v.Rows = append(v.Rows, row)
@@ -281,20 +295,9 @@ func dispatchCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now ti
 			if !r.Verify {
 				return out, monthlyError("monthly_forbidden", "entry.verify")
 			}
-			if !r.Confirm {
-				var f MonthlyForm
-				if _, er := s.ID(r.Form).Get(&f); er != nil {
-					return out, er
-				}
-				if !f.Linked {
-					flow, er := resolveFlow(s, in.Org, "archive", r.Form, r.Team)
-					if er != nil {
-						return out, er
-					}
-					if flow.ID != "" {
-						return out, monthlyError("monthly_conflict", "workflow")
-					}
-				}
+			// 同时具有核对、发放权限的人也必须经过表单的归档审批。
+			if !r.Linked && r.Approval {
+				return out, monthlyError("monthly_conflict", "workflow")
 			}
 			if r.State != "warning" {
 				return out, monthlyError("monthly_conflict", "state")

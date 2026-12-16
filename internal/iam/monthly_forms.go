@@ -3,6 +3,7 @@ package iam
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -170,10 +171,22 @@ func (db *DB) UpdateDraftMonthlyForm(ctx context.Context, by Actor, id string, i
 			return err
 		}
 		next.OrganizationID = cur.OrganizationID
-		if next.Studio != cur.Studio || cur.TemplateID != "" {
+		if next.Studio != cur.Studio {
 			return monthlyError("monthly_conflict", "template_id")
 		}
-		if ((cur.Linked || next.Linked) && !a.Admin) || !a.covers("form.write", cur) || !a.covers("form.write", next) {
+		// 绑定后仍可编辑标题和填报窗口。名单变更必须同时覆盖新旧范围的发放权限，
+		// 模板选项、改选截止和额度周期一律以已绑定的版本为准。
+		if cur.TemplateID != "" {
+			if !a.covers("cycle.confirm", cur) || !a.covers("cycle.confirm", next) {
+				return monthlyError("monthly_forbidden", "cycle.confirm")
+			}
+			if !cur.Linked || !cur.Studio || !reflect.DeepEqual(next.Options, cur.Options) || next.DefaultOptionID != cur.DefaultOptionID || next.ClosesAt.After(cur.PeriodStart) {
+				return monthlyError("monthly_conflict", "template_id")
+			}
+			next.Linked, next.TemplateID, next.ChangeUntil = true, cur.TemplateID, cur.ChangeUntil
+			next.PeriodStart, next.PeriodEnd, next.Month = cur.PeriodStart, cur.PeriodEnd, cur.Month
+		}
+		if ((cur.Linked || next.Linked) && cur.TemplateID == "" && !a.Admin) || !a.covers("form.write", cur) || !a.covers("form.write", next) {
 			return monthlyError("monthly_forbidden", "form.write")
 		}
 		if cur.Status != "draft" || cur.Revision != in.Revision {
@@ -299,19 +312,20 @@ func monthlyEntriesFor(s *xorm.Session, f *MonthlyForm, a *monthlyAccess, action
 		return nil, monthlyError("monthly_participant_limit", "members")
 	}
 	// 生效后的更正走本人改选。列表与补录接口使用相同的发放记录，避免向经办人呈现无效按钮。
-	applied := map[string]bool{}
+	applied := map[string]string{}
 	if f.Studio && f.Linked && selfFallback {
 		var done []monthlyAward
 		if err := s.Where("form_id=? AND applied_at IS NOT NULL", f.ID).Find(&done); err != nil {
 			return nil, err
 		}
 		for _, aw := range done {
-			applied[aw.UserID] = true
+			applied[aw.UserID] = aw.OptionID
 		}
 	}
 	for i := range rows {
 		monthlyDecorateEntry(f, a, &rows[i])
-		if f.Studio && f.Linked && applied[rows[i].UserID] {
+		if plan, ok := applied[rows[i].UserID]; ok {
+			rows[i].AppliedOptionID = plan
 			rows[i].CanSupplement = false
 		}
 	}
@@ -372,6 +386,13 @@ func (db *DB) saveMonthlyEntry(ctx context.Context, by Actor, id, userID, option
 		}
 		source := "self"
 		if supplement {
+			if !a.allows("entry.supplement", e.TeamID) {
+				return monthlyError("monthly_forbidden", "entry.supplement")
+			}
+			// V2 在截止前由员工自行提交，历史表单保留原有代填能力。
+			if !supplementWindow(f, time.Now(), db.BudgetCycleNow()) {
+				return monthlyError("monthly_supplement_closed", "closes_at")
+			}
 			if f.Studio && f.Linked {
 				applied, er := s.Where("form_id=? AND user_id=? AND applied_at IS NOT NULL", id, userID).Exist(&monthlyAward{})
 				if er != nil {
@@ -380,9 +401,6 @@ func (db *DB) saveMonthlyEntry(ctx context.Context, by Actor, id, userID, option
 				if applied || !db.BudgetCycleNow().Before(f.PeriodEnd) {
 					return monthlyError("monthly_conflict", "period")
 				}
-			}
-			if !a.allows("entry.supplement", e.TeamID) {
-				return monthlyError("monthly_forbidden", "entry.supplement")
 			}
 			if strings.TrimSpace(reason) == "" || utf8.RuneCountInString(reason) > 2000 {
 				return monthlyError("monthly_invalid", "reason")
@@ -404,6 +422,10 @@ func (db *DB) saveMonthlyEntry(ctx context.Context, by Actor, id, userID, option
 		}
 		if !slices.ContainsFunc(f.Options, func(o MonthlyOption) bool { return o.ID == optionID }) {
 			return monthlyError("monthly_invalid", "option_id")
+		}
+		// 未填者显式确认默认项属于补录。已有相同答案时不能因重复保存撤销既有排期。
+		if f.Studio && supplement && e.OptionID == optionID {
+			return monthlyError("monthly_conflict", "option_id")
 		}
 		before := e
 		now := time.Now()

@@ -12,7 +12,7 @@ import { BudgetCycleError, BudgetCycleWarnings } from "./Feedback";
 import { BridgePanel, TeamLimits } from "./Launch";
 import BudgetCycleSettings from "./Settings";
 import BudgetCycleOverview from "./Overview";
-import BudgetCycleExport from "./Export";
+
 import { formatBudgetCycleDate } from "./state";
 import type { BudgetCyclePolicy, BudgetCycleView } from "./types";
 
@@ -25,18 +25,22 @@ export default function BudgetCyclesPanel({
   accessToken,
   studio,
   canExport = false,
+  openGrants = false,
+  teamNames = [],
 }: {
   organizationID: string;
   currentUserID?: string | null;
   accessToken: string;
   studio?: React.ReactNode;
   canExport?: boolean;
+  openGrants?: boolean;
+  teamNames?: { id: string; name: string }[];
 }) {
   const { t } = useI18n();
   const client = useQueryClient();
   const queryKey = ["budget-cycles", accessToken, organizationID];
   const query = useQuery({ queryKey, queryFn: () => budgetCycleAPI.view(accessToken, organizationID), retry: false });
-  const [tab, setTab] = useState("overview");
+  const [tab, setTab] = useState(openGrants && studio ? "grants" : "overview");
   const [savedNotice, setSavedNotice] = useState(false);
   const view = query.data;
   const activeTab = tab === "settings" && !view?.can_manage ? "overview" : tab;
@@ -48,7 +52,7 @@ export default function BudgetCyclesPanel({
     setSavedNotice(true);
   };
 
-  /** 刷新余额与当前打开的历史记录；没有写操作。仅标记尚未打开的历史缓存过期，不主动读取成员历史。 */
+  /** 刷新当前组织的余额、周期选择与工作区缓存；未挂载的查询只标记为过期。 */
   const refresh = () => {
     void query.refetch();
     void client.invalidateQueries({ queryKey: ["cycle-studio", accessToken, organizationID] });
@@ -82,7 +86,7 @@ export default function BudgetCyclesPanel({
             label={t("budgetCycles.title")}
             actions={
               <>
-                {activeTab !== "settings" && (
+                {activeTab === "overview" && (
                   <Button
                     variant="outline"
                     size="sm"
@@ -94,7 +98,6 @@ export default function BudgetCyclesPanel({
                     <span className={canExport ? "max-sm:sr-only" : undefined}>{t("budgetCycles.refresh")}</span>
                   </Button>
                 )}
-                {canExport && <BudgetCycleExport accessToken={accessToken} organizationID={organizationID} />}
               </>
             }
           >
@@ -102,7 +105,7 @@ export default function BudgetCyclesPanel({
             {studio && <TabsTrigger value="grants">{t("monthlyForms.studio.work")}</TabsTrigger>}
             {view.can_manage && <TabsTrigger value="settings">{t("budgetCycles.settings")}</TabsTrigger>}
           </MonthlyNavigation>
-          {activeTab !== "history" && <RenewalStatus policy={view.policy} />}
+          {activeTab !== "grants" && <RenewalStatus policy={view.policy} />}
           <BudgetCycleWarnings codes={view.warnings} />
           {studio && <TabsContent value="grants">{studio}</TabsContent>}
           <TabsContent value="overview">
@@ -111,7 +114,7 @@ export default function BudgetCyclesPanel({
               organizationID={organizationID}
               currentUserID={currentUserID}
               accessToken={accessToken}
-              historyOnly={false}
+              canExport={canExport}
               onRefresh={refresh}
               onConfigure={view.can_manage ? () => setTab("settings") : undefined}
             />
@@ -138,7 +141,13 @@ export default function BudgetCyclesPanel({
               )}
               <BudgetCycleSettings
                 key={`${organizationID}-${view.policy?.revision ?? 0}`}
-                view={view}
+                view={{
+                  ...view,
+                  members: view.members.map((m) => ({
+                    ...m,
+                    team_name: teamNames.find((x) => x.id === m.team_id)?.name,
+                  })),
+                }}
                 organizationID={organizationID}
                 accessToken={accessToken}
                 onSaved={saved}

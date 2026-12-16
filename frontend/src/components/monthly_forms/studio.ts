@@ -19,6 +19,9 @@ export type Template = {
   spec: { steps?: Step[]; options?: MonthlyOption[]; default?: string };
 };
 export type Dispatch = {
+  answered?: string;
+  granted?: boolean;
+  limit?: number;
   own?: { total: number; spend: number };
   batch_review?: string;
   form: string;
@@ -28,6 +31,7 @@ export type Dispatch = {
   team: string;
   team_name: string;
   start: string;
+  end?: string;
   month: string;
   source: string;
   state: string;
@@ -42,6 +46,12 @@ export type Dispatch = {
   approval: boolean;
 };
 export type Ticket = {
+  start?: string;
+  before_plan?: string;
+  after_plan?: string;
+  before_note?: string;
+  after_note?: string;
+  execution?: { expired?: number; applied: number; scheduled: number; failed: number; batches?: string[] };
   id: string;
   kind: string;
   team: string;

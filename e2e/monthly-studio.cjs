@@ -3,9 +3,17 @@ const fs = require("node:fs"),
   assert = require("node:assert/strict"),
   { randomUUID, randomBytes } = require("node:crypto");
 const lab = process.env.STUDIO_LAB,
-  url = "http://127.0.0.1:33121",
+  // 体验实例只用于登录和只读走查。创建数据的回归用例固定走单独端口和验收库。
+  url =
+    process.env.STUDIO_EXPERIENCE === "yes"
+      ? "http://127.0.0.1:33121"
+      : "http://127.0.0.1:33221",
   schema = process.env.STUDIO_EXPERIENCE === "yes" ? "studio" : "acceptance";
 assert(lab && lab.startsWith("/"));
+assert(
+  schema === "acceptance" || process.env.STUDIO_VERIFY === "yes",
+  "体验实例禁止通过回归脚本写入数据",
+);
 const root = lab + "/" + schema,
   config = JSON.parse(fs.readFileSync(root + "/config.yaml"));
 const database = new URL(config.general_settings.database_url);
@@ -342,7 +350,14 @@ async function run() {
   await dialog.getByLabel("问题标题").fill("研发 · 本期 AI 方案");
   await dialog.getByText("指定团队", { exact: true }).click();
   await dialog.getByRole("checkbox", { name: "研发团队" }).check();
-  await dialog.getByRole("checkbox", { name: /小林/ }).check();
+  // 指定成员必须标出团队，取消最后一人不得默认为全员。页面由测试浏览器上下文清理。
+  await dialog.getByRole("searchbox").fill("研发团队");
+  const first = dialog.getByRole("checkbox", { name: /小林.*研发团队/ });
+  await first.check();
+  await first.uncheck();
+  assert(await button(dialog, "保存草稿").isDisabled());
+  await first.check();
+  await dialog.getByRole("searchbox").clear();
   await dialog.getByRole("checkbox", { name: /小陈/ }).check();
   assert.equal(await dialog.getByText("审核确认后按期发放").count(), 0);
   await shot(admin, "01-draft");
@@ -385,6 +400,17 @@ async function run() {
   await combo.selectOption(plans.dev);
   await write(admin, button(admin, "关联至下一周期"), "/cycle-studio");
   await admin.getByText("解除关联，保留当前选项").waitFor();
+  // 模板锁定选项后仍应能安全修订说明。已绑定的版本和成员不得意外解绑或扩张。
+  await button(admin, "编辑草稿").click();
+  await dialog.getByLabel("补充说明").fill("只面向研发，使用已绑定方案");
+  const edited = (
+    await write(admin, button(dialog, "保存草稿"), "/monthly-forms/" + dev)
+  ).form;
+  assert(
+    edited.linked && edited.template_id === plans.dev && edited.revision === 3,
+  );
+  assert.equal(edited.options.length, 3);
+  assert.deepEqual(edited.user_ids.slice().sort(), [ids.dev, ids.late].sort());
   await button(admin, "发布表单").click();
   await shot(admin, "02-audience");
   await write(admin, button(admin.getByRole("dialog"), "发布表单"), "/publish");
@@ -462,10 +488,20 @@ async function run() {
     true,
   );
   await api("hr", "/monthly-forms/" + ops + "/entries", undefined, "GET", true);
+  assert.equal(
+    await api(
+      "hr",
+      "/monthly-forms/" + dev + "/entries/" + ids.late,
+      { revision: 0, option_id: "A", reason: "开放中越界补录" },
+      "PUT",
+      true,
+    ),
+    409,
+  );
   for (const id of [ops, dev])
     await api("admin", "/monthly-forms/" + id + "/lifecycle", {
       action: "close",
-      revision: 3,
+      revision: id === dev ? 4 : 3,
       reason: "演练提前截止",
     });
   ok("不同团队填报及员工、HR 越权拒绝");
@@ -524,12 +560,16 @@ async function run() {
   assert.equal((await view()).history.length, 0);
   ok("批次审核不可越过、审核通过仍不发放");
   const late = fresh.find((r) => r.user === ids.late);
-  await api(
-    "hr",
-    "/monthly-forms/" + dev + "/entries/" + ids.late,
-    { revision: 0, option_id: "A", reason: "员工忘填，已核对" },
-    "PUT",
-  );
+  // 截止后 HR 仅通过该表唯一的名单办理补录，再用旧预检回执确认，必须被拒绝。
+  const staff = await pageAs("hr");
+  await tab(staff, "信息收集");
+  await staff.getByRole("combobox", { name: /表单期次/ }).selectOption(dev);
+  await button(staff, "补录").click();
+  const correction = staff.getByRole("dialog");
+  await correction.getByRole("combobox").selectOption("A");
+  await correction.getByRole("textbox").fill("员工忘填，已核对");
+  await write(staff, button(correction, "保存补录"), "/entries/" + ids.late);
+  await staff.context().close();
   await act(
     "admin",
     "confirm",
@@ -616,6 +656,16 @@ async function run() {
   assert.equal(
     (await view()).rows.filter((r) => r.state === "applied").length,
     2,
+  );
+  const outcome = (await view()).tickets.find(
+    (t) => t.id === batchTicket.id,
+  ).execution;
+  assert(
+    outcome &&
+      outcome.applied === 1 &&
+      outcome.failed === 0 &&
+      new Set(outcome.batches).size === 2,
+    "原批次及重试不得重复计算成功人数",
   );
   ok("真实时间边界、未确认暂停、失权失败与单独重试");
   await approvals(member, dev, ops);
@@ -797,7 +847,21 @@ async function approvals(member, dev, ops) {
     reason: "批准当期追加",
   });
   assert.equal((await view("lead")).pools[0].available, 300);
-  ok("部门池、个人部分批准、部门本期追加");
+  const applied = (await view()).rows.find(
+    (r) => r.user === ids.dev && r.form === dev,
+  );
+  assert(
+    applied.granted &&
+      applied.answered === "B" &&
+      applied.option === "A" &&
+      applied.limit === 1500,
+  );
+  assert.equal(
+    (await view("hr")).rows.find((r) => r.user === ids.dev && r.form === dev)
+      .limit,
+    undefined,
+  );
+  ok("部门池、个人部分批准、部门本期追加、原答卷与生效上限的授权隔离");
   const access = await pageAs("admin", "platform-permissions");
   await button(access, "审批模板").click();
   await access.getByText("关联审批流程", { exact: true }).waitFor();
@@ -824,12 +888,132 @@ async function approvals(member, dev, ops) {
     { mode: 0o600 },
   );
 }
+/** 管理员只读复现连续切表、查找与切期。传入当前库的样本编号，断言名单、操作、提醒与导出范围；
+ * 除登录和下载筛选报表外不提交业务写入。截图供交付走查，关闭浏览器回收下载和独立会话。 */
+async function checkReviewUI(sample) {
+  const p = await pageAs("admin");
+  await tab(p, "信息收集");
+  const pick = p.getByRole("combobox", { name: "表单期次" });
+  const list = p.getByRole("region", { name: "员工填报情况" });
+  const row = (who) => list.getByRole("row").filter({ hasText: who });
+  for (let n = 0; n < 10; n++) {
+    const survey = n % 2 === 1;
+    await pick.selectOption(survey ? sample.open.survey : sample.open.dev);
+    await row(survey ? "小周" : "小陈").waitFor();
+    assert.equal(await list.count(), 1);
+    assert.equal(await list.getByRole("table").count(), 1);
+    assert.equal(await row(survey ? "小陈" : "小周").count(), 0);
+    for (const name of ["补录", "批量预检", "确认发放", "前往预检与发放"])
+      assert.equal(await button(p, name).count(), 0, name);
+    if (survey) {
+      assert.equal(
+        await p.getByRole("button", { name: /导出用量表/ }).count(),
+        0,
+      );
+      assert(!(await list.innerText()).includes("$1,000"));
+    }
+  }
+  await shot(p, "20-survey");
+  await pick.selectOption(sample.open.dev);
+  await row("小陈").waitFor();
+  await list.getByLabel("搜索姓名、邮箱或团队").fill("小林");
+  assert.equal(await row("小陈").count(), 0);
+  await list.getByLabel(/导出当前筛选（1 人）/).waitFor();
+  if (schema === "acceptance") {
+    const [res, dl] = await Promise.all([
+      p.waitForResponse(
+        (r) => r.url().includes("/export?") && r.request().method() === "POST",
+      ),
+      p.waitForEvent("download"),
+      list.getByRole("button", { name: /导出选择表/ }).click(),
+    ]);
+    assert.deepEqual(res.request().postDataJSON().user_ids, [sample.ids.dev]);
+    assert.equal(res.status(), 200);
+    assert(!(await dl.failure()));
+  }
+  await pick.selectOption(sample.open.ops);
+  await row("小周").waitFor();
+  assert.equal(await list.getByLabel("搜索姓名、邮箱或团队").inputValue(), "");
+  assert.equal(
+    (await list.getByText("未填", { exact: true }).count()) > 0,
+    true,
+  );
+  await shot(p, "21-collecting");
+  await p.setViewportSize({ width: 390, height: 940 });
+  await row("小周").scrollIntoViewIfNeeded();
+  await shot(p, "22-small");
+  assert(
+    await p.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth + 1,
+    ),
+  );
+  await p.setViewportSize({ width: 1440, height: 980 });
+  await pick.selectOption(sample.dev);
+  await row("小陈").waitFor();
+  await row("小林")
+    .getByText(/A · 公司网关/)
+    .first()
+    .waitFor();
+  await row("小林")
+    .getByText(/调整后上限.*1,500/)
+    .waitFor();
+  await row("小林").getByText("已改选", { exact: true }).waitFor();
+  await shot(p, "23-closed");
+  await button(list, "前往预检与发放").click();
+  const target = p.getByRole("combobox", { name: "指定表单", exact: true });
+  await target.waitFor();
+  assert.equal(await target.inputValue(), sample.dev);
+  await tab(p, "信息收集");
+  assert.equal(await pick.inputValue(), sample.dev);
+  await tab(p, "额度周期");
+  const period = p.getByRole("combobox", { name: /额度周期（北京时间）/ });
+  await period.waitFor();
+  const values = await period.getByRole("option").allTextContents();
+  assert.equal(values.length, 1);
+  assert(!values[0].includes("历史周期"));
+  await shot(p, "24-period");
+  await button(p, "导出周期报表").click();
+  const modal = p.getByRole("dialog");
+  const from = await modal.getByLabel("统计开始（北京时间，含）").inputValue();
+  const until = await modal
+    .getByLabel("统计结束（北京时间，不含）")
+    .inputValue();
+  assert.equal(new Date(until + "+08:00").getTime(), Date.parse(sample.next));
+  assert(Date.parse(from + "+08:00") < Date.now());
+  await p.keyboard.press("Escape");
+  await tab(p, "方案与发放");
+  const board = p
+    .locator("section")
+    .filter({
+      has: p.getByRole("heading", { name: "批量预检与发放", exact: true }),
+    })
+    .last();
+  await board.getByText(/到期仍待确认/).waitFor();
+  await board
+    .getByRole("combobox", { name: "团队", exact: true })
+    .selectOption(sample.teams.ops);
+  assert.equal(await board.getByText(/到期仍待确认/).count(), 0);
+  assert.equal(
+    await board.getByRole("row").filter({ hasText: "小陈" }).count(),
+    0,
+  );
+  await shot(p, "25-grant");
+  await period.selectOption(
+    await period.getByRole("option", { name: /即将生效/ }),
+  );
+  await board.getByRole("row").filter({ hasText: "小陈" }).waitFor();
+  assert.equal(await board.getByText(/到期仍待确认/).count(), 0);
+  assert.equal(await button(board, "确认发放").count(), 0);
+  await shot(p, "26-next");
+  await p.context().close();
+  console.log("PASS 十次切表、名单与筛选、390px、周期起止和发放范围");
+}
 /** 体验数据初始化完成后，用独立浏览器会话验证每个岗位的页面和操作边界。
  * 只在本机演示库读预置表单，不保存答卷或动用额度。每个账号完成后关闭上下文。
  */
 async function verifyExperience() {
-  assert.equal(schema, "studio");
   const sample = JSON.parse(fs.readFileSync(root + "/sample.json", "utf8"));
+  await checkReviewUI(sample);
   for (const line of fs
     .readFileSync(root + "/accounts.txt", "utf8")
     .trim()

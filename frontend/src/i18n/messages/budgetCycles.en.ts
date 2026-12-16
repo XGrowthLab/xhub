@@ -44,9 +44,9 @@ export const budgetCyclesEn = {
   remove: "Remove",
   exportTitle: "Export period report",
   exportHint:
-    "Export period allowances, actual usage and adjustment details separately. Report dates use UTC and the end date is excluded. Parent limits are not added to personal allowances.",
-  exportStart: "Report start (UTC, inclusive)",
-  exportEnd: "Report end (UTC, exclusive)",
+    "Export allowances, usage and adjustments for this interval. Defaults to the selected period, or this calendar month if none exists.",
+  exportStart: "Report start (Beijing, inclusive)",
+  exportEnd: "Report end (Beijing, exclusive)",
   exportDownload: "Download Excel",
   exportSnapshot: "Download this snapshot",
   exportSaved: "Report version {version}, generated {time}.",
@@ -122,7 +122,7 @@ export const budgetCyclesEn = {
   dayNumber: "Day {day}",
   lastDay: "Last day of the month",
   time: "Renewal time",
-  timezone: "IANA time zone",
+  timezone: "Renewal time zone",
   calendarHint:
     "Dates missing in a shorter month use that month's last day. Skipped daylight-saving times move forward; repeated times use the first occurrence. The server preview shows the actual boundaries.",
   defaultBudget: "Default personal allowance (USD)",

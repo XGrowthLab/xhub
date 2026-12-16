@@ -48,12 +48,17 @@ export default function MonthlyFormsPanel({
   initialSearch?: string;
 }) {
   const { t, locale } = useI18n();
+  const dollars = new Intl.NumberFormat(locale, { style: "currency", currency: "USD", maximumFractionDigits: 4 });
   const [link] = useState(() =>
     quotaDeepLink(initialSearch ?? (typeof window === "undefined" ? "" : window.location.search)),
   );
   const [organizationID, setOrganizationID] = useState(link.organizationID);
   const [view, setView] = useState(link.approvals ? "approvals" : "mine");
-  const [selectedID, setSelectedID] = useState("");
+  const [selection, setSelection] = useState<Record<string, string>>({});
+  const selectedID = selection[organizationID + ":" + view] ?? "";
+  const [focus, setFocus] = useState<{ start: string; form: string; team: string }>();
+  /** 按组织和页签记录所选表单，切回后仍须在已授权列表中命中。 */
+  const setSelectedID = (id: string) => setSelection((prev) => ({ ...prev, [organizationID + ":" + view]: id }));
   const [editor, setEditor] = useState<MonthlyForm | "new" | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -106,7 +111,7 @@ export default function MonthlyFormsPanel({
     ),
     retry: false,
   });
-  const form = detail.data?.form;
+  const form = detail.data?.form.id === selected?.id ? detail.data?.form : undefined;
   const permissions = detail.data?.permissions ?? [];
   const refetchDetail = detail.refetch;
   const refreshDetail = useCallback(() => {
@@ -132,7 +137,7 @@ export default function MonthlyFormsPanel({
   /** 切换组织或视图前清理当前资源引用；参数为目标视图，避免另一组织的旧草稿或错误短暂出现在新页面。 */
   const changeView = (next: string) => {
     setView(next);
-    setSelectedID("");
+    setFocus(undefined);
     setEditor(null);
     setPublishing(false);
     setNotice("");
@@ -251,7 +256,7 @@ export default function MonthlyFormsPanel({
               .map((tab) => (
                 <TabsContent key={tab} value={tab} className="min-w-0 space-y-4">
                   <div className="flex flex-wrap items-end justify-between gap-3 empty:hidden">
-                    {tab === "collection" && (
+                    {tab === "collection" && (!selected || selected.status === "draft") && (
                       <p
                         className={`text-sm leading-6 text-muted-foreground ${selected ? "order-last basis-full" : "max-w-2xl flex-1 basis-64 self-center"}`}
                       >
@@ -265,6 +270,15 @@ export default function MonthlyFormsPanel({
                           {forms.data!.forms.map((item) => (
                             <option key={item.id} value={item.id}>
                               {item.month} · {item.title}
+                              {item.studio && (
+                                <>
+                                  {" "}
+                                  · {t(`monthlyForms.status.${monthlyFormState(item, now)}`)}
+                                  {item.team_ids.length === 1 && (
+                                    <> · {organization.teams?.find((team) => team.id === item.team_ids[0])?.name}</>
+                                  )}
+                                </>
+                              )}
                             </option>
                           ))}
                         </MonthlySelect>
@@ -312,16 +326,9 @@ export default function MonthlyFormsPanel({
                     accessToken &&
                     (tab === "mine" ? (
                       <>
-                        <MonthlyResponse
-                          key={form.id}
-                          form={form}
-                          entry={detail.data!.my_entry}
-                          accessToken={accessToken}
-                          onRefresh={refreshDetail}
-                        />
-                        {form.studio && !form.voided && (
+                        {form.studio && monthlyFormState(form, now) === "closed" && (
                           <StudioPanel
-                            key={form.id}
+                            key={"result-" + form.id}
                             mode="mine"
                             org={organization}
                             form={form}
@@ -329,6 +336,13 @@ export default function MonthlyFormsPanel({
                             accessToken={accessToken}
                           />
                         )}
+                        <MonthlyResponse
+                          key={"entry-" + form.id}
+                          form={form}
+                          entry={detail.data!.my_entry}
+                          accessToken={accessToken}
+                          onRefresh={refreshDetail}
+                        />
                         {!form.studio && form.linked && !form.voided && detail.data?.my_entry && (
                           <BenefitPanel
                             key={"my-" + form.id}
@@ -341,7 +355,10 @@ export default function MonthlyFormsPanel({
                       </>
                     ) : (
                       <>
-                        <section className="space-y-4 rounded-xl border bg-card p-5">
+                        <section
+                          key={"intro-" + form.id}
+                          className="space-y-3 rounded-2xl border bg-card p-4 shadow-sm sm:p-5"
+                        >
                           <div className="flex flex-wrap items-start justify-between gap-3">
                             <div>
                               <h2 className="text-lg font-semibold">{form.title}</h2>
@@ -350,11 +367,13 @@ export default function MonthlyFormsPanel({
                               </p>
                             </div>
                             <div className="flex flex-wrap gap-2">
-                              {form.status === "draft" && !form.template_id && permissions.includes("form.write") && (
-                                <Button variant="outline" onClick={() => setEditor(form)}>
-                                  {t("monthlyForms.editForm")}
-                                </Button>
-                              )}
+                              {form.status === "draft" &&
+                                (!form.template_id || permissions.includes("cycle.confirm")) &&
+                                permissions.includes("form.write") && (
+                                  <Button variant="outline" onClick={() => setEditor(form)}>
+                                    {t("monthlyForms.editForm")}
+                                  </Button>
+                                )}
                               {form.status === "draft" && permissions.includes("form.publish") && (
                                 <Button
                                   onClick={() => {
@@ -373,54 +392,109 @@ export default function MonthlyFormsPanel({
                           {form.audience_limited && (
                             <p className="text-sm text-muted-foreground">{t("monthlyForms.audienceLimited")}</p>
                           )}
-                          <dl className="grid gap-3 text-sm sm:grid-cols-2">
-                            <div>
-                              <dt className="text-muted-foreground">
-                                {t(form.studio && !form.linked ? "monthlyForms.opensAt" : "monthlyForms.period")}
-                              </dt>
-                              <dd className="mt-1">
-                                {form.studio && !form.linked ? (
-                                  formatMonthlyDate(form.opens_at, locale, "Asia/Shanghai")
-                                ) : (
-                                  <>
+                          {form.studio ? (
+                            <dl className="flex flex-wrap gap-x-10 gap-y-2 text-sm">
+                              <div>
+                                <dt className="text-xs text-muted-foreground">
+                                  {t("monthlyForms.studio.collectTime")}
+                                </dt>
+                                <dd className="mt-1 tabular-nums">
+                                  {formatMonthlyDate(form.opens_at, locale, "Asia/Shanghai")} —{" "}
+                                  {formatMonthlyDate(form.closes_at, locale, "Asia/Shanghai")}
+                                </dd>
+                              </div>
+                              {form.linked ? (
+                                <div>
+                                  <dt className="text-xs text-muted-foreground">{t("monthlyForms.studio.planTime")}</dt>
+                                  <dd className="mt-1 tabular-nums">
                                     {formatMonthlyDate(form.period_start, locale, "Asia/Shanghai")} —{" "}
                                     {formatMonthlyDate(form.period_end, locale, "Asia/Shanghai")}
-                                  </>
-                                )}
-                              </dd>
+                                  </dd>
+                                </div>
+                              ) : (
+                                <div>
+                                  <dt className="text-xs text-muted-foreground">
+                                    {t("monthlyForms.studio.standalone")}
+                                  </dt>
+                                  <dd className="mt-1">{t("monthlyForms.studio.noGrant")}</dd>
+                                </div>
+                              )}
+                            </dl>
+                          ) : (
+                            <dl className="grid gap-3 text-sm sm:grid-cols-2">
+                              <div>
+                                <dt className="text-muted-foreground">
+                                  {t(form.studio && !form.linked ? "monthlyForms.opensAt" : "monthlyForms.period")}
+                                </dt>
+                                <dd className="mt-1">
+                                  {form.studio && !form.linked ? (
+                                    formatMonthlyDate(form.opens_at, locale, "Asia/Shanghai")
+                                  ) : (
+                                    <>
+                                      {formatMonthlyDate(form.period_start, locale, "Asia/Shanghai")} —{" "}
+                                      {formatMonthlyDate(form.period_end, locale, "Asia/Shanghai")}
+                                    </>
+                                  )}
+                                </dd>
+                              </div>
+                              <div>
+                                <dt className="text-muted-foreground">{t("monthlyForms.deadline")}</dt>
+                                <dd className="mt-1">
+                                  {formatMonthlyDate(form.closes_at, locale, "Asia/Shanghai")} ·{" "}
+                                  {t("monthlyForms.studio.zone")}
+                                </dd>
+                              </div>
+                            </dl>
+                          )}
+                          <details open={form.status === "draft" || !form.studio}>
+                            <summary className="cursor-pointer text-sm font-medium text-primary">
+                              {t("monthlyForms.studio.optionDetails", { n: form.options.length })}
+                            </summary>
+                            <div className="flex flex-wrap gap-2">
+                              {form.options.map((option) => (
+                                <span key={option.id} className="rounded-full bg-muted px-3 py-1 text-xs">
+                                  {option.label}
+                                  {form.linked && option.amount_usd != null && (
+                                    <> · {dollars.format(option.amount_usd)}</>
+                                  )}
+                                  {option.note && <> · {option.note}</>}
+                                  {option.reimbursement_text && <> · {option.reimbursement_text}</>}
+                                  {option.id === form.default_option_id && <> · {t("monthlyForms.defaultBadge")}</>}
+                                </span>
+                              ))}
                             </div>
-                            <div>
-                              <dt className="text-muted-foreground">{t("monthlyForms.deadline")}</dt>
-                              <dd className="mt-1">
-                                {formatMonthlyDate(form.closes_at, locale, "Asia/Shanghai")} ·{" "}
-                                {t("monthlyForms.studio.zone")}
-                              </dd>
-                            </div>
-                          </dl>
-                          <div className="flex flex-wrap gap-2">
-                            {form.options.map((option) => (
-                              <span key={option.id} className="rounded-full bg-muted px-3 py-1 text-xs">
-                                {option.label}
-                                {option.id === form.default_option_id && <> · {t("monthlyForms.defaultBadge")}</>}
-                              </span>
-                            ))}
-                          </div>
+                          </details>
                           {form.status === "published" &&
                             permissions.includes("form.publish") &&
                             (!form.linked || organization.can_manage_roles) && (
-                              <LifecycleActions
-                                key={form.id}
-                                form={form}
-                                now={now}
-                                accessToken={accessToken}
-                                refresh={refreshState}
-                              />
+                              <details className="text-sm">
+                                <summary className="cursor-pointer text-muted-foreground">
+                                  {t("monthlyForms.studio.manageForm")}
+                                </summary>
+                                <LifecycleActions
+                                  key={"actions-" + form.id}
+                                  form={form}
+                                  now={now}
+                                  accessToken={accessToken}
+                                  refresh={refreshState}
+                                />
+                              </details>
                             )}
                         </section>
                         {form.studio && (
                           <StudioPanel
-                            key={form.id}
+                            key={"roster-" + form.id}
                             mode="collection"
+                            permissions={permissions}
+                            closed={monthlyFormState(form, now) === "closed"}
+                            go={
+                              form.linked && permissions.includes("cycle.confirm")
+                                ? (team) => {
+                                    changeView("budget-cycles");
+                                    setFocus({ form: form.id, team, start: form.period_start });
+                                  }
+                                : undefined
+                            }
                             org={organization}
                             form={form}
                             accessToken={accessToken}
@@ -431,11 +505,11 @@ export default function MonthlyFormsPanel({
                           form.status === "published" &&
                           !form.voided &&
                           organization.can_manage_roles && (
-                            <BenefitPanel key={form.id} accessToken={accessToken} form={form} />
+                            <BenefitPanel key={"benefit-" + form.id} accessToken={accessToken} form={form} />
                           )}
-                        {form.status === "published" && !form.voided && (
+                        {!form.studio && form.status === "published" && !form.voided && (
                           <MonthlyEntries
-                            key={form.id}
+                            key={"entries-" + form.id}
                             form={form}
                             permissions={permissions}
                             accessToken={accessToken}
@@ -470,6 +544,8 @@ export default function MonthlyFormsPanel({
                     organizationID={organization.id}
                     currentUserID={currentUserID}
                     accessToken={accessToken}
+                    openGrants={!!focus}
+                    teamNames={organization.teams}
                     canExport={organization.permissions.includes("usage.export")}
                     studio={
                       organization.permissions.some((p) =>
@@ -477,6 +553,7 @@ export default function MonthlyFormsPanel({
                       ) ? (
                         <StudioPanel
                           mode="cycles"
+                          focus={focus}
                           org={organization}
                           accessToken={accessToken}
                           forms={forms.data?.forms}

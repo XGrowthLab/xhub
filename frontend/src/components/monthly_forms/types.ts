@@ -77,6 +77,9 @@ export interface MonthlyEntry {
   team_name: string;
   option_id: string;
   effective_option_id: string;
+  applied_option_id?: string;
+  verified?: boolean;
+  original_option?: string;
   source: "unfilled" | "self" | "supplement";
   revision: number;
   updated_at: string | null;

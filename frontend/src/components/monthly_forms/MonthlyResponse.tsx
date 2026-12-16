@@ -24,7 +24,9 @@ export default function MonthlyResponse({
 }) {
   const { t, locale } = useI18n();
   const money = new Intl.NumberFormat(locale, { style: "currency", currency: "USD" });
-  const [choice, setChoice] = useState(entry?.option_id || entry?.effective_option_id || form.default_option_id);
+  const [choice, setChoice] = useState(
+    entry?.option_id || (form.studio ? "" : entry?.effective_option_id || form.default_option_id),
+  );
   const [now, setNow] = useState(() => Date.now());
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
@@ -64,6 +66,23 @@ export default function MonthlyResponse({
     }
   };
 
+  // 截止后的主要内容由唯一的生效摘要承载。保留历史答卷，避免两套单选项同时描述当前方案。
+  if (form.studio && state === "closed")
+    return (
+      <details className="rounded-xl border bg-card p-4 text-sm">
+        <summary className="cursor-pointer font-medium">
+          {t("monthlyForms.studio.closedResponse")} · {form.title}
+        </summary>
+        <p className="mt-2">
+          {entry?.source === "unfilled"
+            ? t("monthlyForms.studio.noResponse")
+            : form.options.find((o) => o.id === entry?.option_id)?.label}
+        </p>
+        {entry?.updated_at && (
+          <p className="text-muted-foreground">{formatMonthlyDate(entry.updated_at, locale, "Asia/Shanghai")}</p>
+        )}
+      </details>
+    );
   return (
     <section className="w-full space-y-5 rounded-2xl border bg-card p-4 sm:p-6" aria-label={form.title}>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -83,6 +102,9 @@ export default function MonthlyResponse({
       </div>
       <div>
         <h2 className="text-xl font-semibold tracking-tight">{form.title}</h2>
+        {form.studio && !form.linked && (
+          <p className="text-sm text-muted-foreground">{t("monthlyForms.studio.noGrant")}</p>
+        )}
         {form.description && (
           <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-muted-foreground">{form.description}</p>
         )}
@@ -175,8 +197,8 @@ export default function MonthlyResponse({
           <div className="space-y-2 text-sm text-muted-foreground">
             <p>
               {t(
-                form.studio && !form.default_option_id && entry.source === "unfilled"
-                  ? "monthlyForms.studio.unassigned"
+                form.studio && entry.source === "unfilled"
+                  ? "monthlyForms.studio.noReply"
                   : `monthlyForms.source.${entry.source}`,
               )}
             </p>
@@ -191,7 +213,11 @@ export default function MonthlyResponse({
             {state === "scheduled" && <p>{t("monthlyForms.notOpenHint")}</p>}
             {state === "open" && entry.source === "unfilled" && (
               <p>
-                {t(form.studio && !form.default_option_id ? "monthlyForms.studio.noDef" : "monthlyForms.unfilledHint")}
+                {t(
+                  form.studio && !form.default_option_id
+                    ? "monthlyForms.studio.noDefaultYet"
+                    : "monthlyForms.unfilledHint",
+                )}
               </p>
             )}
           </div>

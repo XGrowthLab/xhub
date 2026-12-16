@@ -40,10 +40,9 @@ export const budgetCyclesZhCN = {
   calendarRules: "日期与夏令时规则",
   remove: "移除",
   exportTitle: "导出周期报表",
-  exportHint:
-    "分别导出周期额度、实际用量和调整明细。统计日期使用 UTC，结束日期不包含在内；不把上级上限与个人额度相加。",
-  exportStart: "统计开始（UTC，包含）",
-  exportEnd: "统计结束（UTC，不包含）",
+  exportHint: "按所选区间导出额度、用量和调整明细。默认使用当前查看的周期，没有周期时使用自然月。",
+  exportStart: "统计开始（北京时间，含）",
+  exportEnd: "统计结束（北京时间，不含）",
   exportDownload: "下载 Excel",
   exportSnapshot: "下载此次快照",
   exportSaved: "报表版本 {version}，生成于 {time}。",
@@ -104,7 +103,7 @@ export const budgetCyclesZhCN = {
   dayNumber: "每月 {day} 日",
   lastDay: "每月最后一天",
   time: "续期时间",
-  timezone: "IANA 时区",
+  timezone: "续期时区",
   calendarHint:
     "短月没有所选日期时使用该月最后一天；夏令时跳过的时刻顺延，重复时刻采用第一次。实际起止以服务器预览为准。",
   defaultBudget: "默认个人额度（USD）",

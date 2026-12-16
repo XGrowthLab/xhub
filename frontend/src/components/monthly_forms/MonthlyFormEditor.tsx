@@ -1,5 +1,6 @@
 "use client";
 
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { useT } from "@/i18n";
@@ -16,7 +17,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import FormCycleReuse from "@/components/budget_cycles/FormCycleReuse";
-import { MonthlyErrorNotice } from "./MonthlyControls";
+import { MonthlySelect, MonthlyErrorNotice } from "./MonthlyControls";
 import { collectionWindow } from "./formState";
 import { wallInput, wallISO } from "./zone";
 import { formWriteScope, makeFormDraft, nextOptionID, validateFormDraft, type FormDraft } from "./formState";
@@ -39,6 +40,17 @@ export default function MonthlyFormEditor({
 }) {
   const t = useT();
   const scope = formWriteScope(organization);
+  const [individuals, chooseIndividuals] = useState(!!form?.user_ids?.length);
+  const [template, choosePlan] = useState("");
+  const plans = useQuery({
+    queryKey: ["cycle-studio", accessToken, organization.id],
+    queryFn: () => monthlyAPI.studio(accessToken, organization.id),
+    enabled: !form?.template_id && organization.permissions.includes("cycle.confirm"),
+    retry: false,
+  });
+  const options = plans.data?.templates?.filter((item) => item.kind === "plan") ?? [];
+  const plan = options.find((item) => item.id === template);
+  const teamsByID = new Map(organization.teams.map((team) => [team.id, team.name]));
   const [draft, setDraft] = useState(() => {
     const initial = makeFormDraft(
       new Date(),
@@ -51,6 +63,8 @@ export default function MonthlyFormEditor({
     );
     if (!form) {
       initial.studio = true;
+      initial.options = initial.options.map((o) => ({ ...o, amount_usd: null }));
+      initial.default_option_id = "";
       initial.timezone = "Asia/Shanghai";
       initial.opens_at = wallInput(new Date().toISOString(), initial.timezone);
       const today = initial.opens_at.slice(0, 10);
@@ -68,8 +82,13 @@ export default function MonthlyFormEditor({
   const [search, setSearch] = useState("");
   const inTeam = new Set(participants.map((m) => m.id));
   const stale = draft.user_ids?.filter((id) => !inTeam.has(id)) ?? [];
+  const selectedPeople = new Set(draft.user_ids ?? []);
+  const recipients = individuals ? participants.filter((p) => selectedPeople.has(p.id)) : participants;
+  const missingPeople = individuals && !recipients.length;
   const matches = participants.filter((p) =>
-    [p.name, p.email, p.id].some((x) => x?.toLowerCase().includes(search.trim().toLowerCase())),
+    [p.name, p.email, p.id, teamsByID.get(p.team_id ?? "")].some((x) =>
+      x?.toLowerCase().includes(search.trim().toLowerCase()),
+    ),
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -81,9 +100,10 @@ export default function MonthlyFormEditor({
 
   /** 提交合法草稿；无参数，返回保存 Promise。版本冲突或授权失败保留原输入，避免用户丢失编辑。 */
   const save = async () => {
-    const data = collectionWindow(draft);
+    const data = form?.template_id ? draft : collectionWindow(draft);
     const problem =
       validateFormDraft(data) ||
+      (missingPeople ? "teams" : "") ||
       ((draft.linked || draft.studio) && stale.length > 0 ? "teams" : "") ||
       (specificTeams && draft.team_ids.length === 0 ? "teams" : "");
     setInvalid(problem);
@@ -93,6 +113,7 @@ export default function MonthlyFormEditor({
     try {
       const result = await monthlyAPI.saveForm(accessToken, {
         ...data,
+        ...(form?.template_id ? { linked: false } : {}),
         organization_id: organization.id,
         team_ids: specificTeams ? draft.team_ids : [],
         opens_at: wallISO(draft.opens_at, draft.timezone)!,
@@ -142,7 +163,7 @@ export default function MonthlyFormEditor({
           </label>
           {draft.studio ? (
             <p className="rounded-lg bg-sky-50 p-3 text-sm text-sky-900 dark:bg-sky-950 dark:text-sky-100">
-              {t("monthlyForms.studio.collectionTip")}
+              {t(form?.template_id ? "monthlyForms.studio.planLocked" : "monthlyForms.studio.collectionTip")}
             </p>
           ) : (
             <>
@@ -223,7 +244,43 @@ export default function MonthlyFormEditor({
                 : t("monthlyForms.utcHint", { timezone: draft.timezone })}
             </p>
           </div>
-          <fieldset className="space-y-3">
+          {draft.studio && options.length > 0 && !form?.template_id && (
+            <div className="space-y-2 rounded-xl border p-4">
+              <label className="grid gap-2 text-sm font-medium">
+                {t("monthlyForms.studio.usePlan")}
+                <MonthlySelect value={template} onChange={(e) => choosePlan(e.target.value)}>
+                  <option value="">{t("monthlyForms.studio.choosePlan")}</option>
+                  {options.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {t("monthlyForms.studio.versionLabel", { name: o.name, version: o.version })}
+                    </option>
+                  ))}
+                </MonthlySelect>
+              </label>
+              {plan && (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                  <span>{plan.spec.options?.map((o) => o.label).join(" · ")}</span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!plan.spec.options?.length}
+                    onClick={() => {
+                      if (plan.spec.options)
+                        setDraft({
+                          ...draft,
+                          options: plan.spec.options.map((o) => ({ ...o })),
+                          default_option_id: plan.spec.default ?? "",
+                        });
+                      choosePlan("");
+                    }}
+                  >
+                    {t("monthlyForms.studio.overwrite")}
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+          <fieldset className="space-y-3" disabled={!!form?.template_id}>
             <legend className="mb-2 text-sm font-semibold">{t("monthlyForms.options")}</legend>
             <p className="text-xs text-muted-foreground">
               {t(draft.studio ? "monthlyForms.studio.optionTip" : "monthlyForms.amountHint")}
@@ -235,7 +292,7 @@ export default function MonthlyFormEditor({
                   checked={!draft.default_option_id}
                   onChange={() => change("default_option_id", "")}
                 />
-                {t("monthlyForms.studio.noDef")}
+                {t("monthlyForms.studio.noDefaultYet")}
               </label>
             )}
             {draft.options.map((option, index) => (
@@ -438,12 +495,53 @@ export default function MonthlyFormEditor({
           {(draft.linked || draft.studio) && participants.length > 0 && (
             <details className="rounded-lg border p-3 text-sm" open>
               <summary className="cursor-pointer font-medium">
-                {t("monthlyForms.memberScope")} · {draft.user_ids?.length || participants.length}
+                {t("monthlyForms.memberScope")} ·{" "}
+                {t("monthlyForms.studio.teamsCount", {
+                  teams: new Set(recipients.map((p) => p.team_id)).size,
+                  n: recipients.length,
+                })}
               </summary>
-              <p className="my-2 text-xs text-muted-foreground">{t("monthlyForms.memberAll")}</p>
+              <div className="my-3 flex flex-wrap gap-4">
+                <label className="flex items-center gap-1.5">
+                  <input
+                    type="radio"
+                    name="people-mode"
+                    checked={!individuals}
+                    onChange={() => {
+                      chooseIndividuals(false);
+                      change("user_ids", []);
+                    }}
+                  />
+                  {t("monthlyForms.studio.scopeEveryone")}
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <input
+                    type="radio"
+                    name="people-mode"
+                    checked={individuals}
+                    onChange={() => chooseIndividuals(true)}
+                  />
+                  {t("monthlyForms.studio.scopePeople")}
+                </label>
+              </div>
+              {individuals && (
+                <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <span>{t("monthlyForms.studio.pickCount", { n: recipients.length, matches: matches.length })}</span>
+                  {recipients.slice(0, 5).map((m) => (
+                    <span className="rounded-md bg-muted px-2 py-1" key={m.id}>
+                      {m.name} · {teamsByID.get(m.team_id ?? "")}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {missingPeople && (
+                <p role="alert" className="mb-2 text-sm text-amber-700 dark:text-amber-400">
+                  {t("monthlyForms.studio.scopeRequired")}
+                </p>
+              )}
               <Input
-                aria-label={t("monthlyForms.studio.searchPeople")}
-                placeholder={t("monthlyForms.studio.searchPeople")}
+                aria-label={t("monthlyForms.studio.teamAndEmail")}
+                placeholder={t("monthlyForms.studio.teamAndEmail")}
                 type="search"
                 className="mb-3"
                 value={search}
@@ -461,17 +559,21 @@ export default function MonthlyFormEditor({
                       className="mt-1 accent-primary"
                       type="checkbox"
                       checked={draft.user_ids?.includes(person.id) ?? false}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        chooseIndividuals(true);
                         change(
                           "user_ids",
                           e.target.checked
                             ? [...(draft.user_ids ?? []), person.id]
                             : (draft.user_ids ?? []).filter((id) => id !== person.id),
-                        )
-                      }
+                        );
+                      }}
                     />
                     <div className="min-w-0 break-words">
-                      {person.name}
+                      <span className="font-medium">{person.name}</span>{" "}
+                      <span className="inline-block rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                        {teamsByID.get(person.team_id ?? "") || t("budgetCycles.unknownTeam")}
+                      </span>
                       <div className="break-all text-xs text-muted-foreground">{person.email}</div>
                     </div>
                   </label>
@@ -489,7 +591,10 @@ export default function MonthlyFormEditor({
           <Button variant="outline" disabled={busy} onClick={onClose}>
             {t("monthlyForms.cancel")}
           </Button>
-          <Button disabled={busy || ((draft.linked || draft.studio) && stale.length > 0)} onClick={save}>
+          <Button
+            disabled={busy || missingPeople || ((draft.linked || draft.studio) && stale.length > 0)}
+            onClick={save}
+          >
             {t(busy ? "monthlyForms.pending" : "monthlyForms.saveDraft")}
           </Button>
         </DialogFooter>

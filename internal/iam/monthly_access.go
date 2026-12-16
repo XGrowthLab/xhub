@@ -381,9 +381,15 @@ func monthlyVisibleForm(s *xorm.Session, f *MonthlyForm, a *monthlyAccess) error
 	return nil
 }
 
+// supplementWindow 使用真实填报截止和额度业务时钟判断当前能否办理补录。
+// 名单和写接口共用，已执行、权限和修订号另行校验，独立问卷不受虚拟的统计期末限制。
+func supplementWindow(f *MonthlyForm, now, cycleNow time.Time) bool {
+	return f.Status == "published" && !f.Voided && (!f.Studio || (!now.Before(f.ClosesAt) && (!f.Linked || cycleNow.Before(f.PeriodEnd))))
+}
+
 // monthlyDecorateEntry 填充答卷的有效选项和当前操作按钮；权限标志每次读取重新计算，不持久化。
 func monthlyDecorateEntry(f *MonthlyForm, a *monthlyAccess, e *MonthlyEntry) {
 	monthlyEffectiveEntry(f, e)
 	e.CanSubmit = e.UserID == a.UserID && monthlyFormState(f, time.Now()) == "open"
-	e.CanSupplement = !f.Voided && f.Status == "published" && a.allows("entry.supplement", e.TeamID)
+	e.CanSupplement = supplementWindow(f, time.Now(), time.Now()) && a.allows("entry.supplement", e.TeamID)
 }

@@ -68,7 +68,7 @@ function fixtureOrganization(admin = false): MonthlyOrganization {
     grants: admin ? monthlyActions.map((action) => ({ action, team_ids: [] })) : [],
     can_manage_roles: admin,
     teams: [{ id: "team-a", name: "Research" }],
-    members: [{ id: "member-1", name: "Employee One", email: "one@example.com" }],
+    members: [{ id: "member-1", team_id: "team-a", name: "Employee One", email: "one@example.com" }],
   };
 }
 
@@ -245,6 +245,8 @@ it("creates a draft and publishes it only after explicit confirmation", async ()
   expect(within(dialog).getByRole("button", { name: "保存草稿" })).toBeDisabled();
   await userEvent.click(within(dialog).getByRole("button", { name: "移除范围外人员" }));
   await userEvent.click(within(dialog).getByRole("radio", { name: "本组织全部团队" }));
+  expect(within(dialog).getByRole("button", { name: "保存草稿" })).toBeDisabled();
+  await userEvent.click(within(dialog).getByRole("radio", { name: "包含范围内全部成员" }));
   fireEvent.change(within(dialog).getByLabelText("截止时间"), { target: { value: "2000-01-01T00:00" } });
   await userEvent.click(within(dialog).getByRole("button", { name: "保存草稿" }));
   expect(api.saveForm).not.toHaveBeenCalled();
@@ -330,6 +332,9 @@ it("keeps each custom role action bound to its own team scope", async () => {
   expect(api.saveRole).not.toHaveBeenCalled();
   await userEvent.click(within(scope).getByRole("checkbox", { name: "Research" }));
   await userEvent.click(within(dialog).getByRole("checkbox", { name: "导出选择表", exact: true }));
+  const exporting = within(dialog).getByRole("group", { name: "导出选择表的适用范围" });
+  expect(within(exporting).getByRole("radio", { name: "指定团队" })).toBeChecked();
+  await userEvent.click(within(exporting).getByRole("radio", { name: "本组织全部团队" }));
   await userEvent.click(within(dialog).getByRole("button", { name: "保存角色" }));
   await waitFor(() =>
     expect(api.saveRole).toHaveBeenCalledWith(
@@ -609,7 +614,9 @@ it("exposes approvals without granting collection management", async () => {
   await userEvent.click(await screen.findByRole("tab", { name: "Requests & approvals" }));
   expect(screen.queryByRole("tab", { name: "Information collection" })).not.toBeInTheDocument();
   await userEvent.click(await screen.findByText("Previous quota requests, delegation and history"));
-  expect(await screen.findByText("Allowance requests are not enabled for this organization.")).toBeVisible();
+  expect(
+    await screen.findByText("The legacy request workflow is off. Use the list above for requests in the new workflow."),
+  ).toBeVisible();
   expect(quotaAPI.context).toHaveBeenCalledWith("session", "org-1");
   await userEvent.click(screen.getByRole("button", { name: "中文" }));
   expect(screen.getByRole("tab", { name: "申请与审批" })).toHaveAttribute("aria-selected", "true");

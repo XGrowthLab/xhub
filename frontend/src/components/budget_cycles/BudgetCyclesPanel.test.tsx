@@ -7,7 +7,9 @@ import BudgetCyclesPanel from "./BudgetCyclesPanel";
 import AdjustmentDialog from "./AdjustmentDialog";
 import ReleaseDialog from "./ReleaseDialog";
 import BudgetCycleSettings from "./Settings";
-import PeriodTable from "./PeriodTable";
+import PeriodTable, { statusKey } from "./PeriodTable";
+import { periodWindows } from "./Overview";
+import { reportWindow } from "./Export";
 import { BudgetCycleError, BudgetCycleIssues } from "./Feedback";
 import FormCycleReuse from "./FormCycleReuse";
 import { makeFormDraft } from "@/components/monthly_forms/formState";
@@ -34,7 +36,7 @@ beforeEach(() => {
   api.view.mockResolvedValue(view());
   api.preview.mockResolvedValue(preview());
   api.save.mockResolvedValue(view({ policy: policy() }));
-  api.periods.mockResolvedValue({ periods: [period({ status: "closed", can_adjust: false })] });
+  api.periods.mockResolvedValue({ periods: [] });
   api.adjust.mockResolvedValue({ period: period({ total_budget: 125 }) });
   api.release.mockResolvedValue({ user_id: "u1", max_budget: 200, spend: 20 });
   reports.fetch.mockResolvedValue({
@@ -70,7 +72,7 @@ it("requires a fresh server preview and saves explicit zero overrides", async ()
   });
   fireEvent.change(screen.getByLabelText("Monthly renewal day"), { target: { value: "0" } });
   fireEvent.change(screen.getByLabelText("Renewal time"), { target: { value: "23:15" } });
-  expect(screen.getByLabelText("IANA time zone")).toHaveAttribute("readonly");
+  expect(screen.getByLabelText("Renewal time zone")).toHaveAttribute("readonly");
   await userEvent.click(screen.getByRole("button", { name: "Preview cycle" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Save cycle settings" })).toBeEnabled());
   expect(api.preview).toHaveBeenLastCalledWith(
@@ -110,34 +112,30 @@ it("offers setup without writes and keeps unrelated warnings visible", async () 
   expect(screen.queryByText(/Organization and team limits remain independent/)).not.toBeInTheDocument();
   expect(screen.getByText(/future_warning/)).toBeVisible();
   expect(screen.queryByRole("button", { name: "Export period report" })).not.toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "Set up a cycle" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Set up a cycle" }));
   expect(screen.getByRole("tab", { name: "Cycle settings" })).toHaveAttribute("aria-selected", "true");
   expect(screen.getByRole("button", { name: "Save cycle settings" })).toBeDisabled();
-  expect(api.periods).not.toHaveBeenCalled();
+  expect(api.periods).toHaveBeenCalledWith("session", "org");
   expect(api.preview).not.toHaveBeenCalled();
   expect(api.save).not.toHaveBeenCalled();
 });
 
-/** 已配置且可管理的组织使用真实时区格式化下一次续期日；无历史时不展示当期成员。
- * 仅在历史页签打开及显式刷新后读取历史，切换语言保留所选项。公共钩子回收查询和 DOM。 */
-it("separates history from managed periods and refreshes only the visible history", async () => {
+/** 验证历史接口也包含本期时只出现一个起止区间，显式刷新重新取数，切换语言不改变选择。公共钩子清理所有缓存及 DOM。 */
+it("deduplicates the current period and keeps the same scope after refresh and locale changes", async () => {
   api.view.mockResolvedValue(view({ policy: policy(), periods: [period()] }));
-  api.periods.mockResolvedValue({ periods: [] });
+  api.periods.mockResolvedValue({ periods: [period({ can_adjust: false })] });
   show(<BudgetCyclesPanel accessToken="session" organizationID="org" currentUserID="other" />);
   expect(await screen.findByText(/Next renewal .*2099/)).toBeVisible();
   expect(screen.getByText("员工 Alpha")).toBeVisible();
-  expect(screen.queryByText(/You have no active budget period/)).not.toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "Refresh balances" }));
-  expect(api.periods).not.toHaveBeenCalled();
-  await userEvent.selectOptions(screen.getByRole("combobox", { name: /Cycle start/ }), "*");
-  expect(await screen.findByText("No periods are available in your authorized scope.")).toBeVisible();
-  expect(screen.queryByText("员工 Alpha")).not.toBeInTheDocument();
-  expect(api.periods).toHaveBeenCalledTimes(1);
+  const picker = screen.getByRole("combobox", { name: /Quota period/ }) as HTMLSelectElement;
+  const key = picker.value;
+  expect(picker.options).toHaveLength(1);
+  expect(picker.options[0]).toHaveTextContent("Current");
   await userEvent.click(screen.getByRole("button", { name: "Refresh balances" }));
   await waitFor(() => expect(api.periods).toHaveBeenCalledTimes(2));
   await userEvent.click(screen.getByRole("button", { name: "中文" }));
-  expect(screen.getByRole("combobox", { name: /期初时间/ })).toHaveValue("*");
-  await userEvent.selectOptions(screen.getByRole("combobox", { name: /期初时间/ }), "");
+  expect(screen.getByRole("combobox", { name: /额度周期/ })).toHaveValue(key);
+  expect(screen.getAllByRole("option")).toHaveLength(1);
   expect(await screen.findByText(/下次续期 .*2099/)).toBeVisible();
 });
 
@@ -156,16 +154,14 @@ it("keeps finance export separate from budget management", async () => {
     view({ can_manage: false, policy: null, periods: [period({ status: "closed", can_adjust: false })], members: [] }),
   );
   show(<BudgetCyclesPanel accessToken="session" organizationID="org" currentUserID="u1" canExport />);
-  expect(await screen.findByText("You have no active budget period in this organization.")).toBeInTheDocument();
+  expect(await screen.findByText("Closed")).toBeVisible();
   expect(screen.queryByRole("tab", { name: "Cycle settings" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Adjust this period" })).not.toBeInTheDocument();
   expect(screen.getByText("Export period report")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Set up a cycle" })).not.toBeInTheDocument();
-  await userEvent.selectOptions(screen.getByRole("combobox", { name: /Cycle start/ }), "*");
-  expect(await screen.findByText("Closed")).toBeInTheDocument();
   expect(api.periods).toHaveBeenCalledWith("session", "org");
-  await userEvent.selectOptions(screen.getByRole("combobox", { name: /Cycle start/ }), "");
-  expect(screen.queryByRole("region", { name: "Period history" })).not.toBeInTheDocument();
+  expect(screen.getByRole("option", { name: /Ended/ })).toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "Period history" })).toBeVisible();
 });
 
 /** 读接口错误不展示空态或授权操作；显式重试可恢复。预览失败同样保留具体字段。 */
@@ -246,7 +242,7 @@ it("preserves drafts on preview and save failures", async () => {
   await settings();
   await userEvent.click(screen.getByRole("button", { name: "Preview cycle" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("schedule.timezone");
-  expect(screen.getByLabelText("IANA time zone")).toHaveValue("Beijing time (UTC+8)");
+  expect(screen.getByLabelText("Renewal time zone")).toHaveValue("Beijing time (UTC+8)");
   await userEvent.click(screen.getByRole("button", { name: "Preview cycle" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Save cycle settings" })).toBeEnabled());
   api.save.mockRejectedValueOnce(
@@ -271,19 +267,35 @@ it("shows one confirmation notice without presenting a zero award", async () => 
 /** 个人余额仅来自active；历史失败不伪造空列表，重试/刷新会重新取真实快照，调整成功才显示完成。 */
 it("shows personal active balances and retries history", async () => {
   api.view.mockResolvedValue(view({ periods: [period()] }));
-  api.periods.mockRejectedValueOnce(new Error("history offline"));
+  api.periods.mockRejectedValueOnce(new Error("history offline")).mockResolvedValue({
+    periods: [
+      period({
+        id: "previous",
+        status: "closed",
+        start_at: "2024-01-01T00:00:00Z",
+        end_at: "2024-02-01T00:00:00Z",
+        can_adjust: false,
+      }),
+    ],
+  });
   show(<BudgetCyclesPanel accessToken="session" organizationID="org" currentUserID="u1" />);
   expect(await screen.findByText(/minus recorded spending/)).toBeInTheDocument();
   expect(screen.queryByText(/In-flight reservations/i)).not.toBeInTheDocument();
   expect(screen.getByText("Requests")).toBeVisible();
   expect(screen.getByText("4")).toBeVisible();
-  await userEvent.selectOptions(screen.getByRole("combobox", { name: /Cycle start/ }), "*");
   expect(await screen.findByRole("alert")).toHaveTextContent("history offline");
   await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await userEvent.selectOptions(
+    screen.getByRole("combobox", { name: /Quota period/ }),
+    await screen.findByRole("option", { name: /Ended/ }),
+  );
   expect(await screen.findByText("Closed")).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Refresh balances" }));
   await waitFor(() => expect(api.view).toHaveBeenCalledTimes(2));
-  await userEvent.selectOptions(screen.getByRole("combobox", { name: /Cycle start/ }), "");
+  await userEvent.selectOptions(
+    screen.getByRole("combobox", { name: /Quota period/ }),
+    screen.getByRole("option", { name: /Current/ }),
+  );
   await userEvent.click(screen.getByRole("button", { name: "Adjust this period" }));
   fireEvent.change(screen.getByRole("spinbutton", { name: "New total allowance for this period (USD)" }), {
     target: { value: "125" },
@@ -350,23 +362,27 @@ it("requires explicit cumulative budget and preserves errors during release", as
 });
 
 /** 授权导出可独立于表单使用；日期非法不调用，快照版本展示且重下仍经接口验权，失败不触发空文件。 */
-it("exports explicit UTC ranges and reauthorizes saved snapshots", async () => {
+it("exports Beijing ranges at exact UTC instants and reauthorizes saved snapshots", async () => {
   show(<BudgetCyclesPanel accessToken="session" organizationID="org" canExport />);
   const open = await screen.findByRole("button", { name: "Export period report" });
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   await userEvent.click(open);
   expect(await screen.findByRole("dialog", { name: "Export period report" })).toBeVisible();
-  fireEvent.change(screen.getByLabelText("Report start (UTC, inclusive)"), { target: { value: "2099-02-01" } });
-  fireEvent.change(screen.getByLabelText("Report end (UTC, exclusive)"), { target: { value: "2099-01-01" } });
+  fireEvent.change(screen.getByLabelText("Report start (Beijing, inclusive)"), {
+    target: { value: "2099-02-01T00:00" },
+  });
+  fireEvent.change(screen.getByLabelText("Report end (Beijing, exclusive)"), { target: { value: "2099-01-01T00:00" } });
   await userEvent.click(screen.getByRole("button", { name: "Download Excel" }));
   expect(screen.getByRole("alert")).toHaveTextContent(/start before the end/);
   expect(reports.fetch).not.toHaveBeenCalled();
-  fireEvent.change(screen.getByLabelText("Report start (UTC, inclusive)"), { target: { value: "2098-12-01" } });
+  fireEvent.change(screen.getByLabelText("Report start (Beijing, inclusive)"), {
+    target: { value: "2098-12-01T00:00" },
+  });
   await userEvent.click(screen.getByRole("button", { name: "Download Excel" }));
   expect(await screen.findByText(/Report version 3/)).toBeInTheDocument();
   expect(reports.fetch).toHaveBeenCalledWith(
     "session",
-    { organization_id: "org", start: "2098-12-01T00:00:00.000Z", end: "2099-01-01T00:00:00.000Z" },
+    { organization_id: "org", start: "2098-11-30T16:00:00.000Z", end: "2098-12-31T16:00:00.000Z" },
     "en",
   );
   expect(reports.save).toHaveBeenCalledOnce();
@@ -538,4 +554,38 @@ it("locks adjustment submission and lets users cancel invalid drafts", async () 
   expect(screen.getByRole("button", { name: "Working…" })).toBeDisabled();
   resolve({ period: period() });
   await waitFor(() => expect(screen.getByRole("spinbutton")).toBeEnabled());
+});
+
+/** 验证等价时区归并、同起点不同结束日分离及历史授权收窄；纯内存样本不操作真实账本。 */
+it("groups by both instants and rejects stale history permissions", () => {
+  const live = period({ can_adjust: true });
+  const matching = period({
+    id: "other",
+    start_at: "2099-01-15T09:30:00+08:00",
+    can_adjust: true,
+    can_release: true,
+    status: "closed",
+  });
+  const shorter = period({ ...matching, id: "short", end_at: "2099-02-13T01:30:00Z" });
+  const windows = periodWindows([live], [{ ...live, can_adjust: false }, matching, shorter]);
+  expect(windows).toHaveLength(2);
+  expect(windows[0].rows.map((p) => p.id)).toEqual(["p1", "other"]);
+  expect(windows[0].rows[0].can_adjust).toBe(true);
+  expect(windows[0].rows[1]).toMatchObject({ can_adjust: false, can_release: false });
+  expect(windows[1].current).toBe(false);
+  expect(periodWindows([], [])).toEqual([]);
+  expect(statusKey(period({ reason: "cycle_waiting" }))).toBe("monthlyForms.studio.waiting");
+  expect(statusKey(period({ reason: "cycle_failed" }))).toBe("monthlyForms.studio.failed");
+  expect(statusKey(live)).toBe("budgetCycles.status.active");
+});
+/** 指定秒级起止与北京时间跨年边界，验证报表范围不受浏览器时区影响；测试不创建真实文件。 */
+it("keeps report period boundaries in Beijing, including the December rollover", () => {
+  expect(reportWindow({ start: "2026-12-15T12:28:07Z", end: "2027-01-15T12:28:03Z" })).toEqual({
+    start: "2026-12-15T20:28:07",
+    end: "2027-01-15T20:28:03",
+  });
+  expect(reportWindow(undefined, new Date("2026-12-31T16:01:00Z"))).toEqual({
+    start: "2027-01-01T00:00:00",
+    end: "2027-02-01T00:00:00",
+  });
 });

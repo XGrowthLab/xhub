@@ -49,6 +49,7 @@ export interface BudgetCycleMember {
   name: string;
   email: string;
   team_id?: string;
+  team_name?: string;
 }
 
 /** 读取接口的权限裁剪视图；普通成员看不到策略与其他员工名单。 */

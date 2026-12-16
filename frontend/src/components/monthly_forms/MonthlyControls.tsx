@@ -44,6 +44,7 @@ export function MonthlyErrorNotice({ error }: { error: unknown }) {
     conflict: "conflict",
     closed: "closed",
     not_open: "not_open",
+    supplement_closed: "supplement_closed",
     published: "published",
     form_limit: "form_limit",
     participant_limit: "participant_limit",

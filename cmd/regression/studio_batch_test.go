@@ -165,6 +165,14 @@ func TestStudioArchiveAndAccess(t *testing.T) {
 	}
 	template := post(f.admin, "template", map[string]any{"name": "Review", "kind": "flow", "spec": map[string]any{"steps": []any{map[string]any{"name": "Collection check", "mode": "single", "reviewers": []string{f.finance.id}}}}})
 	post(f.admin, "link", map[string]any{"form": id, "template": template, "kind": "archive"})
+	// 已关联归档流程的问卷不允许再关联改选，也不允许管理员通过批量核对跳过审批。
+	row := listField(h.ok("GET", url+f.org, f.admin, nil).json(), "rows")[0]
+	if r := h.do("POST", "/cycle-studio", f.admin, map[string]any{"organization_id": f.org, "action": "link", "kind": "change", "receipt": "archive-wrong-kind", "template": template, "form": id}); r.status != 400 {
+		t.Fatalf("问卷不应接受改选审批，实际状态 %d", r.status)
+	}
+	if r := h.do("POST", "/cycle-studio", f.admin, map[string]any{"organization_id": f.org, "action": "verify", "receipt": "archive-bypass", "tokens": []string{strField(row, "token")}, "reason": "manual"}); r.status != 409 {
+		t.Fatalf("归档审批被直接核对绕过，实际状态 %d", r.status)
+	}
 	req := post(f.admin, "submit", map[string]any{"kind": "archive", "form": id, "team": f.team, "reason": "collect only"})
 	post(f.finance.session, "approve", map[string]any{"id": req, "version": 1, "reason": "approved"})
 	after := h.ok("GET", url+f.org, f.admin, nil).json()

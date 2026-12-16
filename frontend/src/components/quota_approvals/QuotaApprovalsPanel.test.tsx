@@ -48,7 +48,7 @@ afterEach(() => {
 
 /** 无规则、无周期、无申请权限分别说明，管理入口裁剪；模拟HTTP，DOM和缓存结束清理。 */
 it.each([
-  [{ enabled: false }, "Allowance requests are not enabled for this organization."],
+  [{ enabled: false }, "The legacy request workflow is off. Use the list above for requests in the new workflow."],
   [{ periods: [] }, "There is no active allowance period available for a request."],
   [
     { can_request: false },

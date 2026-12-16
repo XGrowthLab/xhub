@@ -17,7 +17,20 @@ func MonthlyExport(g Gate, w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	report, err := g.Identity().CreateMonthlyExport(r.Context(), actorOf(p), r.PathValue("form_id"), r.URL.Query().Get("kind"))
+	var report *iam.MonthlyExport
+	var err error
+	// 筛选名单放在请求体，避免成员编号进入地址或代理日志。原 GET 保持原有的全授权范围。
+	if r.Method == http.MethodPost {
+		input, valid := monthlyBody[struct {
+			UserIDs []string `json:"user_ids"`
+		}](w, r, "user_ids")
+		if !valid {
+			return
+		}
+		report, err = g.Identity().CreateFilteredMonthlyExport(r.Context(), actorOf(p), r.PathValue("form_id"), r.URL.Query().Get("kind"), input.UserIDs)
+	} else {
+		report, err = g.Identity().CreateMonthlyExport(r.Context(), actorOf(p), r.PathValue("form_id"), r.URL.Query().Get("kind"))
+	}
 	if err != nil {
 		monthlyFailure(w, r, err)
 		return
@@ -99,6 +112,7 @@ func monthlyWorkbook(report *iam.MonthlyExport, locale string) ([]byte, error) {
 	}
 	rows := [][]exportxlsx.Cell{header}
 	for _, entry := range report.Rows {
+		entry = monthlySheetEntry(report, entry)
 		amount := text("")
 		if entry.AmountUSD != nil {
 			amount = number(*entry.AmountUSD)
@@ -135,6 +149,17 @@ func monthlyWorkbook(report *iam.MonthlyExport, locale string) ([]byte, error) {
 		sheets = append(sheets, budgetCycleSheets(report.CycleReport, locale)...)
 	}
 	return exportxlsx.Workbook(sheets)
+}
+
+// monthlySheetEntry 使用快照生成时刻判断默认项是否已生效。只转换导出的展示副本，
+// 开放中的未提交与无默认项的空答卷不显示已选择金额。原有历史表单仍按原格式导出。
+func monthlySheetEntry(report *iam.MonthlyExport, entry iam.MonthlyExportRow) iam.MonthlyExportRow {
+	if report.Form.Studio && entry.Source == "unfilled" && (report.CreatedAt.Before(report.Form.ClosesAt) || report.Form.DefaultOptionID == "") {
+		entry.Source = "unanswered"
+		entry.OptionLabel, entry.OriginalLabel, entry.ReimburseNote = "", "", ""
+		entry.AmountUSD, entry.Reimbursement = nil, nil
+	}
+	return entry
 }
 
 // benefitAmountCell 给财务报表区分未填和明确零，返回数值或空白，不改快照。

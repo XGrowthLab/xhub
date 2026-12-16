@@ -68,3 +68,16 @@ it.each([false, true])("cleans up a temporary download even when click fails=%s"
   expect(click).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("link")).not.toBeInTheDocument();
 });
+
+/** 装载服务端拒绝补录时返回的真实错误码。过早、过晚都提示适用窗口，不能误导为员工尚不可填，组件统一卸载。 */
+it.each(["en", "zh-CN"] as const)("explains the correction window in %s", (locale) => {
+  localStorage.clear();
+  document.cookie = "xhub_locale=; max-age=0; path=/";
+  const err = new ApiError("window", 409, { error: { code: "monthly_supplement_closed", param: "closes_at" } });
+  render(
+    <I18nProvider initialLocale={locale}>
+      <MonthlyErrorNotice error={err} />
+    </I18nProvider>,
+  );
+  expect(screen.getByRole("alert")).toHaveTextContent(locale === "en" ? /Wait for collection to close/ : /填报截止后/);
+});
