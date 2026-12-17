@@ -23,13 +23,20 @@ function monthlyListBase(): string {
 // 仅列表读取与页面同名。详情、保存和导出沿用原有地址，不扩大代理范围。
 const listClient = createApiClient({ getBaseUrl: monthlyListBase, getAuthHeaderName });
 
-type FormSaveInput = Omit<MonthlyForm, "id" | "status"> & { id?: string };
+type FormSaveInput = Omit<MonthlyForm, "id" | "status"> & {
+  id?: string;
+  plan_id?: string;
+  draft_until?: string;
+  approvals?: Record<string, { template: string; previous: string }>;
+};
 type RoleSaveInput = Omit<MonthlyRole, "id" | "user_ids"> & { id?: string };
 
 /** 构造严格的草稿写入 DTO；参数允许包含读取结果，返回后台认可的配置字段。
  * 保存接口调用；主动剔除 ID、状态和权限等只读字段，编辑时保留指定成员范围，不扩大参与人员。 */
 function formInput(body: FormSaveInput) {
   return {
+    ...(body.plan_id ? { plan_id: body.plan_id, ...(body.draft_until ? { draft_until: body.draft_until } : {}) } : {}),
+    ...(body.approvals && Object.keys(body.approvals).length ? { approvals: body.approvals } : {}),
     ...(body.studio !== undefined ? { studio: body.studio } : {}),
     ...(body.linked !== undefined ? { linked: body.linked } : {}),
     title: body.title,

@@ -11,6 +11,9 @@ type BudgetCycleOverride struct {
 // BudgetCycleInput 是组织管理员保存的完整规则；Revision 防止覆盖，显式名单最多1000人，金额单位USD。
 // FromForms 允许仅建日历，名单从已发布表单按期读取。FinishPublished 明确要求完成已发布期后停用。
 type BudgetCycleInput struct {
+	// 手工期次只接收一段绝对时间，名单和金额由已发布的关联表单提供。
+	ManualStart     *time.Time            `json:"manual_start,omitempty"`
+	ManualEnd       *time.Time            `json:"manual_end,omitempty"`
 	FromForms       bool                  `json:"from_forms,omitempty"`
 	FinishPublished bool                  `json:"finish_published,omitempty"`
 	Schedule        BudgetCycleSchedule   `json:"schedule"`
@@ -23,6 +26,8 @@ type BudgetCycleInput struct {
 
 // BudgetCyclePolicy 保存组织下一次执行的规则及服务器确定的生效边界；编辑不改写已存在的周期。
 type BudgetCyclePolicy struct {
+	// ManualEnd 与 EffectiveAt 确定本次起止。执行后 NextRunAt 移至此截止点，仅做关账。
+	ManualEnd      *time.Time            `xorm:"'manual_end'" json:"manual_end,omitempty"`
 	StopAfter      *time.Time            `xorm:"'stop_after'" json:"stop_after,omitempty"`
 	OrganizationID string                `xorm:"pk 'organization_id'" json:"organization_id"`
 	Schedule       BudgetCycleSchedule   `xorm:"json 'schedule'" json:"schedule"`

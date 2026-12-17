@@ -16,6 +16,7 @@ import { draftRisks } from "./dispatchChecks";
 export function PlanOptions({ options, defaultID }: { options: MonthlyForm["options"]; defaultID?: string }) {
   const { s: translate, money } = useStudioText();
   const { t } = useI18n();
+  const showAmounts = options.some((o) => o.amount_usd != null);
   return (
     <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-2">
       {options.map((o) => (
@@ -31,7 +32,9 @@ export function PlanOptions({ options, defaultID }: { options: MonthlyForm["opti
               </span>
             )}
           </div>
-          <span className="font-semibold tabular-nums">{o.amount_usd == null ? "—" : money(o.amount_usd)}</span>
+          {showAmounts && (
+            <span className="font-semibold tabular-nums">{o.amount_usd == null ? "—" : money(o.amount_usd)}</span>
+          )}
           {o.pool_usd != null && (
             <span className="col-span-2 text-xs text-muted-foreground">
               {translate("schemeContribution", { value: money(o.pool_usd) })}
@@ -57,6 +60,17 @@ export function PlanOptions({ options, defaultID }: { options: MonthlyForm["opti
   );
 }
 
+/** 对比已绑定草稿与组织最新手工时间，按绝对时刻判断。仅日期变化时提示重新关联，不覆盖草稿或已发布表单。 */
+export function draftDatesChanged(form: MonthlyForm, next?: string, end?: string) {
+  return (
+    form.status === "draft" &&
+    !!form.linked &&
+    !!next &&
+    !!end &&
+    (Date.parse(form.period_start) !== Date.parse(next) || Date.parse(form.period_end) !== Date.parse(end))
+  );
+}
+
 /** 只在信息收集的当前草稿绑定版本。使用组织周期边界，选人和表单归属不在此重复配置。 */
 export function Binding({
   org,
@@ -74,6 +88,12 @@ export function Binding({
     ...data.pools,
     ...(data.pool_options ?? []),
   ]);
+  const changed = draftDatesChanged(target, data.next, data.end);
+  const expiredLimit =
+    changed &&
+    !!target.change_until &&
+    (Date.parse(target.change_until) < Date.parse(data.next!) ||
+      Date.parse(target.change_until) > Date.parse(data.end!));
   const assigned = plans.find((t) => t.id === target.template_id);
   return (
     <section className={box}>
@@ -92,6 +112,37 @@ export function Binding({
           {data.next ? date(data.next) + " — " + date(data.end) : translate("needCalendar")}
         </p>
       </div>
+      {changed && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-amber-500/10 p-3 text-sm text-amber-900 dark:text-amber-200"
+        >
+          <span>
+            {translate(expiredLimit ? "relinkUntil" : "relinkInfo", {
+              from: date(target.period_start),
+              to: date(target.period_end),
+            })}
+          </span>
+          {assigned && !expiredLimit && (
+            <Button
+              type="button"
+              size="sm"
+              disabled={Date.parse(target.closes_at) > Date.parse(data.next!)}
+              onClick={() =>
+                send({
+                  action: "bind",
+                  form: target.id,
+                  template: assigned.id,
+                  version: target.revision,
+                  until: target.change_until || null,
+                })
+              }
+            >
+              {translate("relinkDates")}
+            </Button>
+          )}
+        </div>
+      )}
       {warnings.map((item) => (
         <div
           key={item.id}
@@ -145,7 +196,7 @@ export function Binding({
         </Button>
       </div>
       {!target.linked && !plans.length && <p className="mt-3 text-muted-foreground">{translate("noPlanYet")}</p>}
-      {data.next && !target.linked && Date.parse(target.closes_at) > Date.parse(data.next) && (
+      {data.next && (!target.linked || changed) && Date.parse(target.closes_at) > Date.parse(data.next) && (
         <p className="mt-2 text-destructive">{translate("tooLate")}</p>
       )}
       {plan && !target.linked && (

@@ -1,3 +1,4 @@
+import { monthlySetup } from "./monthlySetup.en";
 export const monthlyFormsEn = {
   ownAccess: "My form permissions",
   ownHelp:
@@ -187,6 +188,7 @@ export const monthlyFormsEn = {
   permissions: "Allowed actions",
   roleHint: "Each action has its own team scope. These roles do not grant platform, model, key or conversation access.",
   studio: {
+    ...monthlySetup,
     stopSaved: "Published forms keep their cycle. Confirmed grants will still be checked on schedule.",
     editStop: "Edit scheduled stop",
     keepStop: "Keep scheduled stop",
@@ -203,8 +205,8 @@ export const monthlyFormsEn = {
     shortfall:
       "{team} may be short by {gap} for this {amount} batch. Review the department pool policy or select fewer people before preflight.",
     calendar: "Cycle schedule",
-    templateTask: "Set when allowances start. Choose participants and plans in Information collection.",
-    grantTask: "Choose a cycle and form, then check proposed amounts. Confirmation is still required.",
+    templateTask: "Set dates for one cycle. Multiple forms can share those dates.",
+    grantTask: "Select a form, then review by team or plan. Confirmation is required after checks.",
     poolTask: "Review team spending, issued amounts and the source of the cap.",
     calendarOnly: "Linked forms use this schedule. Unconfirmed grants stay on hold when the cycle starts.",
     fixedLegacy: "Existing fixed renewals · {n} members",
@@ -219,7 +221,7 @@ export const monthlyFormsEn = {
     ledgerHelp: "Review effective allowances, adjustments and usage by cycle.",
     libraryHelp: "Choose a template on a draft. Different forms in one cycle can use different versions.",
     bindFlow: "Publish as is for collection only. To issue allowances, choose a plan template and link the next cycle.",
-    needCalendar: "Ask an administrator to configure the schedule or resume renewal.",
+    needCalendar: "Create a cycle in Cycle templates first.",
     optionScope: "Plan option",
     allOptions: "All options",
     openRetry: "Review and retry",
@@ -259,7 +261,7 @@ export const monthlyFormsEn = {
     splitPool: "Base {base} plus {extra} approved this cycle. Spending draws on issued allowances.",
     shortPool: "Overallocated by {n}. Review the cap policy and issued grants.",
     monthlyManaged: "Manage this cap in Monthly forms → Team pool.",
-    reviewerCount: "{n} reviewers (names outside your access)",
+    reviewerCount: "{n} reviewers",
     setupPeriod: "Set up team allowances",
     closeAtLabel: "Responses close {date}",
     effectiveAtLabel: "Period starts {date}",
@@ -287,10 +289,9 @@ export const monthlyFormsEn = {
     applicantReason: "Request reason",
     traceRequest: "Workflow & history",
     noPendingVotes: "No requests are awaiting your decision.",
-    privateRoute:
-      "Preview shows steps and counts only for privacy. Eligibility is checked at submission and self-approval is blocked.",
-    allTrial: "Pilot rule · One rejection stops the request",
-    anyTrial: "Pilot rule · Rejected only if everyone declines",
+    privateRoute: "Reviewers are checked again on submission. You cannot review your own request.",
+    allTrial: "Everyone must approve. One rejection returns the request.",
+    anyTrial: "One approval is enough. All reviewers must reject to return the request.",
     reviewTask: "Review your assigned requests and check the amount before deciding.",
     requestTask: "Track requests and copies. Start a request from your current plan in My submissions.",
     manageTask: "Track responses by form. After close, check the roster before issuing linked grants.",
@@ -331,7 +332,7 @@ export const monthlyFormsEn = {
     inheritFlow: "No override. Check broader scopes.",
     trialNew: "Review the proposed workflow (unsaved)",
     trialActive: "Check the current workflow",
-    relatedRules: "All assignments for {type} ({n})",
+    relatedRules: "Teams and forms with custom rules for {type} ({n})",
     priorMissing: "Original answer unavailable",
     priorBlank: "No answer or amount selected",
     plannedAmount: "Planned {amount}",
@@ -492,8 +493,7 @@ export const monthlyFormsEn = {
     flowTrial: "Trial increase (USD)",
     flowCopy: "CC ({n})",
     noRoute: "No matching step. Submission would be blocked.",
-    flowMemo:
-      "Eligibility is checked at submission. Naming the applicant as a reviewer blocks submission. Names require access.",
+    flowMemo: "Reviewers are checked at submission. Self-review is blocked and a valid reviewer is required.",
     catalog: "Team models (read-only)",
     catalogHint:
       "These models were selected in Teams. Only authorized team managers can edit access. Viewing this list does not grant inference or key access.",
@@ -518,9 +518,8 @@ export const monthlyFormsEn = {
     byTeam: "Ready {ok} · Check {warn} · Blocked {block}",
     planSubtotal: "{team} · {n} people · {amount}",
     planCalc: "{choice} × {n}",
-    optionTip: "Only the gateway amount applies to the allowance. Reimbursement text is informational.",
-    collectionTip:
-      "Collect choices here. For grants, save a draft, link a team template in Budget cycles, then review the audience before publishing.",
+    optionTip: "Record gateway amounts and reimbursement terms separately. Choices do not change allowances.",
+    collectionTip: "Record choices without issuing allowances.",
     beijing: "Enter Beijing time (UTC+8). Submissions close at the deadline.",
     note: "Plan notes",
     reimbursement_text: "Reimbursement instructions",
@@ -549,7 +548,7 @@ export const monthlyFormsEn = {
     at_enter: "On arrival",
     at_finish: "On completion",
     lead: "Resolve the team lead at submission",
-    reimbursement: "Only for reimbursement changes",
+    reimbursement: "Only review plan changes affecting reimbursement terms",
     reviewers: "Reviewers",
     cc: "Copied",
     find: "Search name or email",

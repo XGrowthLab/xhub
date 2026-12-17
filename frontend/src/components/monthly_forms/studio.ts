@@ -16,7 +16,7 @@ export type Template = {
   name: string;
   kind: string;
   version: number;
-  spec: { steps?: Step[]; options?: MonthlyOption[]; default?: string };
+  spec: { team_ids?: string[]; user_ids?: string[]; steps?: Step[]; options?: MonthlyOption[]; default?: string };
 };
 export type Dispatch = {
   answered?: string;
@@ -47,6 +47,7 @@ export type Dispatch = {
 };
 export type Ticket = {
   start?: string;
+  people?: Record<string, string>;
   before_plan?: string;
   after_plan?: string;
   before_note?: string;
@@ -126,8 +127,21 @@ export type Workspace = {
     end: string;
   }[];
 };
-export type RouteInfo = { id: string; flow_name: string; path: { name: string; mode: string; reviewers: number }[] };
+export type RouteInfo = {
+  id: string;
+  flow_name: string;
+  path: {
+    name: string;
+    mode: string;
+    reviewers: number;
+    approver_names?: string[];
+    cc_names?: string[];
+    notify?: string;
+  }[];
+};
 export type Operations = {
+  busy?: boolean;
+  error?: unknown;
   accessToken: string;
   org: MonthlyOrganization;
   forms: MonthlyForm[];

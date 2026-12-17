@@ -60,27 +60,28 @@ type batchOutcome struct {
 
 // CycleTicket 记录冻结的审批节点和投票。展示字段按实时授权生成，不写入表。
 type CycleTicket struct {
-	Execution  *batchOutcome `xorm:"-" json:"execution,omitempty"`
-	BeforePlan string        `xorm:"-" json:"before_plan,omitempty"`
-	AfterPlan  string        `xorm:"-" json:"after_plan,omitempty"`
-	BeforeNote string        `xorm:"-" json:"before_note,omitempty"`
-	AfterNote  string        `xorm:"-" json:"after_note,omitempty"`
-	ID         string        `xorm:"pk 'id'" json:"id"`
-	Org        string        `json:"-"`
-	Requester  string        `json:"requester"`
-	Team       string        `json:"team"`
-	Kind       string        `json:"kind"`
-	FormID     string        `xorm:"'form_id'" json:"form"`
-	State      string        `json:"state"`
-	Revision   int64         `json:"revision"`
-	StartAt    time.Time     `xorm:"'start_at'" json:"start"`
-	EndAt      time.Time     `xorm:"'end_at'" json:"end"`
-	CreatedAt  time.Time     `xorm:"'created_at'" json:"created_at"`
-	Payload    TicketBody    `xorm:"json" json:"payload"`
-	CanVote    bool          `xorm:"-" json:"can_vote"`
-	CanManage  bool          `xorm:"-" json:"can_manage"`
-	Copied     bool          `xorm:"-" json:"copied"`
-	Mine       bool          `xorm:"-" json:"mine"`
+	People     map[string]string `xorm:"-" json:"people,omitempty"`
+	Execution  *batchOutcome     `xorm:"-" json:"execution,omitempty"`
+	BeforePlan string            `xorm:"-" json:"before_plan,omitempty"`
+	AfterPlan  string            `xorm:"-" json:"after_plan,omitempty"`
+	BeforeNote string            `xorm:"-" json:"before_note,omitempty"`
+	AfterNote  string            `xorm:"-" json:"after_note,omitempty"`
+	ID         string            `xorm:"pk 'id'" json:"id"`
+	Org        string            `json:"-"`
+	Requester  string            `json:"requester"`
+	Team       string            `json:"team"`
+	Kind       string            `json:"kind"`
+	FormID     string            `xorm:"'form_id'" json:"form"`
+	State      string            `json:"state"`
+	Revision   int64             `json:"revision"`
+	StartAt    time.Time         `xorm:"'start_at'" json:"start"`
+	EndAt      time.Time         `xorm:"'end_at'" json:"end"`
+	CreatedAt  time.Time         `xorm:"'created_at'" json:"created_at"`
+	Payload    TicketBody        `xorm:"json" json:"payload"`
+	CanVote    bool              `xorm:"-" json:"can_vote"`
+	CanManage  bool              `xorm:"-" json:"can_manage"`
+	Copied     bool              `xorm:"-" json:"copied"`
+	Mine       bool              `xorm:"-" json:"mine"`
 }
 
 // TableName 返回固定表名，不依赖租户输入。
@@ -374,6 +375,26 @@ func ticketView(s *xorm.Session, a *monthlyAccess, now time.Time, v *CycleStudio
 				}
 			}
 			v.Tickets = append(v.Tickets, t)
+		}
+	}
+	names, err := workflowNames(s, a.OrganizationID, v.Tickets)
+	if err != nil {
+		return err
+	}
+	for i := range v.Tickets {
+		t := &v.Tickets[i]
+		if len(t.Payload.Steps) == 0 {
+			continue
+		}
+		t.People = map[string]string{}
+		for _, node := range t.Payload.Steps {
+			for _, ids := range [][]string{node.Reviewers, node.CC} {
+				for _, id := range ids {
+					if names[id] != "" {
+						t.People[id] = names[id]
+					}
+				}
+			}
 		}
 	}
 	var teams []Team

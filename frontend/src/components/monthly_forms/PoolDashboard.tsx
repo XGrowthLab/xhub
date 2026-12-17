@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { LineChart, CartesianGrid, ResponsiveContainer, XAxis, YAxis, Line, Tooltip } from "recharts";
 import { Settings2, RefreshCw } from "lucide-react";
 import { monthlyAPI } from "@/lib/http/monthlyForms";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MonthlyErrorNotice, MonthlySelect } from "./MonthlyControls";
@@ -198,7 +199,7 @@ function PoolSettings({ ops, p, close }: { ops: Operations; p: Pool; close: () =
   /** 只提交当前预览的方案、原因和版本；失败保留表单以便重试。 */
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!reason.trim() || result.blocked || result.invalid || !p.manage || !p.fingerprint) return;
+    if (ops.busy || !reason.trim() || result.blocked || result.invalid || !p.manage || !p.fingerprint) return;
     if (
       await ops.send({
         action: "pool_policy",
@@ -358,7 +359,27 @@ export function PoolDashboard(ops: Operations & { initialTeam?: string }) {
           {s("shortPool", { n: money(-p.available) })}
         </p>
       )}
-      {p.manage && edit && <PoolSettings key={p.team + p.fingerprint} p={p} ops={ops} close={() => setEdit(false)} />}
+      {p.manage && (
+        <Dialog
+          open={edit}
+          onOpenChange={(v) => {
+            if (!ops.busy) setEdit(v);
+          }}
+        >
+          <DialogContent className="monthly-surface max-h-[88dvh] overflow-auto sm:max-w-3xl motion-reduce:animate-none">
+            <DialogHeader>
+              <DialogTitle>
+                {s("editPool")} · {p.name}
+              </DialogTitle>
+              <DialogDescription>{s("poolTask")}</DialogDescription>
+            </DialogHeader>
+            <MonthlyErrorNotice error={ops.error} />
+            <fieldset disabled={ops.busy} className="min-w-0">
+              <PoolSettings key={p.team + p.fingerprint} p={p} ops={ops} close={() => setEdit(false)} />
+            </fieldset>
+          </DialogContent>
+        </Dialog>
+      )}
       <PoolTrend key={p.team} ops={ops} p={p} />
       <PoolCards {...ops} data={{ ...ops.data, pools: [p] }} />
     </section>

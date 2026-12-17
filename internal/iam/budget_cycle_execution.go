@@ -150,7 +150,8 @@ func (db *DB) reconcileBudgetCycleOrganization(ctx context.Context, org string, 
 			return nil
 		}
 		// 先检查计划停用，再把本期表单名单加入内存副本，防止未续填的人员永久获得固定额度。
-		if policy.StopAfter != nil && !now.Before(*policy.StopAfter) {
+		// 保存下一期前也可能触发一次核对。已结束的单次周期不能再次自增修订号，否则每次保存都会报冲突。
+		if policy.Enabled && ((policy.StopAfter != nil && !now.Before(*policy.StopAfter)) || (policy.ManualEnd != nil && !now.Before(*policy.ManualEnd))) {
 			policy.Enabled = false
 			policy.StopAfter = nil
 			policy.Revision++
@@ -178,7 +179,7 @@ func (db *DB) reconcileBudgetCycleOrganization(ctx context.Context, org string, 
 		if !policy.Enabled {
 			return rollPoolWindows(s, org, policy.NextRunAt, false)
 		}
-		start, end, err := budgetCycleWindow(now, policy.Schedule)
+		start, end, err := runningCycleWindow(now, policy)
 		if err != nil {
 			return err
 		}

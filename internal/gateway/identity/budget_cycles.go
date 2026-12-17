@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/sunqirui1987/xhub/internal/authz"
 	"github.com/sunqirui1987/xhub/internal/iam"
@@ -15,6 +16,8 @@ import (
 type budgetCycleBody struct {
 	OrganizationID string `json:"organization_id"`
 
+	ManualStart     *time.Time                `json:"manual_start,omitempty"`
+	ManualEnd       *time.Time                `json:"manual_end,omitempty"`
 	FromForms       bool                      `json:"from_forms,omitempty"`
 	FinishPublished bool                      `json:"finish_published,omitempty"`
 	Schedule        *budgetCycleScheduleBody  `json:"schedule"`
@@ -65,7 +68,7 @@ func (b budgetCycleBody) input() (iam.BudgetCycleInput, error) {
 		overrides[i] = iam.BudgetCycleOverride{UserID: override.UserID, Budget: *override.Budget}
 	}
 	schedule := iam.BudgetCycleSchedule{Day: *b.Schedule.Day, Hour: *b.Schedule.Hour, Minute: *b.Schedule.Minute, Timezone: b.Schedule.Timezone}
-	return iam.BudgetCycleInput{Schedule: schedule, DefaultBudget: *b.DefaultBudget, UserIDs: b.UserIDs, Overrides: overrides, Revision: b.Revision, Enabled: *b.Enabled, FromForms: b.FromForms, FinishPublished: b.FinishPublished}, nil
+	return iam.BudgetCycleInput{ManualStart: b.ManualStart, ManualEnd: b.ManualEnd, Schedule: schedule, DefaultBudget: *b.DefaultBudget, UserIDs: b.UserIDs, Overrides: overrides, Revision: b.Revision, Enabled: *b.Enabled, FromForms: b.FromForms, FinishPublished: b.FinishPublished}, nil
 }
 
 // BudgetCycles 查询当前组织的周期概览或保存未来生效规则；只接受登录会话，不接受API Key。

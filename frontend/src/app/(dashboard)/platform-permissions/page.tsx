@@ -86,11 +86,13 @@ export default function Permissions() {
       ) : (
         accessToken && (
           <>
-            <div className="flex flex-wrap gap-2 border-b pb-3">
+            <div className="grid w-fit max-w-full grid-cols-1 gap-1 rounded-xl border bg-muted/50 p-1 sm:grid-flow-col sm:auto-cols-fr sm:grid-cols-none">
               {tabs.map((k) => (
                 <Button
                   key={k}
-                  variant={current === k ? "default" : "outline"}
+                  variant="ghost"
+                  size="sm"
+                  className="h-9 min-w-32 px-4 text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm"
                   onClick={() => setTab(k)}
                   aria-pressed={current === k}
                 >

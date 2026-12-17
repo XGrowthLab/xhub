@@ -30,13 +30,17 @@ type StudioCommand struct {
 	Amount   float64      `json:"amount"`
 }
 
-// StudioResult 为幂等回执，仅记录业务对象引用，后续读取仍须重新验权。
-// RouteStage 是员工可看到的审批步骤；不返回其他团队身份、抄送人和角色目录。
+// RouteStage 返回申请人本次可见审批路径上的姓名，不提供组织目录、登录邮箱或额外权限。
 type RouteStage struct {
-	Name      string `json:"name"`
-	Mode      string `json:"mode"`
-	Reviewers int    `json:"reviewers"`
+	Name          string   `json:"name"`
+	Mode          string   `json:"mode"`
+	ApproverNames []string `json:"approver_names,omitempty"`
+	CCNames       []string `json:"cc_names,omitempty"`
+	Notify        string   `json:"notify,omitempty"`
+	Reviewers     int      `json:"reviewers"`
 }
+
+// StudioResult 为写入回执或只读预览，预览结果不进入写入回执表。
 type StudioResult struct {
 	Trend    []PoolSample `json:"trend,omitempty"`
 	Path     []RouteStage `json:"path,omitempty"`
@@ -100,8 +104,8 @@ func (db *DB) CycleStudio(ctx context.Context, by Actor, org string) (*CycleStud
 	if err != nil {
 		return nil, err
 	}
-	if ok && p.Enabled && (p.StopAfter == nil || p.NextRunAt.Before(*p.StopAfter)) {
-		end, err := budgetCycleNext(p.NextRunAt, p.Schedule)
+	if ok && p.Enabled && p.NextRunAt.After(now) && (p.ManualEnd == nil || p.NextRunAt.Before(*p.ManualEnd)) && (p.StopAfter == nil || p.NextRunAt.Before(*p.StopAfter)) {
+		end, err := plannedCycleEnd(p)
 		if err != nil {
 			return nil, err
 		}
@@ -154,8 +158,12 @@ func (db *DB) ChangeCycleStudio(ctx context.Context, by Actor, in StudioCommand)
 		}
 		out.ID = t.Payload.Template
 		out.FlowName = t.Payload.TemplateName
+		names, err := workflowNames(s, in.Org, []CycleTicket{*t})
+		if err != nil {
+			return out, err
+		}
 		for _, step := range t.Payload.Steps {
-			out.Path = append(out.Path, RouteStage{Name: step.Name, Mode: step.Mode, Reviewers: len(step.Reviewers)})
+			out.Path = append(out.Path, RouteStage{Name: step.Name, Mode: step.Mode, Reviewers: len(step.Reviewers), ApproverNames: pathNames(step.Reviewers, names), CCNames: pathNames(step.CC, names), Notify: step.Notify})
 		}
 		return out, nil
 	}
@@ -204,6 +212,8 @@ func (db *DB) ChangeCycleStudio(ctx context.Context, by Actor, in StudioCommand)
 }
 
 type TemplateSpec struct {
+	Teams   []string        `json:"team_ids,omitempty"`
+	Users   []string        `json:"user_ids,omitempty"`
 	Options []MonthlyOption `json:"options,omitempty"`
 	Default string          `json:"default,omitempty"`
 	Steps   []StudioStep    `json:"steps,omitempty"`
@@ -242,15 +252,21 @@ func loadTemplates(s *xorm.Session, a *monthlyAccess, v *CycleStudioView) error 
 			return err
 		}
 	}
+	if all, teams := a.scope("form.write"); all || len(teams) > 0 {
+		kinds = append(kinds, "audience")
+	}
 	if len(kinds) == 0 {
 		return nil
 	}
-	return s.Where("org=?", a.OrganizationID).In("kind", kinds).Asc("name").Desc("version").Find(&v.Templates)
+	if err := s.Where("org=?", a.OrganizationID).In("kind", kinds).Asc("name").Desc("version").Find(&v.Templates); err != nil {
+		return err
+	}
+	return filterAudiences(s, a, v)
 }
 
 // validStudioSpec 复用表单字段校验，约束模板类型及每人部门计入额，不通过显示名称推断权益。
 func validStudioSpec(in StudioCommand, now time.Time) error {
-	if !quotaText(in.Name, 80, true) {
+	if !quotaText(in.Name, 80, true) || len(in.Spec.Teams)+len(in.Spec.Users) > 0 {
 		return monthlyError("monthly_invalid", "name")
 	}
 	if in.Kind == "flow" && len(in.Spec.Options) == 0 {
@@ -281,6 +297,9 @@ func validStudioSpec(in StudioCommand, now time.Time) error {
 // templateCommand 保存不可变新版本，或在当前组织内关联到未发布草稿。仅明确选用的版本影响后续发放。
 func templateCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time.Time) (string, error) {
 	if in.Action == "template" {
+		if in.Kind == "audience" {
+			return saveAudience(s, a, in)
+		}
 		if (in.Kind == "plan" && !a.allows("cycle.confirm", "")) || (in.Kind != "plan" && !a.allows("workflow.manage", "")) {
 			return "", monthlyError("monthly_forbidden", "template")
 		}
@@ -374,7 +393,7 @@ func templateCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now ti
 		if !ok || !p.Enabled || p.StopAfter != nil || !p.NextRunAt.After(now) || f.ClosesAt.After(p.NextRunAt) || t.Kind != "plan" {
 			return "", monthlyError("monthly_cycle_mismatch", "period_start")
 		}
-		end, err := budgetCycleNext(p.NextRunAt, p.Schedule)
+		end, err := plannedCycleEnd(p)
 		if err != nil {
 			return "", err
 		}

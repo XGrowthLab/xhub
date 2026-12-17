@@ -26,7 +26,7 @@ function blankStep(): Step {
     lead: false,
     reviewers: [],
     cc: [],
-    notify: "enter",
+    notify: "",
     threshold: 0,
     reimbursement: false,
   };
@@ -50,10 +50,11 @@ function People({
   const [query, setQuery] = useState("");
   const { s: translate } = useStudioText();
   return (
-    <fieldset className="space-y-2 rounded-lg border p-3">
-      <legend className="px-1 font-medium">
-        {label} · {ids.length}
-      </legend>
+    <div role="group" aria-label={label} className="space-y-2 min-w-0 rounded-xl border bg-background p-3">
+      <div className="flex gap-2 items-center font-medium">
+        {label}
+        <span className="rounded-md bg-muted px-2 text-xs tabular-nums">{ids.length}</span>
+      </div>
       <Input
         type="search"
         placeholder={translate("find")}
@@ -75,16 +76,16 @@ function People({
                 checked={ids.includes(m.id)}
                 onChange={(e) => select(e.target.checked ? [...ids, m.id] : ids.filter((id) => id !== m.id))}
               />
-              <span className="break-all">
+              <span className="grid min-w-0 flex-1 break-words">
                 {m.name}{" "}
-                <small className="text-muted-foreground">
+                <small className="truncate text-muted-foreground" title={m.email}>
                   {org.teams.find((t) => t.id === m.team_id)?.name} · {m.email}
                 </small>
               </span>
             </label>
           ))}
       </div>
-    </fieldset>
+    </div>
   );
 }
 /** 编辑节点顺序、分支、抄送与决策方式，保存动作只创建新版本，不影响已提交单据。 */
@@ -126,15 +127,18 @@ function StepEditor({
           />
         </label>
         <label className={column}>
-          {translate("notify")}
-          <MonthlySelect value={step.notify} onChange={(e) => onEdit({ notify: e.target.value })}>
-            {["submit", "enter", "finish"].map((id) => (
-              <option value={id} key={id}>
-                {translate("at_" + id)}
-              </option>
-            ))}
+          {translate("approvalCondition")}
+          <MonthlySelect
+            value={step.reimbursement ? "expense" : "always"}
+            onChange={(e) => onEdit({ reimbursement: e.target.value === "expense" })}
+          >
+            <option value="always">{translate("allRequests")}</option>
+            <option value="expense">{translate("expenseOnly")}</option>
           </MonthlySelect>
         </label>
+        {step.reimbursement && (
+          <p className="text-xs text-amber-800 dark:text-amber-300 md:col-span-2">{translate("expenseHint")}</p>
+        )}
         <label>
           <input
             type="checkbox"
@@ -143,16 +147,22 @@ function StepEditor({
           />{" "}
           {translate("lead")}
         </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={step.reimbursement}
-            onChange={(e) => onEdit({ reimbursement: e.target.checked })}
-          />{" "}
-          {translate("reimbursement")}
+        <label className={column}>
+          {translate("notify")}
+          <MonthlySelect
+            value={step.notify || ""}
+            onChange={(e) => onEdit({ notify: e.target.value, ...(!e.target.value ? { cc: [] } : {}) })}
+          >
+            <option value="">{translate("noCopy")}</option>
+            {["submit", "enter", "finish"].map((id) => (
+              <option key={id} value={id}>
+                {translate("at_" + id)}
+              </option>
+            ))}
+          </MonthlySelect>
         </label>
       </div>
-      <div className="grid gap-3 md:grid-cols-2">
+      <div className={"grid gap-3 " + (!step.lead && step.notify ? "md:grid-cols-2" : "")}>
         {!step.lead && (
           <People
             label={translate("reviewers")}
@@ -161,7 +171,14 @@ function StepEditor({
             select={(reviewers) => onEdit({ reviewers })}
           />
         )}
-        <People label={translate("cc")} org={org} ids={step.cc ?? []} select={(cc) => onEdit({ cc })} />
+        {step.notify && (
+          <div className="space-y-2">
+            <People label={translate("cc")} org={org} ids={step.cc ?? []} select={(cc) => onEdit({ cc })} />
+            {!step.cc?.length && (
+              <p className="text-xs text-amber-800 dark:text-amber-300">{translate("chooseCopy")}</p>
+            )}
+          </div>
+        )}
       </div>
     </>
   );
@@ -211,7 +228,13 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
     edit(true);
     pick(t);
     rename(t?.name ?? source?.title ?? "");
-    setSteps(t?.spec.steps ?? [blankStep()]);
+    setSteps(
+      t?.spec.steps?.map((step) => ({
+        ...step,
+        notify: step.cc?.length ? step.notify || "enter" : "",
+        cc: step.cc ?? [],
+      })) ?? [blankStep()],
+    );
     const choices = t?.spec.options ?? source?.options ?? [blankOption("A"), blankOption("B")];
     setOptions(choices);
     setPool(choices[0]?.pool_usd != null);
@@ -222,7 +245,9 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
     ? options.some((o) => !o.label.trim() || o.amount_usd == null || (pool && o.pool_usd == null))
     : steps.some(
         (st) =>
-          !st.name.trim() || (!st.lead && (st.mode === "single" ? st.reviewers.length !== 1 : st.reviewers.length < 2)),
+          !st.name.trim() ||
+          (!!st.notify && !st.cc?.length) ||
+          (!st.lead && (st.mode === "single" ? st.reviewers.length !== 1 : st.reviewers.length < 2)),
       );
   return (
     <section className={box}>
@@ -338,7 +363,11 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
             {translate("name")}
             <Input required autoFocus value={name} maxLength={80} onChange={(e) => rename(e.target.value)} />
           </label>
-          {base && <p className={hint}>{translate("versionTip")}</p>}
+          {base && version >= 0 && (
+            <p role="status" className="inline-flex rounded-lg bg-primary/5 text-primary px-3 py-2 text-sm">
+              {translate(name.trim() === base.name ? "reviseVersion" : "copyVersion", { n: version + 1 })}
+            </p>
+          )}
           {version < 0 && <p role="alert">{translate("duplicate")}</p>}
           {plan ? (
             <>
@@ -422,26 +451,32 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
             </>
           ) : (
             <>
-              <p className={hint}>{translate("flowRule")}</p>
               {steps.map((st, i) => (
-                <fieldset className="space-y-3 rounded-xl border p-4" key={i}>
-                  <legend className="px-1 text-sm font-semibold">
-                    {translate("step")} {i + 1}
-                  </legend>
+                <section className="space-y-4 rounded-xl border p-4" key={i}>
+                  <div className="flex items-center gap-2 border-b pb-3">
+                    <h4 className="flex items-center gap-2 font-semibold">
+                      <span className="grid size-6 place-items-center rounded-full bg-primary/10 text-primary tabular-nums">
+                        {i + 1}
+                      </span>
+                      {st.name.trim() || translate("step")}
+                    </h4>
+                    <span className="ml-auto rounded-md px-2 py-1 text-xs bg-muted">{translate(st.mode)}</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={steps.length === 1}
+                      onClick={() => setSteps(steps.filter((_, k) => k !== i))}
+                    >
+                      {translate("remove")}
+                    </Button>
+                  </div>
                   <StepEditor
                     org={org}
                     step={st}
                     onEdit={(v) => setSteps(steps.map((x, k) => (k === i ? { ...x, ...v } : x)))}
                   />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    disabled={steps.length === 1}
-                    onClick={() => setSteps(steps.filter((_, k) => k !== i))}
-                  >
-                    {translate("remove")}
-                  </Button>
-                </fieldset>
+                </section>
               ))}
               <Button
                 type="button"
@@ -513,35 +548,43 @@ function FlowPreview({
         {steps.some((n) => n.reimbursement) && (
           <label>
             <input type="checkbox" checked={reimburse} onChange={(e) => toggle(e.target.checked)} />{" "}
-            {translate("reimbursement")}
+            {translate("trialExpense")}
           </label>
         )}
       </div>
-      <ol className="flex flex-wrap gap-2">
+      <ol className="grid gap-3 sm:grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))]">
         {visible.map((step, i) => (
-          <li key={i} className="min-w-0 break-words rounded-lg border bg-card px-3 py-2">
-            <b>
-              {i + 1} · {step.name}
-            </b>
-            <p className="mt-1 text-sm text-muted-foreground">
-              {translate(step.mode)} ·{" "}
-              {step.lead
-                ? translate("lead")
-                : reviewerNames(org, step.reviewers, translate("hiddenReviewer")) || translate("choose")}
-            </p>
-            {step.lead && (
-              <p className="mt-1 text-xs leading-5 text-amber-800 dark:text-amber-300">{translate("leadRequired")}</p>
-            )}
-            {step.mode !== "single" && (
-              <p className="mt-1 text-xs text-muted-foreground">
-                {translate(step.mode === "all" ? "allTrial" : "anyTrial")}
+          <li key={i} className="rounded-xl border bg-card p-4 min-w-0 space-y-3 break-words [overflow-wrap:anywhere]">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="grid size-6 place-items-center rounded-full bg-primary text-primary-foreground font-semibold text-xs">
+                {i + 1}
+              </span>
+              <strong className="text-base">{step.name.trim() || translate("unnamedStep")}</strong>
+              <span className="rounded-md bg-primary/10 text-primary px-2 py-1 text-xs">{translate(step.mode)}</span>
+            </div>
+            <div className="space-y-1.5 rounded-lg bg-muted/40 p-3">
+              <p className="text-xs text-muted-foreground">{translate("reviewers")}</p>
+              <p className="font-semibold">
+                {step.lead
+                  ? translate("lead")
+                  : reviewerNames(org, step.reviewers, translate("hiddenReviewer")) || translate("choose")}
               </p>
-            )}
-            {step.cc?.length > 0 && (
-              <p className="mt-1 break-words text-xs text-muted-foreground">
-                {translate("at_" + (step.notify || "enter"))} · {translate("cc")} ·{" "}
-                {reviewerNames(org, step.cc, translate("hiddenReviewer"))}
-              </p>
+              {step.lead && <p className="text-xs text-amber-800 dark:text-amber-300">{translate("leadRequired")}</p>}
+              {step.mode !== "single" && (
+                <p className="text-xs text-muted-foreground">
+                  {translate(step.mode === "all" ? "allTrial" : "anyTrial")}
+                </p>
+              )}
+            </div>
+            {step.cc?.length ? (
+              <div className="grid gap-1 rounded-lg bg-teal-50 text-teal-900 dark:bg-teal-950/40 dark:text-teal-200 p-3">
+                <span className="text-xs">
+                  {translate("copyWhen", { time: translate("at_" + (step.notify || "enter")) })}
+                </span>
+                <span className="font-medium">{reviewerNames(org, step.cc, translate("hiddenReviewer"))}</span>
+              </div>
+            ) : (
+              <p className="text-xs text-muted-foreground">{translate(step.notify ? "copyPending" : "noCopy")}</p>
             )}
           </li>
         ))}
@@ -703,35 +746,40 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
           </Button>
         </div>
       )}
-      <details key={kind} className="rounded-lg border px-3 py-2">
-        <summary className="cursor-pointer text-sm font-medium">
-          {translate("relatedRules", { type: translate(kind), n: data.links.filter((l) => l.trigger === kind).length })}
-        </summary>
-        <p className={hint + " my-2"}>{translate("priority")}</p>
-        <div className="max-h-60 divide-y overflow-y-auto">
-          {data.links
-            .filter((l) => l.trigger === kind)
-            .map((l) => {
-              const used = flows.find((t) => t.id === l.template);
-              return (
-                <div className="flex flex-wrap items-center justify-between gap-2 py-2" key={l.scope}>
-                  <span className="min-w-0 break-words">{names[l.scope] ?? translate("unavailable")}</span>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={!names[l.scope] || !used}
-                    onClick={() => selectScope(l.scope)}
-                  >
-                    {used
-                      ? translate("versionLabel", { name: used.name, version: used.version })
-                      : translate("unavailable")}{" "}
-                    →
-                  </Button>
-                </div>
-              );
+      {data.links.some((l) => l.trigger === kind && l.scope !== "org") && (
+        <details key={kind} className="rounded-lg border px-3 py-2">
+          <summary className="cursor-pointer text-sm font-medium">
+            {translate("relatedRules", {
+              type: translate(kind),
+              n: data.links.filter((l) => l.trigger === kind && l.scope !== "org").length,
             })}
-        </div>
-      </details>
+          </summary>
+          <p className={hint + " my-2"}>{translate("priority")}</p>
+          <div className="max-h-60 divide-y overflow-y-auto">
+            {data.links
+              .filter((l) => l.trigger === kind && l.scope !== "org")
+              .map((l) => {
+                const used = flows.find((t) => t.id === l.template);
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-2 py-2" key={l.scope}>
+                    <span className="min-w-0 break-words">{names[l.scope] ?? translate("unavailable")}</span>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={!names[l.scope] || !used}
+                      onClick={() => selectScope(l.scope)}
+                    >
+                      {used
+                        ? translate("versionLabel", { name: used.name, version: used.version })
+                        : translate("unavailable")}{" "}
+                      →
+                    </Button>
+                  </div>
+                );
+              })}
+          </div>
+        </details>
+      )}
     </div>
   );
 }

@@ -33,21 +33,24 @@ type MonthlyGrant struct {
 
 // MonthlyFormInput 是新建或修改草稿的完整输入；所有时间为绝对时刻，Timezone 用于解释展示月份。
 type MonthlyFormInput struct {
-	Studio          bool            `json:"studio"`
-	Linked          bool            `json:"linked"`
-	Title           string          `json:"title"`
-	Description     string          `json:"description"`
-	Month           string          `json:"month"`
-	Timezone        string          `json:"timezone"`
-	OpensAt         time.Time       `json:"opens_at"`
-	ClosesAt        time.Time       `json:"closes_at"`
-	PeriodStart     time.Time       `json:"period_start"`
-	PeriodEnd       time.Time       `json:"period_end"`
-	Options         []MonthlyOption `json:"options"`
-	DefaultOptionID string          `json:"default_option_id"`
-	TeamIDs         []string        `json:"team_ids"`
-	UserIDs         []string        `json:"user_ids"`
-	Revision        int64           `json:"revision"`
+	PlanID          string                   `json:"plan_id,omitempty"`
+	DraftUntil      *time.Time               `json:"draft_until,omitempty"`
+	Approvals       map[string]DraftApproval `json:"approvals,omitempty"`
+	Studio          bool                     `json:"studio"`
+	Linked          bool                     `json:"linked"`
+	Title           string                   `json:"title"`
+	Description     string                   `json:"description"`
+	Month           string                   `json:"month"`
+	Timezone        string                   `json:"timezone"`
+	OpensAt         time.Time                `json:"opens_at"`
+	ClosesAt        time.Time                `json:"closes_at"`
+	PeriodStart     time.Time                `json:"period_start"`
+	PeriodEnd       time.Time                `json:"period_end"`
+	Options         []MonthlyOption          `json:"options"`
+	DefaultOptionID string                   `json:"default_option_id"`
+	TeamIDs         []string                 `json:"team_ids"`
+	UserIDs         []string                 `json:"user_ids"`
+	Revision        int64                    `json:"revision"`
 }
 
 // MonthlyForm 保存草稿或已发布周期的不可变题目配置；Revision 防止旧页面覆盖草稿。

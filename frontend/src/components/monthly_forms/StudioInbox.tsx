@@ -206,11 +206,29 @@ export function MyPlan({
                   {route.data && (
                     <div className="rounded-lg bg-primary/5 p-3">
                       <b>{route.data.flow_name}</b>
-                      <p className="mt-1">
-                        {route.data.path
-                          .map((step) => step.name + " · " + translate(step.mode) + " (" + step.reviewers + ")")
-                          .join(" → ")}
-                      </p>
+                      <ol className="mt-2 space-y-2">
+                        {route.data.path.map((step, index) => (
+                          <li key={index} className="rounded-lg bg-background p-3 space-y-1">
+                            <div className="font-medium">
+                              {index + 1} · {step.name}
+                            </div>
+                            <div className="text-primary">
+                              {translate(step.mode)} ·{" "}
+                              {step.approver_names?.length === step.reviewers
+                                ? step.approver_names.join(" · ")
+                                : translate("reviewerCount", { n: step.reviewers })}
+                            </div>
+                            {!!step.cc_names?.length && (
+                              <p className="text-sm text-muted-foreground">
+                                {translate("copyLine", {
+                                  time: translate("at_" + (step.notify || "enter")),
+                                  names: step.cc_names.join(" · "),
+                                })}
+                              </p>
+                            )}
+                          </li>
+                        ))}
+                      </ol>
                       <p className="mt-2 text-xs text-muted-foreground">{translate("privateRoute")}</p>
                     </div>
                   )}
@@ -302,10 +320,9 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
     locked = t.state === "failed";
   const proposed = reviewAmount(t, part);
   const remaining = awaitingVotes(t);
-  const hasNames = remaining.some((id) => ops.org.members?.some((person) => person.id === id));
-  const visibleAssignees = hasNames
-    ? reviewerNames(ops.org, remaining, translate("hiddenReviewer"))
-    : translate("reviewerCount", { n: remaining.length });
+  const visibleAssignees = remaining
+    .map((id) => t.people?.[id] || reviewerNames(ops.org, [id], translate("hiddenReviewer")))
+    .join(" · ");
   const editable = canChooseIncrease(t);
   const copiedOnly = t.copied && !b.steps?.length;
   const approvalCount = b.votes?.filter((v) => v.action === "approve" && v.step === b.index).length ?? 0;
@@ -577,16 +594,20 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
                   · {translate(step.mode)}
                   {step.cc?.length > 0 && (
                     <p className={hint}>
-                      {translate("at_" + (step.notify || "enter"))} · {translate("cc")} ·{" "}
-                      {reviewerNames(ops.org, step.cc, translate("hiddenReviewer"))}
+                      {translate("copyLine", {
+                        time: translate("at_" + (step.notify || "enter")),
+                        names: step.cc
+                          .map((id) => t.people?.[id] || reviewerNames(ops.org, [id], translate("hiddenReviewer")))
+                          .join(" · "),
+                      })}
                     </p>
                   )}
                   {b.votes
                     ?.filter((v) => v.step === i)
                     .map((v, index) => (
                       <p key={index} className="mt-2 break-words border-l-2 pl-3 text-sm">
-                        {date(v.at)} · {reviewerNames(ops.org, [v.by], translate("hiddenReviewer"))} ·{" "}
-                        {translate(v.action)} · {v.reason}
+                        {date(v.at)} · {t.people?.[v.by] || reviewerNames(ops.org, [v.by], translate("hiddenReviewer"))}{" "}
+                        · {translate(v.action)} · {v.reason}
                       </p>
                     ))}
                 </li>
@@ -613,22 +634,25 @@ export function Inbox(ops: Operations) {
   return (
     <section className={box}>
       <div className="flex flex-wrap items-center gap-2">
-        {["vote", "mine", "cc", "total"].map((k) => (
-          <Button
-            size="sm"
-            key={k}
-            aria-pressed={k === tab}
-            variant={k === tab ? "default" : "outline"}
-            onClick={() => setTab(k)}
-          >
-            {translate(k)}
-            {k === "vote" && voteCount > 0 && (
-              <span className="ml-1 rounded-full bg-background/20 px-1.5 text-xs tabular-nums" aria-hidden>
-                {voteCount}
-              </span>
-            )}
-          </Button>
-        ))}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-xl border bg-muted/50 w-full sm:w-auto">
+          {["vote", "mine", "cc", "total"].map((k) => (
+            <Button
+              size="sm"
+              key={k}
+              aria-pressed={k === tab}
+              variant="ghost"
+              className="h-9 min-w-24 px-3 text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm"
+              onClick={() => setTab(k)}
+            >
+              {translate(k)}
+              {k === "vote" && voteCount > 0 && (
+                <span className="ml-1 rounded-full bg-primary/10 text-primary px-1.5 text-xs tabular-nums" aria-hidden>
+                  {voteCount}
+                </span>
+              )}
+            </Button>
+          ))}
+        </div>
         <Button size="sm" className="ml-auto" variant="outline" onClick={ops.refresh}>
           {translate("refresh")}
         </Button>

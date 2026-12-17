@@ -19,7 +19,7 @@ import { changedSteps } from "./FlowDifference";
 import { libraryPage, previewSteps } from "./TemplateLibrary";
 import { answerDelta, issueReason, byBatch, segment, grantSource, originalChoice } from "./DispatchBoard";
 import { rosterFor, answerSource, collectionState, responsesBySource } from "./CollectionRoster";
-import { grantWindows, windowLabel, scopedPeriods } from "./StudioPanel";
+import { grantForms, windowLabel } from "./StudioPanel";
 import type { MonthlyForm, MonthlyEntry } from "./types";
 import type { Operations } from "./studio";
 import type { MonthlyOrganization } from "./types";
@@ -240,38 +240,32 @@ it("keeps unanswered defaults, blocked records and approval groups distinct", ()
   );
   expect(segment(row)).toBe("collecting");
 });
-/** 组装旧行缺少结束时间、同时段多个表单和失效配置，校验完整区间去重和边界；不发送请求。 */
-it("separates overlapping grant windows and restores legacy ends only from the matching form", () => {
+/** 用两张同周期表和一个未授权表验证发放页按表单定位，过滤无效记录，时间边界按授权表还原。纯数据随用例释放。 */
+it("keeps the two forms separate and prioritizes actionable rows over collecting or unauthorized forms", () => {
   const start = "2026-12-31T16:00:00Z",
     end = "2027-01-31T16:00:00Z";
-  const form = { id: "F", studio: true, linked: true, period_start: start, period_end: end };
-  const windows = grantWindows({
-    forms: [form, { ...form, id: "V", voided: true, period_end: "2027-01-29T00:00:00Z" }],
-    data: {
-      rows: [
-        { form: "F", linked: true, start: "2027-01-01T00:00:00+08:00" },
-        { linked: true, start: "bad" },
-      ],
-      next: start,
-      end: "2027-01-30T16:00:00Z",
-    },
-  } as unknown as Operations);
-  expect(windows).toHaveLength(2);
-  expect(windowLabel(windows[0], Date.parse(start) - 1)).toBe("upcomingPeriod");
-  expect(windowLabel(windows[0], Date.parse(start))).toBe("nowPeriod");
-  expect(windowLabel(windows[0], Date.parse(end))).toBe("pastPeriod");
-});
-
-/** 用两个不同时段验证概览选空历史期仍精确定位，错误键不污染有效期次。仅使用临时数组，由测试进程释放。 */
-it("keeps the exact unlinked period without inventing dates for invalid keys", () => {
+  const row = { form: "F", title: "F", linked: true, start, confirm: true, state: "applied" };
   const ops = {
-    forms: [],
-    data: { rows: [], next: "2027-01-01T00:00:00Z", end: "2027-02-01T00:00:00Z" },
+    forms: [{ id: "F", linked: true, period_end: end }],
+    data: {
+      observedAt: Date.parse(start),
+      rows: [
+        row,
+        { ...row, form: "S", title: "S", end, state: "waiting" },
+        row,
+        { ...row, form: "private", confirm: false },
+        { ...row, form: "Q", linked: false },
+        { ...row, form: "bad", start: "bad" },
+        { ...row, form: "reverse", end: start },
+      ],
+    },
   } as unknown as Operations;
-  const earlier = "1735689600000/1738368000000";
-  expect(scopedPeriods(ops, earlier).map((p) => p.key)).toEqual([grantWindows(ops)[0].key, earlier]);
-  for (const key of ["next", "1/0", "1/99999999999999999999", "bad", grantWindows(ops)[0].key])
-    expect(scopedPeriods(ops, key)).toHaveLength(1);
+  const forms = grantForms(ops);
+  expect(forms.map((f) => f.id)).toEqual(["S", "F"]);
+  expect(forms[1].end).toBe(end);
+  expect(windowLabel(forms[1], Date.parse(start) - 1)).toBe("upcomingPeriod");
+  expect(windowLabel(forms[1], Date.parse(start))).toBe("nowPeriod");
+  expect(windowLabel(forms[1], Date.parse(end))).toBe("pastPeriod");
 });
 /** 模板库跨版本分页，按审批节点或选项过滤，非法页码和无结果均安全返回，内存数据随用例释放。 */
 it("filters the version library, bounds page indexes and handles no matches", () => {

@@ -121,7 +121,7 @@ export default function StudioPanel({
       </p>
     );
   const data = { ...workspace.data, observedAt: workspace.dataUpdatedAt },
-    ops: Operations = { accessToken, org, forms, send, refresh, data };
+    ops: Operations = { accessToken, org, forms, send, refresh, data, busy, error };
 
   return (
     <fieldset className="min-w-0 space-y-4" disabled={busy} aria-busy={busy}>
@@ -180,25 +180,31 @@ export default function StudioPanel({
   );
 }
 
-/** 对后端提供的有效起止时刻生成与时区表示无关的键。无效或缺失的结束时间不猜成其他期。 */
-function grantKey(start: string, end?: string) {
-  return Date.parse(start) + "/" + (end ? Date.parse(end) : "");
-}
-
-/** 按完整区间去重，旧工作区若未返回行结束时间，仅在同一表单中补齐，不把同日起不同结束日的人员混在一起。 */
-export function grantWindows(ops: Operations) {
-  const periods = new Map<string, { key: string; start: string; end?: string }>();
+/** 从授权发放行生成单选表单列表，同时携带不可编辑的周期。优先定位正在等待处理的本期，其次按时间排序，过滤独立问卷和无权处理的行。 */
+export function grantForms(ops: Operations) {
+  const all = new Map<
+    string,
+    { id: string; start: string; end?: string; title: string; month: string; rank: number }
+  >();
   const ends = new Map(ops.forms.filter((f) => f.linked && !f.voided).map((f) => [f.id, f.period_end]));
-  /** 合并同一时段，忽略没有合法开始时间的授权摘要。 */
-  function add(start: string, end?: string) {
-    if (!Number.isFinite(Date.parse(start)) || (end && !(Date.parse(end) > Date.parse(start)))) return;
-    const key = grantKey(start, end);
-    periods.set(key, { key, start, end });
+  for (const row of ops.data.rows) {
+    if (!row.linked || (!row.verify && !row.confirm) || !row.form || !Number.isFinite(Date.parse(row.start))) continue;
+    const end = row.end || ends.get(row.form);
+    if (end && !(Date.parse(end) > Date.parse(row.start))) continue;
+    const state = windowLabel({ start: row.start, end }, ops.data.observedAt);
+    let rank = ["waiting", "failed", "ready", "warning"].includes(row.state) ? 0 : 1;
+    if (state === "pastPeriod") rank = 3;
+    if (state === "upcomingPeriod") rank = 2;
+    const old = all.get(row.form);
+    if (!old || rank < old.rank)
+      all.set(row.form, { id: row.form, start: row.start, end, title: row.title, month: row.month, rank });
   }
-  for (const form of ops.forms) if (form.studio && form.linked && !form.voided) add(form.period_start, form.period_end);
-  for (const r of ops.data.rows) if (r.linked) add(r.start, r.end || ends.get(r.form));
-  if (ops.data.next) add(ops.data.next, ops.data.end);
-  return [...periods.values()].sort((a, b) => Date.parse(b.start) - Date.parse(a.start));
+  return [...all.values()].sort(
+    (a, b) =>
+      a.rank - b.rank ||
+      (a.rank === 2 ? 1 : -1) * (Date.parse(a.start) - Date.parse(b.start)) ||
+      a.title.localeCompare(b.title),
+  );
 }
 
 /** 使用工作区观测时间标记周期。开始时刻算本期，结束时刻归历史，输入绝对时间，返回翻译键。 */
@@ -207,20 +213,7 @@ export function windowLabel(p: { start: string; end?: string }, now: number) {
   return !p.end || Date.parse(p.end) > now ? "nowPeriod" : "pastPeriod";
 }
 
-/** 概览可以包含没有关联表单的历史周期。接受精确的起止键并保留空周期，避免静默切换到有发放记录的其他月份。 */
-export function scopedPeriods(ops: Operations, choice: string) {
-  const periods = grantWindows(ops);
-  if (!periods.some((p) => p.key === choice) && /^\d+\/\d+$/.test(choice)) {
-    const [start, end] = choice.split("/").map(Number);
-    if (start < end && Number.isFinite(new Date(end).getTime())) {
-      periods.push({ key: choice, start: new Date(start).toISOString(), end: new Date(end).toISOString() });
-      periods.sort((a, b) => Date.parse(b.start) - Date.parse(a.start));
-    }
-  }
-  return periods;
-}
-
-/** 在独立发放入口按时间和表单锁定范围。跨页核对只传当前表单与团队，不复用旧勾选或预检凭据。 */
+/** 在独立发放入口按表单锁定起止和操作范围。跨页核对只传当前表单与团队，不复用旧勾选或预检凭据。 */
 function GrantWindow({
   ops,
   focus: initial,
@@ -235,55 +228,53 @@ function GrantWindow({
   const { data } = ops,
     { date, s: translate } = useStudioText(),
     now = data.observedAt;
-  const [windowKey, choose] = useState("");
-  const focus = windowKey ? undefined : initial;
-  const select = choose;
-  const ends = new Map(ops.forms.filter((f) => f.linked && !f.voided).map((f) => [f.id, f.period_end]));
-  const nextKey = data.next ? grantKey(data.next, data.end) : "";
-  const desired = windowKey === "next" ? nextKey : windowKey;
-  const choice = focus
-    ? grantKey(focus.start, ends.get(focus.form) || data.rows.find((r) => r.form === focus.form)?.end)
-    : desired;
-  const periods = scopedPeriods(ops, choice);
-  const current = periods.find((p) => Date.parse(p.start) <= now && (!p.end || Date.parse(p.end) > now));
-  const selected = choice
-    ? periods.find((p) => p.key === choice)
-    : current ?? periods.find((p) => p.key === nextKey) ?? periods[0];
-  const next = !!selected && selected.key === nextKey;
+  const forms = grantForms(ops);
+  const [chosen, choose] = useState(initial?.form ?? "");
+  const [fromCollection, setOrigin] = useState(!!initial);
+  const selected = chosen ? forms.find((f) => f.id === chosen) : forms[0];
   const scoped = {
     ...ops,
-    forms: ops.forms.filter(
-      (f) =>
-        !f.voided &&
-        (f.linked ? grantKey(f.period_start, f.period_end) === selected?.key : next && f.status === "draft"),
-    ),
     data: {
       ...data,
-      rows: data.rows.filter((r) => r.linked && grantKey(r.start, r.end || ends.get(r.form)) === selected?.key),
-      next: next ? data.next : undefined,
-      end: next ? data.end : undefined,
+      rows: data.rows.filter((r) => r.form === selected?.id && r.linked),
+      history: data.history.filter((d) => d.form === selected?.id),
     },
   };
   return (
     <>
       <div className="flex flex-wrap items-end justify-between gap-3">
-        {selected ? (
-          <label className="grid min-w-0 gap-1.5 text-sm font-medium">
-            {translate("periodRange")}
-            <MonthlySelect
-              className="max-w-full truncate"
-              value={selected.key}
-              onChange={(e) => select(e.target.value)}
-            >
-              {periods.map((p) => (
-                <option key={p.key} value={p.key}>
-                  {translate(windowLabel(p, now))} · {date(p.start)} — {date(p.end)}
-                </option>
-              ))}
-            </MonthlySelect>
-          </label>
+        {forms.length ? (
+          <div className="min-w-0 flex-1 space-y-2">
+            <label className="grid gap-1.5 text-sm font-medium max-w-xl">
+              {translate("byForm")}
+              <MonthlySelect
+                className="max-w-full truncate"
+                value={selected?.id ?? ""}
+                onChange={(e) => {
+                  choose(e.target.value);
+                  setOrigin(false);
+                }}
+              >
+                {!selected && (
+                  <option value="" disabled>
+                    {translate("periodUnavailable")}
+                  </option>
+                )}
+                {forms.map((f) => (
+                  <option value={f.id} key={f.id}>
+                    {translate(windowLabel(f, now))} · {f.title} · {f.month}
+                  </option>
+                ))}
+              </MonthlySelect>
+            </label>
+            {selected && (
+              <p className="text-xs text-muted-foreground tabular-nums">
+                {translate("periodRange")} {date(selected.start)} — {date(selected.end)}
+              </p>
+            )}
+          </div>
         ) : (
-          <p className={hint}>{translate(choice ? "periodUnavailable" : "noCycle")}</p>
+          <p className={hint}>{translate("noGrantForms")}</p>
         )}
         <div className="flex flex-wrap gap-2">
           {openPool && (
@@ -300,9 +291,13 @@ function GrantWindow({
       </div>
       {selected && (
         <DispatchBoard
-          key={selected.key}
+          key={selected.id}
           {...scoped}
-          focus={focus && scoped.data.rows.some((row) => row.form === focus.form) ? focus : undefined}
+          focus={{
+            form: selected.id,
+            team:
+              fromCollection && initial && scoped.data.rows.some((r) => r.team === initial.team) ? initial.team : "",
+          }}
         />
       )}
     </>

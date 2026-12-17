@@ -20,7 +20,7 @@ func checkLinkedPeriod(s *xorm.Session, f *MonthlyForm, members []MonthlyMember,
 	if !ok || !p.Enabled || p.StopAfter != nil || !p.NextRunAt.After(now) || !p.NextRunAt.Equal(f.PeriodStart) {
 		return monthlyError("monthly_cycle_mismatch", "period_start")
 	}
-	end, err := budgetCycleNext(p.NextRunAt, p.Schedule)
+	end, err := plannedCycleEnd(p)
 	if err != nil {
 		return err
 	}

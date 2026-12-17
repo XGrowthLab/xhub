@@ -23,6 +23,11 @@ func normalizeBudgetCycleInput(in BudgetCycleInput) (BudgetCycleInput, error) {
 	if err := validateBudgetCycleSchedule(in.Schedule); err != nil {
 		return in, err
 	}
+	if in.ManualStart != nil || in.ManualEnd != nil {
+		if err := normalizeManualCycle(&in); err != nil {
+			return in, err
+		}
+	}
 	if !budgetCycleAmount(in.DefaultBudget) || in.Revision < 0 {
 		return in, monthlyError("monthly_invalid", "default_budget")
 	}

@@ -179,13 +179,13 @@ export function DispatchBoard({
     [page, setPage] = useState(0);
   const board = useRef<HTMLElement>(null);
   const [visibleHeight, holdHeight] = useState(0);
-  const [formId, setFormId] = useState(focus?.form ?? ""),
+  const formId = focus?.form ?? "",
     [detail, setDetail] = useState("");
   const all = data.rows.filter((r) => r.linked && (r.confirm || r.verify));
   const start = all[0]?.start;
   const inPeriod = all;
   const teams = new Map(inPeriod.map((r) => [r.team, r.team_name]));
-  const forms = new Map(inPeriod.map((r) => [r.form, r.title]));
+
   const details = new Set(inPeriod.map((r) => r.detail).filter(Boolean));
   const scoped = inPeriod.filter(
     (r) =>
@@ -257,14 +257,8 @@ export function DispatchBoard({
     if (!batches.has(h.batch)) batches.set(h.batch, []);
     batches.get(h.batch)!.push(h);
   }
-  /** 更换表单时清除不兼容的团队与选项；所有范围变化都作废勾选和回执。 */
-  function filterScope(field: "Team" | "FormId" | "Choice", value: string) {
-    if (field === "FormId") {
-      setFormId(value);
-      setChoice("");
-      setDetail("");
-      setTeam("");
-    }
+  /** 仅在当前表单中筛选团队或选项，所有范围变更都清空勾选与预检回执。 */
+  function filterScope(field: "Team" | "Choice", value: string) {
     if (field === "Team") setTeam(value);
     if (field === "Choice") setChoice(value);
     holdHeight(0);
@@ -354,19 +348,6 @@ export function DispatchBoard({
                 ))}
               </MonthlySelect>
             </label>
-            {forms.size > 0 && (
-              <label className={column}>
-                {translate("byForm")}
-                <MonthlySelect value={formId} onChange={(e) => filterScope("FormId", e.target.value)}>
-                  <option value="">{translate("allForms")}</option>
-                  {Array.from(forms.entries()).map(([id, name]) => (
-                    <option key={id} value={id}>
-                      {name}
-                    </option>
-                  ))}
-                </MonthlySelect>
-              </label>
-            )}
             {formId && options.size > 0 && (
               <label className={column}>
                 {translate("optionScope")}

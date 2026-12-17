@@ -489,7 +489,7 @@ func checkDispatchBudget(s *xorm.Session, p BudgetCyclePolicy, rows []DispatchRo
 		}
 	}
 	if len(periods) > 0 {
-		end, err := budgetCycleNext(p.NextRunAt, p.Schedule)
+		end, err := plannedCycleEnd(p)
 		if err != nil {
 			return err
 		}

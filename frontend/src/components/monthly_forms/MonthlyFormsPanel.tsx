@@ -39,6 +39,7 @@ import MonthlyEntries from "./MonthlyEntries";
 import { MyFormPermissions } from "./OrganizationRoles";
 import QuotaApprovalsPanel from "@/components/quota_approvals/QuotaApprovalsPanel";
 import { quotaDeepLink } from "@/components/quota_approvals/state";
+import ManualCycle from "@/components/budget_cycles/ManualCycle";
 import BudgetCyclesPanel from "@/components/budget_cycles/BudgetCyclesPanel";
 import { formatMonthlyDate, monthlyFormState } from "./formState";
 import type { MonthlyForm, MonthlyOrganization } from "./types";
@@ -88,7 +89,6 @@ export default function MonthlyFormsPanel({
   initialSearch?: string;
 }) {
   const { t, locale } = useI18n();
-  const dollars = new Intl.NumberFormat(locale, { style: "currency", currency: "USD", maximumFractionDigits: 4 });
   const [link] = useState(() =>
     quotaDeepLink(initialSearch ?? (typeof window === "undefined" ? "" : window.location.search)),
   );
@@ -374,12 +374,6 @@ export default function MonthlyFormsPanel({
                         </MonthlySelect>
                       </label>
                     )}
-                    {tab === "mine" && (
-                      <Button variant="outline" onClick={() => setLedger(true)}>
-                        <Wallet aria-hidden />
-                        {t("monthlyForms.studio.ledger")}
-                      </Button>
-                    )}
                     {tab === "collection" && organization.permissions.includes("cycle.confirm") && (
                       <Button variant="outline" onClick={() => setLibrary(true)}>
                         {t("monthlyForms.studio.planLibrary")}
@@ -458,6 +452,14 @@ export default function MonthlyFormsPanel({
                             user={detail.data?.my_entry?.user_id}
                             accessToken={accessToken}
                           />
+                        )}
+                        {form.linked && (
+                          <div className="flex justify-end">
+                            <Button size="sm" variant="ghost" onClick={() => setLedger(true)}>
+                              <Wallet aria-hidden />
+                              {t("monthlyForms.studio.ledger")}
+                            </Button>
+                          </div>
                         )}
                         <MonthlyResponse
                           key={"entry-" + form.id}
@@ -569,28 +571,7 @@ export default function MonthlyFormsPanel({
                               </div>
                             </dl>
                           )}
-                          {form.studio && form.linked ? (
-                            <PlanOptions options={form.options} defaultID={form.default_option_id} />
-                          ) : (
-                            <details open={form.status === "draft" || !form.studio}>
-                              <summary className="cursor-pointer text-sm font-medium text-primary">
-                                {t("monthlyForms.studio.optionDetails", { n: form.options.length })}
-                              </summary>
-                              <div className="flex flex-wrap gap-2">
-                                {form.options.map((option) => (
-                                  <span key={option.id} className="rounded-full bg-muted px-3 py-1 text-xs">
-                                    {option.label}
-                                    {form.linked && option.amount_usd != null && (
-                                      <> · {dollars.format(option.amount_usd)}</>
-                                    )}
-                                    {option.note && <> · {option.note}</>}
-                                    {option.reimbursement_text && <> · {option.reimbursement_text}</>}
-                                    {option.id === form.default_option_id && <> · {t("monthlyForms.defaultBadge")}</>}
-                                  </span>
-                                ))}
-                              </div>
-                            </details>
-                          )}
+                          <PlanOptions options={form.options} defaultID={form.default_option_id} />
                           {form.status === "published" &&
                             permissions.includes("form.publish") &&
                             (!form.linked || organization.can_manage_roles) && (
@@ -661,9 +642,6 @@ export default function MonthlyFormsPanel({
                         org={organization}
                         accessToken={accessToken}
                       />
-                      <Button variant="ghost" size="sm" onClick={() => setLegacyOrg(organization.id)}>
-                        {t("monthlyForms.studio.legacy")} →
-                      </Button>
                     </>
                   ) : (
                     <>
@@ -681,13 +659,11 @@ export default function MonthlyFormsPanel({
                 </TabsContent>
                 {canSchedule && (
                   <TabsContent value="budget-cycles" className="min-w-0">
-                    <BudgetCyclesPanel
+                    <ManualCycle
                       key={organization.id}
-                      organizationID={organization.id}
-                      currentUserID={currentUserID}
-                      task="settings"
                       accessToken={accessToken}
-                      teamNames={organization.teams}
+                      org={organization.id}
+                      onCollect={() => changeView("collection")}
                     />
                   </TabsContent>
                 )}

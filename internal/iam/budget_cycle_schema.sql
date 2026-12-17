@@ -52,3 +52,6 @@ CREATE TABLE IF NOT EXISTS cycle_pool_history (
  ceiling NUMERIC, assigned NUMERIC NOT NULL, mode TEXT NOT NULL,
  PRIMARY KEY (org,team,observed)
 );
+
+-- 旧组织保留已保存的日历。显式切换后，一次性周期到期只关账，不生成下一期。
+ALTER TABLE budget_cycle_policies ADD COLUMN IF NOT EXISTS manual_end TIMESTAMPTZ;

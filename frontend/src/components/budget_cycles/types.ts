@@ -1,5 +1,7 @@
 /** 月度额度接口的显式配置；金额均为 USD，day=0 表示月底，名单与覆盖金额必须显式提交。 */
 export interface BudgetCycleInput {
+  manual_start?: string;
+  manual_end?: string;
   from_forms?: boolean;
   finish_published?: boolean;
   schedule: { day: number; hour: number; minute: number; timezone: string };

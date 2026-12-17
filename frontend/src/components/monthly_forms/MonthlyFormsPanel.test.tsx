@@ -604,18 +604,18 @@ it("starts a delegated writer inside the allowed team scope", async () => {
   );
 });
 
-/** 验证没有任何表单的组织仍可访问额度周期；普通成员不获得配置权，切换额度页签不再查询收集列表。 */
-it("opens budget cycles independently without fetching collection forms", async () => {
+/** 空分配时用户页面不再显示孤立账本入口或设置，切换语言亦不发起多余请求。测试使用独立缓存，结束后自动卸载。 */
+it("omits the ledger on an empty personal list", async () => {
   api.forms.mockResolvedValue({ forms: [] });
   show("en");
-  await userEvent.click(await screen.findByRole("button", { name: "Allowance ledger" }));
-  expect(await screen.findByText("You have no active budget period in this organization.")).toBeInTheDocument();
-  expect(cycleAPI.view).toHaveBeenCalledWith("session", "org-1");
+  await screen.findByRole("tab", { name: "My submissions" });
+  await waitFor(() => expect(api.forms).toHaveBeenCalled());
+  expect(screen.queryByRole("button", { name: "Allowance ledger" })).not.toBeInTheDocument();
+  expect(cycleAPI.view).not.toHaveBeenCalled();
   expect(api.forms.mock.calls.every((call) => call[2] === true)).toBe(true);
   expect(api.detail).not.toHaveBeenCalled();
   expect(screen.queryByRole("tab", { name: "Cycle settings" })).not.toBeInTheDocument();
 });
-
 /** 验证历史草稿编辑通过显式点击复用后台下一周期，而不是按浏览器时间重算；只保存表单，题目、名单保留原样。 */
 it("reuses the saved organization period inside the form editor", async () => {
   api.context.mockResolvedValue({ organizations: [fixtureOrganization(true)] });
@@ -692,11 +692,8 @@ it("exposes approvals without granting collection management", async () => {
   await userEvent.click(await screen.findByRole("tab", { name: "Requests & approvals" }));
   expect(screen.queryByRole("tab", { name: "Information collection" })).not.toBeInTheDocument();
   expect(screen.queryByText(/The legacy workflow is off/)).not.toBeInTheDocument();
-  await userEvent.click(await screen.findByRole("button", { name: /Previous quota requests, delegation and history/ }));
-  expect(
-    await screen.findByText("The legacy workflow is off. Return to Requests & approvals to manage new requests."),
-  ).toBeVisible();
-  expect(quotaAPI.context).toHaveBeenCalledWith("session", "org-1");
+  expect(screen.queryByRole("button", { name: /Previous quota requests/ })).not.toBeInTheDocument();
+  expect(quotaAPI.context).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "中文" }));
   expect(screen.getByRole("tab", { name: "申请与审批" })).toHaveAttribute("aria-selected", "true");
 });

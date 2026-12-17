@@ -11,6 +11,9 @@ import (
 
 // budgetCycleEffective 返回不早于当前周期结束的下一次规则生效时间；首次启用取下一完整边界，已生成周期不缩短。
 func budgetCycleEffective(s *xorm.Session, org string, in BudgetCycleInput, now time.Time) (time.Time, time.Time, error) {
+	if in.ManualStart != nil {
+		return *in.ManualStart, *in.ManualEnd, nil
+	}
 	effective, err := budgetCycleNext(now, in.Schedule)
 	if err != nil {
 		return time.Time{}, time.Time{}, err
@@ -55,6 +58,13 @@ func budgetCyclePreview(s *xorm.Session, org string, in BudgetCycleInput, now ti
 	}
 	if (!found && in.Revision != 0) || (found && current.Revision != in.Revision) {
 		return nil, monthlyError("budget_cycle_conflict", "revision")
+	}
+	if in.ManualStart != nil {
+		return manualCyclePreview(s, org, current, out, now)
+	}
+	// 已经切换为手工排期后，旧页面不能恢复固定名单或自动续期。
+	if current.ManualEnd != nil {
+		return nil, monthlyError("budget_cycle_conflict", "schedule")
 	}
 	// 预览与保存都使用同一快照检查发布承诺，避免先提示可保存、提交才阻断。
 	var protected []MonthlyForm
@@ -225,13 +235,19 @@ func (db *DB) SaveBudgetCycle(ctx context.Context, by Actor, org string, input B
 			}
 			return monthlyError(preview.Issues[0].Code, "user_ids")
 		}
-		p := BudgetCyclePolicy{OrganizationID: org, Schedule: in.Schedule, DefaultBudget: in.DefaultBudget, UserIDs: in.UserIDs, Overrides: in.Overrides, Revision: in.Revision + 1, Enabled: in.Enabled, EffectiveAt: preview.EffectiveAt, NextRunAt: preview.EffectiveAt, UpdatedAt: now.UTC()}
+		p := BudgetCyclePolicy{ManualEnd: in.ManualEnd, OrganizationID: org, Schedule: in.Schedule, DefaultBudget: in.DefaultBudget, UserIDs: in.UserIDs, Overrides: in.Overrides, Revision: in.Revision + 1, Enabled: in.Enabled, EffectiveAt: preview.EffectiveAt, NextRunAt: preview.EffectiveAt, UpdatedAt: now.UTC()}
 		// 延后停用不改变已确认发放的日历、名单或金额，只迁移完全相同的待执行版本。
 		if preview.StopAfter != nil {
 			p.Enabled = true
 			p.StopAfter = preview.StopAfter
 			in.Enabled = true
 			if _, err = s.Exec("UPDATE monthly_awards SET policy_revision=? WHERE policy_revision=? AND applied_at IS NULL AND form_id IN (SELECT id FROM monthly_forms WHERE organization_id=? AND studio AND linked AND NOT voided AND status='published' AND period_start=? AND period_end=?)", p.Revision, in.Revision, org, p.NextRunAt, *p.StopAfter); err != nil {
+				return err
+			}
+		}
+		// 从旧日历接管完全同一段已发布日期时，未执行的确认仍有效。变更窗口在预览阶段已被拒绝。
+		if in.ManualEnd != nil && len(preview.Published) > 0 {
+			if _, err = s.Exec("UPDATE monthly_awards SET policy_revision=? WHERE policy_revision=? AND applied_at IS NULL AND form_id IN (SELECT id FROM monthly_forms WHERE organization_id=? AND studio AND linked AND NOT voided AND status='published' AND period_start=? AND period_end=?)", p.Revision, in.Revision, org, p.NextRunAt, *p.ManualEnd); err != nil {
 				return err
 			}
 		}
@@ -296,10 +312,12 @@ func (db *DB) SaveBudgetCycle(ctx context.Context, by Actor, org string, input B
 				}
 			}
 		}
-		if err = budgetCycleRepairBlockedScope(s, by, org, in, now); err != nil {
-			return err
+		if in.ManualEnd == nil {
+			if err = budgetCycleRepairBlockedScope(s, by, org, in, now); err != nil {
+				return err
+			}
 		}
-		return writeAudit(s, by, Audit{Action: "budget_cycle.configure", ObjectType: "organization", ObjectID: org, Detail: map[string]any{"revision": p.Revision, "enabled": p.Enabled, "stop_after": p.StopAfter, "effective_at": p.EffectiveAt, "user_count": len(p.UserIDs), "parent_budgets_unchanged": true}})
+		return writeAudit(s, by, Audit{Action: "budget_cycle.configure", ObjectType: "organization", ObjectID: org, Detail: map[string]any{"revision": p.Revision, "enabled": p.Enabled, "stop_after": p.StopAfter, "effective_at": p.EffectiveAt, "manual_end": p.ManualEnd, "user_count": len(p.UserIDs), "parent_budgets_unchanged": true}})
 	})
 	if err != nil {
 		return nil, err

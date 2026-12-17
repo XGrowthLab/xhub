@@ -353,6 +353,46 @@ async function seed() {
 async function run() {
   const { plans, choices, flow, revoke, single } = await seed();
   const admin = await pageAs("admin");
+  // 新建非整月的一次性时间窗口，日期变更后必须重新预览。验收库用完即回收，不改体验库。
+  const start = Math.ceil((Date.now() + 58000) / 60000) * 60000;
+  const input = {
+    organization_id: org,
+    enabled: true,
+    from_forms: true,
+    revision: 0,
+    user_ids: [],
+    overrides: [],
+    default_budget: 0,
+    schedule: { timezone: "Asia/Shanghai", day: 0, hour: 0, minute: 0 },
+    manual_start: new Date(start).toISOString(),
+    manual_end: new Date(start + 20 * 86400000).toISOString(),
+  };
+  await tab(admin, "周期模板");
+  await button(admin, "新建周期").click();
+  const saveWindow = button(admin, "保存周期");
+  assert(await saveWindow.isDisabled());
+  await admin
+    .getByLabel("生效时间", { exact: true })
+    .fill(new Date(start + 28800000).toISOString().slice(0, 16));
+  const endField = admin.getByLabel("结束时间", { exact: true });
+  await endField.fill(
+    new Date(start + 19 * 86400000 + 28800000).toISOString().slice(0, 16),
+  );
+  await write(admin, button(admin, "预览周期"), "/budget-cycles/preview");
+  await endField.fill(
+    new Date(start + 20 * 86400000 + 28800000).toISOString().slice(0, 16),
+  );
+  assert(await saveWindow.isDisabled());
+  await write(admin, button(admin, "预览周期"), "/budget-cycles/preview");
+  await shot(admin, "00-manual");
+  const saved = await write(admin, saveWindow, "/budget-cycles");
+  assert.equal(
+    Date.parse(saved.policy.manual_end),
+    Date.parse(input.manual_end),
+  );
+  assert.equal(saved.policy.user_ids?.length ?? 0, 0);
+  await button(admin, "修改日期").waitFor();
+  ok("手动设置非整月时间、变更日期重新预览、保存无固定名单");
   await tab(admin, "信息收集");
   await button(admin, "新建表单").click();
   const dialog = admin.getByRole("dialog");
@@ -369,31 +409,28 @@ async function run() {
   await dialog.getByRole("searchbox").clear();
   await dialog.getByRole("checkbox", { name: /小陈/ }).check();
   assert.equal(await dialog.getByText("审核确认后按期发放").count(), 0);
+  // 存入人员模板后先缩小草稿，再套用模板恢复两人，模板操作本身不保存表单。
+  await button(dialog, "另存人员模板").click();
+  await dialog.getByLabel("人员模板名称").fill("研发名单");
+  const preset = await write(
+    admin,
+    button(dialog, "保存人员模板"),
+    "/cycle-studio",
+  );
+  await first.uncheck();
+  await dialog
+    .getByRole("combobox", { name: "套用人员模板" })
+    .selectOption(preset.id);
+  assert.equal(
+    await dialog.getByRole("combobox", { name: "套用人员模板" }).inputValue(),
+    preset.id,
+  );
+  assert(await first.isChecked());
+  ok("保存人员模板、调整并恢复指定成员");
   await shot(admin, "01-draft");
-  const start = Math.ceil((Date.now() + 44000) / 60000) * 60000;
-  const scheduled = new Date(start + 8 * 3600000);
-  const schedule = {
-    day: scheduled.getUTCDate(),
-    hour: scheduled.getUTCHours(),
-    minute: scheduled.getUTCMinutes(),
-    timezone: "Asia/Shanghai",
-  };
-  assert(schedule.day <= 28, "use the last-day option on dates after the 28th");
-  const input = {
-    organization_id: org,
-    // 只建时间模板。发布两张额度表后应自动登记成员，不能重复配置名单。
-    user_ids: [],
-    from_forms: true,
-    schedule,
-    enabled: true,
-    revision: 0,
-    overrides: [],
-    default_budget: 800,
-  };
-  await api("admin", "/budget-cycles", input, "PUT");
   const end = new Date(start - 12000).toISOString();
   await dialog
-    .getByLabel("截止时间")
+    .getByLabel("截止时间", { exact: true })
     .fill(new Date(start - 12000 + 8 * 3600000).toISOString().slice(0, 19));
   const draft = (
     await write(admin, button(dialog, "保存草稿"), "/monthly-forms")
@@ -415,21 +452,49 @@ async function run() {
   assert.equal(await admin.getByText(/预计缺少/).count(), 0);
   await write(admin, button(admin, "关联至下一周期"), "/cycle-studio");
   await admin.getByText("解除关联，保留当前选项").waitFor();
+  // 未发布时改期不应偷偷修改旧草稿。管理员按提示确认沿用原方案，仅更新草稿时间。
+  await tab(admin, "周期模板");
+  await button(admin, "修改日期").click();
+  const adjusted = start + 22 * 86400000;
+  await endField.fill(new Date(adjusted + 28800000).toISOString().slice(0, 16));
+  await write(admin, button(admin, "预览周期"), "/budget-cycles/preview");
+  await write(admin, saveWindow, "/budget-cycles");
+  await button(admin, "修改日期").waitFor();
+  await tab(admin, "信息收集");
+  await admin.getByText(/周期已修改。草稿仍使用/).waitFor();
+  await write(admin, button(admin, "更新草稿日期"), "/cycle-studio");
+  await admin.getByText(/周期已修改。草稿仍使用/).waitFor({ state: "hidden" });
+  assert.equal(
+    Date.parse((await api("admin", "/monthly-forms/" + dev)).form.period_end),
+    adjusted,
+  );
+  ok("修改未发布周期，沿用原方案单独更新草稿日期");
   // 模板锁定选项后仍应能安全修订说明。已绑定的版本和成员不得意外解绑或扩张。
   await button(admin, "编辑草稿").click();
   await dialog.getByLabel("补充说明").fill("只面向研发，使用已绑定方案");
+  await dialog
+    .getByRole("combobox", { name: "方案改选", exact: true })
+    .selectOption(flow);
   const edited = (
     await write(admin, button(dialog, "保存草稿"), "/monthly-forms/" + dev)
   ).form;
   assert(
-    edited.linked && edited.template_id === plans.dev && edited.revision === 3,
+    edited.linked && edited.template_id === plans.dev && edited.revision === 4,
   );
   assert.equal(edited.options.length, 3);
   assert.deepEqual(edited.user_ids.slice().sort(), [ids.dev, ids.late].sort());
   await button(admin, "发布表单").click();
   await shot(admin, "02-audience");
   await write(admin, button(admin.getByRole("dialog"), "发布表单"), "/publish");
-  await act("admin", "link", { kind: "change", template: flow, form: dev });
+  assert(
+    (await view()).links.some(
+      (l) =>
+        l.scope === "form:" + dev &&
+        l.trigger === "change" &&
+        l.template === flow,
+    ),
+  );
+  ok("编辑草稿时指定改选审批版本，发布后保留");
   const make = {
     organization_id: org,
     studio: true,
@@ -476,7 +541,12 @@ async function run() {
   await api(
     "admin",
     "/budget-cycles",
-    { ...input, revision: 1, user_ids: [ids.late] },
+    {
+      ...input,
+      manual_end: new Date(adjusted).toISOString(),
+      revision: 2,
+      user_ids: [ids.late],
+    },
     "PUT",
     true,
   );
@@ -524,7 +594,7 @@ async function run() {
   for (const id of [ops, dev])
     await api("admin", "/monthly-forms/" + id + "/lifecycle", {
       action: "close",
-      revision: id === dev ? 4 : 3,
+      revision: id === dev ? edited.revision + 1 : 3,
       reason: "演练提前截止",
     });
   ok("不同团队填报及员工、HR 越权拒绝");
@@ -604,6 +674,11 @@ async function run() {
     reason: "核对补录",
   });
   await tab(admin, "预检与发放");
+  const grantForm = admin.getByRole("combobox", {
+    name: "指定表单",
+    exact: true,
+  });
+  await grantForm.selectOption(dev);
   await admin.getByRole("checkbox", { name: /选择 小林/ }).check();
   await admin
     .locator("section")
@@ -677,6 +752,7 @@ async function run() {
   await button(admin, "刷新状态").click();
   await admin.getByText("等待管理员确认", { exact: true }).waitFor();
   await shot(admin, "06-due");
+  await grantForm.selectOption(ops);
   await admin.getByRole("checkbox", { name: /选择 小周/ }).check();
   await admin
     .locator("section")
@@ -716,6 +792,28 @@ async function run() {
 }
 /** 完成验收后模拟下期两套开放表、独立问卷和一笔待审批。验收库回收，只有体验实例保留。所有人均为合成用户，不向任何真实用户发送通知。 */
 async function prepareExperience({ dev, ops, make, plans, flow, single }) {
+  // 本期生效后不应有隐式续期。管理员明确新建与本期首尾相接、时长不同的下一期。
+  const current = await api("admin", "/budget-cycles?organization_id=" + org);
+  assert(!(await view()).next);
+  const begin = Date.parse(current.policy.manual_end);
+  await api(
+    "admin",
+    "/budget-cycles",
+    {
+      organization_id: org,
+      enabled: true,
+      from_forms: true,
+      revision: current.policy.revision,
+      user_ids: [],
+      overrides: [],
+      default_budget: 0,
+      schedule: { timezone: "Asia/Shanghai", day: 0, hour: 0, minute: 0 },
+      manual_start: new Date(begin).toISOString(),
+      manual_end: new Date(begin + 23 * 86400000).toISOString(),
+    },
+    "PUT",
+  );
+  ok("生效后没有隐式下一期，可另行手动排期");
   const { next, end } = await view();
   assert(
     Date.parse(next) > Date.now() + 86400000 &&
@@ -825,6 +923,13 @@ async function approvals(member, dev, ops) {
   await member.getByLabel("操作说明（必填）").fill("需要开发工具");
   await button(member, "审批路径预览").click();
   await member.getByText("部门会签", { exact: true }).waitFor();
+  // 普通申请人能核对审批与抄送姓名，不需要组织花名册，点击预览不应产生申请。
+  await member
+    .getByText(/郑经理/)
+    .first()
+    .waitFor();
+  await member.getByText(/小吴/).first().waitFor();
+  await shot(member, "44-applicant-route");
   assert.equal(
     (await view("dev")).tickets.filter((t) => t.kind === "change").length,
     0,
@@ -836,7 +941,12 @@ async function approvals(member, dev, ops) {
   await tab(copyPage, "申请与审批");
   await button(copyPage, "抄送").click();
   const incoming = (await view("cc")).tickets[0];
-  assert(incoming.copied && !incoming.can_vote && !incoming.payload.reason);
+  assert(
+    incoming.copied &&
+      !incoming.can_vote &&
+      !incoming.payload.reason &&
+      !incoming.people,
+  );
   await act(
     "cc",
     "approve",
@@ -1019,13 +1129,13 @@ async function measureOpen(control, kind, reduced) {
   console.log("FRAMES", kind, reduced ? "reduce" : "normal", intermediate);
   assert.equal(intermediate > 0, !reduced, kind + " 过渡与系统偏好不一致");
 }
-/** 通过真实浏览器观察页签、选单及折叠区的过渡。参数为已登录的管理员页面及测试表单编号。
+/** 通过真实浏览器观察页签、选单和不折叠选项。参数为已登录的管理员页面及测试表单编号。
  * 以浏览器实际过渡事件和最终状态判断，不依赖定时截图；仅在当前页面监听事件，结束后清除并恢复媒体设置。 */
 async function checkMonthlyMotion(p, sample) {
   await p.emulateMedia({ reducedMotion: "no-preference" });
   // 管理员默认已经在信息收集页。先去额度页，确保采样覆盖实际的跨页操作。
   await tab(p, "周期模板");
-  await p.getByText("每月生效时间", { exact: true }).waitFor();
+  await p.getByText("额度生效时间（北京时间）", { exact: true }).waitFor();
   await p.evaluate(() => {
     const events = [];
     const tracker = new AbortController();
@@ -1075,23 +1185,8 @@ async function checkMonthlyMotion(p, sample) {
     );
   }
   await pick.selectOption(sample.open.survey);
-  await summary.waitFor();
-  if (supported.details) await measureOpen(summary, "details", false);
-  else await summary.press("Enter");
-  assert(
-    await summary.evaluate((el) => el.parentElement.open),
-    "回车应能展开选项",
-  );
-  await summary.evaluate(async (el) => {
-    await Promise.allSettled(
-      el.parentElement.getAnimations({ subtree: true }).map((a) => a.finished),
-    );
-  });
-  await summary.press("Enter");
-  assert(
-    !(await summary.evaluate((el) => el.parentElement.open)),
-    "回车应能收起选项",
-  );
+  await p.getByText("文档整理", { exact: true }).first().waitFor();
+  assert.equal(await summary.count(), 0);
   // 使用真实菜单项确认，而非直接改 value，避免有动画时选项被遮挡或误触。
   if (supported.picker) {
     await pick.click();
@@ -1135,9 +1230,8 @@ async function checkMonthlyMotion(p, sample) {
     );
   }
   await pick.selectOption(sample.open.survey);
-  await summary.waitFor();
-  if (supported.details) await measureOpen(summary, "details", true);
-  else await summary.click();
+  await p.getByText("文档整理", { exact: true }).first().waitFor();
+  assert.equal(await summary.count(), 0);
   const unwanted = await p.evaluate(() => {
     const { events, tracker } = window.monthlyMotionTest;
     tracker.abort();
@@ -1151,7 +1245,7 @@ async function checkMonthlyMotion(p, sample) {
   });
   assert.deepEqual(unwanted, [], "降低动态效果时仍有月度动画");
   await p.emulateMedia({ reducedMotion: "no-preference" });
-  console.log("PASS 页签滑动、菜单取消、折叠与减少动态效果");
+  console.log("PASS 页签滑动、菜单取消、选项常显与减少动态效果");
 }
 /** 管理员只读复现连续切表、查找与切期。传入当前库的样本编号，断言名单、操作、提醒与导出范围；
  * 除登录和下载筛选报表外不提交业务写入。截图供交付走查，关闭浏览器回收下载和独立会话。 */
@@ -1273,7 +1367,7 @@ async function checkReviewUI(sample) {
   assert.equal(await target.inputValue(), sample.dev);
   await tab(p, "信息收集");
   assert.equal(await pick.inputValue(), sample.dev);
-  // 模板库和新建表单共用收集入口，关闭弹窗保持原表；只在额度明细中查账本，独立发放页按周期筛选。
+  // 模板库和新建表单共用收集入口，关闭弹窗保持原表；只在额度明细中查账本，独立发放页由表单决定周期。
   await button(p, "新建表单").click();
   await p.getByRole("dialog").waitFor();
   await p.keyboard.press("Escape");
@@ -1284,7 +1378,16 @@ async function checkReviewUI(sample) {
   await shot(p, "30-plans");
   await p.keyboard.press("Escape");
   await tab(p, "预检与发放");
-  const period = p.getByRole("combobox", { name: /额度周期（北京时间）/ });
+  const period = p.getByRole("combobox", { name: "指定表单", exact: true });
+  await period.selectOption(sample.dev);
+  assert.equal(
+    await p.getByRole("combobox", { name: /额度周期（北京时间）/ }).count(),
+    0,
+  );
+  assert.equal(
+    await period.getByRole("option", { name: /全部表单|AI 工具意向/ }).count(),
+    0,
+  );
   await period.waitFor();
   const selectedPeriod = await period.inputValue();
   await button(p, "额度明细").click();
@@ -1320,7 +1423,7 @@ async function checkReviewUI(sample) {
     "不能再勾选已生效人员",
   );
   // 切换可预检和已发放筛选时检查控件与列头位置稳定，未确认的人不能被已生效筛选误选。仅修改本地筛选。
-  const appliedFilter = board.getByRole("button", { name: /^已生效\s*2$/ });
+  const appliedFilter = board.getByRole("button", { name: /^已生效\s*1$/ });
   await appliedFilter.scrollIntoViewIfNeeded();
   // 先等待前一次报表弹窗的关闭动画，避免把弹层焦点恢复误认为筛选引起的跳动。
   await appliedFilter.evaluate(async (el) => {
@@ -1334,7 +1437,7 @@ async function checkReviewUI(sample) {
   const firstPosition = await appliedFilter.boundingBox();
   const personHeading = board.getByRole("columnheader", { name: "成员与团队" });
   const col = await personHeading.boundingBox();
-  for (const label of [/^已生效\s*2$/, /^可预检\s*1$/, /^全部\s*3$/]) {
+  for (const label of [/^已生效\s*1$/, /^可预检\s*1$/, /^全部\s*2$/]) {
     await board.getByRole("button", { name: label }).click();
     const pos = await appliedFilter.boundingBox();
     console.log(
@@ -1358,7 +1461,7 @@ async function checkReviewUI(sample) {
       "勾选列跳动",
     );
   }
-  const byForm = board.getByRole("combobox", { name: "指定表单" });
+  const byForm = period;
   await byForm.selectOption(sample.dev);
   const byOption = board.getByRole("combobox", { name: "方案选项" });
   await byOption.selectOption("A");
@@ -1370,8 +1473,7 @@ async function checkReviewUI(sample) {
     await board.getByRole("row").filter({ hasText: "小陈" }).count(),
     1,
   );
-  await byForm.selectOption("");
-  assert.equal(await byOption.count(), 0);
+  await byOption.selectOption("");
   // 勾选补录人员只读核实首次选择，待确认金额与已发放分开，体验库不执行预检或确认。
   const lateCheck = board.getByRole("checkbox", { name: /选择 小陈/ });
   await lateCheck.check();
@@ -1383,7 +1485,9 @@ async function checkReviewUI(sample) {
   assert.equal(await button(board, "确认发放").count(), 0);
   await lateCheck.scrollIntoViewIfNeeded();
   await shot(p, "32-supplement");
-  await lateCheck.uncheck();
+  await byForm.selectOption(sample.ops);
+  assert.equal(await lateCheck.count(), 0);
+  assert.equal(await board.getByLabel("操作说明（必填）").count(), 0);
   await board
     .getByText(/发放批次记录/)
     .first()
@@ -1405,18 +1509,20 @@ async function checkReviewUI(sample) {
     0,
   );
   await shot(p, "25-grant");
-  await period.selectOption(
-    await period.getByRole("option", { name: /即将生效/ }),
-  );
+  await period.selectOption(sample.open.dev);
   await board.getByRole("row").filter({ hasText: "小陈" }).waitFor();
   assert.equal(await board.getByText(/到期仍待确认/).count(), 0);
   assert.equal(await button(board, "确认发放").count(), 0);
   await shot(p, "26-next");
   await tab(p, "周期模板");
-  await p.getByText("每月生效时间", { exact: true }).waitFor();
+  await p.getByText("额度生效时间（北京时间）", { exact: true }).waitFor();
   assert.equal(await p.getByRole("tab", { name: "团队方案" }).count(), 0);
   assert.equal(await p.getByText("权限内成员周期", { exact: true }).count(), 0);
-  assert(await button(p, "保存周期设置").isDisabled());
+  assert.equal(
+    await p.getByRole("checkbox", { name: "每月自动续期额度" }).count(),
+    0,
+  );
+  assert.equal(await button(p, "修改日期").count(), 0);
   await shot(p, "34-settings");
   await tab(p, "部门额度池");
   await p.getByRole("group", { name: "额度变化" }).waitFor();
@@ -1428,6 +1534,33 @@ async function checkReviewUI(sample) {
   await row("小周").waitFor();
   assert.equal(await pick.inputValue(), sample.open.ops);
   assert.equal(await row("小陈").count(), 0);
+  // 切换英文后保留表单原文，核对人员模板、单次排期、草稿用途和默认流程；退出弹窗后不保存页面修改。
+  await button(p, "English").click();
+  await tab(p, "Cycle schedule");
+  await p
+    .getByText("Allowance dates (Beijing time)", { exact: true })
+    .waitFor();
+  await p
+    .getByText("Dates locked by published forms")
+    .waitFor();
+  await tab(p, "Information collection");
+  await button(p, "Create form").click();
+  const editor = p.getByRole("dialog");
+  await editor
+    .getByRole("combobox", { name: "Apply audience template" })
+    .waitFor();
+  await editor.getByRole("radio", { name: "Link an allowance cycle" }).check();
+  await editor
+    .getByRole("option", { name: /研发通用/ })
+    .first()
+    .waitFor({ state: "attached" });
+  assert.equal(
+    await editor.getByText("关联额度周期", { exact: true }).count(),
+    0,
+  );
+  await shot(p, "45-form-en");
+  await p.keyboard.press("Escape");
+  console.log("PASS 英文周期、模板及建表模式，保留中文用户内容");
   await p.context().close();
   console.log("PASS 十次切表、名单与筛选、390px、周期起止和发放范围");
 }
@@ -1469,6 +1602,36 @@ async function verifyExperience() {
       await p.getByLabel("搜索模板名或审批节点").fill("部门会签");
       await text("部门会签 · v1").waitFor();
       await p.getByLabel("搜索模板名或审批节点").fill("");
+      // 不保存地检查节点条件、抄送时点与版本提示。只操作临时编辑区，退出不产生模板版本。
+      await button(p, "复制或修订").first().click();
+      const name = p.getByLabel("模板名称", { exact: true });
+      await p.getByText(/将保存为同名模板的 v2/).waitFor();
+      await name.fill("临时核对流程");
+      await text("名称已更改，将另存为新模板。").waitFor();
+      const timing = p.getByRole("combobox", { name: "抄送时点", exact: true });
+      await timing.selectOption("");
+      assert.equal(await timing.inputValue(), "");
+      await p
+        .getByRole("combobox", { name: "何时需要此节点" })
+        .selectOption("expense");
+      await p.getByText(/仅当改选前后的报销说明/).waitFor();
+      await p
+        .getByRole("combobox", { name: "何时需要此节点" })
+        .selectOption("always");
+      await timing.selectOption("finish");
+      await p
+        .getByText("请选择抄送人，或将抄送时点改为「不抄送」。")
+        .first()
+        .waitFor();
+      await timing.selectOption("");
+      await button(p, "添加审批节点").click();
+      assert.equal(
+        await p.getByRole("combobox", { name: "抄送时点" }).count(),
+        2,
+      );
+      await text("待填写节点名称").scrollIntoViewIfNeeded();
+      await shot(p, "43-preview");
+      await button(p, "取消").click();
       await shot(p, "35-rules");
       assert.equal(await p.getByLabel("试算增加金额（美元）").count(), 0);
       assert.equal(await button(p, "保存关联").count(), 0);
@@ -1594,9 +1757,8 @@ async function verifyExperience() {
     } else {
       assert.equal(code, "grant");
       await tab(p, "我的填报");
-      await button(p, "额度明细").click();
-      await p.getByRole("dialog").waitFor();
-      await p.keyboard.press("Escape");
+      await text("暂无分配给你的已发布表单。").waitFor();
+      assert.equal(await button(p, "额度明细").count(), 0);
       for (const name of ["预检与发放", "团队方案", "部门额度池"])
         assert.equal(await p.getByRole("tab", { name }).count(), 0);
       assert.equal(await p.getByRole("tab", { name: "信息收集" }).count(), 0);
@@ -1628,7 +1790,92 @@ async function completeTaskChecks() {
   const periods = async () =>
     (await api("admin", "/budget-cycles/periods?organization_id=" + org))
       .periods;
-  // 只在可整体回收的验收库验证上限所有者切换与延迟停用，比较前后个人台账，禁止用体验库执行。
+  // 在可销毁库用一次保存完成名单、方案、周期和审批关联。更改人员模板后历史草稿仍保持快照，并验证未授权账号拿不到模板。
+  if (process.env.STUDIO_ACTIONS === "templates") {
+    const space = await view();
+    const people = space.templates.find(
+      (t) => t.kind === "audience" && t.name === "研发名单",
+    );
+    const plan = space.templates.find(
+      (t) => t.kind === "plan" && t.name === "研发通用",
+    );
+    const review = space.templates.find(
+      (t) => t.kind === "flow" && t.name === "负责人复核",
+    );
+    assert(people && plan && review);
+    assert(!(await view("dev")).templates?.some((t) => t.kind === "audience"));
+    const before = await periods();
+    const page = await pageAs("admin");
+    await tab(page, "信息收集");
+    await button(page, "新建表单").click();
+    const d = page.getByRole("dialog");
+    await d.getByLabel("问题标题").fill("研发 · 模板冲突验证");
+    await d.getByRole("radio", { name: "关联额度周期" }).check();
+    await d
+      .getByRole("combobox", { name: "套用人员模板" })
+      .selectOption(people.id);
+    await d
+      .getByRole("combobox", { name: "方案模板", exact: true })
+      .selectOption(plan.id);
+    await d
+      .getByRole("combobox", { name: "发放批次审批", exact: true })
+      .selectOption(review.id);
+    await d
+      .getByLabel("截止时间", { exact: true })
+      .fill(
+        new Date(Date.parse(sample.next) + 28800000 + 3600000)
+          .toISOString()
+          .slice(0, 16),
+      );
+    await d.getByText("填报截止时间不能晚于额度生效时间。").waitFor();
+    assert(await button(d, "保存草稿").isDisabled());
+    await d
+      .getByLabel("截止时间", { exact: true })
+      .fill(
+        new Date(Date.parse(sample.next) + 28800000 - 3600000)
+          .toISOString()
+          .slice(0, 16),
+      );
+    await shot(page, "42-linked");
+    const result = (await write(page, button(d, "保存草稿"), "/monthly-forms"))
+      .form;
+    assert(
+      result.linked &&
+        result.template_id === plan.id &&
+        Date.parse(result.period_start) === Date.parse(sample.next) &&
+        Date.parse(result.period_end) === Date.parse(sample.end),
+    );
+    assert(
+      (await view()).links.some(
+        (l) =>
+          l.trigger === "batch" &&
+          l.template === review.id &&
+          l.scope === "form:" + result.id,
+      ),
+    );
+    await act("admin", "template", {
+      kind: "audience",
+      name: people.name,
+      version: people.version,
+      spec: { team_ids: [teams.dev], user_ids: [ids.dev] },
+    });
+    const read = (await api("admin", "/monthly-forms/" + result.id)).form;
+    assert.deepEqual(read.user_ids.slice().sort(), [ids.dev, ids.late].sort());
+    await api(
+      "admin",
+      "/monthly-forms/" + result.id + "/publish",
+      { revision: read.revision },
+      "POST",
+      true,
+    );
+    assert.deepEqual(await periods(), before);
+    await page.context().close();
+    ok(
+      "建表直接选名单、方案和发放审批，窗口校验、名单版本隔离、越权与重复发布拦截，余额不变",
+    );
+    return;
+  }
+  // 只在可整体回收的验收库验证上限来源切换与手动排期锁定，比较前后个人台账，禁止用体验库执行。
   if (process.env.STUDIO_ACTIONS === "policy") {
     const before = await periods();
     const page = await pageAs("admin");
@@ -1667,46 +1914,37 @@ async function completeTaskChecks() {
     assert.deepEqual(await periods(), before);
     ok("额度池不足阻止提交，固定与按方案汇总可互换，已批增额保留，个人账不变");
     await tab(page, "周期模板");
-    await page.getByRole("checkbox", { name: "每月自动续期额度" }).uncheck();
-    const save = button(page, "保存周期设置");
-    assert(await save.isDisabled());
-    const invalid = await write(
-      page,
-      button(page, "预览周期"),
-      "/budget-cycles/preview",
-    );
-    assert.equal(invalid.can_apply, false);
-    assert(await save.isDisabled());
-    await page
-      .getByRole("checkbox", { name: "完成已发布的这一期后停止续期" })
-      .check();
-    assert(await save.isDisabled());
-    const preview = await write(
-      page,
-      button(page, "预览周期"),
-      "/budget-cycles/preview",
-    );
-    assert(preview.stop_after && preview.can_apply);
-    await shot(page, "37-stop");
-    const saved = await write(page, save, "/budget-cycles");
-    // 保存结果可能自带北京偏移，预览返回 UTC。必须是同一绝对时刻。
+    await page.getByText("已发布，日期已锁定").waitFor();
+    assert.equal(await button(page, "修改日期").count(), 0);
     assert.equal(
-      Date.parse(saved.policy.stop_after),
-      Date.parse(preview.stop_after),
+      await page.getByRole("checkbox", { name: "每月自动续期额度" }).count(),
+      0,
     );
+    const policy = (await api("admin", "/budget-cycles?organization_id=" + org))
+      .policy;
+    await api(
+      "admin",
+      "/budget-cycles",
+      {
+        organization_id: org,
+        from_forms: true,
+        enabled: true,
+        revision: policy.revision,
+        manual_start: policy.effective_at,
+        manual_end: new Date(
+          Date.parse(policy.manual_end) + 60000,
+        ).toISOString(),
+        schedule: { timezone: "Asia/Shanghai", day: 0, hour: 0, minute: 0 },
+        user_ids: [],
+        overrides: [],
+        default_budget: 0,
+      },
+      "PUT",
+      true,
+    );
+    await shot(page, "37-locked");
     assert.deepEqual(await periods(), before);
-    await page
-      .getByText(/将于 .*停止续期/)
-      .first()
-      .waitFor();
-    await button(page, "调整停用计划").click();
-    assert(await button(page, "保存周期设置").isDisabled());
-    await button(page, "保留原计划").click();
-    await button(page, "调整停用计划").waitFor();
-    assert.equal(await button(page, "保存周期设置").count(), 0);
-    ok(
-      "已发下期表单使直接停用预览阻断，复核延期停止后保存，取消恢复仍然保留原计划和现有账本",
-    );
+    ok("已发布的日期不可改写，现有账本不变");
     await page.context().close();
     return;
   }

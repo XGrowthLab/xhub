@@ -40,9 +40,7 @@ export function FlowDifference({ before, after, org }: { before: Template; after
                 {step.threshold > 0 && <p>{s("whenAtLeast", { value: money(step.threshold) })}</p>}
                 {step.reimbursement && <p>{s("reimbursement")}</p>}
                 {step.cc?.length > 0 && (
-                  <p>
-                    {s("cc")} · {names(step.cc)} · {s("at_" + (step.notify || "enter"))}
-                  </p>
+                  <p>{s("copyLine", { time: s("at_" + (step.notify || "enter")), names: names(step.cc) })}</p>
                 )}
               </div>
             ))}

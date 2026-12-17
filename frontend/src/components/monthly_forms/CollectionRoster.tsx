@@ -299,7 +299,7 @@ export default function CollectionRoster({
         <p className={hint}>{exports.length ? t("monthlyForms.exportOnly") : translate("grantScope")}</p>
       ) : (
         <>
-          <div className="grid gap-x-8 gap-y-3 rounded-xl bg-muted/40 px-4 py-3 @lg/roster:grid-cols-[minmax(13rem,1fr)_2fr]">
+          <div className="grid gap-x-8 gap-y-3 rounded-xl bg-muted/40 px-4 py-3 @lg/roster:grid-cols-[minmax(14rem,1.15fr)_1fr]">
             <div>
               <div className="flex items-baseline justify-between gap-2">
                 <span className="font-medium">{translate("fillProgress")}</span>
@@ -315,7 +315,7 @@ export default function CollectionRoster({
                 <span>{progress}%</span>
               </div>
             </div>
-            <div className="flex flex-wrap content-center gap-x-5 gap-y-2">
+            <div className="flex flex-wrap items-center justify-around gap-x-6 gap-y-3">
               {form.options.map((o) => (
                 <div key={o.id} className="flex min-w-0 items-baseline gap-2">
                   <span className="break-words text-muted-foreground">{o.label}</span>

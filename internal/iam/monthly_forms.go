@@ -150,6 +150,9 @@ func (db *DB) CreateMonthlyForm(ctx context.Context, by Actor, orgID string, in 
 		if _, err = s.Insert(f); err != nil {
 			return err
 		}
+		if err = configureDraft(s, a, f, in, db.BudgetCycleNow()); err != nil {
+			return err
+		}
 		return writeAudit(s, by, Audit{Action: "monthly.form.create", ObjectType: "monthly_form", ObjectID: f.ID, Detail: map[string]any{"organization_id": orgID, "revision": f.Revision}})
 	})
 	if err != nil {
@@ -200,6 +203,9 @@ func (db *DB) UpdateDraftMonthlyForm(ctx context.Context, by Actor, id string, i
 		next.Revision = cur.Revision + 1
 		next.CreatedAt = cur.CreatedAt
 		if _, err = s.ID(id).AllCols().Omit("created_at", "published_at").Update(next); err != nil {
+			return err
+		}
+		if err = configureDraft(s, a, next, in, db.BudgetCycleNow()); err != nil {
 			return err
 		}
 		return writeAudit(s, by, Audit{Action: "monthly.form.update", ObjectType: "monthly_form", ObjectID: id, Detail: map[string]any{"organization_id": cur.OrganizationID, "previous_revision": cur.Revision, "revision": next.Revision}})

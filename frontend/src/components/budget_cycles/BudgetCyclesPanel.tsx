@@ -101,7 +101,7 @@ export default function BudgetCyclesPanel({
               {view.can_manage && <TabsTrigger value="settings">{t("budgetCycles.settings")}</TabsTrigger>}
             </MonthlyNavigation>
           )}
-          {activeTab === "overview" && <RenewalStatus policy={view.policy} />}
+          {!task && !view.policy?.manual_end && activeTab === "overview" && <RenewalStatus policy={view.policy} />}
           {["overview", "settings"].includes(activeTab) && <BudgetCycleWarnings codes={view.warnings} />}
           <TabsContent value="overview" className="space-y-3">
             {task && (
