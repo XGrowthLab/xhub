@@ -23,7 +23,7 @@ func normalizeBudgetCycleInput(in BudgetCycleInput) (BudgetCycleInput, error) {
 	if err := validateBudgetCycleSchedule(in.Schedule); err != nil {
 		return in, err
 	}
-	if in.ManualStart != nil || in.ManualEnd != nil {
+	if in.ManualStart != nil || in.ManualEnd != nil || in.AddWindow || in.ReplaceStart != nil {
 		if err := normalizeManualCycle(&in); err != nil {
 			return in, err
 		}

@@ -16,6 +16,8 @@ import (
 type budgetCycleBody struct {
 	OrganizationID string `json:"organization_id"`
 
+	AddWindow       bool                      `json:"add_window,omitempty"`
+	ReplaceStart    *time.Time                `json:"replace_start,omitempty"`
 	ManualStart     *time.Time                `json:"manual_start,omitempty"`
 	ManualEnd       *time.Time                `json:"manual_end,omitempty"`
 	FromForms       bool                      `json:"from_forms,omitempty"`
@@ -68,7 +70,7 @@ func (b budgetCycleBody) input() (iam.BudgetCycleInput, error) {
 		overrides[i] = iam.BudgetCycleOverride{UserID: override.UserID, Budget: *override.Budget}
 	}
 	schedule := iam.BudgetCycleSchedule{Day: *b.Schedule.Day, Hour: *b.Schedule.Hour, Minute: *b.Schedule.Minute, Timezone: b.Schedule.Timezone}
-	return iam.BudgetCycleInput{ManualStart: b.ManualStart, ManualEnd: b.ManualEnd, Schedule: schedule, DefaultBudget: *b.DefaultBudget, UserIDs: b.UserIDs, Overrides: overrides, Revision: b.Revision, Enabled: *b.Enabled, FromForms: b.FromForms, FinishPublished: b.FinishPublished}, nil
+	return iam.BudgetCycleInput{AddWindow: b.AddWindow, ReplaceStart: b.ReplaceStart, ManualStart: b.ManualStart, ManualEnd: b.ManualEnd, Schedule: schedule, DefaultBudget: *b.DefaultBudget, UserIDs: b.UserIDs, Overrides: overrides, Revision: b.Revision, Enabled: *b.Enabled, FromForms: b.FromForms, FinishPublished: b.FinishPublished}, nil
 }
 
 // BudgetCycles 查询当前组织的周期概览或保存未来生效规则；只接受登录会话，不接受API Key。

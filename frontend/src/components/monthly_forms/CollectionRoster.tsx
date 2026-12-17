@@ -346,7 +346,7 @@ export default function CollectionRoster({
                   <button
                     key={key}
                     aria-pressed={filter === key}
-                    className="rounded-md px-2.5 py-1.5 text-sm text-muted-foreground transition hover:text-foreground aria-pressed:bg-card aria-pressed:font-semibold aria-pressed:text-foreground aria-pressed:shadow-sm"
+                    className="monthly-filter rounded-md px-2.5 py-1.5 font-medium text-sm text-muted-foreground hover:text-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-sm"
                     onClick={() => {
                       pick(key);
                       clear();
@@ -357,7 +357,7 @@ export default function CollectionRoster({
                       className={
                         filter === key
                           ? "ml-1 rounded-full bg-primary/10 px-1.5 text-xs tabular-nums text-primary"
-                          : "ml-1 text-xs tabular-nums"
+                          : "ml-1 rounded-full px-1.5 text-xs tabular-nums"
                       }
                     >
                       {n}

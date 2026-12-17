@@ -18,6 +18,13 @@ type StudioStep struct {
 	Threshold     float64  `json:"threshold"`
 	Reimbursement bool     `json:"reimbursement"`
 }
+
+// ReviewerChange 表示同一审批节点内一个待审席位的一对一改派；不允许多个席位合并为一票。
+type ReviewerChange struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
 type StudioVote struct {
 	Principal  string    `json:"principal"`
 	By         string    `json:"by"`
@@ -158,7 +165,8 @@ func resolveSteps(s *xorm.Session, t *CycleTicket, flow CycleTemplate, reimburse
 				}
 			}
 		}
-		if len(step.Reviewers) == 0 || (step.Mode == "single" && len(step.Reviewers) != 1) {
+		// 团队负责人由成员关系动态解析。排除本人后不得将会签或或签降级为单人。
+		if !validReviewerCount(step.Mode, len(step.Reviewers)) {
 			return monthlyError("quota_approval_no_approver", "reviewers")
 		}
 		for _, id := range step.Reviewers {
@@ -234,7 +242,10 @@ func ticketVoter(s *xorm.Session, a *monthlyAccess, t *CycleTicket, now time.Tim
 			continue
 		}
 		step := QuotaApprovalResolvedStep{ApproverID: id, ApproverType: "user"}
-		if st.Lead {
+		if st.Lead && !slices.ContainsFunc(b.Votes, func(v StudioVote) bool {
+			// 改派只改变对应席位的负责人要求。其他原负责人仍须在该团队任职。
+			return v.Step == b.Index && v.Action == "reassign" && v.Delegation == id
+		}) {
 			step.ApproverType = "team_admin"
 		}
 		delegate, err := quotaActingDelegation(s, Actor{Kind: "session", ID: a.UserID}, &QuotaApprovalRequest{OrganizationID: t.Org, UserID: t.Requester, TeamID: t.Team}, step, now)
@@ -412,11 +423,18 @@ func ticketView(s *xorm.Session, a *monthlyAccess, now time.Time, v *CycleStudio
 		if err != nil {
 			return err
 		}
+		// 仅有提额申请权的员工不可通过汇总反查表单或用量明细。
+		if a.allows("pool.read", team.ID) {
+			pool.Sources, err = poolSources(s, a.OrganizationID, team.ID, now)
+			if err != nil {
+				return err
+			}
+		}
 		pool.Manage = a.Admin
 		pool.Name = team.Name
 		if pool.Count > 0 || isMonthlyTeam(pool.Mode) {
 			v.Pools = append(v.Pools, pool)
-		} else if a.Admin {
+		} else if a.Admin || len(pool.Sources) > 0 {
 			v.PoolOptions = append(v.PoolOptions, pool)
 		}
 	}
@@ -478,26 +496,25 @@ func ticketCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time
 	} else if t.State != "pending" {
 		return "", monthlyError("monthly_conflict", "state")
 	} else if in.Action == "reassign" {
-		if !a.allows("quota.reassign", t.Team) || in.Option == t.Requester || a.UserID == t.Requester {
+		if !a.allows("quota.reassign", t.Team) || a.UserID == t.Requester {
 			return "", monthlyError("monthly_forbidden", "reviewers")
 		}
-		st := &b.Steps[b.Index]
-		idx := slices.Index(st.Reviewers, in.Previous)
-		if idx < 0 || slices.Contains(st.Reviewers, in.Option) {
-			return "", monthlyError("monthly_invalid", "reviewers")
+		changes, er := reviewerChanges(in, t)
+		if er != nil {
+			return "", er
 		}
-		for _, v := range b.Votes {
-			if v.Step == b.Index && v.Action != "reassign" && v.Principal == in.Previous {
-				return "", monthlyError("monthly_conflict", "step")
+		// 先检查全部接手人的有效权限，再修改当前版本的快照。任一失败均不留下部分改派和票据。
+		for _, change := range changes {
+			if _, er = quotaReviewUser(s, t.Org, change.To, t.Team); er != nil {
+				return "", er
 			}
 		}
-		if _, err = quotaReviewUser(s, t.Org, in.Option, t.Team); err != nil {
-			return "", err
+		st := &b.Steps[b.Index]
+		for _, change := range changes {
+			st.Reviewers[slices.Index(st.Reviewers, change.From)] = change.To
+			vote.Principal, vote.Delegation = change.From, change.To
+			b.Votes = append(b.Votes, vote)
 		}
-		st.Reviewers[idx] = in.Option
-		st.Lead = false
-		vote.Principal = in.Previous
-		vote.Delegation = in.Option
 	} else {
 		if !slices.Contains([]string{"approve", "reject"}, in.Action) {
 			return "", monthlyError("monthly_forbidden", "action")
@@ -526,7 +543,7 @@ func ticketCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time
 			}
 		}
 	}
-	if in.Action != "approve" && in.Action != "reject" {
+	if in.Action != "approve" && in.Action != "reject" && in.Action != "reassign" {
 		b.Votes = append(b.Votes, vote)
 	}
 	if t.State == "approved" {
@@ -561,4 +578,40 @@ func ticketCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time
 		err = recordPool(s, t.Org, t.Team, now)
 	}
 	return t.ID, err
+}
+
+// validReviewerCount 检查提交时实际审批人数。单签只能一人，多人表决至少两人，未知方式拒绝。
+func validReviewerCount(mode string, n int) bool {
+	return mode == "single" && n == 1 || (mode == "all" || mode == "any") && n >= 2
+}
+
+// reviewerChanges 在决定事务处理中规范化新旧改派命令，返回全部待替换席位。拒绝混用协议、自审、重复接手及已表决席位，不改写原票。
+func reviewerChanges(in StudioCommand, t CycleTicket) ([]ReviewerChange, error) {
+	changes := in.Replacements
+	if len(changes) == 0 {
+		changes = []ReviewerChange{{From: in.Previous, To: in.Option}}
+	} else if in.Previous != "" || in.Option != "" {
+		return nil, monthlyError("monthly_invalid", "reviewers")
+	}
+	b := t.Payload
+	if b.Index < 0 || b.Index >= len(b.Steps) || len(changes) > 20 {
+		return nil, monthlyError("monthly_invalid", "step")
+	}
+	original := b.Steps[b.Index].Reviewers
+	taken := map[string]bool{}
+	for _, c := range changes {
+		if c.To == t.Requester {
+			return nil, monthlyError("monthly_forbidden", "reviewers")
+		}
+		if c.From == "" || c.To == "" || taken[c.From] || taken[c.To] || !slices.Contains(original, c.From) || slices.Contains(original, c.To) {
+			return nil, monthlyError("monthly_invalid", "reviewers")
+		}
+		taken[c.From], taken[c.To] = true, true
+		for _, v := range b.Votes {
+			if v.Step == b.Index && v.Action != "reassign" && (v.Principal == c.From || v.By == c.To) {
+				return nil, monthlyError("monthly_conflict", "step")
+			}
+		}
+	}
+	return changes, nil
 }

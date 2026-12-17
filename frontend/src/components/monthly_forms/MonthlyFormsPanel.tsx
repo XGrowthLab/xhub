@@ -1,6 +1,8 @@
 "use client";
 
 import { uiHref } from "@/utils/uiHref";
+import { BundleShelf } from "./BundleShelf";
+import type { Template } from "./studio";
 import { PlanOptions } from "./TeamPlans";
 import StudioPanel from "./StudioPanel";
 import { LifecycleActions, AudiencePreview } from "./Lifecycle";
@@ -8,6 +10,7 @@ import BenefitPanel from "./BenefitPanel";
 import { useCallback, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Layers3,
   Wallet,
   Send,
   Building2,
@@ -101,6 +104,7 @@ export default function MonthlyFormsPanel({
   /** 按组织和页签记录所选表单，切回后仍须在已授权列表中命中。 */
 
   const [library, setLibrary] = useState(false);
+  const [compose, openComposer] = useState<{ edit: boolean; blueprint?: Template; start?: string }>();
   const [ledger, setLedger] = useState(false);
   const [editor, setEditor] = useState<MonthlyForm | "new" | null>(null);
   const [publishing, setPublishing] = useState(false);
@@ -135,8 +139,9 @@ export default function MonthlyFormsPanel({
   const canPool = organization?.permissions.some((p) => p === "pool.request" || p === "pool.read");
   const canSchedule = organization?.can_manage_roles;
   const viewAllowed =
+    (view !== "bundles" || organization?.permissions.includes("form.write")) &&
     (view !== "budget-cycles" || canSchedule) &&
-    (view !== "grants" || canGrant) &&
+    (!["grants", "records"].includes(view) || canGrant) &&
     (view !== "pools" || canPool) &&
     (view !== "roles" || organization?.can_manage_roles) &&
     (view !== "collection" || canCollect);
@@ -148,7 +153,9 @@ export default function MonthlyFormsPanel({
   let taskHint = "employeeTask";
   if (activeView === "approvals")
     taskHint = organization?.permissions.includes("quota.review") ? "reviewTask" : "requestTask";
+  if (activeView === "bundles") taskHint = "bundleInfo";
   if (activeView === "budget-cycles") taskHint = "templateTask";
+  if (activeView === "records") taskHint = "recordHelp";
   if (activeView === "grants") taskHint = "grantTask";
   if (activeView === "pools") taskHint = "poolTask";
   if (activeView === "collection") {
@@ -207,6 +214,7 @@ export default function MonthlyFormsPanel({
   const changeView = (next: string) => {
     if (next !== "approvals") setLegacyOrg("");
     setView(next);
+    openComposer(undefined);
     setLibrary(false);
     setLedger(false);
     setFocus(undefined);
@@ -312,6 +320,12 @@ export default function MonthlyFormsPanel({
                 <ClipboardList aria-hidden />
                 {t("monthlyForms.mine")}
               </TabsTrigger>
+              {canCreate && (
+                <TabsTrigger value="bundles">
+                  <Layers3 aria-hidden />
+                  {t("monthlyForms.studio.planLibrary")}
+                </TabsTrigger>
+              )}
               {canCollect && (
                 <TabsTrigger value="collection">
                   <FolderOpen aria-hidden />
@@ -328,6 +342,12 @@ export default function MonthlyFormsPanel({
                 <TabsTrigger value="grants">
                   <Send aria-hidden />
                   {t("monthlyForms.studio.issueTab")}
+                </TabsTrigger>
+              )}
+              {canGrant && (
+                <TabsTrigger value="records">
+                  <ClipboardList aria-hidden />
+                  {t("monthlyForms.studio.issueLog")}
                 </TabsTrigger>
               )}
               {canPool && (
@@ -373,11 +393,6 @@ export default function MonthlyFormsPanel({
                           ))}
                         </MonthlySelect>
                       </label>
-                    )}
-                    {tab === "collection" && organization.permissions.includes("cycle.confirm") && (
-                      <Button variant="outline" onClick={() => setLibrary(true)}>
-                        {t("monthlyForms.studio.planLibrary")}
-                      </Button>
                     )}
                     {tab === "collection" && organization.permissions.includes("form.write") && (
                       <Button onClick={() => setEditor("new")}>
@@ -633,6 +648,26 @@ export default function MonthlyFormsPanel({
               ))}
             {accessToken && (
               <>
+                {canCreate && (
+                  <TabsContent value="bundles" className="min-w-0 space-y-4">
+                    <BundleShelf
+                      key={organization.id}
+                      token={accessToken}
+                      org={organization}
+                      options={canGrant ? () => setLibrary(true) : undefined}
+                      compose={(blueprint) => openComposer({ edit: true, blueprint })}
+                      use={(blueprint) => {
+                        changeView("collection");
+                        openComposer({ edit: false, blueprint });
+                      }}
+                    />
+                    {notice === "bundleSaved" && (
+                      <p className="text-emerald-700 dark:text-emerald-300 text-sm" role="status">
+                        {t("monthlyForms.studio.bundleSaved")}
+                      </p>
+                    )}
+                  </TabsContent>
+                )}
                 <TabsContent value="approvals" className="min-w-0 space-y-4">
                   {legacyOrg !== organization.id ? (
                     <>
@@ -663,12 +698,15 @@ export default function MonthlyFormsPanel({
                       key={organization.id}
                       accessToken={accessToken}
                       org={organization.id}
-                      onCollect={() => changeView("collection")}
+                      onCollect={(start) => {
+                        changeView("bundles");
+                        openComposer({ edit: true, start });
+                      }}
                     />
                   </TabsContent>
                 )}
-                {(["grants", "pools"] as const)
-                  .filter((task) => (task === "grants" ? canGrant : canPool))
+                {(["grants", "records", "pools"] as const)
+                  .filter((task) => (task === "pools" ? canPool : canGrant))
                   .map((task) => (
                     <TabsContent key={task} value={task} className="min-w-0 space-y-4">
                       {activeView === task && (
@@ -688,7 +726,7 @@ export default function MonthlyFormsPanel({
                 <Dialog open={library && !!canGrant} onOpenChange={setLibrary}>
                   <DialogContent className="max-h-[88dvh] overflow-y-auto sm:max-w-4xl">
                     <DialogHeader>
-                      <DialogTitle>{t("monthlyForms.studio.planLibrary")}</DialogTitle>
+                      <DialogTitle>{t("monthlyForms.studio.optionSet")}</DialogTitle>
                       <DialogDescription>{t("monthlyForms.studio.libraryHelp")}</DialogDescription>
                     </DialogHeader>
                     {library && (
@@ -718,6 +756,28 @@ export default function MonthlyFormsPanel({
               </>
             )}
           </Tabs>
+          {compose && accessToken && canCreate && (
+            <MonthlyFormEditor
+              organization={organization}
+              accessToken={accessToken}
+              blueprint={compose.blueprint}
+              initialStart={compose.start}
+              onSaved={(f) => {
+                openComposer(undefined);
+                saved(f);
+              }}
+              onClose={() => openComposer(undefined)}
+              saveBlueprint={
+                compose.edit
+                  ? async () => {
+                      await queryClient.invalidateQueries({ queryKey: ["cycle-studio", accessToken, organization.id] });
+                      openComposer(undefined);
+                      setNotice("bundleSaved");
+                    }
+                  : undefined
+              }
+            />
+          )}
           {editor && accessToken && (
             <MonthlyFormEditor
               organization={organization}

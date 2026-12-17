@@ -26,6 +26,10 @@ type CycleDispatch struct {
 func (CycleDispatch) TableName() string { return "cycle_dispatches" }
 
 type DispatchRow struct {
+	// Whole 表示尚无首次确认，整表人数只在有权查看全部人员时返回，跨团队确认权不足时标出阻断。
+	Whole       bool         `json:"whole,omitempty"`
+	Partial     bool         `json:"partial,omitempty"`
+	AutoDefault bool         `json:"auto_default,omitempty"`
 	Own         *planBalance `json:"own,omitempty"`
 	BatchReview string       `json:"batch_review,omitempty"`
 	proof       string
@@ -114,7 +118,24 @@ func dispatchView(s *xorm.Session, a *monthlyAccess, policy *BudgetCyclePolicy, 
 	if err != nil {
 		return err
 	}
+	windows, err := upcomingWindows(s, a.OrganizationID, *policy, now)
+	if err != nil {
+		return err
+	}
+	basePolicy := *policy
 	for _, f := range forms {
+		perForm := basePolicy
+		if f.Linked && now.Before(f.PeriodStart) {
+			perForm = projectWindow(basePolicy, windows, f.PeriodStart)
+			if perForm.Enabled {
+				end, er := plannedCycleEnd(perForm)
+				if er != nil {
+					return er
+				}
+				perForm.Enabled = end.Equal(f.PeriodEnd)
+			}
+		}
+		policy = &perForm
 		var entries []MonthlyEntry
 		entriesQuery := s.Where("form_id=?", f.ID)
 		if personal {
@@ -150,6 +171,17 @@ func dispatchView(s *xorm.Session, a *monthlyAccess, policy *BudgetCyclePolicy, 
 				latest[d.UserID] = d.State
 			}
 		}
+		// 启用手动周期的组织按表统一确认。历史已发过的表只处理剩余异常，不能重放原发放。
+		whole := f.Linked && policy.ManualEnd != nil && len(ds) == 0
+		fullScope := !personal
+		if whole && !personal {
+			for _, e := range entries {
+				if !a.allows("cycle.confirm", e.TeamID) {
+					fullScope = false
+					break
+				}
+			}
+		}
 		archives := map[string]bool{}
 		for _, e := range entries {
 			id := e.UserID
@@ -163,6 +195,10 @@ func dispatchView(s *xorm.Session, a *monthlyAccess, policy *BudgetCyclePolicy, 
 			aw := awards[id]
 			p := current[id]
 			row := DispatchRow{Form: f.ID, Title: f.Title, Month: f.Month, Start: f.PeriodStart, PeriodEnd: f.PeriodEnd, Team: e.TeamID, TeamName: e.TeamName, User: id, Name: e.Name, Source: e.Source, Choice: e.OptionLabel, State: "ready", Verify: verify, Confirm: confirm, entry: e, award: aw}
+			row.Whole = whole && confirm
+			row.Partial = row.Whole && !fullScope
+			// 截止后明确设置的默认项只替代空白选择。保留未填来源，仍需走预算预检、审批和统一确认。
+			row.AutoDefault = f.Linked && policy.ManualEnd != nil && !now.Before(f.ClosesAt) && e.Source == "unfilled" && e.OptionID == "" && f.DefaultOptionID != "" && e.EffectiveOptionID == f.DefaultOptionID && e.AmountUSD != nil
 			row.Option = e.EffectiveOptionID
 			row.Linked = f.Linked
 			if !f.Linked && verify {
@@ -220,7 +256,7 @@ func dispatchView(s *xorm.Session, a *monthlyAccess, policy *BudgetCyclePolicy, 
 			case f.Linked && !now.Before(f.PeriodStart) && (!p.StartAt.Equal(f.PeriodStart) || p.Status != "blocked"):
 				row.State = "blocked"
 				row.Detail = "period"
-			case !e.Verified:
+			case !e.Verified && !row.AutoDefault:
 				row.State = "warning"
 				row.Detail = "review"
 				if e.Source == "unfilled" {
@@ -237,14 +273,14 @@ func dispatchView(s *xorm.Session, a *monthlyAccess, policy *BudgetCyclePolicy, 
 			case !now.Before(f.PeriodStart):
 				row.State = "waiting"
 			}
-			if confirm && f.Linked && e.Verified {
+			if confirm && f.Linked && (e.Verified || row.AutoDefault) {
 				row.proof = batchProof(&f, e.UserID, e.TeamID, e.Revision)
 				row.end = f.PeriodEnd
 				if now.Before(f.PeriodEnd) && aw.AppliedAt == nil {
 					row.BatchReview = batch.state(f.ID, e.TeamID, row.proof)
 				}
 			}
-			row.Token = quotaFingerprint("dispatch", f.ID, []any{f.Revision, id, e.Revision, e.Verified, aw.Revision, p.Revision, policy.Revision, row.State, teams[id], row.BatchReview})
+			row.Token = quotaFingerprint("dispatch", f.ID, []any{f.Revision, id, e.Revision, e.Verified, aw.Revision, p.Revision, policy.Revision, row.Whole, row.Partial, row.AutoDefault, row.State, teams[id], row.BatchReview})
 			v.Rows = append(v.Rows, row)
 		}
 		for _, d := range ds {
@@ -326,6 +362,19 @@ func dispatchCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now ti
 	if in.Action == "verify" {
 		return out, writeAudit(s, Actor{Kind: "session", ID: a.UserID}, Audit{Action: "cycle.verify", ObjectType: "cycle_batch", ObjectID: out.ID, Detail: map[string]any{"organization_id": in.Org, "tokens": in.Tokens, "reason": in.Reason}})
 	}
+	// 所有手动期次的确认必须覆盖同一张表。按团队送审可以分开，最终入账只接受整表核验。
+	if policy.ManualEnd != nil && in.Action == "confirm" {
+		if err := checkFormConfirmation(v.Rows, selected); err != nil {
+			return out, err
+		}
+	}
+	if now.Before(start) {
+		var err error
+		policy, err = policyForStart(s, in.Org, start, now)
+		if err != nil {
+			return out, err
+		}
+	}
 	if now.Before(start) || in.Action == "preflight" || in.Action == "confirm" {
 		if !now.Before(start) {
 			policy.UserIDs = nil
@@ -375,6 +424,12 @@ func dispatchCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now ti
 			}
 			rev = p.PolicyRevision
 			run = append(run, p)
+		}
+		if r.AutoDefault && !r.entry.Verified {
+			// 与本次统一确认一起提交核验标记，失败则回滚。不得伪造员工选择或补录记录。
+			if _, err := s.Exec("UPDATE monthly_entries SET verified=true WHERE form_id=? AND user_id=? AND revision=?", r.Form, r.User, r.entry.Revision); err != nil {
+				return out, err
+			}
 		}
 		aw := r.award
 		aw.FormID = r.Form
@@ -673,6 +728,34 @@ func applyCycleRowsChecked(s *xorm.Session, periods []BudgetCyclePeriod, now tim
 	for i, p := range periods {
 		if r, ok := final[p.ID]; ok {
 			periods[i] = r
+		}
+	}
+	return nil
+}
+
+// checkFormConfirmation 在确认事务中校验去重后的令牌集合。首次须覆盖完整发布快照，后续更正只允许处理未发的记录。
+func checkFormConfirmation(all, selected []DispatchRow) error {
+	if len(selected) == 0 {
+		return monthlyError("monthly_invalid", "tokens")
+	}
+	head := selected[0]
+	for _, r := range selected {
+		if r.Form != head.Form {
+			return monthlyError("monthly_conflict", "form")
+		}
+		if !r.Confirm || r.Partial {
+			return monthlyError("monthly_forbidden", "cycle.confirm")
+		}
+	}
+	if head.Whole {
+		count := 0
+		for _, r := range all {
+			if r.Form == head.Form {
+				count++
+			}
+		}
+		if len(selected) != count {
+			return monthlyError("monthly_conflict", "tokens")
 		}
 	}
 	return nil

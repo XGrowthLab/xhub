@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { useT } from "@/i18n";
-import { monthlyAPI } from "@/lib/http/monthlyForms";
+import { monthlyAPI, formInput } from "@/lib/http/monthlyForms";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -18,9 +18,17 @@ import {
 } from "@/components/ui/dialog";
 import FormCycleReuse from "@/components/budget_cycles/FormCycleReuse";
 import { MonthlySelect, MonthlyErrorNotice } from "./MonthlyControls";
-import { DraftFlows, PeoplePresets, draftApprovals } from "./DraftTemplates";
-import { PlanOptions } from "./TeamPlans";
-import { useStudioText, covers } from "./studio";
+import { copyBundle, DraftFlows, PeoplePresets, draftApprovals } from "./DraftTemplates";
+import { DraftPeriod } from "./DraftPeriod";
+import {
+  currentFlows,
+  calendarRanges,
+  latestTemplates,
+  selectWindow,
+  type Template,
+  useStudioText,
+  covers,
+} from "./studio";
 import { collectionWindow } from "./formState";
 import { wallInput, wallISO } from "./zone";
 import { formWriteScope, makeFormDraft, nextOptionID, validateFormDraft, type FormDraft } from "./formState";
@@ -34,7 +42,13 @@ export default function MonthlyFormEditor({
   accessToken,
   onSaved,
   onClose,
+  blueprint,
+  initialStart = "",
+  saveBlueprint,
 }: {
+  blueprint?: Template;
+  initialStart?: string;
+  saveBlueprint?: (item: Template | undefined, name: string, id: string) => Promise<void>;
   organization: MonthlyOrganization;
   form?: MonthlyForm;
   accessToken: string;
@@ -43,12 +57,18 @@ export default function MonthlyFormEditor({
 }) {
   const t = useT();
   const scope = formWriteScope(organization);
-  const [individuals, chooseIndividuals] = useState(!!form?.user_ids?.length);
-  const { s, date } = useStudioText();
-  const [linked, linkPeriod] = useState(!!form?.template_id);
-  const [until, setUntil] = useState("");
-  const [approvals, setApprovals] = useState<Record<string, string>>({});
-  const [template, choosePlan] = useState("");
+  const preset = blueprint?.spec.bundle;
+  const [name, rename] = useState(blueprint?.name ?? "");
+  const [periodKey, choosePeriod] = useState(initialStart || (preset?.plan_id ? preset.period_start : ""));
+  const [bundleID, setBundle] = useState(blueprint?.id ?? "");
+  const [individuals, chooseIndividuals] = useState(!!(form ?? preset)?.user_ids?.length);
+  const { s } = useStudioText();
+  const [linked, linkPeriod] = useState(!!(form?.template_id || preset?.plan_id || initialStart));
+  const [until, setUntil] = useState(preset?.draft_until ? wallInput(preset.draft_until, "Asia/Shanghai") : "");
+  const [approvals, setApprovals] = useState<Record<string, string>>(() =>
+    Object.fromEntries(Object.entries(preset?.approvals ?? {}).map(([kind, r]) => [kind, r.template])),
+  );
+  const [template, choosePlan] = useState(preset?.plan_id ?? "");
   const plans = useQuery({
     queryKey: ["cycle-studio", accessToken, organization.id],
     queryFn: () => monthlyAPI.studio(accessToken, organization.id),
@@ -80,9 +100,10 @@ export default function MonthlyFormEditor({
       initial.closes_at = next.toISOString().slice(0, 10) + "T23:59";
     }
     if (!form && !scope.all) initial.team_ids = scope.teams.map((team) => team.id);
+    if (preset) return { ...initial, ...copyBundle(preset) };
     return initial;
   });
-  const [specificTeams, setSpecificTeams] = useState(Boolean(form?.team_ids.length) || !scope.all);
+  const [specificTeams, setSpecificTeams] = useState(Boolean((form ?? preset)?.team_ids?.length) || !scope.all);
   const participants = (organization.members ?? []).filter(
     (person) => !specificTeams || draft.team_ids.includes(person.team_id ?? ""),
   );
@@ -101,7 +122,28 @@ export default function MonthlyFormEditor({
   const canBind = selectedTeams.length
     ? selectedTeams.every((id) => covers(organization, "cycle.confirm", id))
     : covers(organization, "cycle.confirm");
-  const period = plans.data;
+  const ranges = calendarRanges(plans.data);
+  const period = selectWindow(ranges, periodKey);
+  const activeFlows = currentFlows(approvals, plans.data?.templates ?? []);
+  const bundles = latestTemplates(plans.data?.templates ?? [], "bundle");
+  /** 套用完整方案并清除前一份草稿的所有关联。过期时间保持原样供用户显式修改，不自动换到新周期。 */
+  function applyBundle(id: string) {
+    const b = bundles.find((t) => t.id === id)?.spec.bundle;
+    if (!b) return;
+    setBundle(id);
+    setDraft((current) => ({ ...current, ...copyBundle(b) }));
+    setSpecificTeams(!!b.team_ids?.length);
+    chooseIndividuals(!!b.user_ids?.length);
+    linkPeriod(!!b.plan_id);
+    choosePlan(b.plan_id ?? "");
+    choosePeriod(b.plan_id ? b.period_start : "");
+    setUntil(b.draft_until ? wallInput(b.draft_until, "Asia/Shanghai") : "");
+    setApprovals(Object.fromEntries(Object.entries(b.approvals ?? {}).map(([kind, r]) => [kind, r.template])));
+    setInvalid("");
+    setError(null);
+    setSearch("");
+  }
+
   const newLink = linked && !form?.template_id;
   const planMissing = newLink && (!canBind || !plan || !period?.next || !period?.end);
   const limitTime = until ? wallISO(until, "Asia/Shanghai") : undefined;
@@ -161,10 +203,10 @@ export default function MonthlyFormEditor({
     if (problem) return;
     setBusy(true);
     try {
-      const result = await monthlyAPI.saveForm(accessToken, {
+      const payload = {
         ...data,
         ...(newLink ? { plan_id: plan?.id, draft_until: limitTime || undefined } : {}),
-        approvals: draftApprovals(linked, form?.id ?? "", plans.data, approvals),
+        approvals: draftApprovals(linked, form?.id ?? "", plans.data, activeFlows),
         ...(form?.template_id ? { linked: false } : {}),
         organization_id: organization.id,
         team_ids: specificTeams ? draft.team_ids : [],
@@ -172,7 +214,23 @@ export default function MonthlyFormEditor({
         closes_at: wallISO(draft.closes_at, draft.timezone)!,
         period_start: wallISO(data.period_start, draft.timezone)!,
         period_end: wallISO(data.period_end, draft.timezone)!,
-      });
+      };
+      if (saveBlueprint) {
+        const body = formInput(payload);
+        const existing = blueprint?.name === name.trim() ? blueprint : undefined;
+        const receipt = await monthlyAPI.operate(accessToken, {
+          action: "template",
+          organization_id: organization.id,
+          kind: "bundle",
+          spec: { bundle: body },
+          version: existing?.version ?? 0,
+          name: name.trim(),
+          receipt: crypto.randomUUID(),
+        });
+        await saveBlueprint(existing, name.trim(), receipt.id);
+        return;
+      }
+      const result = await monthlyAPI.saveForm(accessToken, payload);
       onSaved(result.form);
     } catch (failure) {
       setError(failure);
@@ -190,8 +248,12 @@ export default function MonthlyFormEditor({
     >
       <DialogContent className="monthly-surface max-h-[90vh] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
-          <DialogTitle>{t(form ? "monthlyForms.editForm" : "monthlyForms.newForm")}</DialogTitle>
-          <DialogDescription>{t("monthlyForms.manualHint")}</DialogDescription>
+          <DialogTitle>
+            {saveBlueprint
+              ? s(blueprint ? "reviseBundle" : "newBundle")
+              : t(form ? "monthlyForms.editForm" : "monthlyForms.newForm")}
+          </DialogTitle>
+          <DialogDescription>{saveBlueprint ? s("bundleInfo") : t("monthlyForms.manualHint")}</DialogDescription>
         </DialogHeader>
         <MonthlyErrorNotice error={error} />
         {invalid && (
@@ -200,6 +262,29 @@ export default function MonthlyFormEditor({
           </p>
         )}
         <fieldset disabled={busy} className="space-y-5">
+          {saveBlueprint ? (
+            <label className="grid gap-2 font-semibold text-sm">
+              {s("bundleName")}
+              <Input value={name} onChange={(e) => rename(e.target.value)} maxLength={80} />
+            </label>
+          ) : (
+            !form &&
+            bundles.length > 0 && (
+              <label className="grid gap-2 text-sm font-medium rounded-xl bg-primary/5 p-4">
+                {s("useBundle")}
+                <MonthlySelect value={bundleID} onChange={(e) => applyBundle(e.target.value)}>
+                  <option value="" disabled>
+                    {s("chooseBundle")}
+                  </option>
+                  {bundles.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </MonthlySelect>
+              </label>
+            )
+          )}
           <label className="grid gap-2 text-sm font-medium">
             {t("monthlyForms.titleField")}
             <Input value={draft.title} maxLength={200} onChange={(event) => change("title", event.target.value)} />
@@ -330,61 +415,31 @@ export default function MonthlyFormEditor({
             </p>
           </div>
           {draft.studio && linked && (
-            <div className="space-y-3 rounded-xl border p-4">
-              <div className="space-y-1">
-                <h4 className="font-semibold">{s("periodRange")}</h4>
-                {begins && ends ? (
-                  <p className="text-primary font-medium">
-                    {date(begins)} — {date(ends)}
-                  </p>
-                ) : (
-                  <p role="alert" className="text-amber-700 dark:text-amber-300">
-                    {s("needCalendar")}
-                  </p>
-                )}
-              </div>
-              {newLink && (
-                <>
-                  {tooLate && (
-                    <p role="alert" className="text-sm text-destructive">
-                      {s("closeEarlier")}
-                    </p>
-                  )}
-                  {!canBind && (
-                    <p role="alert" className="text-sm text-destructive">
-                      {s("scopeFirst")}
-                    </p>
-                  )}
-                  <label className="grid gap-2 text-sm font-medium">
-                    {s("planLibrary")}
-                    <MonthlySelect value={template} onChange={(e) => choosePlan(e.target.value)}>
-                      <option value="">{s("choosePlan")}</option>
-                      {options.map((o) => (
-                        <option key={o.id} value={o.id}>
-                          {s("versionLabel", { name: o.name, version: o.version })}
-                        </option>
-                      ))}
-                    </MonthlySelect>
-                  </label>
-                  {!options.length && <p className="text-sm text-muted-foreground">{s("planFirst")}</p>}
-                  <label className="grid gap-2 text-sm">
-                    {s("formUntil")}
-                    <Input type="datetime-local" step={1} value={until} onChange={(e) => setUntil(e.target.value)} />
-                  </label>
-                  {invalidLimit && (
-                    <p role="alert" className="text-sm text-destructive">
-                      {s("invalidUntil")}
-                    </p>
-                  )}
-                </>
-              )}
-              {(form?.template_id || plan) && (
-                <PlanOptions
-                  options={plan?.spec.options ?? draft.options}
-                  defaultID={plan ? plan.spec.default : draft.default_option_id}
-                />
-              )}
-            </div>
+            <DraftPeriod
+              {...{
+                newLink,
+                ranges,
+                period,
+                periodKey,
+                choosePeriod: (value: string) => {
+                  choosePeriod(value);
+                  setInvalid("");
+                },
+                begins,
+                ends,
+                tooLate,
+                canBind,
+                template,
+                choosePlan,
+                options,
+                until,
+                setUntil,
+                invalidLimit,
+                form,
+                plan,
+                draft,
+              }}
+            />
           )}
           {!(draft.studio && linked) && (
             <fieldset className="space-y-3" disabled={!!form?.template_id}>
@@ -715,7 +770,7 @@ export default function MonthlyFormEditor({
               form={form?.id ?? ""}
               linked={linked}
               teams={selectedTeams}
-              choices={approvals}
+              choices={activeFlows}
               onChange={setApprovals}
             />
           )}
@@ -732,6 +787,7 @@ export default function MonthlyFormEditor({
           <Button
             disabled={
               busy ||
+              (!!saveBlueprint && !name.trim()) ||
               planMissing ||
               invalidLimit ||
               tooLate ||
@@ -740,7 +796,7 @@ export default function MonthlyFormEditor({
             }
             onClick={save}
           >
-            {t(busy ? "monthlyForms.pending" : "monthlyForms.saveDraft")}
+            {saveBlueprint && !busy ? s("saveBundle") : t(busy ? "monthlyForms.pending" : "monthlyForms.saveDraft")}
           </Button>
         </DialogFooter>
       </DialogContent>

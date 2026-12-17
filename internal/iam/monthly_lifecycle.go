@@ -12,13 +12,9 @@ import (
 
 // checkLinkedPeriod 在发布时用服务器周期核对表单和真实受众；旧表仍检查固定名单，新表按发布快照登记，不修改配置。
 func checkLinkedPeriod(s *xorm.Session, f *MonthlyForm, members []MonthlyMember, now time.Time) error {
-	var p BudgetCyclePolicy
-	ok, err := s.ID(f.OrganizationID).Get(&p)
+	p, err := policyForStart(s, f.OrganizationID, f.PeriodStart, now)
 	if err != nil {
 		return err
-	}
-	if !ok || !p.Enabled || p.StopAfter != nil || !p.NextRunAt.After(now) || !p.NextRunAt.Equal(f.PeriodStart) {
-		return monthlyError("monthly_cycle_mismatch", "period_start")
 	}
 	end, err := plannedCycleEnd(p)
 	if err != nil {

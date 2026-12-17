@@ -25,13 +25,9 @@ func configureDraft(s *xorm.Session, a *monthlyAccess, f *MonthlyForm, in Monthl
 		if f.Linked || !a.covers("cycle.confirm", f) {
 			return monthlyError("monthly_forbidden", "cycle.confirm")
 		}
-		var p BudgetCyclePolicy
-		ok, err := s.ID(f.OrganizationID).Get(&p)
+		p, err := policyForStart(s, f.OrganizationID, in.PeriodStart, now)
 		if err != nil {
 			return err
-		}
-		if !ok || !p.NextRunAt.Equal(in.PeriodStart) {
-			return monthlyError("monthly_cycle_mismatch", "period_start")
 		}
 		end, err := plannedCycleEnd(p)
 		if err != nil {
@@ -40,7 +36,7 @@ func configureDraft(s *xorm.Session, a *monthlyAccess, f *MonthlyForm, in Monthl
 		if !end.Equal(in.PeriodEnd) {
 			return monthlyError("monthly_cycle_mismatch", "period_end")
 		}
-		_, err = templateCommand(s, a, StudioCommand{Action: "bind", Org: f.OrganizationID, Form: f.ID, Version: f.Revision, Template: in.PlanID, Until: in.DraftUntil}, now)
+		_, err = templateCommand(s, a, StudioCommand{Action: "bind", Org: f.OrganizationID, Form: f.ID, Version: f.Revision, Template: in.PlanID, Start: &in.PeriodStart, Until: in.DraftUntil}, now)
 		if err != nil {
 			return err
 		}
@@ -137,11 +133,24 @@ func filterAudiences(s *xorm.Session, a *monthlyAccess, v *CycleStudioView) erro
 	seen := map[string]bool{}
 	keep := v.Templates[:0]
 	for _, t := range v.Templates {
-		if t.Kind == "audience" {
-			if seen[t.Name] {
+		if t.Kind == "bundle" {
+			key := "bundle:" + t.Name
+			if seen[key] {
 				continue
 			}
-			seen[t.Name] = true
+			seen[key] = true
+			if err := bundleScope(s, a, t.Spec.Bundle); err != nil {
+				if _, invalid := err.(*MonthlyError); invalid {
+					continue
+				}
+				return err
+			}
+		}
+		if t.Kind == "audience" {
+			if seen["audience:"+t.Name] {
+				continue
+			}
+			seen["audience:"+t.Name] = true
 			f, err := audienceScope(a, t.Spec)
 			if err != nil {
 				continue

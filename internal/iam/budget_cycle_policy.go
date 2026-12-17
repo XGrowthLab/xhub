@@ -60,7 +60,7 @@ func budgetCyclePreview(s *xorm.Session, org string, in BudgetCycleInput, now ti
 		return nil, monthlyError("budget_cycle_conflict", "revision")
 	}
 	if in.ManualStart != nil {
-		return manualCyclePreview(s, org, current, out, now)
+		return manualCyclePreview(s, org, current, in, out, now)
 	}
 	// 已经切换为手工排期后，旧页面不能恢复固定名单或自动续期。
 	if current.ManualEnd != nil {
@@ -246,9 +246,19 @@ func (db *DB) SaveBudgetCycle(ctx context.Context, by Actor, org string, input B
 			}
 		}
 		// 从旧日历接管完全同一段已发布日期时，未执行的确认仍有效。变更窗口在预览阶段已被拒绝。
-		if in.ManualEnd != nil && len(preview.Published) > 0 {
-			if _, err = s.Exec("UPDATE monthly_awards SET policy_revision=? WHERE policy_revision=? AND applied_at IS NULL AND form_id IN (SELECT id FROM monthly_forms WHERE organization_id=? AND studio AND linked AND NOT voided AND status='published' AND period_start=? AND period_end=?)", p.Revision, in.Revision, org, p.NextRunAt, *p.ManualEnd); err != nil {
+		if in.ManualEnd != nil {
+			var current BudgetCyclePolicy
+			if _, err = s.ID(org).Get(&current); err != nil {
 				return err
+			}
+			if err = persistManualWindow(s, org, current, in, &p, now); err != nil {
+				return err
+			}
+			// 手动期次的版本独立保存。只有从旧自动日历首次接管时才迁移相同时间的未执行确认。
+			if current.ManualEnd == nil && len(preview.Published) > 0 {
+				if _, err = s.Exec("UPDATE monthly_awards SET policy_revision=? WHERE policy_revision=? AND applied_at IS NULL AND form_id IN (SELECT id FROM monthly_forms WHERE organization_id=? AND studio AND linked AND NOT voided AND status='published' AND period_start=? AND period_end=?)", p.Revision, in.Revision, org, *in.ManualStart, *in.ManualEnd); err != nil {
+					return err
+				}
 			}
 		}
 		if in.Revision == 0 {
@@ -293,6 +303,14 @@ func (db *DB) SaveBudgetCycle(ctx context.Context, by Actor, org string, input B
 		if err != nil {
 			return err
 		}
+		if in.ManualEnd != nil {
+			// 更改一个日期不得释放其他未来表单已经登记的门禁。
+			var pending []string
+			if err = s.SQL("SELECT DISTINCT e.user_id FROM monthly_entries e JOIN monthly_forms f ON e.form_id=f.id WHERE f.organization_id=? AND f.linked AND NOT f.voided AND f.status='published' AND f.period_end>?", org, now).Find(&pending); err != nil {
+				return err
+			}
+			protectedIDs = append(protectedIDs, pending...)
+		}
 		for _, e := range enrollments {
 			if slices.Contains(protectedIDs, e.UserID) {
 				continue
@@ -317,7 +335,7 @@ func (db *DB) SaveBudgetCycle(ctx context.Context, by Actor, org string, input B
 				return err
 			}
 		}
-		return writeAudit(s, by, Audit{Action: "budget_cycle.configure", ObjectType: "organization", ObjectID: org, Detail: map[string]any{"revision": p.Revision, "enabled": p.Enabled, "stop_after": p.StopAfter, "effective_at": p.EffectiveAt, "manual_end": p.ManualEnd, "user_count": len(p.UserIDs), "parent_budgets_unchanged": true}})
+		return writeAudit(s, by, Audit{Action: "budget_cycle.configure", ObjectType: "organization", ObjectID: org, Detail: map[string]any{"revision": p.Revision, "enabled": p.Enabled, "stop_after": p.StopAfter, "effective_at": preview.EffectiveAt, "manual_end": in.ManualEnd, "replaced_start": in.ReplaceStart, "user_count": len(p.UserIDs), "parent_budgets_unchanged": true}})
 	})
 	if err != nil {
 		return nil, err

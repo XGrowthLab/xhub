@@ -15,6 +15,8 @@ import {
   covers,
   canChooseIncrease,
   inboxStart,
+  assignmentChanges,
+  outcomeCounts,
   awaitingVotes,
   reviewAmount,
   reviewerNames,
@@ -311,8 +313,8 @@ export function PoolCards({ org, data, send }: Operations) {
 function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operations; expanded: boolean }) {
   const [reason, setReason] = useState(""),
     [part, setPart] = useState(""),
-    [from, setFrom] = useState(""),
-    [to, setTo] = useState("");
+    [targets, setTargets] = useState<Record<string, string>>({});
+  const replacements = assignmentChanges(t, targets);
   const { s: translate, date, money } = useStudioText(),
     b = t.payload,
     node = b.steps?.[b.index],
@@ -322,7 +324,7 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
   const remaining = awaitingVotes(t);
   const visibleAssignees = remaining
     .map((id) => t.people?.[id] || reviewerNames(ops.org, [id], translate("hiddenReviewer")))
-    .join(" · ");
+    .join("、");
   const editable = canChooseIncrease(t);
   const copiedOnly = t.copied && !b.steps?.length;
   const approvalCount = b.votes?.filter((v) => v.action === "approve" && v.step === b.index).length ?? 0;
@@ -335,17 +337,20 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
     const extra: Record<string, unknown> = {};
     if (action === "approve" && part && canChooseIncrease(t)) extra.amount = Number(part);
     if (action === "reassign") {
-      extra.previous = from;
-      extra.option = to;
+      if (!replacements.length) return;
+      extra.replacements = replacements;
     }
-    if (await ops.send({ action, id: t.id, version: t.revision, reason, ...extra })) setReason("");
+    if (await ops.send({ action, id: t.id, version: t.revision, reason, ...extra })) {
+      setReason("");
+      setTargets({});
+    }
   }
   return (
     <details
       open={expanded}
       className="group/ticket min-w-0 rounded-xl border bg-card open:border-primary/30 open:shadow-sm"
     >
-      <summary className="relative cursor-pointer list-none p-4 pr-9">
+      <summary className="relative cursor-pointer list-none px-4 py-3 pr-9">
         <ChevronDown size={16} aria-hidden className="absolute right-3 top-5 text-muted-foreground" />
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <span className="min-w-0 break-words text-base font-semibold">
@@ -364,6 +369,11 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
               {node.mode !== "single" &&
                 " · " + translate("votedCount", { n: approvalCount, total: node.reviewers.length })}
             </span>
+            <span className="inline-flex items-baseline gap-2 rounded-lg bg-primary/10 px-2 py-0.5 ml-auto font-medium text-foreground">
+              {translate("assignees")}{" "}
+              <strong className="text-sm text-sky-900 dark:text-sky-200">{visibleAssignees}</strong>
+            </span>
+            {node.mode !== "single" && <span>{translate(node.mode === "all" ? "allTrial" : "anyTrial")}</span>}
           </div>
         )}
         {showAmounts && proposed !== null && (
@@ -431,40 +441,41 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
               </div>
             )}
             {t.execution && (
-              <div className="rounded-lg bg-muted/40 p-3">
-                <b>{translate("execution")}</b>
-                <p>
-                  {translate("executionCounts", {
-                    applied: t.execution.applied,
-                    scheduled: t.execution.scheduled,
-                    failed: t.execution.failed,
-                    remaining: Math.max(
-                      0,
-                      (b.size ?? 0) -
-                        t.execution.applied -
-                        t.execution.scheduled -
-                        t.execution.failed -
-                        (t.execution.expired ?? 0),
-                    ),
-                  })}
-                </p>
+              <section className="space-y-3 rounded-xl border p-4" aria-label={translate("execution")}>
+                <h4 className="font-semibold text-base">{translate("execution")}</h4>
+                <dl className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {outcomeCounts(t).map(([label, n]) => (
+                    <div key={label} className="rounded-lg bg-muted/40 px-3 py-2">
+                      <dt className="text-sm text-muted-foreground">{translate(label)}</dt>
+                      <dd
+                        className={
+                          "text-xl font-semibold tabular-nums " +
+                          (n > 0 && label === "failed" ? "text-destructive" : "")
+                        }
+                      >
+                        {n}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
                 {!!t.execution.expired && (
                   <p className={hint}>{translate("expiredGrants", { n: t.execution.expired })}</p>
                 )}
                 {!!t.execution.batches?.length && (
-                  <p className={hint}>
-                    {translate("executionRefs")} · {t.execution.batches.map((id) => id.slice(0, 8)).join(" / ")}
-                  </p>
+                  <details>
+                    <summary className="cursor-pointer text-sm font-medium text-primary">
+                      {translate("executionRefs")}
+                    </summary>
+                    <div className="mt-2 flex gap-2 flex-wrap">
+                      {t.execution.batches.map((id) => (
+                        <code key={id} className="rounded bg-muted px-2 py-1">
+                          {id.slice(0, 8)}
+                        </code>
+                      ))}
+                    </div>
+                  </details>
                 )}
-              </div>
-            )}
-            {pending && node && (
-              <div className="flex flex-wrap gap-x-3 gap-y-1 text-sm text-muted-foreground">
-                <span>
-                  {translate("assignees")} · {visibleAssignees}
-                </span>
-                {node.mode !== "single" && <span>{translate(node.mode === "all" ? "allTrial" : "anyTrial")}</span>}
-              </div>
+              </section>
             )}
             {t.kind === "batch" && (
               <p className="font-semibold">
@@ -472,8 +483,8 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
               </p>
             )}
             {b.reason && (
-              <p className="break-words border-l-2 border-primary/30 pl-3 text-sm">
-                <span className="mr-2 text-muted-foreground">{translate("applicantReason")}</span>
+              <p className="break-words border-l-2 border-primary/50 px-3 py-1 text-base leading-6">
+                <span className="mr-3 text-sm font-medium text-muted-foreground">{translate("applicantReason")}</span>
                 {b.reason}
               </p>
             )}
@@ -553,26 +564,41 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
             )}
             {canAssign && (
               <details>
-                <summary className="cursor-pointer">{translate("reassign")}</summary>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <MonthlySelect aria-label={translate("from")} value={from} onChange={(e) => setFrom(e.target.value)}>
-                    <option value="">{translate("from")}</option>
-                    {node.reviewers.map((id) => (
-                      <option key={id} value={id}>
-                        {ops.org.members?.find((m) => m.id === id)?.name || id.slice(0, 8)}
-                      </option>
-                    ))}
-                  </MonthlySelect>
-                  <MonthlySelect aria-label={translate("to")} value={to} onChange={(e) => setTo(e.target.value)}>
-                    <option value="">{translate("to")}</option>
-                    {ops.org.members?.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.name}
-                      </option>
-                    ))}
-                  </MonthlySelect>
-                  <Button disabled={!reason.trim() || !from || !to} onClick={() => act("reassign")}>
-                    {translate("reassign")}
+                <summary className="cursor-pointer font-medium">{translate("reassign")}</summary>
+                <div className="mt-3 grid gap-3">
+                  {remaining.length > 1 && <p className={hint}>{translate("replaceMany")}</p>}
+                  {remaining.map((id) => {
+                    const who = t.people?.[id] || reviewerNames(ops.org, [id], translate("hiddenReviewer"));
+                    return (
+                      <label key={id} className="grid gap-2 sm:grid-cols-[minmax(8rem,1fr)_2fr] items-center">
+                        <span className="font-medium">{who} →</span>
+                        <MonthlySelect
+                          aria-label={translate("newHandler", { who })}
+                          value={targets[id] ?? ""}
+                          onChange={(e) => setTargets({ ...targets, [id]: e.target.value })}
+                        >
+                          <option value="">{translate("keepReviewer")}</option>
+                          {ops.org.members
+                            ?.filter((m) => m.id !== t.requester && !node.reviewers.includes(m.id))
+                            .map((m) => (
+                              <option
+                                key={m.id}
+                                value={m.id}
+                                disabled={replacements.some((c) => c.from !== id && c.to === m.id)}
+                              >
+                                {m.name}
+                              </option>
+                            ))}
+                        </MonthlySelect>
+                      </label>
+                    );
+                  })}
+                  <Button
+                    className="justify-self-end"
+                    disabled={!reason.trim() || !replacements.length}
+                    onClick={() => act("reassign")}
+                  >
+                    {translate("replaceAction", { n: replacements.length })}
                   </Button>
                 </div>
               </details>
@@ -582,16 +608,18 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
         {!!b.steps?.length && (
           <details className="border-t pt-3 text-sm">
             <summary className="cursor-pointer font-medium text-muted-foreground">{translate("traceRequest")}</summary>
-            <p className="my-2 text-xs text-muted-foreground">
-              {b.template_name} · v{b.version} · {translate("untilShort")} {date(t.end)}
+            <p className="my-3 text-sm text-muted-foreground">
+              <b className="mr-5 text-foreground">{b.template_name}</b>
+              {translate("untilShort")} {date(t.end)}
             </p>
             <ol className="space-y-2">
               {b.steps.map((step, i) => (
                 <li key={i} className="rounded-lg border p-3">
                   <strong>
-                    {i + 1} · {step.name}
+                    <span className="mr-2 text-primary">{i + 1}</span>
+                    {step.name}
                   </strong>{" "}
-                  · {translate(step.mode)}
+                  <span className="ml-2 rounded-md bg-muted px-2 py-1 text-sm">{translate(step.mode)}</span>
                   {step.cc?.length > 0 && (
                     <p className={hint}>
                       {translate("copyLine", {
@@ -606,8 +634,16 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
                     ?.filter((v) => v.step === i)
                     .map((v, index) => (
                       <p key={index} className="mt-2 break-words border-l-2 pl-3 text-sm">
-                        {date(v.at)} · {t.people?.[v.by] || reviewerNames(ops.org, [v.by], translate("hiddenReviewer"))}{" "}
-                        · {translate(v.action)} · {v.reason}
+                        <b>{t.people?.[v.by] || reviewerNames(ops.org, [v.by], translate("hiddenReviewer"))}</b>
+                        <span className="mx-3 font-semibold text-primary">{translate(v.action)}</span>
+                        <span className="text-muted-foreground">{date(v.at)}</span>
+                        {v.action === "reassign" && v.principal && v.delegation && (
+                          <span className="mt-1 block">
+                            {reviewerNames(ops.org, [v.principal], translate("hiddenReviewer"))} →{" "}
+                            {reviewerNames(ops.org, [v.delegation], translate("hiddenReviewer"))}
+                          </span>
+                        )}
+                        <span className="mt-1 block">{v.reason}</span>
                       </p>
                     ))}
                 </li>

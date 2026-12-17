@@ -9,6 +9,7 @@ import { useStudioText, box, hint, type Operations } from "./studio";
 import type { MonthlyAction, MonthlyForm, MonthlyOrganization } from "./types";
 import { TemplateLibrary } from "./TemplateLibrary";
 import { Binding } from "./TeamPlans";
+import { IssueLog } from "./IssueLog";
 import { DispatchBoard } from "./DispatchBoard";
 import { MyPlan, Inbox } from "./StudioInbox";
 import { LoaderCircle, CheckCircle2 } from "lucide-react";
@@ -33,7 +34,7 @@ export default function StudioPanel({
 }: {
   org: MonthlyOrganization;
   accessToken: string;
-  mode: "mine" | "collection" | "grants" | "pools" | "plans" | "approvals" | "flow" | "catalog";
+  mode: "mine" | "collection" | "grants" | "records" | "pools" | "plans" | "approvals" | "flow" | "catalog";
   form?: MonthlyForm;
   forms?: MonthlyForm[];
   user?: string;
@@ -155,6 +156,7 @@ export default function StudioPanel({
       {mode === "flow" && <TemplateLibrary {...ops} kind="flow" />}
       {mode === "plans" && <TemplateLibrary {...ops} kind="plan" />}
       {mode === "pools" && <PoolDashboard {...ops} initialTeam={focus?.team} />}
+      {mode === "records" && <IssueLog {...ops} />}
       {mode === "grants" && <GrantWindow ops={ops} focus={focus} openLedger={openLedger} openPool={openPool} />}
       {mode === "collection" && form?.studio && (
         <>

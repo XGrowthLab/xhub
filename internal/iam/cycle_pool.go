@@ -8,27 +8,28 @@ import (
 
 // CyclePool 只统计明确配置计入额的已生效方案；未填金额与显式填零严格区分。
 type CyclePool struct {
-	Suspended   bool      `json:"suspended,omitempty"`
-	Mode        string    `json:"mode"`
-	Version     int64     `json:"version"`
-	Manage      bool      `json:"manage"`
-	Fixed       float64   `json:"fixed"`
-	Derived     float64   `json:"derived"`
-	Limit       *float64  `json:"limit"`
-	Original    *float64  `json:"original"`
-	Used        float64   `json:"used"`
-	TeamSpent   float64   `json:"team_spent"`
-	Active      bool      `json:"active"`
-	Fingerprint string    `json:"fingerprint"`
-	Team        string    `json:"team"`
-	Name        string    `json:"name"`
-	Count       int       `json:"count"`
-	Base        float64   `json:"base"`
-	Extra       float64   `json:"extra"`
-	Assigned    float64   `json:"assigned"`
-	Available   float64   `json:"available"`
-	Start       time.Time `json:"start"`
-	End         time.Time `json:"end"`
+	Sources     []PoolSource `json:"sources,omitempty"`
+	Suspended   bool         `json:"suspended,omitempty"`
+	Mode        string       `json:"mode"`
+	Version     int64        `json:"version"`
+	Manage      bool         `json:"manage"`
+	Fixed       float64      `json:"fixed"`
+	Derived     float64      `json:"derived"`
+	Limit       *float64     `json:"limit"`
+	Original    *float64     `json:"original"`
+	Used        float64      `json:"used"`
+	TeamSpent   float64      `json:"team_spent"`
+	Active      bool         `json:"active"`
+	Fingerprint string       `json:"fingerprint"`
+	Team        string       `json:"team"`
+	Name        string       `json:"name"`
+	Count       int          `json:"count"`
+	Base        float64      `json:"base"`
+	Extra       float64      `json:"extra"`
+	Assigned    float64      `json:"assigned"`
+	Available   float64      `json:"available"`
+	Start       time.Time    `json:"start"`
+	End         time.Time    `json:"end"`
 }
 
 // readCyclePool 以实际生效选项和个人周期为依据，使用去重周期编号计算本期可支配金额，不重复扣已用和预留。

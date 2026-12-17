@@ -232,3 +232,15 @@
     transition: none;
   }
 }
+
+/* 筛选时保留计数占位，只平滑移动选中底色。结果区不重新淡入，减少连续切换的闪烁。 */
+@media (prefers-reduced-motion: no-preference) {
+  .monthly-surface .monthly-filter,
+  .monthly-surface .monthly-filter span {
+    transition:
+      color 150ms ease,
+      background-color 180ms ease,
+      border-color 180ms ease,
+      box-shadow 180ms ease;
+  }
+}

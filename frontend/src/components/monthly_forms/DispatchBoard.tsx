@@ -1,5 +1,5 @@
 "use client";
-import { retainedHeight, poolRisks, deliveryProof } from "./dispatchChecks";
+import { retainedHeight, poolRisks } from "./dispatchChecks";
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { monthlyAPI } from "@/lib/http/monthlyForms";
@@ -94,7 +94,12 @@ function OriginalAnswer({ token, form, row }: { token: string; form: MonthlyForm
   );
 }
 
-/** 计算当前预检分组，未填默认项要专人核对，失败单独重试，不随成功记录一起重放。 */
+/** 预检回执以外，待审批优先于核验状态。已生效的记录始终使用后端事实。 */
+export function grantState(r: Dispatch) {
+  return r.batch_review === "pending" ? "pending" : r.state;
+}
+
+/** 计算当前预检分组，手动期次未填者沿用已配置默认项，失败单独重试，不随成功记录一起重放。 */
 export function segment(r: Dispatch) {
   if (r.batch_review === "pending") return "pending";
   if (r.batch_review === "failed") return "blockedGroup";
@@ -202,15 +207,27 @@ export function DispatchBoard({
   const byChoice = scoped.filter((r) => !choice || r.option === choice);
   const rows = byChoice.filter((r) => !filter || filter === segment(r));
   const eligible = rows.filter((r) => rowOperation(r));
-  const operation = rowOperation(eligible.find((r) => picked.includes(r.token)) ?? eligible[0] ?? ({} as Dispatch));
-  const reference = eligible.find((r) => picked.includes(r.token)) ?? eligible[0];
+  const next =
+    eligible.find((r) => rowOperation(r) === "verify") ??
+    eligible.find((r) => rowOperation(r) === "submitBatch") ??
+    eligible[0];
+  const operation = rowOperation(eligible.find((r) => picked.includes(r.token)) ?? next ?? ({} as Dispatch));
+  const whole = !!all[0]?.whole && operation === "confirm";
+  const scopeBlocked = all.some((r) => r.partial);
+  const uniform =
+    whole && !scopeBlocked && all.every((r) => rowOperation(r) === "confirm") && rows.length === all.length;
+  const canProceed = !whole || uniform;
+  const noteOptional = operation === "confirm";
+  const note = reason.trim() || (noteOptional ? translate("standardIssue") : "");
+
+  const reference = eligible.find((r) => picked.includes(r.token)) ?? next;
   const available = eligible.filter(
     (r) =>
       rowOperation(r) === operation &&
       (operation !== "submitBatch" || (r.form === reference?.form && r.team === reference?.team)),
   );
   const needsCheck = operation === "confirm" || operation === "submitBatch";
-  const tokens = tokensFor(available, picked, operation);
+  const tokens = tokensFor(available, uniform ? available.map((r) => r.token) : picked, operation);
   const selectedTokens = new Set(tokens);
   const selection = available.filter((r) => selectedTokens.has(r.token));
   const risks = poolRisks(selection, [...(data.pool_options ?? []), ...(data.pools ?? [])], formList);
@@ -247,16 +264,6 @@ export function DispatchBoard({
   const waiting = byChoice.filter(
     (r) => r.state === "waiting" || (r.linked && r.state === "warning" && Date.parse(r.start) <= observedAt),
   ).length;
-  const lookup = new Map(byChoice.map((r) => [r.form + ":" + r.user, r]));
-  const history = data.history.filter((d) => {
-    const r = lookup.get(d.form + ":" + d.user);
-    return Boolean(r);
-  });
-  const batches = new Map<string, typeof history>();
-  for (const h of history) {
-    if (!batches.has(h.batch)) batches.set(h.batch, []);
-    batches.get(h.batch)!.push(h);
-  }
   /** 仅在当前表单中筛选团队或选项，所有范围变更都清空勾选与预检回执。 */
   function filterScope(field: "Team" | "Choice", value: string) {
     if (field === "Team") setTeam(value);
@@ -280,9 +287,18 @@ export function DispatchBoard({
     setExpires(0);
     setPage(0);
   }
+  /** 显式回到整张表单并作废筛选时产生的回执，避免确认未展示的范围。 */
+  function clearView() {
+    setTeam("");
+    setChoice("");
+    setDetail("");
+    setFilter("");
+    setSearch("");
+    reset();
+  }
   /** 明确分两步复核权限和预算；任何一个人员的版本变化均使之前的预检失效。 */
   async function commit(action: string) {
-    if (!tokens.length || !reason.trim()) return;
+    if (!tokens.length || !note || !canProceed) return;
     const requestedAt = new Date().getTime();
     if (action === "confirm" || action === "submitBatch") {
       if (!ready || requestedAt >= expires || (!due && requestedAt >= Date.parse(start))) {
@@ -294,7 +310,7 @@ export function DispatchBoard({
     const request =
       action === "submitBatch"
         ? { action: "submit", kind: "batch", form: reference.form, team: reference.team, tokens, reason }
-        : { action, tokens, reason };
+        : { action, tokens, reason: note };
     if (await send(request)) {
       if (action === "preflight") {
         setPreview(key);
@@ -324,9 +340,28 @@ export function DispatchBoard({
           {translate("refresh")}
         </Button>
       </div>
-      {!!all.length && (
+      {!whole && !!all.length && (
         <p className={hint}>{translate(all.every((r) => r.state === "collecting") ? "collectFirst" : "boardTip")}</p>
       )}
+      {whole && (
+        <div
+          className={
+            uniform
+              ? "bg-primary/5 text-primary rounded-xl px-4 py-3 text-sm font-medium"
+              : "bg-amber-500/10 text-amber-900 dark:text-amber-200 rounded-xl px-4 py-3 text-sm"
+          }
+        >
+          {uniform
+            ? translate("wholeReady", { n: all.length })
+            : translate(scopeBlocked ? "wholePermission" : "wholeBlocked")}
+          {!uniform && (team || detail || filter || choice || search) && (
+            <Button size="sm" variant="outline" className="ml-3" onClick={clearView}>
+              {translate("clearView")}
+            </Button>
+          )}
+        </div>
+      )}
+      {all.some((r) => r.auto_default && !r.granted) && <p className={hint}>{translate("implicitChoice")}</p>}
       {waiting > 0 && (
         <p role="status" className="rounded-lg bg-amber-50 p-3 text-amber-900 dark:bg-amber-950 dark:text-amber-200">
           {translate("reminder", { n: waiting })}
@@ -407,7 +442,7 @@ export function DispatchBoard({
                 key={k}
                 aria-pressed={k === filter}
                 onClick={() => changeSegment(k)}
-                className="inline-flex min-w-24 justify-between items-center gap-2 rounded-lg border px-3 py-2 text-left transition-colors hover:bg-muted/40 aria-pressed:border-primary/50 aria-pressed:bg-primary/5"
+                className="monthly-filter inline-flex min-w-24 justify-between items-center gap-2 rounded-lg border px-3 py-2 text-left transition-colors hover:bg-muted/40 aria-pressed:border-primary/50 aria-pressed:bg-primary/5"
               >
                 <span className="text-xs text-muted-foreground">{translate(k || "total")}</span>
                 <b className="text-base tabular-nums">{byChoice.filter((r) => !k || segment(r) === k).length}</b>
@@ -426,7 +461,7 @@ export function DispatchBoard({
                       <th className="w-10 p-3">
                         <input
                           type="checkbox"
-                          disabled={!available.length}
+                          disabled={whole || !available.length}
                           aria-label={translate("pickAll")}
                           checked={available.length > 0 && available.every((r) => tokens.includes(r.token))}
                           onChange={(e) => {
@@ -462,6 +497,7 @@ export function DispatchBoard({
                               type="checkbox"
                               aria-label={translate("pick", { person: r.name })}
                               disabled={
+                                whole ||
                                 (tokens.length > 0 && !available.includes(r)) ||
                                 (tokens.length >= 1000 && !tokens.includes(r.token))
                               }
@@ -499,7 +535,7 @@ export function DispatchBoard({
                       </td>
                       <td className="p-2">{translate(grantSource(r))}</td>
                       <td className="p-2">
-                        <Status state={r.batch_review === "pending" ? "pending" : r.state} />
+                        <Status state={ready && selectedTokens.has(r.token) ? "checkedOnly" : grantState(r)} />
                         {r.batch_review && r.batch_review !== "pending" && r.state !== "scheduled" && (
                           <p className="mt-1 text-xs text-primary">{translate(r.batch_review)}</p>
                         )}
@@ -533,7 +569,7 @@ export function DispatchBoard({
             <div className="space-y-2 rounded-xl bg-muted/40 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <b>{translate("selected", { n: tokens.length })}</b>
-                {operation && available.length > 1 && (
+                {!whole && operation && available.length > 1 && (
                   <span>
                     {translate("selectHint", { op: translate(operation === "confirm" ? "preflight" : operation) })}
                   </span>
@@ -633,8 +669,9 @@ export function DispatchBoard({
               )}
               <div className="flex flex-wrap items-end gap-2">
                 <label className={column + " flex-1 basis-48"}>
-                  {translate("reason")}
+                  {translate(noteOptional ? "issueNote" : "reason")}
                   <Input
+                    placeholder={noteOptional ? translate("standardIssue") : translate("requiredNote")}
                     maxLength={1000}
                     value={reason}
                     onChange={(e) => {
@@ -646,7 +683,7 @@ export function DispatchBoard({
                 {needsCheck && (
                   <Button
                     variant={ready ? "outline" : "default"}
-                    disabled={!tokens.length || !reason.trim()}
+                    disabled={!tokens.length || !note || !canProceed}
                     onClick={() => commit("preflight")}
                   >
                     {translate("preflight")}
@@ -654,7 +691,7 @@ export function DispatchBoard({
                 )}
                 {(!needsCheck || ready) && (
                   <Button
-                    disabled={!tokens.length || !reason.trim() || (needsCheck && !ready)}
+                    disabled={!tokens.length || !note || !canProceed || (needsCheck && !ready)}
                     onClick={() => commit(operation)}
                   >
                     {translate(operation || "verify")}
@@ -663,113 +700,6 @@ export function DispatchBoard({
               </div>
               {operation === "submitBatch" && <p className={hint}>{translate("batchExplanation")}</p>}
             </div>
-          )}
-          {history.length > 0 && (
-            <details className="rounded-xl border bg-muted/15 p-3">
-              <summary className="cursor-pointer font-semibold">
-                {translate("history")} · {batches.size}
-              </summary>
-              <div className="mt-3 max-h-96 space-y-2 overflow-auto">
-                {Array.from(batches.entries()).map(([id, records]) => {
-                  const totals = byBatch(records);
-                  const recovered = records.filter(
-                    (r) => r.state === "failed" && lookup.get(r.form + ":" + r.user)?.state === "applied",
-                  ).length;
-                  const batchTeams = Array.from(
-                    new Set(records.map((d) => lookup.get(d.form + ":" + d.user)?.team_name).filter(Boolean)),
-                  );
-                  return (
-                    <details key={id} className="rounded-lg border bg-card p-3">
-                      <summary className="cursor-pointer text-sm">
-                        <span className="ml-1 font-semibold">{batchTeams.join(" · ")}</span>
-                        <span className="ml-2 text-xs text-muted-foreground">{date(records[0].updated_at)}</span>
-                        <span className="ml-2 text-xs text-muted-foreground">
-                          {translate("byBatch", { id: id.slice(0, 8), n: records.length })}
-                        </span>
-                        <span className="mt-1 flex flex-wrap gap-2 pl-5 text-xs font-medium">
-                          {totals.n > 0 &&
-                            translate(totals.zero ? "paidSummary" : "paidNonzero", {
-                              n: totals.n,
-                              zero: totals.zero,
-                              amount: money(totals.amount),
-                            })}
-                          {totals.failed > recovered && (
-                            <span className="mr-2 text-destructive">
-                              {translate("failedSummary", { n: totals.failed - recovered })}
-                            </span>
-                          )}
-                          {recovered > 0 && (
-                            <span className="text-emerald-700 dark:text-emerald-400">
-                              {translate("recoveredCount", { n: recovered })}
-                            </span>
-                          )}
-                          {records.length > totals.n + totals.failed &&
-                            translate("remainingBatch", { n: records.length - totals.n - totals.failed })}
-                        </span>
-                      </summary>
-                      <div className="mt-3 divide-y border-t">
-                        {records.map((d) => {
-                          const row = lookup.get(d.form + ":" + d.user);
-                          const resolved = d.state === "failed" && row?.state === "applied";
-                          const later = resolved ? deliveryProof(d, history) : undefined;
-                          return (
-                            <div
-                              key={d.batch + d.user}
-                              className="grid items-center gap-2 py-2 sm:grid-cols-[1fr_1fr_1fr]"
-                            >
-                              <span className="break-words font-medium">
-                                {row?.name} · {money(d.amount)}
-                              </span>
-                              <div>
-                                {resolved ? (
-                                  <div className="space-y-1">
-                                    <span className="font-medium text-emerald-700 dark:text-emerald-400">
-                                      {translate("reissued")}
-                                    </span>
-                                    {later && (
-                                      <p className="text-xs text-muted-foreground">
-                                        {translate("recoveryBatch", {
-                                          id: later.batch.slice(0, 8),
-                                          date: date(later.updated_at),
-                                          actor:
-                                            org.members?.find((m) => m.id === later.actor)?.name ||
-                                            later.actor.slice(0, 8),
-                                        })}{" "}
-                                        · {later.reason}
-                                      </p>
-                                    )}
-                                    <details className="text-xs text-muted-foreground">
-                                      <summary className="cursor-pointer">{translate("oldFailure")}</summary>
-                                      {translate(issueReason(d.detail))}
-                                    </details>
-                                  </div>
-                                ) : (
-                                  <>
-                                    <Status state={d.state} />
-                                    {d.state === "failed" && (
-                                      <p className="mt-1 text-xs text-destructive">
-                                        {translate(issueReason(d.detail))}
-                                      </p>
-                                    )}
-                                  </>
-                                )}
-                              </div>
-                              <div className="break-words text-xs">
-                                <p>{d.reason}</p>
-                                <p className="mt-1 text-muted-foreground">
-                                  {org.members?.find((m) => m.id === d.actor)?.name || d.actor.slice(0, 8)} ·{" "}
-                                  {date(d.updated_at)}
-                                </p>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </details>
-                  );
-                })}
-              </div>
-            </details>
           )}
         </>
       )}

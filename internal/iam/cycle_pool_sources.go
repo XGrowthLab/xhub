@@ -1,0 +1,56 @@
+package iam
+
+import (
+	"time"
+	"xorm.io/xorm"
+)
+
+// PoolSource 按发布团队、表单和实际选项归集，不返回姓名或个人明细。未生效只计人数，不增加上限。
+type PoolSource struct {
+	Form     string    `json:"form"`
+	Title    string    `json:"title"`
+	Start    time.Time `json:"start"`
+	End      time.Time `json:"end"`
+	Option   string    `json:"option"`
+	Amount   *float64  `json:"amount,omitempty"`
+	Count    int       `json:"count"`
+	Pending  int       `json:"pending"`
+	Assigned float64   `json:"assigned"`
+	Spent    float64   `json:"spent"`
+}
+
+// poolSources 从已发布快照和真实周期读取授权团队的来源。只按匹配的生效用户及其周期归属已结算费用；部门提额和未归属支出不平摊到表单。
+func poolSources(s *xorm.Session, org, team string, now time.Time) ([]PoolSource, error) {
+	var facts []struct {
+		Fid      string `xorm:"'fid'"`
+		Title    string
+		Begins   time.Time
+		Ends     time.Time
+		Options  []MonthlyOption `xorm:"json"`
+		Choice   string
+		Total    int
+		Pending  int
+		Assigned float64
+		Spent    float64
+	}
+	err := s.SQL(`SELECT f.id AS fid,f.title,f.period_start AS begins,f.period_end AS ends,f.options,
+		CASE WHEN p.id IS NOT NULL THEN a.option_id ELSE '' END AS choice,
+		count(p.id) AS total,count(*)-count(p.id) AS pending,
+		coalesce(sum(p.base_budget+p.adjustment),0) AS assigned,coalesce(sum(u.cost),0) AS spent
+	FROM monthly_forms f JOIN monthly_entries e ON f.id=e.form_id AND e.team_id=?
+	LEFT JOIN monthly_awards a ON a.form_id=f.id AND a.user_id=e.user_id AND a.applied_at IS NOT NULL
+	LEFT JOIN budget_cycle_periods p ON p.id=a.period_id AND p.organization_id=f.organization_id AND p.user_id=e.user_id
+		AND p.team_id=e.team_id AND p.status IN ('active','closed') AND p.start_at=f.period_start AND p.end_at=f.period_end
+	LEFT JOIN LATERAL (SELECT sum(cost) AS cost FROM usage_events WHERE organization_id=p.organization_id AND team_id=p.team_id AND user_id=p.user_id AND ts>=p.start_at AND ts<p.end_at AND ts<=?) u ON TRUE
+	WHERE f.organization_id=? AND f.status='published' AND NOT f.voided AND f.studio AND f.linked
+	GROUP BY f.id,choice ORDER BY f.period_start DESC,f.id,choice`, team, now, org).Find(&facts)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]PoolSource, 0, len(facts))
+	for _, r := range facts {
+		o := benefitOption(&MonthlyForm{Options: r.Options}, r.Choice)
+		out = append(out, PoolSource{Form: r.Fid, Title: r.Title, Start: r.Begins, End: r.Ends, Option: o.Label, Amount: o.PoolUSD, Count: r.Total, Pending: r.Pending, Assigned: r.Assigned, Spent: r.Spent})
+	}
+	return out, nil
+}

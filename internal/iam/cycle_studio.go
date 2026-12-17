@@ -11,23 +11,25 @@ import (
 
 // StudioCommand 描述一次明确的管理动作。客户端只提交选择、理由与读版本，金额与归属必须在写事务里重新计算。
 type StudioCommand struct {
-	Org      string       `json:"organization_id"`
-	Action   string       `json:"action"`
-	Receipt  string       `json:"receipt"`
-	ID       string       `json:"id"`
-	Form     string       `json:"form"`
-	Team     string       `json:"team"`
-	Kind     string       `json:"kind"`
-	Name     string       `json:"name"`
-	Spec     TemplateSpec `json:"spec"`
-	Template string       `json:"template"`
-	Previous string       `json:"previous"`
-	Until    *time.Time   `json:"until"`
-	Version  int64        `json:"version"`
-	Tokens   []string     `json:"tokens"`
-	Reason   string       `json:"reason"`
-	Option   string       `json:"option"`
-	Amount   float64      `json:"amount"`
+	Org          string           `json:"organization_id"`
+	Action       string           `json:"action"`
+	Receipt      string           `json:"receipt"`
+	ID           string           `json:"id"`
+	Form         string           `json:"form"`
+	Team         string           `json:"team"`
+	Kind         string           `json:"kind"`
+	Name         string           `json:"name"`
+	Spec         TemplateSpec     `json:"spec"`
+	Template     string           `json:"template"`
+	Replacements []ReviewerChange `json:"replacements,omitempty"`
+	Previous     string           `json:"previous"`
+	Start        *time.Time       `json:"start,omitempty"`
+	Until        *time.Time       `json:"until"`
+	Version      int64            `json:"version"`
+	Tokens       []string         `json:"tokens"`
+	Reason       string           `json:"reason"`
+	Option       string           `json:"option"`
+	Amount       float64          `json:"amount"`
 }
 
 // RouteStage 返回申请人本次可见审批路径上的姓名，不提供组织目录、登录邮箱或额外权限。
@@ -71,6 +73,7 @@ type CycleStudioView struct {
 	Tickets     []CycleTicket    `json:"tickets"`
 	PoolOptions []CyclePool      `json:"pool_options,omitempty"`
 	Pools       []CyclePool      `json:"pools"`
+	Windows     []CycleWindow    `json:"windows,omitempty"`
 	Next        *time.Time       `json:"next,omitempty"`
 	End         *time.Time       `json:"end,omitempty"`
 }
@@ -104,13 +107,14 @@ func (db *DB) CycleStudio(ctx context.Context, by Actor, org string) (*CycleStud
 	if err != nil {
 		return nil, err
 	}
-	if ok && p.Enabled && p.NextRunAt.After(now) && (p.ManualEnd == nil || p.NextRunAt.Before(*p.ManualEnd)) && (p.StopAfter == nil || p.NextRunAt.Before(*p.StopAfter)) {
-		end, err := plannedCycleEnd(p)
+	if ok {
+		v.Windows, err = upcomingWindows(s, org, p, now)
 		if err != nil {
 			return nil, err
 		}
-		v.Next = &p.NextRunAt
-		v.End = &end
+		if len(v.Windows) > 0 {
+			v.Next, v.End = &v.Windows[0].Start, &v.Windows[0].End
+		}
 	}
 	if err = loadTemplates(s, a, v); err != nil {
 		return nil, err
@@ -212,11 +216,12 @@ func (db *DB) ChangeCycleStudio(ctx context.Context, by Actor, in StudioCommand)
 }
 
 type TemplateSpec struct {
-	Teams   []string        `json:"team_ids,omitempty"`
-	Users   []string        `json:"user_ids,omitempty"`
-	Options []MonthlyOption `json:"options,omitempty"`
-	Default string          `json:"default,omitempty"`
-	Steps   []StudioStep    `json:"steps,omitempty"`
+	Bundle  *MonthlyFormInput `json:"bundle,omitempty"`
+	Teams   []string          `json:"team_ids,omitempty"`
+	Users   []string          `json:"user_ids,omitempty"`
+	Options []MonthlyOption   `json:"options,omitempty"`
+	Default string            `json:"default,omitempty"`
+	Steps   []StudioStep      `json:"steps,omitempty"`
 }
 type CycleTemplate struct {
 	ID      string       `xorm:"pk 'id'" json:"id"`
@@ -253,7 +258,7 @@ func loadTemplates(s *xorm.Session, a *monthlyAccess, v *CycleStudioView) error 
 		}
 	}
 	if all, teams := a.scope("form.write"); all || len(teams) > 0 {
-		kinds = append(kinds, "audience")
+		kinds = append(kinds, "audience", "bundle")
 	}
 	if len(kinds) == 0 {
 		return nil
@@ -297,6 +302,12 @@ func validStudioSpec(in StudioCommand, now time.Time) error {
 // templateCommand 保存不可变新版本，或在当前组织内关联到未发布草稿。仅明确选用的版本影响后续发放。
 func templateCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time.Time) (string, error) {
 	if in.Action == "template" {
+		if in.Kind == "bundle" {
+			return saveBundle(s, a, in, now)
+		}
+		if in.Spec.Bundle != nil {
+			return "", monthlyError("monthly_invalid", "spec")
+		}
 		if in.Kind == "audience" {
 			return saveAudience(s, a, in)
 		}
@@ -316,6 +327,10 @@ func templateCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now ti
 		}
 		t := CycleTemplate{ID: newID(), Org: in.Org, Kind: in.Kind, Name: in.Name, Spec: in.Spec, Version: last.Version + 1}
 		_, err := s.Insert(&t)
+		// 同名修订让后续申请使用新流程，不改写进行中单据已冻结的节点和表决。
+		if err == nil && in.Kind == "flow" && last.Version > 0 {
+			_, err = s.Exec("UPDATE cycle_links SET template_id=? WHERE org=? AND template_id IN (SELECT id FROM cycle_templates WHERE org=? AND kind='flow' AND name=?)", t.ID, in.Org, in.Org, t.Name)
+		}
 		return t.ID, err
 	}
 	var t CycleTemplate
@@ -334,6 +349,12 @@ func templateCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now ti
 		}
 		if !slices.Contains([]string{"change", "increase", "department", "archive", "batch"}, in.Kind) {
 			return "", monthlyError("monthly_invalid", "kind")
+		}
+		// 选择后到保存之间若模板已修订，拒绝把新申请重新指向过期流程，要求管理员按最新人员重新核对。
+		if stale, er := s.Where("org=? AND kind='flow' AND name=? AND version>?", in.Org, t.Name, t.Version).Exist(new(CycleTemplate)); er != nil {
+			return "", er
+		} else if stale {
+			return "", monthlyError("monthly_conflict", "template")
 		}
 		scope := "org"
 		if in.Form != "" {
@@ -389,6 +410,23 @@ func templateCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now ti
 		ok, err := s.ID(in.Org).Get(&p)
 		if err != nil {
 			return "", err
+		}
+		// 旧绑定请求没有显式指定日期，仅在确有唯一待选期次时兼容。多期不得代替经办人猜测。
+		if in.Start == nil && p.ManualEnd != nil {
+			list, er := upcomingWindows(s, in.Org, p, now)
+			if er != nil {
+				return "", er
+			}
+			if len(list) != 1 {
+				return "", monthlyError("monthly_cycle_mismatch", "period_start")
+			}
+			in.Start = &list[0].Start
+		}
+		if in.Start != nil {
+			p, err = policyForStart(s, in.Org, *in.Start, now)
+			if err != nil {
+				return "", err
+			}
 		}
 		if !ok || !p.Enabled || p.StopAfter != nil || !p.NextRunAt.After(now) || f.ClosesAt.After(p.NextRunAt) || t.Kind != "plan" {
 			return "", monthlyError("monthly_cycle_mismatch", "period_start")

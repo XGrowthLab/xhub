@@ -33,7 +33,7 @@ type RoleSaveInput = Omit<MonthlyRole, "id" | "user_ids"> & { id?: string };
 
 /** 构造严格的草稿写入 DTO；参数允许包含读取结果，返回后台认可的配置字段。
  * 保存接口调用；主动剔除 ID、状态和权限等只读字段，编辑时保留指定成员范围，不扩大参与人员。 */
-function formInput(body: FormSaveInput) {
+export function formInput(body: FormSaveInput) {
   return {
     ...(body.plan_id ? { plan_id: body.plan_id, ...(body.draft_until ? { draft_until: body.draft_until } : {}) } : {}),
     ...(body.approvals && Object.keys(body.approvals).length ? { approvals: body.approvals } : {}),

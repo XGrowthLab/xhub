@@ -90,3 +90,25 @@ func TestDispatchRevision(t *testing.T) {
 		t.Fatal("周期版本被其它期次覆盖")
 	}
 }
+
+// TestStudioReassignment 验证待表决的两人可同时改派，旧版单人命令兼容。重复接手、申请人和已投票席位必须拒绝，快照全程只读。
+func TestStudioReassignment(t *testing.T) {
+	ticket := CycleTicket{Requester: "owner", Payload: TicketBody{Steps: []StudioStep{{Reviewers: []string{"a", "b"}}}}}
+	in := StudioCommand{Replacements: []ReviewerChange{{"a", "c"}, {"b", "d"}}}
+	if got, err := reviewerChanges(in, ticket); err != nil || len(got) != 2 {
+		t.Fatalf("合法多人改派失败 %v", err)
+	}
+	if _, err := reviewerChanges(StudioCommand{Previous: "b", Option: "x"}, ticket); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []ReviewerChange{{"b", "c"}, {"a", "d"}, {"b", "a"}, {"b", "owner"}, {"b", ""}} {
+		in.Replacements[1] = bad
+		if _, err := reviewerChanges(in, ticket); err == nil {
+			t.Fatalf("接受无效改派 %v", bad)
+		}
+	}
+	ticket.Payload.Votes = []StudioVote{{Action: "approve", Principal: "a"}}
+	if _, err := reviewerChanges(StudioCommand{Previous: "a", Option: "x"}, ticket); err == nil {
+		t.Fatal("允许改派已投票席位")
+	}
+}

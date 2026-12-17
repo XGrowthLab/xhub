@@ -149,6 +149,25 @@ func (db *DB) reconcileBudgetCycleOrganization(ctx context.Context, org string, 
 		if now.Before(policy.NextRunAt) {
 			return nil
 		}
+		// 手动到期先关旧账，再选下一条真实排期。若中间有空档，只关闭旧额度，保留后续首次登记人员的原门禁。
+		if policy.Enabled && policy.ManualEnd != nil && !now.Before(*policy.ManualEnd) {
+			boundary := *policy.ManualEnd
+			hasNext, er := selectNextWindow(s, &policy, now)
+			if er != nil {
+				return er
+			}
+			if hasNext {
+				if _, er = s.ID(org).Cols("manual_end", "effective_at", "next_run_at").Update(&policy); er != nil {
+					return er
+				}
+				if now.Before(policy.NextRunAt) {
+					if _, er = s.Exec("UPDATE budget_cycle_enrollments SET status='stopped' WHERE organization_id=? AND starts_at<=?", org, now); er != nil {
+						return er
+					}
+					return rollPoolWindows(s, org, boundary, false)
+				}
+			}
+		}
 		// 先检查计划停用，再把本期表单名单加入内存副本，防止未续填的人员永久获得固定额度。
 		// 保存下一期前也可能触发一次核对。已结束的单次周期不能再次自增修订号，否则每次保存都会报冲突。
 		if policy.Enabled && ((policy.StopAfter != nil && !now.Before(*policy.StopAfter)) || (policy.ManualEnd != nil && !now.Before(*policy.ManualEnd))) {
@@ -170,6 +189,9 @@ func (db *DB) reconcileBudgetCycleOrganization(ctx context.Context, org string, 
 			return err
 		}
 		for _, e := range enrollments {
+			if policy.Enabled && e.StartsAt.After(now) {
+				continue
+			}
 			if !policy.Enabled || !slices.Contains(policy.UserIDs, e.UserID) {
 				if _, err = s.ID(e.UserID).Cols("status").Update(&budgetCycleEnrollment{Status: "stopped"}); err != nil {
 					return err
@@ -194,6 +216,15 @@ func (db *DB) reconcileBudgetCycleOrganization(ctx context.Context, org string, 
 		}
 		if err = rollPoolWindows(s, org, start, true); err != nil {
 			return err
+		}
+		// 其他日期的编辑只提高组织配置版本，本期发放仍使用关联时的版本。
+		if policy.ManualEnd != nil {
+			var w CycleWindow
+			if ok, e := s.Where("organization_id=? AND start_at=? AND end_at=?", org, start, end).Get(&w); e != nil {
+				return e
+			} else if ok {
+				policy.Revision = w.Revision
+			}
 		}
 		periods := make([]BudgetCyclePeriod, 0, len(policy.UserIDs))
 		in := budgetCycleInput(&policy)

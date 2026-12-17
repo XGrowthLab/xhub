@@ -68,6 +68,12 @@ func registerCycleAudience(s *xorm.Session, f *MonthlyForm, members []MonthlyMem
 			if existing.OrganizationID != f.OrganizationID {
 				return monthlyError("budget_cycle_ownership", "user_ids")
 			}
+			// 允许逆序发布。同一人首次登记若还在更远的期次，必须提前门禁，避免已到期未确认时漏拦。
+			if existing.StartsAt.After(f.PeriodStart) {
+				if _, err = s.ID(m.ID).Cols("starts_at").Update(&budgetCycleEnrollment{StartsAt: f.PeriodStart}); err != nil {
+					return err
+				}
+			}
 			// 已停用门禁只在新周期真实执行时恢复，发布不提前授予调用权限。
 			continue
 		}

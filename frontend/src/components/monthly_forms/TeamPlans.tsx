@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MonthlySelect } from "./MonthlyControls";
 import { wallISO } from "./zone";
-import { useStudioText, box, column, hint, type Operations } from "./studio";
+import { calendarRanges, selectWindow, useStudioText, box, column, hint, type Operations } from "./studio";
 import type { MonthlyForm } from "./types";
 
 import { draftRisks } from "./dispatchChecks";
@@ -74,7 +74,7 @@ export function draftDatesChanged(form: MonthlyForm, next?: string, end?: string
 /** 只在信息收集的当前草稿绑定版本。使用组织周期边界，选人和表单归属不在此重复配置。 */
 export function Binding({
   org,
-  data,
+  data: workspace,
   form: target,
   send,
   review,
@@ -82,6 +82,11 @@ export function Binding({
   const { s: translate, date, money } = useStudioText();
   const [tpl, setTpl] = useState(""),
     [until, setUntil] = useState("");
+  const [range, pick] = useState("");
+  const periods = calendarRanges(workspace);
+  const active = periods.find((p) => Date.parse(p.start) === Date.parse(target.period_start));
+  const selected = selectWindow(periods, range || (target.linked ? active?.start ?? "" : ""));
+  const data = { ...workspace, next: selected?.next, end: selected?.end };
   const plans = data.templates.filter((t) => t.kind === "plan");
   const plan = plans.find((t) => t.id === tpl);
   const warnings = draftRisks(org, target, target.linked ? target.options : plan?.spec.options ?? [], [
@@ -108,9 +113,24 @@ export function Binding({
       <p className={hint}>{translate("bindFlow")}</p>
       <div className="rounded-lg bg-muted/40 p-3 text-sm">
         <b>{translate("periodRange")}</b>
-        <p className="mt-1 tabular-nums">
-          {data.next ? date(data.next) + " — " + date(data.end) : translate("needCalendar")}
-        </p>
+        {periods.length ? (
+          <MonthlySelect
+            aria-label={translate("periodRange")}
+            value={data.next ?? ""}
+            onChange={(e) => pick(e.target.value)}
+          >
+            <option value="" disabled>
+              {translate("chooseWindow")}
+            </option>
+            {periods.map((w) => (
+              <option key={w.start} value={w.start}>
+                {date(w.start)} — {date(w.end)}
+              </option>
+            ))}
+          </MonthlySelect>
+        ) : (
+          <p>{translate("needCalendar")}</p>
+        )}
       </div>
       {changed && (
         <div
@@ -132,6 +152,7 @@ export function Binding({
                 send({
                   action: "bind",
                   form: target.id,
+                  start: data.next,
                   template: assigned.id,
                   version: target.revision,
                   until: target.change_until || null,
@@ -186,6 +207,7 @@ export function Binding({
             send({
               action: target.linked ? "unbind" : "bind",
               form: target.id,
+              start: target.linked ? undefined : data.next,
               template: tpl,
               version: target.revision,
               until: until ? wallISO(until, "Asia/Shanghai") : null,

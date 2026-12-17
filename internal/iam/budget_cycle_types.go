@@ -12,6 +12,8 @@ type BudgetCycleOverride struct {
 // FromForms 允许仅建日历，名单从已发布表单按期读取。FinishPublished 明确要求完成已发布期后停用。
 type BudgetCycleInput struct {
 	// 手工期次只接收一段绝对时间，名单和金额由已发布的关联表单提供。
+	AddWindow       bool                  `json:"add_window,omitempty"`
+	ReplaceStart    *time.Time            `json:"replace_start,omitempty"`
 	ManualStart     *time.Time            `json:"manual_start,omitempty"`
 	ManualEnd       *time.Time            `json:"manual_end,omitempty"`
 	FromForms       bool                  `json:"from_forms,omitempty"`

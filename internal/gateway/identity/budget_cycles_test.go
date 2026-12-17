@@ -181,3 +181,24 @@ func TestBudgetCycleWorkbook(t *testing.T) {
 		}
 	}
 }
+
+// TestBudgetCycleWindowFields 验证新增和指定期次修改的字段准确传到业务层，非法时间不能当作新增。仅做协议转换，不写库。
+func TestBudgetCycleWindowFields(t *testing.T) {
+	var body budgetCycleBody
+	const raw = `{"enabled":true,"from_forms":true,"manual_start":"2027-03-01T00:00:00Z","manual_end":"2027-04-01T00:00:00Z","schedule":{"day":0,"hour":0,"minute":0,"timezone":"Asia/Shanghai"},"default_budget":0,"user_ids":[],"add_window":true}`
+	if err := json.Unmarshal([]byte(raw), &body); err != nil {
+		t.Fatal(err)
+	}
+	in, err := body.input()
+	if err != nil || !in.AddWindow || in.ReplaceStart != nil {
+		t.Fatalf("丢失新增字段 %v", err)
+	}
+	body.AddWindow = false
+	body.ReplaceStart = body.ManualStart
+	if in, err = body.input(); err != nil || in.ReplaceStart == nil || !in.ReplaceStart.Equal(*body.ManualStart) {
+		t.Fatalf("丢失修改目标 %v", err)
+	}
+	if json.Unmarshal([]byte(`{"replace_start":"invalid"}`), &body) == nil {
+		t.Fatal("非法期次被接受")
+	}
+}

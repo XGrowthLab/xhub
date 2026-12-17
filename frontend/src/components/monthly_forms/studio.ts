@@ -11,14 +11,39 @@ export type Step = {
   threshold: number;
   reimbursement: boolean;
 };
+/** 保存方案只存配置，不携带员工答卷、已生效金额及审批单。复用后向草稿接口重新验证权限。 */
+export type Bundle = Pick<
+  MonthlyForm,
+  | "title"
+  | "description"
+  | "opens_at"
+  | "closes_at"
+  | "period_start"
+  | "period_end"
+  | "options"
+  | "default_option_id"
+  | "team_ids"
+  | "user_ids"
+> & { plan_id?: string; draft_until?: string; approvals?: Record<string, { template: string }> };
+export type ScheduleRange = { start: string; end: string };
 export type Template = {
   id: string;
   name: string;
   kind: string;
   version: number;
-  spec: { team_ids?: string[]; user_ids?: string[]; steps?: Step[]; options?: MonthlyOption[]; default?: string };
+  spec: {
+    bundle?: Bundle;
+    team_ids?: string[];
+    user_ids?: string[];
+    steps?: Step[];
+    options?: MonthlyOption[];
+    default?: string;
+  };
 };
 export type Dispatch = {
+  whole?: boolean;
+  partial?: boolean;
+  auto_default?: boolean;
   answered?: string;
   granted?: boolean;
   limit?: number;
@@ -46,6 +71,7 @@ export type Dispatch = {
   approval: boolean;
 };
 export type Ticket = {
+  requester?: string;
   start?: string;
   people?: Record<string, string>;
   before_plan?: string;
@@ -80,11 +106,20 @@ export type Ticket = {
     target?: string;
     original?: string;
     steps?: Step[];
-    votes?: { principal?: string; action: string; reason: string; by: string; at: string; step: number }[];
+    votes?: {
+      principal?: string;
+      delegation?: string;
+      action: string;
+      reason: string;
+      by: string;
+      at: string;
+      step: number;
+    }[];
   };
 };
 export type Workspace = {
   resources?: { team: string; name: string; models: string[] }[];
+  windows?: ScheduleRange[];
   next?: string;
   end?: string;
   rows: Dispatch[];
@@ -104,6 +139,18 @@ export type Workspace = {
   }[];
   pool_options?: Workspace["pools"];
   pools: {
+    sources?: Array<{
+      form: string;
+      title: string;
+      start: string;
+      end: string;
+      option: string;
+      count: number;
+      pending: number;
+      amount?: number;
+      assigned: number;
+      spent: number;
+    }>;
     mode?: string;
     version?: number;
     fixed?: number;
@@ -232,3 +279,49 @@ export function versionFor(list: Template[], name: string, base?: Template) {
 export const column = "grid min-w-0 gap-1.5 text-sm font-medium";
 export const box = "min-w-0 space-y-4 rounded-2xl border bg-card p-4 text-sm shadow-sm sm:p-5";
 export const hint = "text-sm leading-6 text-muted-foreground";
+
+/** 返回正式排期选项，旧服务仅有单期时保持兼容。界面不根据月份自动推算任何已保存时间。 */
+export function calendarRanges(space?: Workspace): ScheduleRange[] {
+  return space?.windows ?? (space?.next && space.end ? [{ start: space.next, end: space.end }] : []);
+}
+/** 选择已保存的时间。多期必须显式选择，已失效的期次不能静默回退到另一日期。 */
+export function selectWindow(list: ScheduleRange[], chosen: string) {
+  const fallback = list.length === 1 ? list[0] : undefined;
+  const hit = chosen ? list.find((w) => Date.parse(w.start) === Date.parse(chosen)) : fallback;
+  return hit ? { next: hit.start, end: hit.end } : undefined;
+}
+/** 模板按名称取最新修订，原始列表仍用于查找历史关联与并发检测。 */
+export function latestTemplates(list: Template[], kind: string) {
+  const map = new Map<string, Template>();
+  for (const item of list)
+    if (item.kind === kind && (map.get(item.name)?.version ?? -1) < item.version) map.set(item.name, item);
+  return Array.from(map.values());
+}
+
+/** 按同名流程找最新可见版本，用于复用旧方案。看不到原版本时保留原标识，由服务端校验，避免意外回落到默认审批。 */
+export function currentFlows(choices: Record<string, string>, templates: Template[]) {
+  const latest = latestTemplates(templates, "flow");
+  return Object.fromEntries(
+    Object.entries(choices).map(([kind, id]) => {
+      const prior = templates.find((t) => t.kind === "flow" && t.id === id);
+      return [kind, latest.find((t) => t.name === prior?.name)?.id ?? id];
+    }),
+  );
+}
+/** 只从当前节点待审席位生成改派列表。空选择表示保留原人，无法用于提交已投票或上一审批步骤的改派。 */
+export function assignmentChanges(ticket: Ticket, choices: Record<string, string>) {
+  return awaitingVotes(ticket)
+    .filter((id) => choices[id] && choices[id] !== id)
+    .map((from) => ({ from, to: choices[from] }));
+}
+/** 以审批快照人数为基数扣除已处理项，返回批次各状态的互斥汇总。后续重试统计以服务端最终状态为准。 */
+export function outcomeCounts(t: Ticket) {
+  const e = t.execution;
+  if (!e) return [];
+  return [
+    ["applied", e.applied],
+    ["plannedCount", e.scheduled],
+    ["remainCount", Math.max(0, (t.payload.size ?? 0) - e.applied - e.scheduled - e.failed - (e.expired ?? 0))],
+    ["failed", e.failed],
+  ] as const;
+}

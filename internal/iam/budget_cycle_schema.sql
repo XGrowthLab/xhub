@@ -55,3 +55,10 @@ CREATE TABLE IF NOT EXISTS cycle_pool_history (
 
 -- 旧组织保留已保存的日历。显式切换后，一次性周期到期只关账，不生成下一期。
 ALTER TABLE budget_cycle_policies ADD COLUMN IF NOT EXISTS manual_end TIMESTAMPTZ;
+
+-- 手动期次按组织和开始时间寻址。独立版本用于确认与执行，组织策略仅保留最近一次唤醒时间。
+CREATE TABLE IF NOT EXISTS budget_cycle_windows (
+ organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+ start_at TIMESTAMPTZ NOT NULL, end_at TIMESTAMPTZ NOT NULL CHECK(end_at>start_at),
+ revision BIGINT NOT NULL CHECK(revision>0), PRIMARY KEY (organization_id,start_at)
+);

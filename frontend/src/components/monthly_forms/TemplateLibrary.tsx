@@ -7,6 +7,7 @@ import { MonthlySelect } from "./MonthlyControls";
 import { FlowDifference } from "./FlowDifference";
 import {
   useStudioText,
+  latestTemplates,
   reviewerNames,
   versionFor,
   box,
@@ -162,6 +163,11 @@ function StepEditor({
           </MonthlySelect>
         </label>
       </div>
+      {step.lead && (
+        <p className="rounded-lg bg-amber-500/10 text-amber-900 dark:text-amber-200 text-sm p-3">
+          {translate(step.mode === "single" ? "leadSingle" : "leadMany")}
+        </p>
+      )}
       <div className={"grid gap-3 " + (!step.lead && step.notify ? "md:grid-cols-2" : "")}>
         {!step.lead && (
           <People
@@ -200,7 +206,7 @@ export function libraryPage(list: Template[], term: string, page: number) {
 export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan" | "flow" } & Operations) {
   const { s: translate, money } = useStudioText(),
     plan = kind === "plan";
-  const list = data.templates.filter((t) => t.kind === kind);
+  const list = latestTemplates(data.templates, kind);
   const [term, search] = useState(""),
     [page, move] = useState(0);
   const slice = libraryPage(list, term, page);
@@ -329,10 +335,10 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
               <div key={t.id} className="min-w-0 rounded-xl border bg-muted/15 p-3">
                 <div className="flex items-center gap-2">
                   <b className="min-w-0 flex-1 break-words">
-                    {translate("versionLabel", { name: t.name, version: t.version })}
+                    {plan ? translate("versionLabel", { name: t.name, version: t.version }) : t.name}
                   </b>
                   <Button size="sm" variant="ghost" onClick={() => begin(t)}>
-                    {translate("copy")}
+                    {translate(plan ? "copy" : "editFlow")}
                   </Button>
                 </div>
                 {plan ? (
@@ -504,7 +510,7 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
               {translate("cancel")}
             </Button>
             <Button type="submit" disabled={invalid || version < 0 || !name.trim()}>
-              {translate("versionLabel", { name: translate("saveVersion"), version: Math.max(1, version + 1) })}
+              {translate("saveConfig")}
             </Button>
           </div>
         </form>
@@ -605,7 +611,7 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
   const [kind, setKind] = useState("change"),
     [scope, setScope] = useState("org"),
     [template, setTemplate] = useState("");
-  const flows = data.templates.filter((t) => t.kind === "flow");
+  const flows = latestTemplates(data.templates, "flow");
   const [amount, price] = useState("0"),
     [reimburse, toggle] = useState(false);
   const names: Record<string, string> = { org: translate("org") };
@@ -651,7 +657,7 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
         </h3>
         <span className="text-xs text-muted-foreground">{translate("newOnly")}</span>
       </div>
-      <p className={hint}>{translate("assignHelp")}</p>
+      <p className={hint}>{translate("flowUse")}</p>
       <div className="grid items-end gap-3 md:grid-cols-3">
         <label className={column}>
           {translate("trigger")}
@@ -681,12 +687,12 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
           </MonthlySelect>
         </label>
         <label className={column}>
-          {translate("flow")}
+          {translate("chooseFlow")}
           <MonthlySelect value={template} onChange={(e) => previewVersion(e.target.value)}>
             <option value="">{translate("choose")}</option>
             {flows.map((t) => (
               <option key={t.id} value={t.id}>
-                {translate("versionLabel", { name: t.name, version: t.version })}
+                {t.name}
               </option>
             ))}
           </MonthlySelect>
@@ -697,12 +703,7 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
         <b>
           {names[scope] ?? translate("unavailable")} · {translate(kind)}
         </b>{" "}
-        →{" "}
-        <span>
-          {before
-            ? translate("versionLabel", { name: before.name, version: before.version })
-            : translate(old ? "unavailable" : fallback)}
-        </span>
+        → <span>{before ? before.name : translate(old ? "unavailable" : fallback)}</span>
       </div>
       {before && after && before.id !== after.id && <FlowDifference org={org} before={before} after={after} />}
       {(after || before) && (
@@ -727,8 +728,7 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
       {after && after.id !== old && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
           <span className="text-sm font-medium">
-            {names[scope] || translate("unavailable")} · {translate(kind)} →{" "}
-            {translate("versionLabel", { name: after.name, version: after.version })}
+            {names[scope] || translate("unavailable")} · {translate(kind)} → {after.name}
           </span>
           <Button
             disabled={!after || template === old || !names[scope]}
@@ -745,40 +745,6 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
             {translate("link")}
           </Button>
         </div>
-      )}
-      {data.links.some((l) => l.trigger === kind && l.scope !== "org") && (
-        <details key={kind} className="rounded-lg border px-3 py-2">
-          <summary className="cursor-pointer text-sm font-medium">
-            {translate("relatedRules", {
-              type: translate(kind),
-              n: data.links.filter((l) => l.trigger === kind && l.scope !== "org").length,
-            })}
-          </summary>
-          <p className={hint + " my-2"}>{translate("priority")}</p>
-          <div className="max-h-60 divide-y overflow-y-auto">
-            {data.links
-              .filter((l) => l.trigger === kind && l.scope !== "org")
-              .map((l) => {
-                const used = flows.find((t) => t.id === l.template);
-                return (
-                  <div className="flex flex-wrap items-center justify-between gap-2 py-2" key={l.scope}>
-                    <span className="min-w-0 break-words">{names[l.scope] ?? translate("unavailable")}</span>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={!names[l.scope] || !used}
-                      onClick={() => selectScope(l.scope)}
-                    >
-                      {used
-                        ? translate("versionLabel", { name: used.name, version: used.version })
-                        : translate("unavailable")}{" "}
-                      →
-                    </Button>
-                  </div>
-                );
-              })}
-          </div>
-        </details>
       )}
     </div>
   );

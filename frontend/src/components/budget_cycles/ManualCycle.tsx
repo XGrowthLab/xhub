@@ -8,7 +8,15 @@ import { monthlyAPI } from "@/lib/http/monthlyForms";
 import { useT } from "@/i18n";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { box, column, hint, useStudioText, type Workspace } from "../monthly_forms/studio";
+import {
+  calendarRanges,
+  type ScheduleRange,
+  box,
+  column,
+  hint,
+  useStudioText,
+  type Workspace,
+} from "../monthly_forms/studio";
 import { wallInput, wallISO } from "../monthly_forms/zone";
 import { BudgetCycleError } from "./Feedback";
 import type { BudgetCycleInput, BudgetCycleView, BudgetCyclePreview } from "./types";
@@ -53,11 +61,7 @@ export function manualWindow(view: BudgetCycleView, space: Workspace, now: numbe
     .slice(0, 19);
   if (hasNext) start = wallInput(space.next!, zone);
   else if (activeEnd > now) start = wallInput(new Date(activeEnd).toISOString(), zone);
-  const d = new Date(start + "Z"),
-    day = d.getUTCDate();
-  d.setUTCMonth(d.getUTCMonth() + 2, 0);
-  d.setUTCDate(Math.min(day, d.getUTCDate()));
-  const end = hasNext ? wallInput(space.end!, zone) : d.toISOString().slice(0, 19);
+  const end = hasNext ? wallInput(space.end!, zone) : followingMonth(start);
   const titles = Array.from(
     new Map(
       space.rows
@@ -68,6 +72,24 @@ export function manualWindow(view: BudgetCycleView, space: Workspace, now: numbe
   return { start, end, hasNext, titles, legacy: !!policy?.enabled && !policy.manual_end };
 }
 
+/** 按北京墙钟给新增期次建议一个月，月末截到目标月最后一天。传入已校验的本地时间，返回可修改的日期时间文本，不保存或触发续期。 */
+export function followingMonth(start: string) {
+  const d = new Date(start + "Z");
+  if (!Number.isFinite(d.getTime())) return "";
+  const day = d.getUTCDate();
+  d.setUTCMonth(d.getUTCMonth() + 2, 0);
+  d.setUTCDate(Math.min(day, d.getUTCDate()));
+  return d.toISOString().slice(0, 19);
+}
+
+/** 比较表单使用的半开区间，忽略当前编辑行。仅阻止实际交叉，允许首尾相接，后端保存时仍会重新检查并发修改。 */
+export function overlapsWindow(input: BudgetCycleInput | null, periods: ScheduleRange[], target: string) {
+  if (!input?.manual_start || !input.manual_end) return false;
+  const a = Date.parse(input.manual_start),
+    b = Date.parse(input.manual_end);
+  return periods.some((range) => range.start !== target && a < Date.parse(range.end) && b > Date.parse(range.start));
+}
+
 /** 周期模板只编辑时间，视图和发放快照同时就绪后再允许预览。参数来自月度工作台，切换组织或版本时丢弃旧预览。 */
 export default function ManualCycle({
   org,
@@ -76,7 +98,7 @@ export default function ManualCycle({
 }: {
   org: string;
   accessToken: string;
-  onCollect: () => void;
+  onCollect: (start: string) => void;
 }) {
   const t = useT(),
     client = useQueryClient();
@@ -144,7 +166,7 @@ function CalendarEditor({
   accessToken: string;
   view: BudgetCycleView;
   space: Workspace;
-  onCollect: () => void;
+  onCollect: (start: string) => void;
   onSaved: (v: BudgetCycleView) => void;
   onStart: () => void;
 }) {
@@ -152,19 +174,23 @@ function CalendarEditor({
     t = useT();
   const [now] = useState(() => Date.now());
   const { start, end, hasNext, legacy, titles } = manualWindow(view, space, now);
+  const periods = calendarRanges(space);
+  const [target, chooseTarget] = useState("");
   const [editing, setEditing] = useState(false);
   const [from, setFrom] = useState(start),
     [to, setTo] = useState(end);
   const [error, setError] = useState<unknown>(null),
     [busy, setBusy] = useState(false);
   const [preview, previewed] = useState<BudgetCyclePreview | null>(null);
-  const locked = titles.length > 0;
-  const action = hasNext ? "manualEdit" : "manualCreate";
-  /** 打开当前组织的时间编辑区，清空上一次预览，不直接保存。 */
-  function begin() {
+  const locked = legacy && !!titles.length;
+  /** 仅在用户明确点击修改时指定原起点，新增默认从末期结束起建议一个月，可自行修改。 */
+  function begin(row?: ScheduleRange) {
     onStart();
-    setFrom(start);
-    setTo(end);
+    chooseTarget(row?.start ?? "");
+    const fromEnd = periods.at(-1)?.end;
+    const suggested = fromEnd ? wallInput(fromEnd, zone) : "";
+    setFrom(row ? wallInput(row.start, zone) : suggested || start);
+    setTo(row ? wallInput(row.end, zone) : followingMonth(suggested) || end);
     setEditing(true);
     previewed(null);
     setError(null);
@@ -177,14 +203,19 @@ function CalendarEditor({
   }
   const active = view.periods.find((p) => Date.parse(p.start_at) <= now && Date.parse(p.end_at) > now);
   const input = manualPeriodInput(from, to, view.policy?.revision ?? 0, now);
+  const overlap = !legacy && overlapsWindow(input, periods, target);
   /** 先请求只读预览，确认时重新按当前时间校验并提交同版本。失败只使当前预览失效，不改变已发布表单。 */
   async function apply(save: boolean) {
     const command = manualPeriodInput(from, to, view.policy?.revision ?? 0, Date.now());
-    if (!command || (save && !preview?.can_apply)) {
+    if (overlap || !command || (save && !preview?.can_apply)) {
       setError(null);
       previewed(null);
       setBusy(false);
       return;
+    }
+    if (!legacy) {
+      if (target) command.replace_start = target;
+      else command.add_window = true;
     }
     setBusy(true);
     setError(null);
@@ -209,10 +240,10 @@ function CalendarEditor({
           <CalendarDays className="size-5 text-primary" />
           {s("manualTitle")}
         </h3>
-        {!editing && (!locked || legacy) && (
-          <Button size="sm" onClick={begin}>
-            {hasNext ? <Pencil /> : <CalendarPlus />}
-            {s(legacy ? "manualConvert" : action)}
+        {!editing && (
+          <Button size="sm" onClick={() => begin(legacy ? periods[0] : undefined)}>
+            <CalendarPlus />
+            {s(legacy ? "manualConvert" : "manualCreate")}
           </Button>
         )}
       </div>
@@ -229,31 +260,52 @@ function CalendarEditor({
           {s("manualLegacy")}
         </p>
       )}
-      {!editing && hasNext && (
-        <div className="rounded-xl border bg-muted/25 p-4 space-y-3">
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-            <span className="rounded-md bg-primary/10 px-2 py-1 text-xs font-semibold text-primary">
-              {s("upcomingPeriod")}
-            </span>
-            <strong className="text-base tabular-nums">
-              {date(space.next)} — {date(space.end)}
-            </strong>
-          </div>
-          {locked && (
-            <div className="flex flex-wrap items-center gap-2">
-              <LockKeyhole className="size-4 text-muted-foreground" />
-              {s("manualLocked")}
-              {titles.map((name, i) => (
-                <span key={i} className="rounded-md bg-background px-2 py-1 border text-xs">
-                  {name}
+      {!editing && (
+        <div className="divide-y">
+          {periods.map((row, i) => {
+            const bound = Array.from(
+              new Map(
+                space.rows
+                  .filter((r) => r.linked && Date.parse(r.start) === Date.parse(row.start))
+                  .map((r) => [r.form, r.title]),
+              ).values(),
+            );
+            return (
+              <div key={row.start} className="flex flex-wrap items-center gap-3 py-4">
+                <span className="rounded-lg bg-primary/10 text-primary px-3 py-2 text-sm font-semibold tabular-nums">
+                  {String(i + 1).padStart(2, "0")}
                 </span>
-              ))}
-            </div>
-          )}
-          <Button variant="outline" size="sm" onClick={onCollect}>
-            {s("openCollection")}
-            <ArrowRight />
-          </Button>
+                <div className="flex-1 min-w-56 space-y-2">
+                  <strong className="tabular-nums">
+                    {date(row.start)} — {date(row.end)}
+                  </strong>
+                  {bound.length > 0 ? (
+                    <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                      <LockKeyhole className="size-4" />
+                      {s("manualLocked")}
+                      {bound.map((name, j) => (
+                        <span key={j} className="rounded-md bg-muted px-2 py-1 text-foreground">
+                          {name}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className={hint}>{s("noBindings")}</p>
+                  )}
+                </div>
+                {!legacy && !bound.length && (
+                  <Button variant="ghost" size="sm" aria-label={s("manualEdit")} onClick={() => begin(row)}>
+                    <Pencil />
+                    {s("manualEdit")}
+                  </Button>
+                )}
+                <Button variant="outline" size="sm" onClick={() => onCollect(row.start)}>
+                  {s("composeForPeriod")}
+                  <ArrowRight />
+                </Button>
+              </div>
+            );
+          })}
         </div>
       )}
       {!editing && !hasNext && (
@@ -275,6 +327,11 @@ function CalendarEditor({
               </label>
             ))}
           </div>
+          {overlap && (
+            <p role="alert" className="text-destructive">
+              {s("overlapWindow")}
+            </p>
+          )}
           {!input && (
             <p role="alert" className="text-destructive">
               {s("manualInvalid")}
@@ -305,13 +362,13 @@ function CalendarEditor({
               {t("monthlyForms.cancel")}
             </Button>
             <Button
-              disabled={busy || !input}
+              disabled={busy || !input || overlap}
               variant={preview?.can_apply ? "outline" : "default"}
               onClick={() => apply(false)}
             >
               {t("budgetCycles.preview")}
             </Button>
-            <Button disabled={busy || !preview?.can_apply} onClick={() => apply(true)}>
+            <Button disabled={busy || overlap || !input || !preview?.can_apply} onClick={() => apply(true)}>
               {s("saveWindow")}
             </Button>
           </div>

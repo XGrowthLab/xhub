@@ -38,7 +38,7 @@ export default function Permissions() {
   const tabs = [
     ...(org?.can_manage_roles ? ["roles"] : []),
     ...(org && covers(org, "workflow.manage") ? ["flowLibrary"] : []),
-    ...(org?.permissions.includes("model.read") ? ["catalog"] : []),
+    ...(!admin && org?.permissions.includes("model.read") ? ["catalog"] : []),
   ];
   const current = tabs.includes(tab) ? tab : tabs[0],
     show = current === "flowLibrary";
@@ -102,7 +102,7 @@ export default function Permissions() {
             </div>
             <div className="monthly-arrival space-y-5" key={current}>
               {current === "catalog" && <StudioPanel mode="catalog" key={org.id} org={org} accessToken={accessToken} />}
-              {current === "catalog" && admin && (
+              {current === "roles" && admin && (
                 <a
                   className="inline-flex items-center text-sm font-medium text-primary hover:underline"
                   href={uiHref("teams")}

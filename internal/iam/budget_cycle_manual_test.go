@@ -69,3 +69,51 @@ func TestCycleStudioAudienceAndFlow(t *testing.T) {
 		t.Fatal("姓名泄漏或顺序变化")
 	}
 }
+
+// TestBudgetCycleWindowQueue 用内存区间验证相邻可建、重复冲突、未知编辑目标和版本隔离，无持久化副作用。
+func TestBudgetCycleWindowQueue(t *testing.T) {
+	a := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	b := a.Add(time.Hour)
+	c := b.Add(time.Hour)
+	d := c.Add(time.Hour)
+	windows := []CycleWindow{{"org", a, b, 1}, {"org", b, c, 2}}
+	input := BudgetCycleInput{ManualStart: &c, ManualEnd: &d, AddWindow: true}
+	if target, err := validateWindowEdit(windows, input); err != nil || !target.IsZero() {
+		t.Fatalf("相邻周期冲突 %v", err)
+	}
+	input.ManualStart = &b
+	if _, err := validateWindowEdit(windows, input); err == nil {
+		t.Fatal("未阻止重叠")
+	}
+	input.AddWindow = false
+	input.ReplaceStart = &b
+	if target, err := validateWindowEdit(windows, input); err != nil || !target.Equal(b) {
+		t.Fatal("无法单独编辑第二期")
+	}
+	input.ReplaceStart = &c
+	if _, err := validateWindowEdit(windows, input); err == nil {
+		t.Fatal("更新不存在的期次")
+	}
+	p := BudgetCyclePolicy{Enabled: true, Revision: 7, ManualEnd: &d}
+	if q := projectWindow(p, windows, a); q.Revision != 1 || !q.ManualEnd.Equal(b) || p.Revision != 7 {
+		t.Fatal("投影污染其他期次")
+	}
+	if projectWindow(p, windows, d).Enabled {
+		t.Fatal("错误沿用最近一期")
+	}
+}
+
+// TestCycleStudioWholeAndReviewers 校验整表授权及多人审批的边界，纯函数没有外部依赖或清理工作。
+func TestCycleStudioWholeAndReviewers(t *testing.T) {
+	rows := []DispatchRow{{Whole: true, Form: "f", Confirm: true, User: "a"}, {Whole: true, Form: "f", Confirm: true, User: "b"}}
+	if checkFormConfirmation(rows, rows) != nil || checkFormConfirmation(rows, rows[:1]) == nil || checkFormConfirmation(rows, nil) == nil {
+		t.Fatal("整表确认范围异常")
+	}
+	rows[0].Partial = true
+	if checkFormConfirmation(rows, rows) == nil {
+		t.Fatal("部分团队权限可确认整张表")
+	}
+	if validReviewerCount("any", 1) || validReviewerCount("all", 1) || !validReviewerCount("single", 1) || !validReviewerCount("all", 2) || validReviewerCount("other", 2) {
+		t.Fatal("会签或签人数条件异常")
+	}
+}

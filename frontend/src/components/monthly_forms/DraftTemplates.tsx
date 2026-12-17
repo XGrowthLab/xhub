@@ -1,11 +1,12 @@
 "use client";
+import { wallInput } from "./zone";
 import { useState } from "react";
 import { UsersRound, BookmarkPlus, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { monthlyAPI } from "@/lib/http/monthlyForms";
 import { MonthlySelect, MonthlyErrorNotice } from "./MonthlyControls";
-import { useStudioText, hint, type Template, type Workspace } from "./studio";
+import { latestTemplates, useStudioText, hint, type Template, type Workspace } from "./studio";
 
 type Audience = { team_ids: string[]; user_ids: string[] };
 type LinkChoice = Record<string, string>;
@@ -104,7 +105,7 @@ export function PeoplePresets({
             <option value="">{s(list.length ? "applyPeople" : "noPeople")}</option>
             {list.map((t) => (
               <option key={t.id} value={t.id}>
-                {s("versionLabel", { name: t.name, version: t.version })}
+                {t.name}
               </option>
             ))}
           </MonthlySelect>
@@ -171,7 +172,7 @@ export function DraftFlows({
   teams: string[];
 }) {
   const { s } = useStudioText(),
-    flows = data.templates.filter((t) => t.kind === "flow");
+    flows = latestTemplates(data.templates, "flow");
   return (
     <div className="space-y-3 rounded-xl border p-4">
       <h4 className="font-semibold">{s("formApprovals")}</h4>
@@ -209,4 +210,18 @@ export function DraftFlows({
       </div>
     </div>
   );
+}
+
+/** 将可复用方案拷贝为编辑器输入。只复制问题、选项、人员和填报时间，排期和审批引用另行校验，绝不复制表单 ID 或员工答卷。 */
+export function copyBundle(preset: NonNullable<Template["spec"]["bundle"]>) {
+  return {
+    title: preset.title,
+    description: preset.description,
+    team_ids: [...(preset.team_ids ?? [])],
+    user_ids: [...(preset.user_ids ?? [])],
+    options: preset.options.map((o) => ({ ...o })),
+    default_option_id: preset.default_option_id,
+    opens_at: wallInput(preset.opens_at, "Asia/Shanghai"),
+    closes_at: wallInput(preset.closes_at, "Asia/Shanghai"),
+  };
 }

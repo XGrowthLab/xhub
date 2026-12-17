@@ -16,6 +16,8 @@ function policyBody(organization_id: string, input: BudgetCycleInput) {
   const { day, hour, minute, timezone } = input.schedule;
   return {
     organization_id,
+    ...(input.add_window ? { add_window: true } : {}),
+    ...(input.replace_start ? { replace_start: input.replace_start } : {}),
     ...(input.manual_start ? { manual_start: input.manual_start } : {}),
     ...(input.manual_end ? { manual_end: input.manual_end } : {}),
     schedule: { day, hour, minute, timezone },

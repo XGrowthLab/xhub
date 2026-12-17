@@ -144,11 +144,27 @@ func TestCycleStudioDispatch(t *testing.T) {
 	if h.do("POST", "/cycle-studio", f.finance.session, cmd("approve", map[string]any{"id": ticket, "version": 1, "reason": "change amount", "amount": 55})).status < 400 {
 		t.Fatal("会签中的方案改选不允许审批人自行改写金额")
 	}
-	run(f.finance.session, "approve", map[string]any{"id": ticket, "version": 1, "reason": "reviewer one"})
+	// 管理员改派会签的两个席位，第二人跨组织必须整笔回滚，原审批人仍可按原版本完成会签。
+	grant(f.silent.id, "Alternate", "quota.review")
+	for _, to := range []string{f.outsider.id, f.worker.id, f.silent.id} {
+		moves := []map[string]string{{"from": f.finance.id, "to": f.silent.id}, {"from": f.peer.id, "to": to}}
+		if r := h.do("POST", "/cycle-studio", f.admin, cmd("reassign", map[string]any{"id": ticket, "version": 1, "reason": "不可部分改派", "replacements": moves})); r.status < 400 || r.status >= 500 {
+			t.Fatalf("未拦截非法会签改派 %s", r.describe())
+		}
+	}
+	// 两个席位一次改派，原审批人失去权限。改回后仍须两票通过，不把改派动作计为审批。
+	sub := firstString(h.ok("POST", "/user/new", f.admin, map[string]any{"user_email": "substitute@monthly.example.invalid", "password": "monthly-forms-test-password", "user_role": "internal_user", "team_id": f.team}).json(), "user_id")
+	grant(sub, "Alternate two", "quota.review")
+	run(f.admin, "reassign", map[string]any{"id": ticket, "version": 1, "reason": "共同休假", "replacements": []map[string]string{{"from": f.finance.id, "to": f.silent.id}, {"from": f.peer.id, "to": sub}}})
+	if h.do("POST", "/cycle-studio", f.finance.session, cmd("approve", map[string]any{"id": ticket, "version": 2, "reason": "stale"})).status < 400 {
+		t.Fatal("原审批人仍能表决")
+	}
+	run(f.admin, "reassign", map[string]any{"id": ticket, "version": 2, "reason": "恢复原分工", "replacements": []map[string]string{{"to": f.finance.id, "from": f.silent.id}, {"to": f.peer.id, "from": sub}}})
+	run(f.finance.session, "approve", map[string]any{"id": ticket, "version": 3, "reason": "reviewer one"})
 	if get(f.worker.session, "tickets")[0]["state"] != "pending" {
 		t.Fatal("会签提前通过")
 	}
-	run(f.peer.session, "approve", map[string]any{"id": ticket, "version": 2, "reason": "reviewer two"})
+	run(f.peer.session, "approve", map[string]any{"id": ticket, "version": 4, "reason": "reviewer two"})
 	if list := get(f.worker.session, "tickets"); list[0]["state"] != "applied" {
 		t.Fatalf("会签没有生效 %v", list)
 	}
@@ -178,7 +194,11 @@ func TestCycleStudioDispatch(t *testing.T) {
 		drafts = append(drafts, cmd("approve", map[string]any{"id": req, "version": 1, "reason": "allow"}))
 	}
 	// 换版后旧单使用提交时版本，新版本仅作用于新单据。
-	run(f.admin, "link", map[string]any{"kind": "increase", "template": flow, "previous": one})
+	revision := run(f.admin, "template", map[string]any{"kind": "flow", "name": "Increase", "version": 1, "spec": map[string]any{"steps": []any{map[string]any{"name": "New", "mode": "single", "reviewers": []string{f.peer.id}}}}})
+	if res := h.do("POST", "/cycle-studio", f.admin, cmd("link", map[string]any{"kind": "increase", "template": one, "previous": revision})); res.status != 409 {
+		t.Fatalf("旧版本覆盖了新流程 %s", res.describe())
+	}
+	run(f.admin, "link", map[string]any{"kind": "increase", "template": flow, "previous": revision})
 	done := make(chan reply, 2)
 	for _, draft := range drafts {
 		go func() { done <- h.do("POST", "/cycle-studio", f.finance.session, draft) }()
