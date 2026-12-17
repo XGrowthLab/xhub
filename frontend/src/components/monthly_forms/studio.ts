@@ -101,7 +101,21 @@ export type Workspace = {
     detail: string;
     reason: string;
   }[];
+  pool_options?: Workspace["pools"];
   pools: {
+    mode?: string;
+    version?: number;
+    fixed?: number;
+    suspended?: boolean;
+    derived?: number;
+    limit?: number | null;
+    original?: number | null;
+    manage?: boolean;
+    active?: boolean;
+    start?: string;
+    fingerprint?: string;
+    used?: number;
+    team_spent?: number;
     team: string;
     name: string;
     count: number;
@@ -163,6 +177,7 @@ export function awaitingVotes(t: Ticket) {
 export function useStudioText() {
   const { t, locale } = useI18n();
   return {
+    locale,
     s: (key: string, params?: Record<string, string | number>) => t("monthlyForms.studio." + key, params),
     date: (v?: string) => (v ? formatMonthlyDate(v, locale, "Asia/Shanghai") : "—"),
     money: (n: number) =>

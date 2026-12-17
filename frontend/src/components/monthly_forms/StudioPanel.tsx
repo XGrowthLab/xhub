@@ -5,22 +5,15 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { monthlyAPI } from "@/lib/http/monthlyForms";
 import { MonthlySelect, MonthlyErrorNotice } from "./MonthlyControls";
 import { Button } from "@/components/ui/button";
-import { useStudioText, box, hint, covers, type Operations } from "./studio";
+import { useStudioText, box, hint, type Operations } from "./studio";
 import type { MonthlyAction, MonthlyForm, MonthlyOrganization } from "./types";
 import { TemplateLibrary } from "./TemplateLibrary";
 import { Binding } from "./TeamPlans";
 import { DispatchBoard } from "./DispatchBoard";
-import { MyPlan, Inbox, PoolCards } from "./StudioInbox";
+import { MyPlan, Inbox } from "./StudioInbox";
 import { LoaderCircle, CheckCircle2 } from "lucide-react";
 
-/** 由额度周期页持有当前时间段。切换任务共用所选起止时间，跨页操作只传表单 ID，不共享勾选记录。 */
-type CycleNavigation = {
-  task: "plans" | "grants" | "pools";
-  windowKey: string;
-  select: (key: string) => void;
-  navigate: (tab: string, period?: string) => void;
-  openForm: (id?: string) => void;
-};
+import { PoolDashboard } from "./PoolDashboard";
 
 /** 单组织工作区。表单、批次与审批共享同一份即时快照；刷新失败时收起写入口。回执与参数绑定，防止网络重试重复扣发。 */
 export default function StudioPanel({
@@ -33,19 +26,23 @@ export default function StudioPanel({
   closed,
   go,
   focus,
-  navigation,
+  openLedger,
+  reviewTeam,
+  openPool,
   user,
 }: {
   org: MonthlyOrganization;
   accessToken: string;
-  mode: "mine" | "collection" | "cycles" | "approvals" | "flow" | "catalog";
+  mode: "mine" | "collection" | "grants" | "pools" | "plans" | "approvals" | "flow" | "catalog";
   form?: MonthlyForm;
   forms?: MonthlyForm[];
   user?: string;
   permissions?: MonthlyAction[];
   closed?: boolean;
   go?: (team: string) => void;
-  navigation?: CycleNavigation;
+  openLedger?: () => void;
+  reviewTeam?: (team: string) => void;
+  openPool?: () => void;
   focus?: { start: string; form: string; team: string };
 }) {
   const { s: translate } = useStudioText(),
@@ -95,8 +92,9 @@ export default function StudioPanel({
       setDone(body.action === "preflight" ? "" : message);
       await cache.invalidateQueries({
         predicate: (q) =>
-          ["monthly-forms", "monthly-detail", "cycle-studio", "monthly-entries"].includes(String(q.queryKey[0])) ||
-          String(q.queryKey[0]).startsWith("budget-cycle"),
+          ["pool-history", "monthly-forms", "monthly-detail", "cycle-studio", "monthly-entries"].includes(
+            String(q.queryKey[0]),
+          ) || String(q.queryKey[0]).startsWith("budget-cycle"),
       });
       return true;
     } catch (err) {
@@ -155,10 +153,14 @@ export default function StudioPanel({
         </section>
       )}
       {mode === "flow" && <TemplateLibrary {...ops} kind="flow" />}
-      {mode === "cycles" && navigation && <GrantWindow ops={ops} focus={focus} navigation={navigation} />}
+      {mode === "plans" && <TemplateLibrary {...ops} kind="plan" />}
+      {mode === "pools" && <PoolDashboard {...ops} initialTeam={focus?.team} />}
+      {mode === "grants" && <GrantWindow ops={ops} focus={focus} openLedger={openLedger} openPool={openPool} />}
       {mode === "collection" && form?.studio && (
         <>
-          {form.status === "draft" && form.permissions?.includes("cycle.confirm") && <Binding {...ops} form={form} />}
+          {form.status === "draft" && form.permissions?.includes("cycle.confirm") && (
+            <Binding {...ops} form={form} review={reviewTeam} />
+          )}
           {form.status === "published" && !form.voided && (
             <MonthlyEntries
               key={form.id + String(closed)}
@@ -218,34 +220,24 @@ export function scopedPeriods(ops: Operations, choice: string) {
   return periods;
 }
 
-/** 根据上层任务与时段显示一项操作。未绑定草稿仅可用于下期，切换时段重置预检回执的界面状态，部门池独立展示。 */
+/** 在独立发放入口按时间和表单锁定范围。跨页核对只传当前表单与团队，不复用旧勾选或预检凭据。 */
 function GrantWindow({
   ops,
-  focus,
-  navigation,
+  focus: initial,
+  openLedger,
+  openPool,
 }: {
   ops: Operations;
   focus?: { start: string; form: string; team: string };
-  navigation: CycleNavigation;
+  openLedger?: () => void;
+  openPool?: () => void;
 }) {
-  const { org, data } = ops,
+  const { data } = ops,
     { date, s: translate } = useStudioText(),
     now = data.observedAt;
-  const [library, setLibrary] = useState(false);
-  const { task, select, navigate, windowKey, openForm } = navigation;
-  if (task === "pools")
-    return data.pools.length ? <PoolCards {...ops} /> : <p className={box}>{translate("emptyPools")}</p>;
-  const plans = task === "plans";
-  const canEdit = plans && covers(org, "cycle.confirm");
-  if (canEdit && library)
-    return (
-      <>
-        <Button variant="ghost" onClick={() => setLibrary(false)}>
-          ← {translate("backToPlans")}
-        </Button>
-        <TemplateLibrary {...ops} kind="plan" />
-      </>
-    );
+  const [windowKey, choose] = useState("");
+  const focus = windowKey ? undefined : initial;
+  const select = choose;
   const ends = new Map(ops.forms.filter((f) => f.linked && !f.voided).map((f) => [f.id, f.period_end]));
   const nextKey = data.next ? grantKey(data.next, data.end) : "";
   const desired = windowKey === "next" ? nextKey : windowKey;
@@ -294,44 +286,24 @@ function GrantWindow({
           <p className={hint}>{translate(choice ? "periodUnavailable" : "noCycle")}</p>
         )}
         <div className="flex flex-wrap gap-2">
-          {canEdit && (
-            <Button variant="outline" size="sm" onClick={() => setLibrary(true)}>
-              {translate("planLibrary")}
+          {openPool && (
+            <Button size="sm" variant="outline" onClick={openPool}>
+              {translate("checkPool")}
             </Button>
           )}
-          {plans && nextKey && !next && (
-            <Button size="sm" variant="outline" onClick={() => select(nextKey)}>
-              {translate("configureNext")}
-            </Button>
-          )}
-          {plans && next && org.permissions.includes("form.write") && (
-            <Button size="sm" onClick={() => openForm()}>
-              {translate("createDraft")}
-            </Button>
-          )}
-          {plans && selected && scoped.data.rows.some((r) => r.state !== "collecting") && (
-            <Button size="sm" onClick={() => navigate("grants", selected.key)}>
-              {translate("toDispatch")} →
-            </Button>
-          )}
-          {!plans && selected && org.permissions.includes("cycle.confirm") && (
-            <Button size="sm" variant="outline" onClick={() => navigate("plans", selected.key)}>
-              {translate("viewPlans")}
+          {openLedger && (
+            <Button size="sm" variant="outline" onClick={openLedger}>
+              {translate("ledger")}
             </Button>
           )}
         </div>
       </div>
       {selected && (
-        <div key={selected.key} className="monthly-arrival space-y-4">
-          {plans ? (
-            <Binding {...scoped} openForm={openForm} />
-          ) : (
-            <DispatchBoard
-              {...scoped}
-              focus={focus && scoped.data.rows.some((row) => row.form === focus.form) ? focus : undefined}
-            />
-          )}
-        </div>
+        <DispatchBoard
+          key={selected.key}
+          {...scoped}
+          focus={focus && scoped.data.rows.some((row) => row.form === focus.form) ? focus : undefined}
+        />
       )}
     </>
   );

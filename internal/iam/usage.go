@@ -488,7 +488,11 @@ func addScopeSpend(s *xorm.Session, r UsageRecord) error {
 		// 迟到或重放的旧周期事件仍写历史明细及其他层级，但不再次占组织或个人当前周期。
 		query := "UPDATE " + t.table + " SET spend = spend + ? WHERE id = ?"
 		args := []any{r.Cost, t.id}
-		if t.table == "organizations" || t.table == "users" {
+		// 团队切回累计模式时还需旧账余额。跨期迟到的费用只增加历史累计，不能再次占用本期。
+		if t.table == "teams" {
+			query = "UPDATE teams SET spend=spend+CASE WHEN budget_period_start>? THEN 0 ELSE CAST(? AS NUMERIC) END,cycle_carried=cycle_carried+CASE WHEN budget_period_start>? THEN CAST(? AS NUMERIC) ELSE 0 END WHERE id=?"
+			args = []any{r.TS, r.Cost, r.TS, r.Cost, t.id}
+		} else if t.table == "organizations" || t.table == "users" {
 			query += " AND (budget_period_start IS NULL OR budget_period_start <= ?)"
 			args = append(args, r.TS)
 		}
@@ -524,6 +528,16 @@ func addBatchScopeSpend(s *xorm.Session, ids []string) error {
 			"SELECT owner.id, SUM(e.cost) AS cost FROM usage_events e JOIN " + scope.table +
 			" AS owner ON owner.id = e." + scope.column + " WHERE e.request_id IN (" + bind +
 			") AND owner.id <> ''" + period + " GROUP BY owner.id) AS totals WHERE dest.id = totals.id"
+		if scope.table == "teams" {
+			// 批量和逐条入账同样先去重再按请求开始时刻归期。锁定团队行后再读取边界，避免跨期并发结算错计。
+			args[0] = `WITH locked AS MATERIALIZED (SELECT id,budget_period_start FROM teams WHERE id IN (SELECT team_id FROM usage_events WHERE request_id IN (` + bind + `)) ORDER BY id FOR UPDATE),
+ amounts AS (SELECT t.id,SUM(CASE WHEN t.budget_period_start>e.ts THEN 0 ELSE e.cost END) AS current_cost,SUM(CASE WHEN t.budget_period_start>e.ts THEN e.cost ELSE 0 END) AS past_cost FROM locked t JOIN usage_events e ON e.team_id=t.id WHERE e.request_id IN (` + bind + `) GROUP BY t.id)
+ UPDATE teams SET spend=spend+a.current_cost,cycle_carried=cycle_carried+a.past_cost FROM amounts a WHERE teams.id=a.id`
+			if _, err := s.Exec(append(args, args[1:]...)...); err != nil {
+				return mapErr(err)
+			}
+			continue
+		}
 		if _, err := s.Exec(args...); err != nil {
 			return mapErr(err)
 		}

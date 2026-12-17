@@ -11,6 +11,7 @@ import (
 
 // teamRow reads one team together with the caller's role, if any.
 type teamRow struct {
+	CycleMode      string   `xorm:"'cycle_mode'"`
 	RPMLimit       *int     `xorm:"'rpm_limit'" json:"rpm_limit"`
 	TPMLimit       *int     `xorm:"'tpm_limit'" json:"tpm_limit"`
 	ID             string   `xorm:"'id'"`
@@ -378,7 +379,7 @@ func (db *DB) ListTeams(ctx context.Context, userID, organizationID string) ([]T
 	var rows []teamRow
 	if userID == "" {
 		err := s.Table("teams").
-			Select("id, organization_id, name, description, status, rpm_limit, tpm_limit, max_budget, spend, created_at, updated_at, '' AS role").
+			Select("id, organization_id, name, description, status, rpm_limit, tpm_limit, max_budget, cycle_mode, spend, created_at, updated_at, '' AS role").
 			Where("? = '' OR organization_id = ?", organizationID, organizationID).
 			Asc("name", "id").Find(&rows)
 		if err != nil {
@@ -388,7 +389,7 @@ func (db *DB) ListTeams(ctx context.Context, userID, organizationID string) ([]T
 		err := s.Table("teams").Alias("t").
 			Join("INNER", "team_members m", "m.team_id = t.id").
 			Select("t.id AS id, t.organization_id AS organization_id, t.name AS name, t.description AS description, t.status AS status, "+
-				"t.rpm_limit AS rpm_limit, t.tpm_limit AS tpm_limit, t.max_budget AS max_budget, t.spend AS spend, t.created_at AS created_at, t.updated_at AS updated_at, m.role AS role").
+				"t.rpm_limit AS rpm_limit, t.tpm_limit AS tpm_limit, t.max_budget AS max_budget, t.cycle_mode AS cycle_mode, t.spend AS spend, t.created_at AS created_at, t.updated_at AS updated_at, m.role AS role").
 			Where("m.user_id = ? AND (? = '' OR t.organization_id = ?)", userID, organizationID, organizationID).
 			Asc("t.name", "t.id").Find(&rows)
 		if err != nil {
@@ -399,7 +400,7 @@ func (db *DB) ListTeams(ctx context.Context, userID, organizationID string) ([]T
 	for _, r := range rows {
 		out = append(out, TeamWithRole{
 			Team: Team{ID: r.ID, OrganizationID: r.OrganizationID, Name: r.Name, Description: r.Description,
-				Status: r.Status, MaxBudget: r.MaxBudget, Spend: r.Spend, RPMLimit: r.RPMLimit, TPMLimit: r.TPMLimit,
+				Status: r.Status, CycleMode: r.CycleMode, MaxBudget: r.MaxBudget, Spend: r.Spend, RPMLimit: r.RPMLimit, TPMLimit: r.TPMLimit,
 				CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt},
 			Role: r.Role,
 		})
@@ -469,6 +470,14 @@ func (db *DB) AdminUpdateTeam(ctx context.Context, by Actor, id string, status *
 			patch.Status, cols = *status, append(cols, "status")
 		}
 		if maxBudget != nil {
+			current, err := getTeam(ctx, s, id)
+			if err != nil {
+				return err
+			}
+			// 周期模式仅能在部门池内改上限。允许其他团队设置回传未改变的预算。
+			if isMonthlyTeam(current.CycleMode) && (*maxBudget == nil || current.MaxBudget == nil || **maxBudget != *current.MaxBudget) {
+				return ErrInvalid
+			}
 			patch.MaxBudget, cols = *maxBudget, append(cols, "max_budget")
 		}
 		if models != nil {
@@ -517,6 +526,9 @@ func (db *DB) MoveTeam(ctx context.Context, by Actor, id, organizationID string)
 		current, err := getTeam(ctx, s, id)
 		if err != nil {
 			return err
+		}
+		if isMonthlyTeam(current.CycleMode) && current.OrganizationID != organizationID {
+			return ErrInvalid
 		}
 		if err := checkOrganizationModels(s, organizationID, current.Models); err != nil {
 			return err
@@ -728,7 +740,7 @@ func (db *DB) ListVisibleTeams(ctx context.Context, userID, organizationID strin
 	err := s.Table("teams").Alias("t").
 		Join("LEFT", "team_members m", "m.team_id = t.id AND m.user_id = ?", userID).
 		Select("t.id AS id, t.organization_id AS organization_id, t.name AS name, t.description AS description, t.status AS status, "+
-			"t.rpm_limit AS rpm_limit, t.tpm_limit AS tpm_limit, t.max_budget AS max_budget, t.spend AS spend, t.created_at AS created_at, t.updated_at AS updated_at, COALESCE(m.role, '') AS role").
+			"t.rpm_limit AS rpm_limit, t.tpm_limit AS tpm_limit, t.max_budget AS max_budget, t.cycle_mode AS cycle_mode, t.spend AS spend, t.created_at AS created_at, t.updated_at AS updated_at, COALESCE(m.role, '') AS role").
 		Where("(m.user_id IS NOT NULL OR t.organization_id IN (SELECT organization_id FROM organization_members WHERE user_id = ? AND role = ?)) AND (? = '' OR t.organization_id = ?)",
 			userID, OrgAdmin, organizationID, organizationID).
 		Asc("t.name", "t.id").Find(&rows)
@@ -739,7 +751,7 @@ func (db *DB) ListVisibleTeams(ctx context.Context, userID, organizationID strin
 	for _, r := range rows {
 		out = append(out, TeamWithRole{
 			Team: Team{ID: r.ID, OrganizationID: r.OrganizationID, Name: r.Name, Description: r.Description,
-				Status: r.Status, MaxBudget: r.MaxBudget, Spend: r.Spend, RPMLimit: r.RPMLimit, TPMLimit: r.TPMLimit,
+				Status: r.Status, CycleMode: r.CycleMode, MaxBudget: r.MaxBudget, Spend: r.Spend, RPMLimit: r.RPMLimit, TPMLimit: r.TPMLimit,
 				CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt},
 			Role: r.Role,
 		})

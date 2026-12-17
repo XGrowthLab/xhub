@@ -13,13 +13,16 @@ import (
 // budgetCycleBody 是周期预览与保存的组织边界和完整配置；未知字段由 monthlyBody 拒绝。
 // 金额只配置个人周期，上级组织、团队与密钥的预算规则均不由此输入改变。
 type budgetCycleBody struct {
-	OrganizationID string                    `json:"organization_id"`
-	Schedule       *budgetCycleScheduleBody  `json:"schedule"`
-	DefaultBudget  *float64                  `json:"default_budget"`
-	UserIDs        []string                  `json:"user_ids"`
-	Overrides      []budgetCycleOverrideBody `json:"overrides"`
-	Revision       int64                     `json:"revision"`
-	Enabled        *bool                     `json:"enabled"`
+	OrganizationID string `json:"organization_id"`
+
+	FromForms       bool                      `json:"from_forms,omitempty"`
+	FinishPublished bool                      `json:"finish_published,omitempty"`
+	Schedule        *budgetCycleScheduleBody  `json:"schedule"`
+	DefaultBudget   *float64                  `json:"default_budget"`
+	UserIDs         []string                  `json:"user_ids"`
+	Overrides       []budgetCycleOverrideBody `json:"overrides"`
+	Revision        int64                     `json:"revision"`
+	Enabled         *bool                     `json:"enabled"`
 }
 
 // budgetCycleScheduleBody 区分显式午夜/月底与漏传字段，防止残缺JSON改变刷新时间；仅HTTP解析使用。
@@ -62,7 +65,7 @@ func (b budgetCycleBody) input() (iam.BudgetCycleInput, error) {
 		overrides[i] = iam.BudgetCycleOverride{UserID: override.UserID, Budget: *override.Budget}
 	}
 	schedule := iam.BudgetCycleSchedule{Day: *b.Schedule.Day, Hour: *b.Schedule.Hour, Minute: *b.Schedule.Minute, Timezone: b.Schedule.Timezone}
-	return iam.BudgetCycleInput{Schedule: schedule, DefaultBudget: *b.DefaultBudget, UserIDs: b.UserIDs, Overrides: overrides, Revision: b.Revision, Enabled: *b.Enabled}, nil
+	return iam.BudgetCycleInput{Schedule: schedule, DefaultBudget: *b.DefaultBudget, UserIDs: b.UserIDs, Overrides: overrides, Revision: b.Revision, Enabled: *b.Enabled, FromForms: b.FromForms, FinishPublished: b.FinishPublished}, nil
 }
 
 // BudgetCycles 查询当前组织的周期概览或保存未来生效规则；只接受登录会话，不接受API Key。

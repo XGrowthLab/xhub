@@ -38,6 +38,7 @@ type RouteStage struct {
 	Reviewers int    `json:"reviewers"`
 }
 type StudioResult struct {
+	Trend    []PoolSample `json:"trend,omitempty"`
 	Path     []RouteStage `json:"path,omitempty"`
 	FlowName string       `json:"flow_name,omitempty"`
 	ID       string       `json:"id"`
@@ -58,15 +59,16 @@ func (cycleReceipt) TableName() string { return "cycle_receipts" }
 
 // CycleStudioView 仅含当前用户有权看到的模板、待办、发放记录和当前周期信息。
 type CycleStudioView struct {
-	Resources []TeamModelScope `json:"resources"`
-	Templates []CycleTemplate  `json:"templates"`
-	Links     []CycleLink      `json:"links"`
-	Rows      []DispatchRow    `json:"rows"`
-	History   []CycleDispatch  `json:"history"`
-	Tickets   []CycleTicket    `json:"tickets"`
-	Pools     []CyclePool      `json:"pools"`
-	Next      *time.Time       `json:"next,omitempty"`
-	End       *time.Time       `json:"end,omitempty"`
+	Resources   []TeamModelScope `json:"resources"`
+	Templates   []CycleTemplate  `json:"templates"`
+	Links       []CycleLink      `json:"links"`
+	Rows        []DispatchRow    `json:"rows"`
+	History     []CycleDispatch  `json:"history"`
+	Tickets     []CycleTicket    `json:"tickets"`
+	PoolOptions []CyclePool      `json:"pool_options,omitempty"`
+	Pools       []CyclePool      `json:"pools"`
+	Next        *time.Time       `json:"next,omitempty"`
+	End         *time.Time       `json:"end,omitempty"`
 }
 
 // TeamModelScope 只返回授权团队在管理面配置的公开模型名，不含凭据、端点或调用权。
@@ -98,7 +100,7 @@ func (db *DB) CycleStudio(ctx context.Context, by Actor, org string) (*CycleStud
 	if err != nil {
 		return nil, err
 	}
-	if ok && p.Enabled {
+	if ok && p.Enabled && (p.StopAfter == nil || p.NextRunAt.Before(*p.StopAfter)) {
 		end, err := budgetCycleNext(p.NextRunAt, p.Schedule)
 		if err != nil {
 			return nil, err
@@ -124,6 +126,9 @@ func (db *DB) ChangeCycleStudio(ctx context.Context, by Actor, in StudioCommand)
 	var out StudioResult
 	if !monthlyOptionID.MatchString(in.Receipt) || !quotaText(in.Reason, 1000, false) || !budgetCycleAmount(in.Amount) {
 		return out, monthlyError("monthly_invalid", "receipt")
+	}
+	if in.Action == "pool_history" {
+		return db.poolHistory(ctx, by, in)
 	}
 	if in.Action == "preview" {
 		// 预览使用只读快照，复用提交时的权限/人数/限额校验，但不会创建单据、重置预算或占用改选次数。
@@ -174,6 +179,9 @@ func (db *DB) ChangeCycleStudio(ctx context.Context, by Actor, in StudioCommand)
 		}
 		now := db.BudgetCycleNow()
 		switch in.Action {
+		case "pool_policy":
+			out.ID = in.Team
+			err = saveTeamPool(s, a, in, now)
 		case "template", "bind", "unbind", "link":
 			out.ID, err = templateCommand(s, a, in, now)
 		case "preflight", "verify", "confirm", "retry":
@@ -363,7 +371,7 @@ func templateCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now ti
 		if err != nil {
 			return "", err
 		}
-		if !ok || !p.Enabled || !p.NextRunAt.After(now) || f.ClosesAt.After(p.NextRunAt) || t.Kind != "plan" {
+		if !ok || !p.Enabled || p.StopAfter != nil || !p.NextRunAt.After(now) || f.ClosesAt.After(p.NextRunAt) || t.Kind != "plan" {
 			return "", monthlyError("monthly_cycle_mismatch", "period_start")
 		}
 		end, err := budgetCycleNext(p.NextRunAt, p.Schedule)

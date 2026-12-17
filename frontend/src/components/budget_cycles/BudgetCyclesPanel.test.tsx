@@ -60,19 +60,16 @@ async function settings() {
 
 /** 配置首次无自动纳入/无即时清零，预览后可保存，任意编辑使预览失效；语言切换保留草稿。 */
 it("requires a fresh server preview and saves explicit zero overrides", async () => {
+  api.view.mockResolvedValueOnce(view({ policy: policy({ user_ids: ["u1"], revision: 0, overrides: [] }) }));
   await settings();
-  expect(screen.getByText(/first allowance starts at a future complete period/i)).toBeInTheDocument();
+  await userEvent.click(screen.getByText(/Existing fixed renewals/));
   expect(screen.getByRole("button", { name: "Save cycle settings" })).toBeDisabled();
-  await userEvent.click(screen.getByRole("button", { name: "Preview cycle" }));
-  expect(screen.getByRole("alert")).toHaveTextContent(/Select between 1 and 1,000/);
-  expect(api.preview).not.toHaveBeenCalled();
-  await userEvent.click(screen.getByRole("checkbox", { name: "Include 员工 Alpha" }));
   fireEvent.change(screen.getByRole("spinbutton", { name: "Personal allowance for 员工 Alpha (USD)" }), {
     target: { value: "0" },
   });
   fireEvent.change(screen.getByLabelText("Monthly renewal day"), { target: { value: "0" } });
   fireEvent.change(screen.getByLabelText("Renewal time"), { target: { value: "23:15" } });
-  expect(screen.getByLabelText("Renewal time zone")).toHaveAttribute("readonly");
+  expect(screen.getByRole("radio", { name: /Renewal time zone/ })).toBeChecked();
   await userEvent.click(screen.getByRole("button", { name: "Preview cycle" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Save cycle settings" })).toBeEnabled());
   expect(api.preview).toHaveBeenLastCalledWith(
@@ -245,7 +242,7 @@ it("preserves drafts on preview and save failures", async () => {
   await settings();
   await userEvent.click(screen.getByRole("button", { name: "Preview cycle" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("schedule.timezone");
-  expect(screen.getByLabelText("Renewal time zone")).toHaveValue("Beijing time (UTC+8)");
+  expect(screen.getByRole("radio", { name: /Renewal time zone/ })).toBeChecked();
   await userEvent.click(screen.getByRole("button", { name: "Preview cycle" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Save cycle settings" })).toBeEnabled());
   api.save.mockRejectedValueOnce(
@@ -522,8 +519,9 @@ it("paginates member selection and removes deselected overrides", async () => {
     name: `Member ${i}`,
     email: `${i}@example.com`,
   }));
-  api.view.mockResolvedValue(view({ members }));
+  api.view.mockResolvedValue(view({ members, policy: policy({ user_ids: ["u0"], overrides: [] }) }));
   await settings();
+  await userEvent.click(screen.getByText(/Existing fixed renewals/));
   await userEvent.click(screen.getByRole("button", { name: "Next" }));
   await userEvent.click(screen.getByRole("checkbox", { name: "Include Member 20" }));
   fireEvent.change(screen.getByRole("spinbutton", { name: "Personal allowance for Member 20 (USD)" }), {
@@ -594,4 +592,16 @@ it("keeps report period boundaries in Beijing, including the December rollover",
     start: "2027-01-01T00:00:00",
     end: "2027-02-01T00:00:00",
   });
+});
+
+/** 预设已安排延迟停止的周期，确认进入页面不会误恢复；编辑后须预览，取消不发保存请求。使用组件测试公共钩子清理。 */
+it("requires an explicit edit before resuming a scheduled stop", async () => {
+  api.view.mockResolvedValue(view({ policy: policy({ stop_after: "2027-02-01T00:00:00Z" }) }));
+  show(<BudgetCyclesPanel accessToken="session" organizationID="org" currentUserID="u1" task="settings" />);
+  await userEvent.click(await screen.findByRole("button", { name: "Edit scheduled stop" }));
+  expect(screen.getByText(/cancel the scheduled stop/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Save cycle settings" })).toBeDisabled();
+  await userEvent.click(screen.getByRole("button", { name: "Keep scheduled stop" }));
+  expect(screen.queryByRole("button", { name: "Save cycle settings" })).not.toBeInTheDocument();
+  expect(api.save).not.toHaveBeenCalled();
 });

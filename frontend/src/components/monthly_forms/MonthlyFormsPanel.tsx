@@ -1,12 +1,23 @@
 "use client";
 
 import { uiHref } from "@/utils/uiHref";
+import { PlanOptions } from "./TeamPlans";
 import StudioPanel from "./StudioPanel";
 import { LifecycleActions, AudiencePreview } from "./Lifecycle";
 import BenefitPanel from "./BenefitPanel";
 import { useCallback, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Building2, CalendarClock, ClipboardList, FolderOpen, Plus, ShieldCheck, TrendingUp } from "lucide-react";
+import {
+  Wallet,
+  Send,
+  Building2,
+  CalendarClock,
+  ClipboardList,
+  FolderOpen,
+  Plus,
+  ShieldCheck,
+  TrendingUp,
+} from "lucide-react";
 import { useI18n } from "@/i18n";
 import { monthlyAPI } from "@/lib/http/monthlyForms";
 import { ConsolePageHeader } from "@/components/console/ConsolePrimitives";
@@ -41,7 +52,7 @@ export function initialMonthlyTask(org?: MonthlyOrganization) {
   if (!org.can_manage_roles && permissions.includes("quota.review")) return "approvals";
   if (permissions.some((p) => p.startsWith("entry.") || p.startsWith("form.") || p === "usage.export"))
     return "collection";
-  if (permissions.includes("cycle.confirm")) return "budget-cycles";
+  if (permissions.includes("cycle.confirm")) return "grants";
   return "mine";
 }
 
@@ -89,6 +100,8 @@ export default function MonthlyFormsPanel({
   const [focus, setFocus] = useState<{ start: string; form: string; team: string }>();
   /** 按组织和页签记录所选表单，切回后仍须在已授权列表中命中。 */
 
+  const [library, setLibrary] = useState(false);
+  const [ledger, setLedger] = useState(false);
   const [editor, setEditor] = useState<MonthlyForm | "new" | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -118,7 +131,15 @@ export default function MonthlyFormsPanel({
         action === "cycle.confirm",
     ),
   );
-  const viewAllowed = (view !== "roles" || organization?.can_manage_roles) && (view !== "collection" || canCollect);
+  const canGrant = organization?.permissions.includes("cycle.confirm");
+  const canPool = organization?.permissions.some((p) => p === "pool.request" || p === "pool.read");
+  const canSchedule = organization?.can_manage_roles;
+  const viewAllowed =
+    (view !== "budget-cycles" || canSchedule) &&
+    (view !== "grants" || canGrant) &&
+    (view !== "pools" || canPool) &&
+    (view !== "roles" || organization?.can_manage_roles) &&
+    (view !== "collection" || canCollect);
   const activeView = viewAllowed && view ? view : initialMonthlyTask(organization);
   const selectionKey = organization?.id + ":" + activeView;
   const selectedID = selection[selectionKey] ?? "";
@@ -127,8 +148,9 @@ export default function MonthlyFormsPanel({
   let taskHint = "employeeTask";
   if (activeView === "approvals")
     taskHint = organization?.permissions.includes("quota.review") ? "reviewTask" : "requestTask";
-  if (activeView === "budget-cycles")
-    taskHint = organization?.permissions.includes("cycle.confirm") ? "periodTask" : "balanceTask";
+  if (activeView === "budget-cycles") taskHint = "templateTask";
+  if (activeView === "grants") taskHint = "grantTask";
+  if (activeView === "pools") taskHint = "poolTask";
   if (activeView === "collection") {
     taskHint = "readTask";
     if (canCreate) taskHint = "manageTask";
@@ -142,7 +164,7 @@ export default function MonthlyFormsPanel({
     enabled: Boolean(
       accessToken &&
         organization &&
-        (activeView === "mine" || activeView === "collection" || (activeView === "budget-cycles" && canCollect)),
+        (activeView === "mine" || activeView === "collection" || (activeView === "grants" && canCollect)),
     ),
     retry: false,
   });
@@ -152,14 +174,13 @@ export default function MonthlyFormsPanel({
   const detail = useQuery({
     queryKey: ["monthly-detail", accessToken, selected?.id],
     queryFn: () => monthlyAPI.detail(accessToken!, selected!.id),
-    enabled: Boolean(
-      accessToken &&
-        selected &&
-        (activeView === "mine" || activeView === "collection" || (activeView === "budget-cycles" && canCollect)),
-    ),
+    enabled: Boolean(accessToken && selected && (activeView === "mine" || activeView === "collection")),
     retry: false,
   });
   const form = detail.data?.form.id === selected?.id ? detail.data?.form : undefined;
+  // 提前截止可能使开始与结束落在同一分钟，只有这时才展开秒数。
+  const briefWindow =
+    !!form && Math.floor(Date.parse(form.opens_at) / 60000) === Math.floor(Date.parse(form.closes_at) / 60000);
   const permissions = detail.data?.permissions ?? [];
   const refetchDetail = detail.refetch;
   const refreshDetail = useCallback(() => {
@@ -186,6 +207,8 @@ export default function MonthlyFormsPanel({
   const changeView = (next: string) => {
     if (next !== "approvals") setLegacyOrg("");
     setView(next);
+    setLibrary(false);
+    setLedger(false);
     setFocus(undefined);
     setEditor(null);
     setPublishing(false);
@@ -295,10 +318,24 @@ export default function MonthlyFormsPanel({
                   {t("monthlyForms.collection")}
                 </TabsTrigger>
               )}
-              <TabsTrigger value="budget-cycles">
-                <CalendarClock aria-hidden />
-                {t("budgetCycles.title")}
-              </TabsTrigger>
+              {canSchedule && (
+                <TabsTrigger value="budget-cycles">
+                  <CalendarClock aria-hidden />
+                  {t("monthlyForms.studio.calendar")}
+                </TabsTrigger>
+              )}
+              {canGrant && (
+                <TabsTrigger value="grants">
+                  <Send aria-hidden />
+                  {t("monthlyForms.studio.issueTab")}
+                </TabsTrigger>
+              )}
+              {canPool && (
+                <TabsTrigger value="pools">
+                  <Wallet aria-hidden />
+                  {t("monthlyForms.studio.pools")}
+                </TabsTrigger>
+              )}
               <TabsTrigger value="approvals">
                 <TrendingUp aria-hidden />
                 {t("monthlyForms.studio.requests")}
@@ -308,7 +345,7 @@ export default function MonthlyFormsPanel({
               .filter((tab) => tab === "mine" || canCollect)
               .map((tab) => (
                 <TabsContent key={tab} value={tab} className="monthly-form-pane min-w-0 space-y-4">
-                  <div className="flex flex-wrap items-end justify-between gap-3 empty:hidden">
+                  <div className="flex flex-wrap items-end gap-3 empty:hidden">
                     {tab === "collection" && canCreate && (!selected || selected.status === "draft") && (
                       <p
                         className={`text-sm leading-6 text-muted-foreground ${selected ? "order-last basis-full" : "max-w-2xl flex-1 basis-64 self-center"}`}
@@ -317,7 +354,7 @@ export default function MonthlyFormsPanel({
                       </p>
                     )}
                     {(forms.data?.forms.length ?? 0) > 0 && (
-                      <label className="grid min-w-0 max-w-lg flex-1 gap-2 text-sm font-medium">
+                      <label className="mr-auto grid min-w-0 w-full max-w-lg gap-2 text-sm font-medium md:flex-1">
                         {t("monthlyForms.selectForm")}
                         <MonthlySelect value={selected?.id ?? ""} onChange={(event) => selectForm(event.target.value)}>
                           {forms.data!.forms.map((item) => (
@@ -336,6 +373,17 @@ export default function MonthlyFormsPanel({
                           ))}
                         </MonthlySelect>
                       </label>
+                    )}
+                    {tab === "mine" && (
+                      <Button variant="outline" onClick={() => setLedger(true)}>
+                        <Wallet aria-hidden />
+                        {t("monthlyForms.studio.ledger")}
+                      </Button>
+                    )}
+                    {tab === "collection" && organization.permissions.includes("cycle.confirm") && (
+                      <Button variant="outline" onClick={() => setLibrary(true)}>
+                        {t("monthlyForms.studio.planLibrary")}
+                      </Button>
                     )}
                     {tab === "collection" && organization.permissions.includes("form.write") && (
                       <Button onClick={() => setEditor("new")}>
@@ -474,8 +522,8 @@ export default function MonthlyFormsPanel({
                                   {t("monthlyForms.studio.collectTime")}
                                 </dt>
                                 <dd className="mt-1 tabular-nums">
-                                  {formatMonthlyDate(form.opens_at, locale, "Asia/Shanghai")} —{" "}
-                                  {formatMonthlyDate(form.closes_at, locale, "Asia/Shanghai")}
+                                  {formatMonthlyDate(form.opens_at, locale, "Asia/Shanghai", briefWindow)} —{" "}
+                                  {formatMonthlyDate(form.closes_at, locale, "Asia/Shanghai", briefWindow)}
                                 </dd>
                               </div>
                               {form.linked ? (
@@ -521,51 +569,58 @@ export default function MonthlyFormsPanel({
                               </div>
                             </dl>
                           )}
-                          <details open={form.status === "draft" || !form.studio}>
-                            <summary className="cursor-pointer text-sm font-medium text-primary">
-                              {t("monthlyForms.studio.optionDetails", { n: form.options.length })}
-                            </summary>
-                            <div className="flex flex-wrap gap-2">
-                              {form.options.map((option) => (
-                                <span key={option.id} className="rounded-full bg-muted px-3 py-1 text-xs">
-                                  {option.label}
-                                  {form.linked && option.amount_usd != null && (
-                                    <> · {dollars.format(option.amount_usd)}</>
-                                  )}
-                                  {option.note && <> · {option.note}</>}
-                                  {option.reimbursement_text && <> · {option.reimbursement_text}</>}
-                                  {option.id === form.default_option_id && <> · {t("monthlyForms.defaultBadge")}</>}
-                                </span>
-                              ))}
-                            </div>
-                          </details>
+                          {form.studio && form.linked ? (
+                            <PlanOptions options={form.options} defaultID={form.default_option_id} />
+                          ) : (
+                            <details open={form.status === "draft" || !form.studio}>
+                              <summary className="cursor-pointer text-sm font-medium text-primary">
+                                {t("monthlyForms.studio.optionDetails", { n: form.options.length })}
+                              </summary>
+                              <div className="flex flex-wrap gap-2">
+                                {form.options.map((option) => (
+                                  <span key={option.id} className="rounded-full bg-muted px-3 py-1 text-xs">
+                                    {option.label}
+                                    {form.linked && option.amount_usd != null && (
+                                      <> · {dollars.format(option.amount_usd)}</>
+                                    )}
+                                    {option.note && <> · {option.note}</>}
+                                    {option.reimbursement_text && <> · {option.reimbursement_text}</>}
+                                    {option.id === form.default_option_id && <> · {t("monthlyForms.defaultBadge")}</>}
+                                  </span>
+                                ))}
+                              </div>
+                            </details>
+                          )}
                           {form.status === "published" &&
                             permissions.includes("form.publish") &&
                             (!form.linked || organization.can_manage_roles) && (
-                              <details className="text-sm">
-                                <summary className="cursor-pointer text-muted-foreground">
-                                  {t("monthlyForms.studio.manageForm")}
-                                </summary>
-                                <LifecycleActions
-                                  key={"actions-" + form.id}
-                                  form={form}
-                                  now={now}
-                                  accessToken={accessToken}
-                                  refresh={refreshState}
-                                />
-                              </details>
+                              <LifecycleActions
+                                key={"actions-" + form.id}
+                                form={form}
+                                now={now}
+                                accessToken={accessToken}
+                                refresh={refreshState}
+                              />
                             )}
                         </section>
                         {form.studio && (
                           <StudioPanel
                             key={"roster-" + form.id}
                             mode="collection"
+                            reviewTeam={
+                              canPool
+                                ? (team) => {
+                                    changeView("pools");
+                                    setFocus({ form: form.id, start: form.period_start, team });
+                                  }
+                                : undefined
+                            }
                             permissions={permissions}
                             closed={monthlyFormState(form, now) === "closed"}
                             go={
                               form.linked && permissions.includes("cycle.confirm")
                                 ? (team) => {
-                                    changeView("budget-cycles");
+                                    changeView("grants");
                                     setFocus({ form: form.id, team, start: form.period_start });
                                   }
                                 : undefined
@@ -624,26 +679,66 @@ export default function MonthlyFormsPanel({
                     </>
                   )}
                 </TabsContent>
-                <TabsContent value="budget-cycles" className="min-w-0">
-                  <BudgetCyclesPanel
-                    key={organization.id}
-                    organizationID={organization.id}
-                    currentUserID={currentUserID}
-                    accessToken={accessToken}
-                    teamNames={organization.teams}
-                    canExport={organization.permissions.includes("usage.export")}
-                    studio={{
-                      org: organization,
-                      forms: forms.data?.forms ?? [],
-                      focus,
-                      openForm: (id) => {
-                        changeView("collection");
-                        if (id) setSelection((prev) => ({ ...prev, [organization.id + ":collection"]: id }));
-                        else if (organization.permissions.includes("form.write")) setEditor("new");
-                      },
-                    }}
-                  />
-                </TabsContent>
+                {canSchedule && (
+                  <TabsContent value="budget-cycles" className="min-w-0">
+                    <BudgetCyclesPanel
+                      key={organization.id}
+                      organizationID={organization.id}
+                      currentUserID={currentUserID}
+                      task="settings"
+                      accessToken={accessToken}
+                      teamNames={organization.teams}
+                    />
+                  </TabsContent>
+                )}
+                {(["grants", "pools"] as const)
+                  .filter((task) => (task === "grants" ? canGrant : canPool))
+                  .map((task) => (
+                    <TabsContent key={task} value={task} className="min-w-0 space-y-4">
+                      {activeView === task && (
+                        <StudioPanel
+                          key={organization.id}
+                          mode={task}
+                          org={organization}
+                          accessToken={accessToken}
+                          forms={forms.data?.forms ?? []}
+                          focus={focus}
+                          openLedger={() => setLedger(true)}
+                          openPool={canPool ? () => changeView("pools") : undefined}
+                        />
+                      )}
+                    </TabsContent>
+                  ))}
+                <Dialog open={library && !!canGrant} onOpenChange={setLibrary}>
+                  <DialogContent className="max-h-[88dvh] overflow-y-auto sm:max-w-4xl">
+                    <DialogHeader>
+                      <DialogTitle>{t("monthlyForms.studio.planLibrary")}</DialogTitle>
+                      <DialogDescription>{t("monthlyForms.studio.libraryHelp")}</DialogDescription>
+                    </DialogHeader>
+                    {library && (
+                      <StudioPanel key={organization.id} mode="plans" org={organization} accessToken={accessToken} />
+                    )}
+                  </DialogContent>
+                </Dialog>
+                <Dialog open={ledger} onOpenChange={setLedger}>
+                  <DialogContent className="max-h-[88dvh] overflow-y-auto sm:max-w-6xl">
+                    <DialogHeader>
+                      <DialogTitle>{t("monthlyForms.studio.ledger")}</DialogTitle>
+                      <DialogDescription>{t("monthlyForms.studio.ledgerHelp")}</DialogDescription>
+                    </DialogHeader>
+                    {ledger && (
+                      <BudgetCyclesPanel
+                        key={organization.id}
+                        organizationID={organization.id}
+                        currentUserID={currentUserID}
+                        task="overview"
+                        accessToken={accessToken}
+                        teamNames={organization.teams}
+                        canExport={organization.permissions.includes("usage.export")}
+                      />
+                    )}
+                  </DialogContent>
+                </Dialog>
               </>
             )}
           </Tabs>

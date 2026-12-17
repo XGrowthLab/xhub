@@ -211,7 +211,7 @@ func dispatchView(s *xorm.Session, a *monthlyAccess, policy *BudgetCyclePolicy, 
 			case f.Linked && teams[id] != e.TeamID:
 				row.State = "blocked"
 				row.Detail = "team"
-			case f.Linked && (e.AmountUSD == nil || !policy.Enabled || !slices.Contains(policy.UserIDs, id)):
+			case f.Linked && (e.AmountUSD == nil || (!policy.Enabled && now.Before(f.PeriodStart)) || (!f.Studio && !slices.Contains(policy.UserIDs, id))):
 				row.State = "blocked"
 				row.Detail = "member"
 			case f.Linked && now.Before(f.PeriodStart) && !policy.NextRunAt.Equal(f.PeriodStart):
@@ -416,12 +416,77 @@ func checkDispatchBudget(s *xorm.Session, p BudgetCyclePolicy, rows []DispatchRo
 	if err != nil {
 		return err
 	}
+	// 到期前投影本次和先前确认的选项。一个人只能贡献一次，不能先把项目下期的额度算进当期。
+	var teams []Team
+	if err = s.Where("organization_id=? AND cycle_mode IN ('fixed','plan')", p.OrganizationID).Find(&teams); err != nil {
+		return err
+	}
+	plans := map[string]bool{}
+	cache := map[string]MonthlyForm{}
+	selected := map[string]bool{}
+	for _, t := range teams {
+		n := nodes["team:"+t.ID]
+		if n == nil {
+			continue
+		}
+		if len(rows) > 0 && rows[0].Start.Equal(p.NextRunAt) {
+			base := t.CycleFixed
+			n.Spend = 0
+			n.PeriodStart = &p.NextRunAt
+			n.Limit = &base
+		}
+		if t.CycleMode == "plan" {
+			plans[t.ID] = true
+		}
+	}
+	for _, r := range rows {
+		selected[r.User] = true
+		if plans[r.Team] {
+			amt, er := poolContribution(s, r.Form, r.Option, cache)
+			if er != nil {
+				return er
+			}
+			n := nodes["team:"+r.Team]
+			if n.Limit == nil {
+				return monthlyError("budget_cycle_allocation", "pool")
+			}
+			*n.Limit += amt
+		}
+	}
 	if err = applyBudgetHolds(s, nodes); err != nil {
 		return err
 	}
 	var periods []BudgetCyclePeriod
-	for _, id := range p.UserIDs {
-		periods = append(periods, BudgetCyclePeriod{ID: id, OrganizationID: p.OrganizationID, UserID: id, Status: "blocked", StartAt: p.NextRunAt, PolicyRevision: p.Revision})
+	nextPeriod := p.Enabled && len(rows) > 0 && rows[0].Start.Equal(p.NextRunAt)
+	if nextPeriod {
+		// 未来周期中，发布名单需按选项确认。移除旧周期个人上限的投影，未确认成员不会沿用历史金额。
+		members, e := cycleFormUsers(s, p.OrganizationID, p.NextRunAt)
+		if e != nil {
+			return e
+		}
+		for _, member := range members {
+			if n := nodes["user:"+member]; n != nil {
+				zero := 0.
+				n.Limit = &zero
+				n.Spend = 0
+				n.PeriodStart = &p.NextRunAt
+			}
+		}
+		if err = mergeFormUsers(s, &p, p.NextRunAt); err != nil {
+			return err
+		}
+		// 本期补发只核对本期的余额，避免下一期已确认的名单覆盖当前额度。
+		for _, id := range p.UserIDs {
+			if !slices.Contains(members, id) {
+				if n := nodes["user:"+id]; n != nil {
+					base := budgetCycleBase(budgetCycleInput(&p), id)
+					n.Limit = &base
+					n.Spend = 0
+					n.PeriodStart = &p.NextRunAt
+				}
+			}
+			periods = append(periods, BudgetCyclePeriod{ID: id, OrganizationID: p.OrganizationID, UserID: id, Status: "blocked", StartAt: p.NextRunAt, PolicyRevision: p.Revision})
+		}
 	}
 	if len(periods) > 0 {
 		end, err := budgetCycleNext(p.NextRunAt, p.Schedule)
@@ -438,6 +503,14 @@ func checkDispatchBudget(s *xorm.Session, p BudgetCyclePolicy, rows []DispatchRo
 		for i, r := range periods {
 			if _, ok := awards[r.ID]; ok {
 				if n := nodes["user:"+r.UserID]; n != nil {
+					if parent := nodes[n.Parent]; parent != nil && plans[parent.ID] && !selected[r.UserID] && parent.Limit != nil {
+						aw := awards[r.ID]
+						contribution, er := poolContribution(s, aw.FormID, aw.OptionID, cache)
+						if er != nil {
+							return er
+						}
+						*parent.Limit += contribution
+					}
 					n.Limit = &periods[i].BaseBudget
 					n.Spend = 0
 				}
@@ -463,6 +536,30 @@ func checkDispatchBudget(s *xorm.Session, p BudgetCyclePolicy, rows []DispatchRo
 // applyCycleRows 分离旧周期原子投影和明确关联的成员。未确认留在 blocked 台账，准入直接拒绝，不能沿用原额度。
 // 先批量写入有确认的行，容量变化导致失败才逐行隔离，故障行持久化等待人工重试。
 func applyCycleRows(s *xorm.Session, periods []BudgetCyclePeriod, now time.Time) error {
+	if err := applyCycleRowsChecked(s, periods, now); err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, p := range periods {
+		if p.TeamID != "" && !seen[p.TeamID] {
+			seen[p.TeamID] = true
+			var team Team
+			ok, err := s.ID(p.TeamID).Get(&team)
+			if err != nil {
+				return err
+			}
+			if ok && team.OrganizationID == p.OrganizationID {
+				if err := recordPool(s, p.OrganizationID, p.TeamID, now); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// applyCycleRowsChecked 在事务内执行实际发放或暂停，外层在全部结果落定后按团队保留一条汇总快照。
+func applyCycleRowsChecked(s *xorm.Session, periods []BudgetCyclePeriod, now time.Time) error {
 	if len(periods) == 0 {
 		return nil
 	}

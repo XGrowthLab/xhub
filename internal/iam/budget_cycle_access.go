@@ -26,7 +26,7 @@ func normalizeBudgetCycleInput(in BudgetCycleInput) (BudgetCycleInput, error) {
 	if !budgetCycleAmount(in.DefaultBudget) || in.Revision < 0 {
 		return in, monthlyError("monthly_invalid", "default_budget")
 	}
-	if len(in.UserIDs) == 0 || len(in.UserIDs) > MaxBulkUserBudgets {
+	if (len(in.UserIDs) == 0 && !in.FromForms) || len(in.UserIDs) > MaxBulkUserBudgets {
 		return in, monthlyError("monthly_participant_limit", "user_ids")
 	}
 	in.UserIDs = slices.Clone(in.UserIDs)

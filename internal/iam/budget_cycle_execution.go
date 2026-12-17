@@ -45,6 +45,9 @@ func budgetCycleApplyPeriods(s *xorm.Session, periods []BudgetCyclePeriod) error
 		if _, err := s.Exec("SAVEPOINT budget_cycle_projection"); err != nil {
 			return err
 		}
+		if err = raisePlanPools(s, periods, awards); err != nil {
+			return err
+		}
 		ids := make([]string, len(periods))
 		for i, p := range periods {
 			amount := p.BaseBudget + p.Adjustment
@@ -146,6 +149,20 @@ func (db *DB) reconcileBudgetCycleOrganization(ctx context.Context, org string, 
 		if now.Before(policy.NextRunAt) {
 			return nil
 		}
+		// 先检查计划停用，再把本期表单名单加入内存副本，防止未续填的人员永久获得固定额度。
+		if policy.StopAfter != nil && !now.Before(*policy.StopAfter) {
+			policy.Enabled = false
+			policy.StopAfter = nil
+			policy.Revision++
+			if _, err = s.ID(org).Cols("enabled", "stop_after", "revision").Update(&policy); err != nil {
+				return err
+			}
+		}
+		if policy.Enabled {
+			if err = mergeFormUsers(s, &policy, now); err != nil {
+				return err
+			}
+		}
 		// 保存后的名单在下一次边界生效；名单外托管不删除，停止后只有显式新周期可恢复调用。
 		var enrollments []budgetCycleEnrollment
 		if err = s.Where("organization_id=?", org).Find(&enrollments); err != nil {
@@ -159,7 +176,7 @@ func (db *DB) reconcileBudgetCycleOrganization(ctx context.Context, org string, 
 			}
 		}
 		if !policy.Enabled {
-			return nil
+			return rollPoolWindows(s, org, policy.NextRunAt, false)
 		}
 		start, end, err := budgetCycleWindow(now, policy.Schedule)
 		if err != nil {
@@ -173,6 +190,9 @@ func (db *DB) reconcileBudgetCycleOrganization(ctx context.Context, org string, 
 		}
 		if !end.After(start) {
 			return monthlyError("budget_cycle_conflict", "period")
+		}
+		if err = rollPoolWindows(s, org, start, true); err != nil {
+			return err
 		}
 		periods := make([]BudgetCyclePeriod, 0, len(policy.UserIDs))
 		in := budgetCycleInput(&policy)

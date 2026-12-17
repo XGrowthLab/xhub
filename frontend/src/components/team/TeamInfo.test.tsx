@@ -726,6 +726,23 @@ describe("TeamInfoView", () => {
   });
 
   describe("settings and editing", () => {
+    /** 托管上限仅由部门池编辑。给管理员返回已有方案，验证编辑团队时上限禁用且改名请求不回传历史限额。替身和 DOM 由测试框架回收。 */
+    it.each(["fixed", "plan"])("preserves the %s policy during a team rename", async (cycle_mode) => {
+      const user = userEvent.setup({ delay: null });
+      vi.mocked(networking.teamInfoCall).mockResolvedValue(createMockTeamData({ cycle_mode, max_budget: 123 }));
+      vi.mocked(networking.teamUpdateCall).mockResolvedValue({ data: {}, team_id: "123" } as Awaited<
+        ReturnType<typeof networking.teamUpdateCall>
+      >);
+      renderWithProviders(<TeamInfoView {...defaultProps} />);
+      await user.click(await screen.findByRole("tab", { name: "Settings" }));
+      await user.click(await screen.findByRole("button", { name: /edit settings/i }));
+      expect(await screen.findByText(/Manage this cap in Monthly forms/)).toBeVisible();
+      expect(screen.getByDisplayValue(/^123(\.00)?$/)).toBeDisabled();
+      await user.type(await screen.findByLabelText("Team Name"), " QA");
+      await user.click(screen.getByRole("button", { name: /save changes/i }));
+      await waitFor(() => expect(networking.teamUpdateCall).toHaveBeenCalledOnce());
+      expect(vi.mocked(networking.teamUpdateCall).mock.calls[0][1]).not.toHaveProperty("max_budget");
+    });
     /** 独立列表编辑读到服务端快照，取消不提交。前置管理员与已有团队，替身、表单和 DOM 由测试框架清理。 */
     it("loads and cancels the standalone editor without saving", async () => {
       const user = userEvent.setup();

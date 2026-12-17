@@ -391,9 +391,12 @@ func ticketView(s *xorm.Session, a *monthlyAccess, now time.Time, v *CycleStudio
 		if err != nil {
 			return err
 		}
-		if pool.Count > 0 {
-			pool.Name = team.Name
+		pool.Manage = a.Admin
+		pool.Name = team.Name
+		if pool.Count > 0 || isMonthlyTeam(pool.Mode) {
 			v.Pools = append(v.Pools, pool)
+		} else if a.Admin {
+			v.PoolOptions = append(v.PoolOptions, pool)
 		}
 	}
 	return nil
@@ -533,5 +536,8 @@ func ticketCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time
 	}
 	t.Revision++
 	_, err = s.ID(t.ID).Cols("state", "payload", "revision").Update(&t)
+	if err == nil && t.State == "applied" && (t.Kind == "change" || t.Kind == "department" || t.Kind == "increase") {
+		err = recordPool(s, t.Org, t.Team, now)
+	}
 	return t.ID, err
 }

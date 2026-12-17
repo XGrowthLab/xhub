@@ -70,8 +70,8 @@ export default function PeriodTable({
         />
       )}
       <div className="@container/periods min-w-0 overflow-hidden rounded-xl border bg-card">
-        <Table className="@max-3xl/periods:block">
-          <TableHeader className="bg-muted/50 @max-3xl/periods:sr-only">
+        <Table className="@max-xl/periods:block">
+          <TableHeader className="bg-muted/50 @max-xl/periods:sr-only">
             <TableRow>
               {headings.map((key) => (
                 <TableHead
@@ -86,27 +86,27 @@ export default function PeriodTable({
               ))}
             </TableRow>
           </TableHeader>
-          <TableBody className="@max-3xl/periods:block">
+          <TableBody className="@max-xl/periods:block">
             {filtered.slice(current * 20, current * 20 + 20).map((period) => (
               <TableRow
                 key={period.id}
-                className="@max-3xl/periods:grid @max-3xl/periods:grid-cols-2 @max-3xl/periods:gap-3 @max-3xl/periods:p-4 @max-3xl/periods:[&>td]:p-0"
+                className="@max-xl/periods:grid @max-xl/periods:grid-cols-2 @max-xl/periods:gap-1.5 @max-xl/periods:p-3 @max-xl/periods:[&>td]:p-0"
               >
-                <TableCell className="whitespace-normal [overflow-wrap:anywhere] @max-3xl/periods:col-span-2 @3xl/periods:max-w-44">
+                <TableCell className="whitespace-normal [overflow-wrap:anywhere] @max-xl/periods:col-span-2 @xl/periods:max-w-44">
                   <span className="block font-medium">{period.name || period.email || period.user_id}</span>
                   {period.name && <span className="block text-xs text-muted-foreground">{period.email}</span>}
                 </TableCell>
-                <TableCell className="whitespace-normal text-sm text-muted-foreground @max-3xl/periods:col-span-2 @max-3xl/periods:-mt-2">
+                <TableCell className="whitespace-normal text-sm text-muted-foreground @max-xl/periods:col-span-2 @max-xl/periods:-mt-2">
                   {period.team_name || t("budgetCycles.unknownTeam")}
                 </TableCell>
                 {amountColumns.map(([key, field]) => (
                   <TableCell
                     key={key}
-                    className={`text-right tabular-nums @max-3xl/periods:text-left @max-3xl/periods:whitespace-normal @max-3xl/periods:[overflow-wrap:anywhere] ${key === "total" ? "font-semibold" : ""}`}
+                    className={`text-right tabular-nums @max-xl/periods:text-left @max-xl/periods:whitespace-normal @max-xl/periods:[overflow-wrap:anywhere] ${key === "total" ? "font-semibold" : ""}`}
                   >
                     <span
                       aria-hidden
-                      className="mb-1 block text-xs font-normal text-muted-foreground @3xl/periods:hidden"
+                      className="mb-1 block text-xs font-normal text-muted-foreground @xl/periods:hidden"
                     >
                       {t(`budgetCycles.${key}`)}
                     </span>
@@ -115,7 +115,7 @@ export default function PeriodTable({
                       : formatConsoleMoney(period[field], locale)}
                   </TableCell>
                 ))}
-                <TableCell className="whitespace-normal @max-3xl/periods:col-span-2">
+                <TableCell className="whitespace-normal @max-xl/periods:col-span-2">
                   <span
                     className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ${statusStyles[period.status]}`}
                   >
@@ -128,7 +128,7 @@ export default function PeriodTable({
                   )}
                 </TableCell>
                 {actions && (
-                  <TableCell className="empty:hidden @max-3xl/periods:col-span-2 @3xl/periods:empty:table-cell">
+                  <TableCell className="empty:hidden @max-xl/periods:col-span-2 @xl/periods:empty:table-cell">
                     {period.can_adjust && period.status === "active" && (
                       <Button size="sm" variant="outline" onClick={() => onAdjust(period)}>
                         {t("budgetCycles.adjust")}
@@ -147,7 +147,7 @@ export default function PeriodTable({
               <TableRow>
                 <TableCell
                   colSpan={headings.length}
-                  className="@max-3xl/periods:block p-6 text-center text-muted-foreground"
+                  className="@max-xl/periods:block p-6 text-center text-muted-foreground"
                 >
                   {t("budgetCycles.noPeriods")}
                 </TableCell>

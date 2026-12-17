@@ -299,7 +299,7 @@ export default function CollectionRoster({
         <p className={hint}>{exports.length ? t("monthlyForms.exportOnly") : translate("grantScope")}</p>
       ) : (
         <>
-          <div className="grid gap-x-8 gap-y-3 rounded-xl bg-muted/40 px-4 py-3 @2xl/roster:grid-cols-[minmax(13rem,1fr)_2fr]">
+          <div className="grid gap-x-8 gap-y-3 rounded-xl bg-muted/40 px-4 py-3 @lg/roster:grid-cols-[minmax(13rem,1fr)_2fr]">
             <div>
               <div className="flex items-baseline justify-between gap-2">
                 <span className="font-medium">{translate("fillProgress")}</span>
@@ -408,8 +408,8 @@ export default function CollectionRoster({
             </div>
           ) : (
             <div className="overflow-hidden rounded-xl border">
-              <table className="w-full text-left text-sm @max-2xl/roster:block">
-                <thead className="bg-muted/45 text-xs text-muted-foreground @max-2xl/roster:sr-only">
+              <table className="w-full text-left text-sm @max-lg/roster:block">
+                <thead className="bg-muted/45 text-xs text-muted-foreground @max-lg/roster:sr-only">
                   <tr>
                     {verify.length > 0 && (
                       <th className="w-9 pl-3">
@@ -428,7 +428,7 @@ export default function CollectionRoster({
                     ))}
                   </tr>
                 </thead>
-                <tbody className="divide-y @max-2xl/roster:block">
+                <tbody className="divide-y @max-lg/roster:block">
                   {visible.slice(current * 25, current * 25 + 25).map((p) => {
                     const d = p.dispatch,
                       e = p.entry;
@@ -444,7 +444,7 @@ export default function CollectionRoster({
                     return (
                       <tr
                         key={p.id}
-                        className="hover:bg-muted/20 @max-2xl/roster:grid @max-2xl/roster:grid-cols-2 @max-2xl/roster:items-center @max-2xl/roster:gap-3 @max-2xl/roster:p-4 @max-2xl/roster:[&>td]:p-0"
+                        className="hover:bg-muted/20 @max-lg/roster:grid @max-lg/roster:grid-cols-2 @max-lg/roster:items-center @max-lg/roster:gap-2 @max-lg/roster:p-3 @max-lg/roster:[&>td]:p-0"
                       >
                         {verify.length > 0 && (
                           <td className="pl-3">
@@ -461,11 +461,11 @@ export default function CollectionRoster({
                             )}
                           </td>
                         )}
-                        <td className="max-w-64 p-3 [overflow-wrap:anywhere] @max-2xl/roster:col-span-2">
+                        <td className="max-w-44 p-3 [overflow-wrap:anywhere] @max-lg/roster:col-span-2">
                           <div className="font-medium">{p.name}</div>
                           <div className="text-xs leading-5 text-muted-foreground">
-                            {p.teamName}
-                            {e?.email && <> · {e.email}</>}
+                            <span className="text-foreground/80">{p.teamName}</span>
+                            {e?.email && <span className="block truncate">{e.email}</span>}
                           </div>
                         </td>
                         <td className="p-3 [overflow-wrap:anywhere] @max-sm/roster:col-span-2">
@@ -519,6 +519,15 @@ export default function CollectionRoster({
                         {closed && (
                           <td className="p-3">
                             <Status state={state} />
+                            {go && d?.confirm && ["waiting", "ready", "failed"].includes(d.state) && (
+                              <button
+                                type="button"
+                                className="mt-1 block text-xs font-medium text-primary hover:underline"
+                                onClick={() => go(p.team)}
+                              >
+                                {translate(d.state === "failed" ? "openRetry" : "openCheck")} →
+                              </button>
+                            )}
                           </td>
                         )}
                         {mayEdit && (

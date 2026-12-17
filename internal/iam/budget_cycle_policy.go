@@ -56,8 +56,42 @@ func budgetCyclePreview(s *xorm.Session, org string, in BudgetCycleInput, now ti
 	if (!found && in.Revision != 0) || (found && current.Revision != in.Revision) {
 		return nil, monthlyError("budget_cycle_conflict", "revision")
 	}
+	// 预览与保存都使用同一快照检查发布承诺，避免先提示可保存、提交才阻断。
+	var protected []MonthlyForm
+	if err = s.Where("organization_id=? AND studio AND linked AND NOT voided AND status='published' AND period_start>?", org, now).Asc("id").Find(&protected); err != nil {
+		return nil, err
+	}
+	if in.FinishPublished && (in.Enabled || !found || !current.Enabled || current.Schedule != in.Schedule || len(protected) == 0 || current.DefaultBudget != in.DefaultBudget || !slices.Equal(current.UserIDs, in.UserIDs) || !slices.Equal(current.Overrides, in.Overrides)) {
+		return nil, monthlyError("budget_cycle_conflict", "schedule")
+	}
+	for _, f := range protected {
+		out.Published = append(out.Published, f.Title)
+		if (!in.Enabled && !in.FinishPublished) || !start.Equal(f.PeriodStart) || !end.Equal(f.PeriodEnd) {
+			out.Issues = append(out.Issues, BudgetCycleIssue{Code: "monthly_cycle_mismatch"})
+		} else if in.FinishPublished {
+			out.StopAfter = &end
+		}
+	}
+	// 表单名单不是固定续期授权。已有发布的人员不得在编辑日历时被悄悄改成固定续期，反向亦然。
+	linkedMembers := map[string]bool{}
+	for _, form := range protected {
+		var ids []string
+		if err = s.SQL("SELECT user_id FROM monthly_entries WHERE form_id=?", form.ID).Find(&ids); err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			linkedMembers[id] = true
+			if slices.Contains(current.UserIDs, id) != slices.Contains(in.UserIDs, id) {
+				out.Issues = append(out.Issues, BudgetCycleIssue{Code: "monthly_cycle_member", UserID: id})
+			}
+		}
+	}
 	valid := []string{}
 	for _, id := range in.UserIDs {
+		// 已发布表单接管的本期金额在对应方案预检时核对，此处不能再把旧固定额度预留一次。
+		if linkedMembers[id] {
+			continue
+		}
 		u, t, err := budgetCycleUserTeam(s, id, org)
 		if err != nil {
 			var detail *MonthlyError
@@ -81,7 +115,7 @@ func budgetCyclePreview(s *xorm.Session, org string, in BudgetCycleInput, now ti
 		}
 		valid = append(valid, id)
 	}
-	if in.Enabled && len(out.Issues) == 0 {
+	if in.Enabled && len(out.Issues) == 0 && len(valid) > 0 {
 		nodes, err := quotaTree(s)
 		if err != nil {
 			return nil, err
@@ -109,7 +143,7 @@ func budgetCyclePreview(s *xorm.Session, org string, in BudgetCycleInput, now ti
 			}
 		}
 	}
-	out.CanApply = !in.Enabled || len(out.Issues) == 0
+	out.CanApply = len(out.Issues) == 0 || (!in.Enabled && !in.FinishPublished && len(protected) == 0)
 	return out, nil
 }
 
@@ -186,27 +220,19 @@ func (db *DB) SaveBudgetCycle(ctx context.Context, by Actor, org string, input B
 			return err
 		}
 		if !preview.CanApply {
+			if preview.Issues[0].Code == "monthly_cycle_mismatch" {
+				return monthlyError("monthly_cycle_mismatch", "schedule")
+			}
 			return monthlyError(preview.Issues[0].Code, "user_ids")
 		}
 		p := BudgetCyclePolicy{OrganizationID: org, Schedule: in.Schedule, DefaultBudget: in.DefaultBudget, UserIDs: in.UserIDs, Overrides: in.Overrides, Revision: in.Revision + 1, Enabled: in.Enabled, EffectiveAt: preview.EffectiveAt, NextRunAt: preview.EffectiveAt, UpdatedAt: now.UTC()}
-		// 已发布的关联表不能因改日或移除参与者而退回基础策略，避免绕过本期确认。
-		var linked []MonthlyForm
-		if err = s.Where("organization_id=? AND studio AND linked AND NOT voided AND status='published' AND period_start>?", org, now).Find(&linked); err != nil {
-			return err
-		}
-		for _, form := range linked {
-			end, er := budgetCycleNext(p.NextRunAt, p.Schedule)
-			if !p.Enabled || er != nil || !p.NextRunAt.Equal(form.PeriodStart) || !end.Equal(form.PeriodEnd) {
-				return monthlyError("monthly_cycle_mismatch", "schedule")
-			}
-			var entries []MonthlyEntry
-			if er = s.Where("form_id=?", form.ID).Find(&entries); er != nil {
-				return er
-			}
-			for _, entry := range entries {
-				if !slices.Contains(p.UserIDs, entry.UserID) {
-					return monthlyError("monthly_cycle_member", "user_ids")
-				}
+		// 延后停用不改变已确认发放的日历、名单或金额，只迁移完全相同的待执行版本。
+		if preview.StopAfter != nil {
+			p.Enabled = true
+			p.StopAfter = preview.StopAfter
+			in.Enabled = true
+			if _, err = s.Exec("UPDATE monthly_awards SET policy_revision=? WHERE policy_revision=? AND applied_at IS NULL AND form_id IN (SELECT id FROM monthly_forms WHERE organization_id=? AND studio AND linked AND NOT voided AND status='published' AND period_start=? AND period_end=?)", p.Revision, in.Revision, org, p.NextRunAt, *p.StopAfter); err != nil {
+				return err
 			}
 		}
 		if in.Revision == 0 {
@@ -247,7 +273,14 @@ func (db *DB) SaveBudgetCycle(ctx context.Context, by Actor, org string, input B
 		if err = s.Where("organization_id=?", org).Find(&enrollments); err != nil {
 			return err
 		}
+		protectedIDs, err := cycleFormUsers(s, org, p.NextRunAt)
+		if err != nil {
+			return err
+		}
 		for _, e := range enrollments {
+			if slices.Contains(protectedIDs, e.UserID) {
+				continue
+			}
 			if in.Enabled && slices.Contains(in.UserIDs, e.UserID) {
 				continue
 			}
@@ -266,7 +299,7 @@ func (db *DB) SaveBudgetCycle(ctx context.Context, by Actor, org string, input B
 		if err = budgetCycleRepairBlockedScope(s, by, org, in, now); err != nil {
 			return err
 		}
-		return writeAudit(s, by, Audit{Action: "budget_cycle.configure", ObjectType: "organization", ObjectID: org, Detail: map[string]any{"revision": p.Revision, "enabled": p.Enabled, "effective_at": p.EffectiveAt, "user_count": len(p.UserIDs), "parent_budgets_unchanged": true}})
+		return writeAudit(s, by, Audit{Action: "budget_cycle.configure", ObjectType: "organization", ObjectID: org, Detail: map[string]any{"revision": p.Revision, "enabled": p.Enabled, "stop_after": p.StopAfter, "effective_at": p.EffectiveAt, "user_count": len(p.UserIDs), "parent_budgets_unchanged": true}})
 	})
 	if err != nil {
 		return nil, err
@@ -287,7 +320,15 @@ func budgetCycleRepairBlockedScope(s *xorm.Session, by Actor, org string, in Bud
 	}
 	remaining := []BudgetCyclePeriod{}
 	cancelled := []string{}
+	formIDs, err := cycleFormUsers(s, org, now)
+	if err != nil {
+		return err
+	}
 	for _, p := range rows {
+		// 日历编辑只能取消旧固定名单，不得把等待确认的表单记录转成固定发放或误停。
+		if slices.Contains(formIDs, p.UserID) {
+			continue
+		}
 		if in.Enabled && slices.Contains(in.UserIDs, p.UserID) {
 			remaining = append(remaining, p)
 			continue

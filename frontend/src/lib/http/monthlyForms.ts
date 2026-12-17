@@ -77,6 +77,12 @@ export const monthlyAPI = {
       accessToken,
       query: { organization_id },
     }),
+  /** 仅读取授权团队指定天数内的真实预算快照；与写入命令分开，不生成变更回执。 */
+  poolHistory: (accessToken: string, organization_id: string, team: string, days: number) =>
+    client.post<{ trend?: import("@/components/monthly_forms/PoolDashboard").PoolSample[] }>("/cycle-studio", {
+      accessToken,
+      body: { organization_id, team, action: "pool_history", version: days, receipt: crypto.randomUUID() },
+    }),
   /** 按当前会话预演审批路径，不发起流程，不保留员工填写的原因。 */
   preview: (accessToken: string, body: Record<string, unknown>) =>
     client.post<import("@/components/monthly_forms/studio").RouteInfo>("/cycle-studio", { accessToken, body }),

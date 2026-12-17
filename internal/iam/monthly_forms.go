@@ -239,6 +239,11 @@ func (db *DB) PublishMonthlyForm(ctx context.Context, by Actor, id string, revis
 				return err
 			}
 		}
+		if f.Linked && f.Studio {
+			if err = registerCycleAudience(s, f, members, a.covers("cycle.confirm", f)); err != nil {
+				return err
+			}
+		}
 		// 同一成员的已发布周期不得重叠；事务写锁保证两个并发发布不能都通过。
 		memberIDs := make([]string, 0, len(members))
 		for _, member := range members {

@@ -103,7 +103,7 @@ func quotaTree(s *xorm.Session) (map[string]*quotaNode, error) {
 		nodes["org:"+o.ID] = &quotaNode{ID: o.ID, Kind: "org", PeriodStart: o.BudgetPeriodStart, Limit: o.MaxBudget, Spend: o.Spend, RPM: o.RPMLimit, TPM: o.TPMLimit}
 	}
 	for _, t := range teams {
-		nodes["team:"+t.ID] = &quotaNode{ID: t.ID, Kind: "team", Parent: "org:" + t.OrganizationID, Limit: t.MaxBudget, Spend: t.Spend, RPM: t.RPMLimit, TPM: t.TPMLimit}
+		nodes["team:"+t.ID] = &quotaNode{ID: t.ID, Kind: "team", PeriodStart: t.BudgetPeriodStart, Parent: "org:" + t.OrganizationID, Limit: t.MaxBudget, Spend: t.Spend, RPM: t.RPMLimit, TPM: t.TPMLimit}
 	}
 	for _, u := range users {
 		nodes["user:"+u.ID] = &quotaNode{ID: u.ID, Kind: "user", PeriodStart: u.BudgetPeriodStart, Parent: parents[u.ID], Limit: u.MaxBudget, Spend: u.Spend, RPM: u.RPMLimit, TPM: u.TPMLimit}
@@ -298,7 +298,7 @@ func quotaPath(nodes map[string]*quotaNode, target string, hot func(string, stri
 			if node.Kind == "key" {
 				ref = node.HotID
 			}
-			if (node.Kind == "org" || node.Kind == "user") && node.PeriodStart != nil {
+			if (node.Kind == "org" || node.Kind == "user" || node.Kind == "team") && node.PeriodStart != nil {
 				node.Spend += hot(node.Kind, ref, *node.PeriodStart)
 			} else {
 				node.Spend += hot(node.Kind, ref)

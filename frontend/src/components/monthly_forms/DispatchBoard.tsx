@@ -1,5 +1,6 @@
 "use client";
-import { useEffect, useState } from "react";
+import { retainedHeight, poolRisks, deliveryProof } from "./dispatchChecks";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { monthlyAPI } from "@/lib/http/monthlyForms";
 import type { MonthlyEntry, MonthlyForm } from "./types";
@@ -176,6 +177,8 @@ export function DispatchBoard({
     [reason, setReason] = useState(""),
     [preview, setPreview] = useState(""),
     [page, setPage] = useState(0);
+  const board = useRef<HTMLElement>(null);
+  const [visibleHeight, holdHeight] = useState(0);
   const [formId, setFormId] = useState(focus?.form ?? ""),
     [detail, setDetail] = useState("");
   const all = data.rows.filter((r) => r.linked && (r.confirm || r.verify));
@@ -191,7 +194,13 @@ export function DispatchBoard({
       (!team || team === r.team) &&
       (r.name + " " + r.title + " " + r.team_name).toLowerCase().includes(search.trim().toLowerCase()),
   );
-  const rows = scoped.filter((r) => !filter || filter === segment(r));
+  // 同一表单含多种金额时允许按选项独立核对，其他表单即使选项同名也不能混入。
+  const [choice, setChoice] = useState("");
+  const options = new Map(
+    inPeriod.filter((row) => row.form === formId && row.option).map((row) => [row.option, row.choice]),
+  );
+  const byChoice = scoped.filter((r) => !choice || r.option === choice);
+  const rows = byChoice.filter((r) => !filter || filter === segment(r));
   const eligible = rows.filter((r) => rowOperation(r));
   const operation = rowOperation(eligible.find((r) => picked.includes(r.token)) ?? eligible[0] ?? ({} as Dispatch));
   const reference = eligible.find((r) => picked.includes(r.token)) ?? eligible[0];
@@ -204,6 +213,7 @@ export function DispatchBoard({
   const tokens = tokensFor(available, picked, operation);
   const selectedTokens = new Set(tokens);
   const selection = available.filter((r) => selectedTokens.has(r.token));
+  const risks = poolRisks(selection, [...(data.pool_options ?? []), ...(data.pools ?? [])], formList);
   const single = selection.length === 1 ? selection[0] : undefined;
   const originalForm =
     single?.source === "supplement" && covers(org, "entry.read", single.team)
@@ -234,10 +244,10 @@ export function DispatchBoard({
     );
     return () => clearTimeout(timer);
   }, [preview, expires, due, start, refresh]);
-  const waiting = rows.filter(
+  const waiting = byChoice.filter(
     (r) => r.state === "waiting" || (r.linked && r.state === "warning" && Date.parse(r.start) <= observedAt),
   ).length;
-  const lookup = new Map(rows.map((r) => [r.form + ":" + r.user, r]));
+  const lookup = new Map(byChoice.map((r) => [r.form + ":" + r.user, r]));
   const history = data.history.filter((d) => {
     const r = lookup.get(d.form + ":" + d.user);
     return Boolean(r);
@@ -246,6 +256,26 @@ export function DispatchBoard({
   for (const h of history) {
     if (!batches.has(h.batch)) batches.set(h.batch, []);
     batches.get(h.batch)!.push(h);
+  }
+  /** 更换表单时清除不兼容的团队与选项；所有范围变化都作废勾选和回执。 */
+  function filterScope(field: "Team" | "FormId" | "Choice", value: string) {
+    if (field === "FormId") {
+      setFormId(value);
+      setChoice("");
+      setDetail("");
+      setTeam("");
+    }
+    if (field === "Team") setTeam(value);
+    if (field === "Choice") setChoice(value);
+    holdHeight(0);
+    setFilter("");
+    reset();
+  }
+  /** 用户点击状态筛选时按当前可视区域保留最小高度，同时清空此前选择和过期的预检回执。回到全部后恢复自然高度。 */
+  function changeSegment(key: string) {
+    holdHeight(retainedHeight(key, board.current?.getBoundingClientRect(), window.innerHeight));
+    setFilter(key);
+    reset();
   }
   const pageNow = Math.min(page, Math.max(0, Math.ceil(rows.length / 25) - 1));
   /** 重置仅影响本次操作的 UI 状态，服务端原有确认保留。 */
@@ -282,7 +312,7 @@ export function DispatchBoard({
     } else setPreview("");
   }
   return (
-    <section className={box}>
+    <section ref={board} className={box} style={visibleHeight ? { minHeight: visibleHeight } : undefined}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="flex items-center gap-2 text-base font-semibold">
           <ClipboardCheck size={19} className="text-primary" />
@@ -315,13 +345,7 @@ export function DispatchBoard({
           <div className="flex flex-wrap items-end gap-3">
             <label className={column}>
               {translate("team")}
-              <MonthlySelect
-                value={team}
-                onChange={(e) => {
-                  setTeam(e.target.value);
-                  reset();
-                }}
-              >
+              <MonthlySelect value={team} onChange={(e) => filterScope("Team", e.target.value)}>
                 <option value="">{translate("allTeams")}</option>
                 {Array.from(teams.entries()).map(([id, name]) => (
                   <option key={id} value={id}>
@@ -333,17 +357,24 @@ export function DispatchBoard({
             {forms.size > 0 && (
               <label className={column}>
                 {translate("byForm")}
-                <MonthlySelect
-                  value={formId}
-                  onChange={(e) => {
-                    setFormId(e.target.value);
-                    reset();
-                  }}
-                >
+                <MonthlySelect value={formId} onChange={(e) => filterScope("FormId", e.target.value)}>
                   <option value="">{translate("allForms")}</option>
                   {Array.from(forms.entries()).map(([id, name]) => (
                     <option key={id} value={id}>
                       {name}
+                    </option>
+                  ))}
+                </MonthlySelect>
+              </label>
+            )}
+            {formId && options.size > 0 && (
+              <label className={column}>
+                {translate("optionScope")}
+                <MonthlySelect value={choice} onChange={(e) => filterScope("Choice", e.target.value)}>
+                  <option value="">{translate("allOptions")}</option>
+                  {Array.from(options).map(([id, label]) => (
+                    <option key={id} value={id}>
+                      {label}
                     </option>
                   ))}
                 </MonthlySelect>
@@ -389,19 +420,16 @@ export function DispatchBoard({
             </label>
           </div>
           <div className="flex flex-wrap gap-2">
-            {Array.from(new Set(["", ...scoped.map(segment), filter])).map((k) => (
+            {Array.from(new Set(["", ...byChoice.map(segment), filter])).map((k) => (
               <button
                 type="button"
                 key={k}
                 aria-pressed={k === filter}
-                onClick={() => {
-                  setFilter(k);
-                  reset();
-                }}
-                className="flex items-center gap-2 rounded-lg border px-3 py-2 text-left transition hover:bg-muted/40 aria-pressed:border-primary/50 aria-pressed:bg-primary/5"
+                onClick={() => changeSegment(k)}
+                className="inline-flex min-w-24 justify-between items-center gap-2 rounded-lg border px-3 py-2 text-left transition-colors hover:bg-muted/40 aria-pressed:border-primary/50 aria-pressed:bg-primary/5"
               >
                 <span className="text-xs text-muted-foreground">{translate(k || "total")}</span>
-                <b className="mt-1 block text-xl tabular-nums">{scoped.filter((r) => !k || segment(r) === k).length}</b>
+                <b className="text-base tabular-nums">{byChoice.filter((r) => !k || segment(r) === k).length}</b>
               </button>
             ))}
           </div>
@@ -410,10 +438,10 @@ export function DispatchBoard({
             <p className={hint}>{translate("emptySearch")}</p>
           ) : (
             <div className="@container/grants overflow-hidden rounded-xl border">
-              <table className="w-full text-left text-sm @max-xl/grants:block">
+              <table className="w-full table-fixed text-left text-sm [overflow-wrap:anywhere] @max-xl/grants:block">
                 <thead className="@max-xl/grants:sr-only bg-muted/40 text-xs text-muted-foreground">
                   <tr>
-                    {eligible.length > 0 && (
+                    {byChoice.some((r) => rowOperation(r)) && (
                       <th className="w-10 p-3">
                         <input
                           type="checkbox"
@@ -428,7 +456,13 @@ export function DispatchBoard({
                       </th>
                     )}
                     {["person", "choice", "source", "state"].map((k) => (
-                      <th key={k} className="px-2 py-3 text-left font-medium">
+                      <th
+                        key={k}
+                        className="px-2 py-3 text-left font-medium"
+                        style={{
+                          width: ({ person: "32%", choice: "26%", source: "16%" } as Record<string, string>)[k],
+                        }}
+                      >
                         {translate(k)}
                       </th>
                     ))}
@@ -440,7 +474,7 @@ export function DispatchBoard({
                       key={r.token}
                       className="hover:bg-muted/20 @max-xl/grants:grid @max-xl/grants:grid-cols-2 @max-xl/grants:items-center @max-xl/grants:gap-2 @max-xl/grants:p-3 @max-xl/grants:[&>td]:p-0"
                     >
-                      {eligible.length > 0 && (
+                      {byChoice.some((r) => rowOperation(r)) && (
                         <td className="p-3">
                           {rowOperation(r) && (
                             <input
@@ -557,6 +591,19 @@ export function DispatchBoard({
                       </strong>
                     </div>
                   )}
+                  {risks.map((x, i) => (
+                    <p
+                      key={i}
+                      role="alert"
+                      className="rounded-lg bg-amber-500/10 px-3 py-2 text-sm text-amber-900 dark:text-amber-200"
+                    >
+                      {translate("shortfall", {
+                        team: x.name,
+                        amount: money(x.cost),
+                        gap: money(x.cost - x.available),
+                      })}
+                    </p>
+                  ))}
                   {!single && (
                     <>
                       <TeamRollup rows={selection} preview={ready} />
@@ -665,9 +712,9 @@ export function DispatchBoard({
                               zero: totals.zero,
                               amount: money(totals.amount),
                             })}
-                          {totals.failed > 0 && (
+                          {totals.failed > recovered && (
                             <span className="mr-2 text-destructive">
-                              {translate("failedSummary", { n: totals.failed })}
+                              {translate("failedSummary", { n: totals.failed - recovered })}
                             </span>
                           )}
                           {recovered > 0 && (
@@ -682,6 +729,8 @@ export function DispatchBoard({
                       <div className="mt-3 divide-y border-t">
                         {records.map((d) => {
                           const row = lookup.get(d.form + ":" + d.user);
+                          const resolved = d.state === "failed" && row?.state === "applied";
+                          const later = resolved ? deliveryProof(d, history) : undefined;
                           return (
                             <div
                               key={d.batch + d.user}
@@ -691,12 +740,37 @@ export function DispatchBoard({
                                 {row?.name} · {money(d.amount)}
                               </span>
                               <div>
-                                <Status state={d.state} />
-                                {d.state === "failed" && (
-                                  <p className="mt-1 text-xs text-destructive">{translate(issueReason(d.detail))}</p>
-                                )}
-                                {d.state === "failed" && row?.state === "applied" && (
-                                  <span className="ml-2 text-xs text-muted-foreground">{translate("laterIssued")}</span>
+                                {resolved ? (
+                                  <div className="space-y-1">
+                                    <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                                      {translate("reissued")}
+                                    </span>
+                                    {later && (
+                                      <p className="text-xs text-muted-foreground">
+                                        {translate("recoveryBatch", {
+                                          id: later.batch.slice(0, 8),
+                                          date: date(later.updated_at),
+                                          actor:
+                                            org.members?.find((m) => m.id === later.actor)?.name ||
+                                            later.actor.slice(0, 8),
+                                        })}{" "}
+                                        · {later.reason}
+                                      </p>
+                                    )}
+                                    <details className="text-xs text-muted-foreground">
+                                      <summary className="cursor-pointer">{translate("oldFailure")}</summary>
+                                      {translate(issueReason(d.detail))}
+                                    </details>
+                                  </div>
+                                ) : (
+                                  <>
+                                    <Status state={d.state} />
+                                    {d.state === "failed" && (
+                                      <p className="mt-1 text-xs text-destructive">
+                                        {translate(issueReason(d.detail))}
+                                      </p>
+                                    )}
+                                  </>
                                 )}
                               </div>
                               <div className="break-words text-xs">

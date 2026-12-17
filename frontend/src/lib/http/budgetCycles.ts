@@ -22,6 +22,8 @@ function policyBody(organization_id: string, input: BudgetCycleInput) {
     overrides: input.overrides.map(({ user_id, budget }) => ({ user_id, budget })),
     revision: input.revision,
     enabled: input.enabled,
+    ...(input.from_forms ? { from_forms: true } : {}),
+    ...(input.finish_published ? { finish_published: true } : {}),
   };
 }
 

@@ -8,15 +8,27 @@ import (
 
 // CyclePool 只统计明确配置计入额的已生效方案；未填金额与显式填零严格区分。
 type CyclePool struct {
-	Team      string    `json:"team"`
-	Name      string    `json:"name"`
-	Count     int       `json:"count"`
-	Base      float64   `json:"base"`
-	Extra     float64   `json:"extra"`
-	Assigned  float64   `json:"assigned"`
-	Available float64   `json:"available"`
-	Start     time.Time `json:"start"`
-	End       time.Time `json:"end"`
+	Suspended   bool      `json:"suspended,omitempty"`
+	Mode        string    `json:"mode"`
+	Version     int64     `json:"version"`
+	Manage      bool      `json:"manage"`
+	Fixed       float64   `json:"fixed"`
+	Derived     float64   `json:"derived"`
+	Limit       *float64  `json:"limit"`
+	Original    *float64  `json:"original"`
+	Used        float64   `json:"used"`
+	TeamSpent   float64   `json:"team_spent"`
+	Active      bool      `json:"active"`
+	Fingerprint string    `json:"fingerprint"`
+	Team        string    `json:"team"`
+	Name        string    `json:"name"`
+	Count       int       `json:"count"`
+	Base        float64   `json:"base"`
+	Extra       float64   `json:"extra"`
+	Assigned    float64   `json:"assigned"`
+	Available   float64   `json:"available"`
+	Start       time.Time `json:"start"`
+	End         time.Time `json:"end"`
 }
 
 // readCyclePool 以实际生效选项和个人周期为依据，使用去重周期编号计算本期可支配金额，不重复扣已用和预留。
@@ -50,9 +62,37 @@ func readCyclePool(s *xorm.Session, org, team string, now time.Time) (CyclePool,
 		p.Count++
 		p.Assigned += r.Amount
 	}
-	if p.Count == 0 {
-		return p, nil
+	p.Derived = p.Base
+	var owner Team
+	if ok, e := s.ID(team).Get(&owner); e != nil {
+		return p, e
+	} else if !ok || owner.OrganizationID != org {
+		return p, monthlyError("monthly_not_found", "team")
 	}
+	p.Mode, p.Version, p.Fixed, p.Original, p.TeamSpent = owner.CycleMode, owner.CycleVersion, owner.CycleFixed, owner.CycleOriginal, owner.Spend
+	if !isMonthlyTeam(p.Mode) {
+		p.Original = owner.MaxBudget
+	}
+	if p.Count == 0 {
+		var period BudgetCyclePeriod
+		ok, e := s.Where("organization_id=? AND start_at<=? AND end_at>?", org, now, now).Get(&period)
+		if e != nil {
+			return p, e
+		}
+		if ok {
+			p.Start, p.End = period.StartAt, period.EndAt
+		}
+	}
+	p.Active = !p.Start.IsZero()
+	if p.Active {
+		if _, err = s.SQL("SELECT coalesce(sum(cost),0) FROM usage_events WHERE team_id=? AND organization_id=? AND ts>=? AND ts<?", team, org, p.Start, p.End).Get(&p.Used); err != nil {
+			return p, err
+		}
+		if _, err = s.SQL("SELECT coalesce(sum(base_budget+adjustment),0) FROM budget_cycle_periods WHERE team_id=? AND organization_id=? AND status='active' AND start_at=? AND end_at=?", team, org, p.Start, p.End).Get(&p.Assigned); err != nil {
+			return p, err
+		}
+	}
+	p.Fingerprint = quotaFingerprint("pool", team, []any{p.Start, p.Version, owner.MaxBudget, p.Assigned, p.Derived})
 	var extras []CycleTicket
 	if err = s.Where("org=? AND team=? AND kind='department' AND state='applied' AND start_at=? AND end_at=?", org, team, p.Start, p.End).Find(&extras); err != nil {
 		return p, err
@@ -60,7 +100,34 @@ func readCyclePool(s *xorm.Session, org, team string, now time.Time) (CyclePool,
 	for _, x := range extras {
 		p.Extra += x.Payload.Accepted
 	}
+	if p.Mode == "fixed" {
+		p.Base = p.Fixed
+	}
 	p.Available = p.Base + p.Extra - p.Assigned
+	limit := p.Base + p.Extra
+	p.Limit = &limit
+	// 若滚动时组织无法覆盖固定上限，显示真实暂停状态，禁止将配置值冒充可发放金额。
+	if p.Mode == "fixed" && owner.BudgetPeriodStart != nil && owner.MaxBudget != nil && *owner.MaxBudget+1e-9 < limit {
+		p.Suspended = true
+		p.Limit = owner.MaxBudget
+		p.Available = *owner.MaxBudget - p.Assigned
+	}
+	if !isMonthlyTeam(p.Mode) && owner.MaxBudget != nil {
+		// 已配置累计预算的团队继续服从原准入规则，显示可支配额时同时考虑其历史消费。
+		p.Limit = owner.MaxBudget
+		p.Available = *owner.MaxBudget - owner.Spend
+		if p.Active {
+			p.Available -= math.Max(0, p.Assigned-p.Used)
+		}
+		p.Base = *owner.MaxBudget
+		p.Extra = 0
+	} else if p.Mode == "cumulative" {
+		p.Limit = nil
+		p.Available = 0
+	}
+	if p.Mode == "" && owner.MaxBudget != nil {
+		p.Mode = "cumulative"
+	}
 	return p, nil
 }
 
@@ -168,7 +235,7 @@ func newCycleTicket(s *xorm.Session, a *monthlyAccess, in StudioCommand, now tim
 		if err != nil {
 			return nil, err
 		}
-		if pool.Count == 0 {
+		if pool.Mode == "cumulative" || pool.Count == 0 {
 			return nil, monthlyError("budget_cycle_not_ready", "pool")
 		}
 		t.StartAt = pool.Start
@@ -290,7 +357,7 @@ func applyTicket(s *xorm.Session, by Actor, t *CycleTicket, now time.Time) error
 		return err
 	}
 	if t.Kind == "department" {
-		if !applicant.allows("pool.request", t.Team) || pool.Count == 0 || !pool.Start.Equal(t.StartAt) {
+		if !applicant.allows("pool.request", t.Team) || pool.Mode == "cumulative" || pool.Count == 0 || !pool.Start.Equal(t.StartAt) {
 			return monthlyError("monthly_forbidden", "pool.request")
 		}
 		nodes, err := quotaTree(s)
@@ -305,6 +372,9 @@ func applyTicket(s *xorm.Session, by Actor, t *CycleTicket, now time.Time) error
 			return monthlyError("monthly_cycle_member", "team")
 		}
 		target := pool.Base + pool.Extra + b.Accepted
+		if isMonthlyTeam(pool.Mode) {
+			return installTeamCeiling(s, t.Team, target)
+		}
 		if !budgetCycleAmount(target) || (n.Limit != nil && target > *n.Limit) {
 			return monthlyError("budget_cycle_allocation", "team")
 		}
@@ -334,21 +404,32 @@ func applyTicket(s *xorm.Session, by Actor, t *CycleTicket, now time.Time) error
 		if f.ChangeUntil != nil && !now.Before(*f.ChangeUntil) {
 			return monthlyError("quota_approval_expired", "until")
 		}
-		if orig.PoolUSD != nil && target.PoolUSD != nil {
+		if pool.Mode != "fixed" && pool.Mode != "cumulative" && orig.PoolUSD != nil && target.PoolUSD != nil {
 			poolDelta = *target.PoolUSD - *orig.PoolUSD
 		}
 	} else if !applicant.allows("quota.request", t.Team) {
 		return monthlyError("monthly_forbidden", "quota.request")
 	}
-	if orig.PoolUSD != nil && pool.Available+poolDelta+1e-9 < b.Accepted {
+	if pool.Mode != "cumulative" && orig.PoolUSD != nil && pool.Available+poolDelta+1e-9 < b.Accepted {
 		return monthlyError("budget_cycle_allocation", "pool")
 	}
 	if p.BaseBudget+p.Adjustment+b.Accepted+1e-9 < user.Spend {
 		return monthlyError("budget_cycle_allocation", "amount")
 	}
+	// 池增加时先扩大团队再调整个人，缩小时顺序相反；任何一步失败都由审批保存点回滚。
+	if pool.Mode == "plan" && poolDelta > 0 {
+		if err = installTeamCeiling(s, t.Team, pool.Base+pool.Extra+poolDelta); err != nil {
+			return err
+		}
+	}
 	if b.Accepted != 0 {
 		err = applyCheckedAdjustment(s, by, t.Org, p, BudgetCycleAdjustmentInput{Revision: p.Revision, Amount: b.Accepted, Reason: b.Reason, IdempotencyKey: "studio:" + t.ID}, now, change)
 		if err != nil {
+			return err
+		}
+	}
+	if pool.Mode == "plan" && poolDelta < 0 {
+		if err = installTeamCeiling(s, t.Team, pool.Base+pool.Extra+poolDelta); err != nil {
 			return err
 		}
 	}

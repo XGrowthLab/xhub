@@ -9,18 +9,21 @@ type BudgetCycleOverride struct {
 }
 
 // BudgetCycleInput 是组织管理员保存的完整规则；Revision 防止覆盖，显式名单最多1000人，金额单位USD。
-// 本轮仅独立配置周期额度，不从月度表单选择推断预算；Enabled=false在当前周期结束后停止续期。
+// FromForms 允许仅建日历，名单从已发布表单按期读取。FinishPublished 明确要求完成已发布期后停用。
 type BudgetCycleInput struct {
-	Schedule      BudgetCycleSchedule   `json:"schedule"`
-	DefaultBudget float64               `json:"default_budget"`
-	UserIDs       []string              `json:"user_ids"`
-	Overrides     []BudgetCycleOverride `json:"overrides"`
-	Revision      int64                 `json:"revision"`
-	Enabled       bool                  `json:"enabled"`
+	FromForms       bool                  `json:"from_forms,omitempty"`
+	FinishPublished bool                  `json:"finish_published,omitempty"`
+	Schedule        BudgetCycleSchedule   `json:"schedule"`
+	DefaultBudget   float64               `json:"default_budget"`
+	UserIDs         []string              `json:"user_ids"`
+	Overrides       []BudgetCycleOverride `json:"overrides"`
+	Revision        int64                 `json:"revision"`
+	Enabled         bool                  `json:"enabled"`
 }
 
 // BudgetCyclePolicy 保存组织下一次执行的规则及服务器确定的生效边界；编辑不改写已存在的周期。
 type BudgetCyclePolicy struct {
+	StopAfter      *time.Time            `xorm:"'stop_after'" json:"stop_after,omitempty"`
 	OrganizationID string                `xorm:"pk 'organization_id'" json:"organization_id"`
 	Schedule       BudgetCycleSchedule   `xorm:"json 'schedule'" json:"schedule"`
 	DefaultBudget  float64               `xorm:"'default_budget'" json:"default_budget"`
@@ -130,6 +133,8 @@ type BudgetCyclePreviewMember struct {
 
 // BudgetCyclePreview 是同一事务快照下的下一次执行估算；CanApply不是未来授权或余额保证，执行时重新校验。
 type BudgetCyclePreview struct {
+	Published   []string                   `json:"published,omitempty"`
+	StopAfter   *time.Time                 `json:"stop_after,omitempty"`
 	Capacity    []CycleCapacity            `json:"capacity,omitempty"`
 	EffectiveAt time.Time                  `json:"effective_at"`
 	NextEnd     time.Time                  `json:"next_end"`

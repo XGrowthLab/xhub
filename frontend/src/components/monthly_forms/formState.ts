@@ -149,17 +149,16 @@ export function monthlyFormState(form: MonthlyForm, now: number): "draft" | "sch
   return now < Date.parse(form.closes_at) ? "open" : "closed";
 }
 
-/** 格式化接口时间用于展示；参数为时间、语言与表单时区，返回带时区日期文本，缺失返回破折号。
+/** 格式化接口时间用于展示；参数为时间、语言、表单时区和是否显示秒数，返回带时区日期文本，缺失返回破折号。
  * 所有周期卡片共用，错误时区回退 UTC，用户自定义标题不经翻译。 */
-export function formatMonthlyDate(value: string | null, locale: string, timezone: string): string {
+export function formatMonthlyDate(value: string | null, locale: string, timezone: string, seconds = false): string {
   if (!value) return "—";
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return "—";
+  const timeStyle = seconds ? "medium" : "short";
   try {
-    return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone: timezone }).format(
-      date,
-    );
+    return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle, timeZone: timezone }).format(date);
   } catch {
-    return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }).format(date);
+    return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle, timeZone: "UTC" }).format(date);
   }
 }

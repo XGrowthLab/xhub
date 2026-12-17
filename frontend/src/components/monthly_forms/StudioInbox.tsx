@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { monthlyAPI } from "@/lib/http/monthlyForms";
 import { MonthlyErrorNotice } from "./MonthlyControls";
 import { useState } from "react";
-import { ChevronDown, UsersRound } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MonthlySelect } from "./MonthlyControls";
@@ -241,7 +241,7 @@ export function MyPlan({
 }
 /** 只汇总启用了部门计入规则的已生效额度；申请数额由申请人填写，提交不直接增加上限。 */
 export function PoolCards({ org, data, send }: Operations) {
-  const { s: translate, date, money } = useStudioText();
+  const { s: translate } = useStudioText();
   if (!data.pools.length) return null;
   /** 校验表单后发送当期部门增量。仅在服务确认后清空输入，以便失败时更正。 */
   async function request(e: React.FormEvent<HTMLFormElement>, team: string) {
@@ -260,30 +260,13 @@ export function PoolCards({ org, data, send }: Operations) {
       node.reset();
   }
   return (
-    <section className={box}>
-      <h3 className="flex items-center gap-2 text-base font-semibold">
-        <UsersRound size={19} className="text-primary" />
-        {translate("pools")}
-      </h3>
-      <p className={hint}>{translate("poolTip")}</p>
-      <div className="grid gap-3 lg:grid-cols-2">
-        {data.pools.map((p) => (
-          <div key={p.team} className="space-y-3 rounded-xl border p-4">
-            <div className="flex justify-between">
-              <b>
-                {p.name} · {translate("people", { n: p.count })}
-              </b>
-              <span className="text-muted-foreground">{date(p.end)}</span>
-            </div>
-            <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              {(["base", "extra", "assigned", "available"] as const).map((k) => (
-                <div key={k}>
-                  <dt className="text-xs text-muted-foreground">{translate(k)}</dt>
-                  <dd className="mt-1 font-medium tabular-nums">{money(p[k])}</dd>
-                </div>
-              ))}
-            </dl>
-            {covers(org, "pool.request", p.team) && (
+    <>
+      {data.pools.map(
+        (p) =>
+          p.count > 0 &&
+          p.mode !== "cumulative" &&
+          covers(org, "pool.request", p.team) && (
+            <section key={p.team} className="border-t pt-4">
               <details>
                 <summary className="cursor-pointer font-medium text-primary">{translate("department")}</summary>
                 <form className="mt-3 grid gap-3" onSubmit={(e) => request(e, p.team)}>
@@ -298,11 +281,10 @@ export function PoolCards({ org, data, send }: Operations) {
                   <Button>{translate("submit")}</Button>
                 </form>
               </details>
-            )}
-          </div>
-        ))}
-      </div>
-    </section>
+            </section>
+          ),
+      )}
+    </>
   );
 }
 /** 以单据快照和工作区权限渲染审批卡。首个待审项展开，操作以服务端 can_vote 等逐项控制。

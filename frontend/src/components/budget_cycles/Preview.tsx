@@ -32,8 +32,12 @@ export default function CyclePreview({
       </h3>
       <dl className="grid gap-4 text-sm sm:grid-cols-2">
         <div>
-          <dt className="text-muted-foreground">{t("budgetCycles.effectiveAt")}</dt>
-          <dd className="mt-1 font-medium">{formatBudgetCycleDate(preview.effective_at, locale, timezone)}</dd>
+          <dt className="text-muted-foreground">
+            {t(enabled ? "budgetCycles.effectiveAt" : "monthlyForms.studio.stopBoundary")}
+          </dt>
+          <dd className="mt-1 font-medium">
+            {formatBudgetCycleDate(preview.stop_after ?? preview.effective_at, locale, timezone)}
+          </dd>
         </div>
         {enabled && (
           <div>
@@ -42,14 +46,16 @@ export default function CyclePreview({
           </div>
         )}
       </dl>
-      <p className="text-xs text-muted-foreground">{t("budgetCycles.displayTimezone", { timezone })}</p>
-      {enabled && (
+      <p className="text-xs text-muted-foreground">
+        {timezone === "Asia/Shanghai" ? t("monthlyForms.studio.zone") : t("budgetCycles.displayTimezone", { timezone })}
+      </p>
+      {enabled && preview.members.length > 0 && (
         <>
           <p className="text-sm font-medium">{t("budgetCycles.launch.members", { count: preview.members.length })}</p>
           <Capacity rows={preview.capacity} />
         </>
       )}
-      <BudgetCycleIssues issues={preview.issues} names={names} warning={!enabled} />
+      <BudgetCycleIssues issues={preview.issues} names={names} warning={!enabled && preview.can_apply} />
       <BudgetCycleWarnings codes={preview.warnings} />
       {preview.can_apply && (
         <p className="flex items-start gap-2 text-sm text-emerald-700 dark:text-emerald-400" role="status">

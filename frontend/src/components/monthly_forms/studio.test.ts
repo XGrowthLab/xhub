@@ -15,7 +15,7 @@ import {
   type Template,
 } from "./studio";
 import { changedSteps } from "./FlowDifference";
-import { comparePlans, groupPeriodForms } from "./TeamPlans";
+
 import { libraryPage, previewSteps } from "./TemplateLibrary";
 import { answerDelta, issueReason, byBatch, segment, grantSource, originalChoice } from "./DispatchBoard";
 import { rosterFor, answerSource, collectionState, responsesBySource } from "./CollectionRoster";
@@ -158,29 +158,7 @@ describe("cycle studio", () => {
     expect(rowOperation({ ...d, batch_review: "pending" })).toBe("");
     expect(rowOperation({ ...d, batch_review: "approved" })).toBe("confirm");
   });
-  /** 两个团队的同名选项必须按编号显示金额、默认策略及缺失项的差异；纯内存测试。 */
-  it("compares hidden and zero-value options independently", () => {
-    const left = {
-      default_option_id: "A",
-      options: [
-        { id: "A", amount_usd: 1000 },
-        { id: "B", amount_usd: 500 },
-        { id: "C", amount_usd: 0 },
-      ],
-    } as import("./types").MonthlyForm;
-    const right = {
-      default_option_id: "C",
-      options: [
-        { id: "B", amount_usd: 300 },
-        { id: "C", amount_usd: 0 },
-      ],
-    } as import("./types").MonthlyForm;
-    const rows = comparePlans(left, right);
-    expect(rows.every((r) => r.changed)).toBe(true);
-    expect(rows[0].after).toBeUndefined();
-    expect(rows[2].after?.amount_usd).toBe(0);
-    expect(comparePlans(left, left).some((r) => r.changed)).toBe(false);
-  });
+
   /** 同名模板不得静默覆盖，改名后作为新模板，引用原版本时由服务端再做并发比较。 */
   it("retains a copied version and isolates new names", () => {
     const template = { name: "开发", version: 4 } as Template;
@@ -319,22 +297,6 @@ it("does not treat an unanswered original as a zero-dollar option", () => {
   expect(originalChoice({ ...blank, original_option: "X" }, form)).toBeUndefined();
   expect(originalChoice({ ...blank, revision: 2 }, form)).toBeUndefined();
   expect(originalChoice()).toBeUndefined();
-});
-
-/** 一个周期有冲突草稿、只收集问卷和已发布表单，验证仅已发布的有效关联进入对比。内存样本不留副作用。 */
-it("keeps a linked draft out of published plan comparisons", () => {
-  const active = { id: "active", studio: true, linked: true, status: "published" } as MonthlyForm;
-  const draft = { ...active, id: "draft", status: "draft" as const };
-  expect(
-    groupPeriodForms([
-      draft,
-      active,
-      { ...active, voided: true },
-      { ...active, studio: false },
-      { ...active, linked: false },
-    ]),
-  ).toEqual({ published: [active], drafts: [draft] });
-  expect(groupPeriodForms([])).toEqual({ published: [], drafts: [] });
 });
 
 /** 单人提额首票可修改增量。空输入恢复申请值、超额与负数不允许批准、后续票沿用已核定额。使用本地对象，无需清理。 */

@@ -48,6 +48,8 @@ export const budgetCyclesZhCN = {
   exportSaved: "报表版本 {version}，生成于 {time}。",
   exportRangeInvalid: "请输入有效日期，开始日期须早于结束日期。",
   issues: {
+    monthly_cycle_member: "已发布的额度表已锁定名单，请保留这些成员原有的续期设置。",
+    monthly_cycle_mismatch: "请保留已发布的时间，或选择完成已发布期后停止。",
     cycle_waiting: "等待管理员确认，已暂停发放。",
     cycle_failed: "发放失败，请到「预检与发放」核对并重试。",
     budget_cycle_report_scope_conflict:

@@ -17,7 +17,7 @@ WITH target AS (
     LEFT JOIN teams t ON t.id = m.team_id
     GROUP BY u.user_id, u.fault
 ), scoped_teams AS (
-    SELECT t.id, t.organization_id, t.max_budget, t.spend, t.rpm_limit, t.tpm_limit
+    SELECT t.id, t.organization_id, t.max_budget, t.spend, t.rpm_limit, t.tpm_limit, t.budget_period_start
     FROM teams t JOIN scope s ON s.org_id = t.organization_id AND s.fault = ''
 ), scoped_users AS (
     SELECT u.id, u.max_budget, u.spend, u.rpm_limit, u.tpm_limit, u.budget_period_start
@@ -38,7 +38,7 @@ UNION ALL
 SELECT 'org', o.id, '', o.max_budget, o.spend, o.rpm_limit, o.tpm_limit, o.budget_period_start
 FROM organizations o JOIN scope s ON s.org_id = o.id AND s.fault = ''
 UNION ALL
-SELECT 'team', t.id, 'org:' || t.organization_id, t.max_budget, t.spend, t.rpm_limit, t.tpm_limit, NULL FROM scoped_teams t
+SELECT 'team', t.id, 'org:' || t.organization_id, t.max_budget, t.spend, t.rpm_limit, t.tpm_limit, t.budget_period_start FROM scoped_teams t
 UNION ALL
 SELECT 'user', u.id, COALESCE(p.parent, ''), u.max_budget, u.spend, u.rpm_limit, u.tpm_limit, u.budget_period_start
 FROM scoped_users u LEFT JOIN parents p ON p.user_id = u.id

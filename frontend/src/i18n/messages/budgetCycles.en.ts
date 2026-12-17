@@ -52,6 +52,8 @@ export const budgetCyclesEn = {
   exportSaved: "Report version {version}, generated {time}.",
   exportRangeInvalid: "Enter valid dates with the start before the end.",
   issues: {
+    monthly_cycle_member: "A published form reserves these members. Keep their existing enrollment settings.",
+    monthly_cycle_mismatch: "Keep the published schedule or stop after the published cycle.",
     cycle_waiting: "Awaiting administrator confirmation. Grants are paused.",
     cycle_failed: "Grant failed. Review and retry in Check & issue.",
     budget_cycle_report_scope_conflict:

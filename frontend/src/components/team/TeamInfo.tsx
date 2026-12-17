@@ -235,6 +235,7 @@ export interface TeamData {
     tpm_limit: number | null;
     rpm_limit: number | null;
     max_budget: number | null;
+    cycle_mode?: string;
     soft_budget?: number | null;
     budget_duration: string | null;
     models: string[];
@@ -786,6 +787,8 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
     setMemberToDelete(null);
   };
 
+  // 月度托管团队的上限由部门池统一更新，编辑名称、模型或速率时也不能带回旧上限。
+  const monthlyBudget = ["plan", "fixed"].includes(teamData?.team_info?.cycle_mode ?? "");
   const handleTeamUpdate = async (values: any) => {
     try {
       if (!accessToken) return;
@@ -810,7 +813,7 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
         updateData.blocked = values.blocked === true;
       }
       if (is_proxy_admin || is_org_admin || isOrgAdminForTeam) {
-        updateData.max_budget = sanitizeNumeric(values.max_budget);
+        if (!monthlyBudget) updateData.max_budget = sanitizeNumeric(values.max_budget);
         updateData.rpm_limit = sanitizeNumeric(values.rpm_limit);
         updateData.tpm_limit = sanitizeNumeric(values.tpm_limit);
       }
@@ -895,6 +898,11 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
               <DirectoryFormSection section="limits">
                 <QuotaGuide scope="team" />
 
+                {monthlyBudget && (
+                  <p role="note" className="text-sm text-primary">
+                    {t("monthlyForms.studio.monthlyManaged")}
+                  </p>
+                )}
                 <FormField control={form.control} name="max_budget" label={t("Max Budget (USD)")}>
                   {({ ref, value, ...field }) => (
                     <NumericalInput
@@ -903,7 +911,7 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
                       value={value ?? ""}
                       step={0.01}
                       precision={2}
-                      disabled={!(is_proxy_admin || is_org_admin || isOrgAdminForTeam)}
+                      disabled={monthlyBudget || !(is_proxy_admin || is_org_admin || isOrgAdminForTeam)}
                     />
                   )}
                 </FormField>

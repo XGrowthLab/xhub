@@ -354,7 +354,12 @@ func (s *Server) keyBudgetOK(ctx context.Context, p *auth.Principal) error {
 	if err != nil {
 		return keyReadFailure(err)
 	}
-	if overBudget(team.MaxBudget, team.Spend, s.hotSpendRef("team", team.ID)) {
+	// 月度团队以本期起点过滤仍待落库的旧请求，累计团队继续使用全量热账单。
+	var teamStart time.Time
+	if team.BudgetPeriodStart != nil {
+		teamStart = *team.BudgetPeriodStart
+	}
+	if overBudget(team.MaxBudget, team.Spend, s.hotSpendRef("team", team.ID, teamStart)) {
 		return errBudget{scope: "Team"}
 	}
 	p.OrgID = team.OrganizationID
