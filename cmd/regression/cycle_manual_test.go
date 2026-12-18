@@ -257,3 +257,79 @@ func TestBudgetCycleStudioMultiplePeriods(t *testing.T) {
 		t.Fatalf("未按团队和表单归集额度 %v", view()["pools"])
 	}
 }
+
+// TestBudgetCycleStudioApprovalBeforeIssue 在私有组织发布带批次审批的手动周期表，核实整表审批不能替代管理员确认，
+// 审批中禁止确认，确认后只排期，到期执行一次并能从原审批单追溯。数据、时钟与会话随测试夹具释放。
+func TestBudgetCycleStudioApprovalBeforeIssue(t *testing.T) {
+	f := newCycleFixture(t)
+	h := f.h
+	const start = "2027-02-15T00:00:00Z"
+	const end = "2027-03-10T00:00:00Z"
+	h.ok("PUT", "/budget-cycles", f.admin, map[string]any{
+		"organization_id": f.org, "enabled": true, "from_forms": true, "add_window": true, "manual_start": start, "manual_end": end,
+		"schedule":       map[string]any{"day": 0, "hour": 0, "minute": 0, "timezone": "Asia/Shanghai"},
+		"default_budget": 0, "user_ids": []string{}, "overrides": []any{}, "revision": 0,
+	})
+	approvalGrant(t, f, "Review grants", []string{f.finance.id}, []string{f.team}, []string{"quota.review"})
+	// issue 给本次操作附带独立回执和组织，以指定会话写真实网关，失败立即报告响应。
+	issue := func(session, action, receipt string, body map[string]any) string {
+		t.Helper()
+		body["action"], body["receipt"], body["organization_id"] = action, receipt, f.org
+		return strField(h.ok("POST", "/cycle-studio", session, body).json(), "id")
+	}
+	flow := issue(f.admin, "template", "approval-flow", map[string]any{"kind": "flow", "name": "Grant approval", "spec": map[string]any{
+		"steps": []any{map[string]any{"name": "Review", "mode": "single", "reviewers": []string{f.finance.id}}},
+	}})
+	b := manualDraftBody(f, end)
+	b["approvals"] = map[string]any{"batch": map[string]any{"template": flow}}
+	form := h.ok("POST", "/monthly-forms", f.admin, b).json()["form"].(map[string]any)
+	id := strField(form, "id")
+	h.ok("POST", "/monthly-forms/"+id+"/publish", f.admin, map[string]any{"revision": form["revision"]})
+	// read 只读回管理员的单条发放记录或审批单。夹具只有一个员工，意外出现其他行应失败。
+	read := func(key string) map[string]any {
+		t.Helper()
+		rows := listField(h.ok("GET", "/cycle-studio?organization_id="+f.org, f.admin, nil).json(), key)
+		if len(rows) != 1 {
+			t.Fatalf("预期仅一条 %s 记录，实际 %d", key, len(rows))
+		}
+		return rows[0]
+	}
+	row := read("rows")
+	if row["state"] == "warning" {
+		issue(f.admin, "verify", "verify-grant", map[string]any{"tokens": []string{strField(row, "token")}, "reason": "Review defaults"})
+		row = read("rows")
+	}
+	if row["batch_review"] != "required" || row["amount"] != float64(100) {
+		t.Fatalf("默认项发放未按流程送审 %v", row)
+	}
+	tokens := []string{strField(row, "token")}
+	first := issue(f.admin, "preflight", "check-for-review", map[string]any{"tokens": tokens, "reason": "Check batch"})
+	ticket := issue(f.admin, "submit", "submit-review", map[string]any{"tokens": tokens, "kind": "batch", "form": id, "team": f.team, "reason": "Check batch"})
+	if r := h.do("POST", "/cycle-studio", f.admin, map[string]any{"organization_id": f.org, "action": "confirm", "receipt": "skip-review", "tokens": tokens, "previous": first, "reason": "Check batch"}); r.status != 409 {
+		t.Fatalf("审批中应拒绝直接确认 %s", r.describe())
+	}
+	issue(f.finance.session, "approve", "approve-batch", map[string]any{"id": ticket, "version": 1, "reason": "Approved"})
+	row = read("rows")
+	if row["batch_review"] != "approved" || row["state"] != "ready" || len(f.periods(f.admin)) != 0 {
+		t.Fatalf("审批通过后应继续等待确认 %v", row)
+	}
+	tokens = []string{strField(row, "token")}
+	check := issue(f.admin, "preflight", "check-for-issue", map[string]any{"tokens": tokens, "reason": "Issue after approval"})
+	issue(f.admin, "confirm", "schedule-grant", map[string]any{"tokens": tokens, "previous": check, "reason": "Issue after approval"})
+	if row = read("rows"); row["state"] != "scheduled" || len(f.periods(f.admin)) != 0 {
+		t.Fatalf("周期开始前提前发放 %v", row)
+	}
+	f.setTime(start)
+	for i := 0; i < 2; i++ {
+		if err := h.db.ReconcileManagedBudgetCycles(t.Context(), f.now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outcome, ok := read("tickets")["execution"].(map[string]any)
+	if !ok || outcome["applied"] != float64(1) || outcome["failed"] != float64(0) || len(f.periods(f.admin)) != 1 {
+		t.Fatalf("审批单未正确关联唯一生效的发放记录 %v", outcome)
+	}
+	if got := f.period(f.worker.id, start); got["total_budget"] != float64(100) {
+		t.Fatalf("重复执行时额度发生变化 %v", got)
+	}
+}

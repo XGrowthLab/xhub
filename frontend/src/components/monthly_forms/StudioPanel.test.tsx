@@ -5,9 +5,12 @@ import { I18nProvider } from "@/i18n";
 import { translate, type Locale } from "@/i18n/translate";
 import StudioPanel from "./StudioPanel";
 import type { Dispatch, Ticket, Workspace } from "./studio";
-import type { MonthlyOrganization } from "./types";
+import ManualCycle from "../budget_cycles/ManualCycle";
+import type { MonthlyForm, MonthlyOrganization } from "./types";
 
-const api = vi.hoisted(() => ({ studio: vi.fn(), operate: vi.fn(), poolHistory: vi.fn() }));
+const cycle = vi.hoisted(() => ({ view: vi.fn(), preview: vi.fn(), save: vi.fn() }));
+vi.mock("@/lib/http/budgetCycles", () => ({ budgetCycleAPI: cycle }));
+const api = vi.hoisted(() => ({ entries: vi.fn(), studio: vi.fn(), operate: vi.fn(), poolHistory: vi.fn() }));
 vi.mock("@/lib/http/monthlyForms", () => ({ monthlyAPI: api }));
 
 const start = "2020-01-01T00:00:00Z",
@@ -100,6 +103,7 @@ function mountTask(
   mode: React.ComponentProps<typeof StudioPanel>["mode"],
   changes: Partial<Workspace>,
   locale: Locale = "en",
+  extra: Partial<React.ComponentProps<typeof StudioPanel>> = {},
 ) {
   const data: Workspace = { rows: [], templates: [], links: [], tickets: [], history: [], pools: [], ...changes };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -109,7 +113,7 @@ function mountTask(
   render(
     <QueryClientProvider client={client}>
       <I18nProvider initialLocale={locale}>
-        <StudioPanel accessToken="sample" org={org} mode={mode} />
+        <StudioPanel accessToken="sample" org={org} mode={mode} {...extra} />
       </I18nProvider>
     </QueryClientProvider>,
   );
@@ -384,4 +388,166 @@ it("validates the pool minimum before submitting a scoped change", async () => {
       }),
     ),
   );
+});
+
+/** 截止名单含一条需要核对的未填默认项。搜索、更换团队都应清除已选人员，核对不得触发预检或发放。 */
+it("resets the selected roster when the filter changes and verifies only the chosen response", async () => {
+  const rows: Dispatch[] = [
+    { ...baseRow, whole: false, source: "unfilled", state: "warning", confirm: false },
+    {
+      ...baseRow,
+      token: "other",
+      user: "Lee",
+      name: "Lee",
+      team: "ops",
+      team_name: "Operations",
+      state: "applied",
+      granted: true,
+    },
+  ];
+  api.entries.mockResolvedValue({
+    entries: rows.map((r) => ({
+      form_id: r.form,
+      user_id: r.user,
+      team_id: r.team,
+      team_name: r.team_name,
+      name: r.name,
+      email: r.name + "@example.invalid",
+      option_id: r.source === "self" ? "B" : "",
+      effective_option_id: "B",
+      source: r.source,
+      revision: 1,
+      updated_at: null,
+      can_supplement: true,
+    })),
+  });
+  const form: MonthlyForm = {
+    id: "f1",
+    studio: true,
+    linked: true,
+    organization_id: "org",
+    title: baseRow.title,
+    description: "",
+    timezone: "Asia/Shanghai",
+    opens_at: start,
+    closes_at: start,
+    period_start: start,
+    period_end: end,
+    status: "published",
+    revision: 4,
+    team_ids: [],
+    month: baseRow.month,
+    default_option_id: "B",
+    options: [{ id: "B", label: "Gateway B", amount_usd: 500 }],
+  };
+  const s = mountTask("collection", { rows }, "en", {
+    form,
+    closed: true,
+    permissions: ["entry.read", "entry.verify", "entry.supplement"],
+  });
+  await screen.findByText("Ada@example.invalid");
+  const pick = s("pick", { person: "Ada" });
+  fireEvent.click(screen.getByLabelText(pick));
+  expect(screen.getByRole("button", { name: s("verify") })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText(s("entrySearch")), { target: { value: "Lee" } });
+  expect(screen.queryByLabelText(pick)).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText(s("entrySearch")), { target: { value: "" } });
+  expect(screen.getByLabelText(pick)).not.toBeChecked();
+  fireEvent.change(screen.getByRole("combobox", { name: s("team") }), { target: { value: "dev" } });
+  expect(screen.queryByText("Lee@example.invalid")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByLabelText(s("pickAll")));
+  fireEvent.change(screen.getByLabelText(s("reason")), { target: { value: "Check the default selection" } });
+  fireEvent.click(screen.getByRole("button", { name: s("verify") }));
+  await waitFor(() =>
+    expect(api.operate).toHaveBeenCalledWith(
+      "sample",
+      expect.objectContaining({
+        action: "verify",
+        tokens: ["one"],
+        reason: "Check the default selection",
+      }),
+    ),
+  );
+  expect(api.operate).toHaveBeenCalledTimes(1);
+});
+
+/** 未授权时接口失败应提供重试且不保留任何可写的发放操作。恢复后只加载当前组织的快照。 */
+it("recovers an inaccessible grant queue without accidentally issuing a request", async () => {
+  api.studio.mockRejectedValueOnce(new Error("Read unavailable"));
+  const s = mountTask("grants", { rows: [baseRow] });
+  const retry = await screen.findByRole("button");
+  expect(screen.queryByRole("button", { name: s("preflight") })).not.toBeInTheDocument();
+  fireEvent.click(retry);
+  expect(await screen.findByRole("button", { name: s("preflight") })).toBeEnabled();
+  expect(api.studio).toHaveBeenLastCalledWith("sample", org.id);
+  expect(api.operate).not.toHaveBeenCalled();
+});
+
+/** 新组织用北京时间手动建期，重叠区间不能预览，变更结束时间废弃首次校验。保存请求需携带组织和版本且无人员。 */
+it("blocks overlapping windows and requires a fresh preview after an edit", async () => {
+  const a = "2030-01-31T16:00:00Z",
+    b = "2030-02-28T16:00:00Z",
+    c = "2030-03-31T16:00:00Z";
+  const current = {
+    can_manage: true,
+    policy: { revision: 5, enabled: true, manual_start: a, manual_end: b },
+    periods: [],
+  };
+  const space: Workspace = {
+    next: a,
+    end: b,
+    windows: [{ start: a, end: b }],
+    templates: [],
+    rows: [],
+    pools: [],
+    links: [],
+    history: [],
+    tickets: [],
+  };
+  api.studio.mockResolvedValue(space);
+  cycle.view.mockResolvedValue(current);
+  cycle.preview.mockResolvedValue({ can_apply: true, effective_at: b, next_end: c });
+  cycle.save.mockResolvedValue({ ...current, policy: { ...current.policy, revision: 6 } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  clients.add(client);
+  render(
+    <QueryClientProvider client={client}>
+      <I18nProvider initialLocale="en">
+        <ManualCycle accessToken="sample" org="org" onCollect={vi.fn()} />
+      </I18nProvider>
+    </QueryClientProvider>,
+  );
+  const s = (key: string) => translate("en", "monthlyForms.studio." + key);
+  fireEvent.click(await screen.findByRole("button", { name: s("manualCreate") }));
+  const from = screen.getByLabelText(s("manualFrom")),
+    to = screen.getByLabelText(s("manualTo"));
+  const preview = screen.getByRole("button", { name: translate("en", "budgetCycles.preview") });
+  const save = screen.getByRole("button", { name: s("saveWindow") });
+  fireEvent.change(from, { target: { value: "2030-02-28T23:59" } });
+  expect(preview).toBeDisabled();
+  expect(screen.getByText(s("overlapWindow"))).toBeVisible();
+  fireEvent.change(from, { target: { value: "2030-03-01T00:00" } });
+  fireEvent.click(preview);
+  await waitFor(() => expect(save).toBeEnabled());
+  fireEvent.change(to, { target: { value: "2030-04-01T00:01" } });
+  expect(save).toBeDisabled();
+  expect(cycle.save).not.toHaveBeenCalled();
+  fireEvent.click(preview);
+  await waitFor(() => expect(save).toBeEnabled());
+  fireEvent.click(save);
+  expect(await screen.findByText(s("manualSaved"))).toBeVisible();
+  const command = cycle.save.mock.calls[0][2];
+  expect(cycle.save).toHaveBeenCalledWith(
+    "sample",
+    "org",
+    expect.objectContaining({
+      add_window: true,
+      revision: 5,
+      user_ids: [],
+      from_forms: true,
+      default_budget: 0,
+    }),
+  );
+  expect(Date.parse(command.manual_start)).toBe(Date.parse(b));
+  expect(Date.parse(command.manual_end)).toBe(Date.parse(c) + 60000);
 });

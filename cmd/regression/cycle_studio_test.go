@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// TestBudgetCycleStudioDispatch 从隔离组织建立两套方案，用真实管理接口验证冲突、撤权、等待、补发、重试、会签及数据范围。测试域时钟和所有表由 harness 回收。
+// TestBudgetCycleStudioDispatch 从隔离组织建立两套方案，用真实管理接口验证冲突、撤权、会签、部门提额、失败重试幂等及数据范围。测试域时钟和所有表由 harness 回收。
 func TestBudgetCycleStudioDispatch(t *testing.T) {
 	f := newCycleFixture(t)
 	h := f.h
@@ -223,6 +223,74 @@ func TestBudgetCycleStudioDispatch(t *testing.T) {
 	}
 	if len(balances) != 2 || balances[f.team] != float64(500) || balances[f.peerTeam] != float64(1200) {
 		t.Fatalf("竞争后研发应余500，运营仍为1200 %v", balances)
+	}
+	// 失败的个人提额不能由申请人自行重试。给同团队负责人一次临时增额权限，分别验证撤回、拒绝和通过，
+	// 在本期补齐差额后重新执行原单；重复命令只能得到同一回执，另一团队和下期均不得继承该增额。
+	var failedID string
+	var failedRevision any
+	for _, ticket := range get(f.admin, "tickets") {
+		if ticket["kind"] == "increase" && ticket["state"] == "failed" {
+			failedID, failedRevision = strField(ticket, "id"), ticket["revision"]
+		}
+	}
+	if failedID == "" {
+		t.Fatal("缺少因部门余额不足而挂起的个人提额单")
+	}
+	if reply := h.do("POST", "/cycle-studio", f.worker.session, cmd("resume", map[string]any{"id": failedID, "version": failedRevision, "reason": "unauthorized"})); reply.status != 403 {
+		t.Fatalf("未授权员工不得重试失败单 %s", reply.describe())
+	}
+	grant(f.worker.id, "Department requests", "pool.request")
+	deptFlow := run(f.admin, "template", map[string]any{"kind": "flow", "name": "Department funding", "spec": map[string]any{"steps": []any{map[string]any{"name": "Review increase", "mode": "single", "reviewers": []string{f.finance.id}}}}})
+	run(f.admin, "link", map[string]any{"kind": "department", "template": deptFlow})
+	if reply := h.do("POST", "/cycle-studio", f.worker.session, cmd("submit", map[string]any{"team": f.peerTeam, "kind": "department", "amount": 500, "reason": "other team"})); reply.status != 403 {
+		t.Fatalf("部门提额跨团队越权未拒绝 %s", reply.describe())
+	}
+	for _, decision := range []string{"withdraw", "reject", "approve"} {
+		req := run(f.worker.session, "submit", map[string]any{"team": f.team, "kind": "department", "amount": 500, "reason": "Unblock a budget request"})
+		actor := f.finance.session
+		if decision == "withdraw" {
+			actor = f.worker.session
+		}
+		input := cmd(decision, map[string]any{"id": req, "version": 1, "reason": "Team budget review"})
+		first := h.ok("POST", "/cycle-studio", actor, input).json()
+		if replay := h.ok("POST", "/cycle-studio", actor, input).json(); replay["id"] != first["id"] {
+			t.Fatalf("部门提额 %s 重试未返回原回执", decision)
+		}
+		for _, pool := range get(f.admin, "pools") {
+			if pool["team"] != f.team {
+				continue
+			}
+			want := float64(0)
+			if decision == "approve" {
+				want = 500
+			}
+			if pool["extra"] != want || pool["available"] != 500+want {
+				t.Fatalf("部门提额 %s 影响预算不正确 %v", decision, pool)
+			}
+		}
+	}
+	resume := cmd("resume", map[string]any{"id": failedID, "version": failedRevision, "reason": "Capacity restored"})
+	h.ok("POST", "/cycle-studio", f.admin, resume)
+	h.ok("POST", "/cycle-studio", f.admin, resume)
+	remaining := map[string]any{}
+	for _, pool := range get(f.admin, "pools") {
+		remaining[strField(pool, "team")] = pool["available"]
+	}
+	if len(remaining) != 2 || remaining[f.team] != float64(0) || remaining[f.peerTeam] != float64(1200) {
+		t.Fatalf("恢复原申请时重复扣减、漏扣或影响其他团队 %v", remaining)
+	}
+	var recovered string
+	for _, ticket := range get(f.admin, "tickets") {
+		if ticket["id"] == failedID {
+			recovered = strField(ticket, "state")
+		}
+	}
+	if recovered != "applied" {
+		t.Fatalf("增加部门额度后原单未恢复，实际状态 %q", recovered)
+	}
+	trend := h.ok("POST", "/cycle-studio", f.admin, cmd("pool_history", map[string]any{"team": f.team, "version": 30})).json()
+	if len(listField(trend, "trend")) < 2 {
+		t.Fatal("缺少从部门增额到补发的变化记录")
 	}
 	f.setTime("2027-03-15T00:01:00Z")
 	if err := h.db.ReconcileManagedBudgetCycles(t.Context(), f.now()); err != nil {
