@@ -50,7 +50,7 @@ func TestBuildDialogueAnthropicBeta(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := tc.in.Clone()
-			built, err := BuildDialogue(dep, d, tc.in)
+			built, err := BuildDialogue(dep, d, tc.in, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

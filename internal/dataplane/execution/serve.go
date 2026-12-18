@@ -447,7 +447,7 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 			connection, upstreamModel := dep.MonitorIdentity()
 			h.AnnotateCall(callID, dpcontract.CallNote{Supplier: connection, APIBase: dep.LogAPIBase(), UpstreamModel: upstreamModel, UpstreamSelected: true})
 			if dpdialogue.CallerProtocol(op) != "" {
-				built, err = dpdialogue.BuildDialogue(dep, dialogue, r.Header)
+				built, err = dpdialogue.BuildDialogue(dep, dialogue, r.Header, &plan)
 				if errors.Is(err, dpdialogue.ErrDialogueCredentials) {
 					missingCredential = true
 					util.Debug("skip deployment path=%s provider=%s model=%s reason=missing api key or api base", r.URL.Path, supplier, realModel)
@@ -710,7 +710,7 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 							util.Error("client response write path=%s model=%s", r.URL.Path, realModel)
 						} else {
 							// 本地历史写入失败属于存储故障，不能触发供应商冷却。
-							if !preparationFailed {
+							if !preparationFailed && !errors.Is(attempt.err, dpdiagnostics.ErrUnsupportedResponseBridge) {
 								noteFailure(did)
 							}
 							util.Error("upstream stream path=%s provider=%s model=%s base_host=%s err=%s", r.URL.Path, supplier, realModel, dpdiagnostics.BaseHost(apiBase), dpdiagnostics.SafeErr(attempt.err))
@@ -829,12 +829,22 @@ func Serve(h dpcontract.Adapted, w http.ResponseWriter, r *http.Request, op stri
 						var public map[string]any
 						conversionErr = json.Unmarshal(attempt.body, &public)
 						if conversionErr == nil {
+							// Chat 结果已完整投影。保存同一份验证过的工具项，不再重编码，也不覆盖原生密文和拒绝说明。
+							if execution.Protocol == "openai-chat" && !result.Refused {
+								result.Source, result.Native = "openai-responses", public
+							}
 							attempt.body, conversionErr = json.Marshal(llmdialogue.PortableResponsesObject(public, "output"))
 						}
 					}
 					if conversionErr != nil {
+						if op == "responses" && execution.Protocol == "openai-chat" {
+							// 已经收到完整 Chat 结果，工具无法还原时不能再次付费生成或发布虚假的续聊游标。
+							h.AnnotateCall(callID, dpcontract.CallNote{Provider: supplier, SessionID: plan.SessionID})
+							writeResponseFailure(did, "unsupported_response_bridge", dpdiagnostics.SafeErr(conversionErr), llmdialogue.NormalizeDialogueUsage(result.Usage))
+							return
+						}
 						lastErr = conversionErr
-						// 编码失败同样不能提交路由归属；记录部署失败后再尝试候选项。
+						// 其余协议编码失败同样不能提交路由归属；记录部署失败后再尝试候选项。
 						noteFailure(did)
 						continue
 					}

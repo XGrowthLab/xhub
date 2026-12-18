@@ -3616,5 +3616,19 @@
     "title": "system runtime settings and template inheritance zh-CN",
     "kind": "implemented",
     "environment": "default offline; real PostgreSQL and local slow upstream; restores runtime settings and deletes fixtures"
+  },
+  {
+    "id": "REG-bridge-cache-history-en",
+    "file": "e2e/scenarios/regression/bridge-cache-history-en.test.ts",
+    "title": "bridge prefix cache billing and custom tool continuation en",
+    "kind": "implemented",
+    "environment": "default offline, isolated PostgreSQL and local Responses and Chat provider"
+  },
+  {
+    "id": "REG-bridge-cache-history-zh-CN",
+    "file": "e2e/scenarios/regression/bridge-cache-history-zh-CN.test.ts",
+    "title": "bridge prefix cache billing and custom tool continuation zh-CN",
+    "kind": "implemented",
+    "environment": "default offline, isolated PostgreSQL and local Responses and Chat provider"
   }
 ]

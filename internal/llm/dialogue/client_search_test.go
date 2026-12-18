@@ -7,20 +7,24 @@ import (
 	"testing"
 )
 
-// TestCustomToolInputAlias 验证七牛实测 input 包装与原 content 包装均还原成相同 custom 原文。
+// TestCustomToolInputAlias 验证 JSON 字符串及 input、content 两种包装均还原成相同 custom 原文。
 // 前置内存映射，覆盖空串、换行、反斜杠、额外字段及错误类型；不执行代码，不访问外部服务，无需清理。
 func TestCustomToolInputAlias(t *testing.T) {
 	bindings := map[string]ToolBinding{"exec": {Name: "exec", Custom: true}}
 	for _, text := range []string{"", "const value = await tools.read({path: \"probe.txt\"});\ntext(value);", `text("\\n");`} {
-		for _, field := range []string{"content", "input"} {
-			raw, _ := json.Marshal(map[string]any{field: text})
+		for _, field := range []string{"content", "input", "string"} {
+			var value any = map[string]any{field: text}
+			if field == "string" {
+				value = text
+			}
+			raw, _ := json.Marshal(value)
 			item, err := ResponseToolItem(Turn{ID: "call", Name: "exec", Arguments: string(raw)}, bindings, "completed")
 			if err != nil || item["input"] != text || item["type"] != "custom_tool_call" || item["call_id"] != "call" {
 				t.Fatalf("custom %s 单字段包装未无损还原: %v, %v", field, item, err)
 			}
 		}
 	}
-	for _, args := range []string{`{"input":42}`, `{"input":"x","content":"y"}`, `{"input":"x","extra":true}`, `null`, `[]`, `{`} {
+	for _, args := range []string{`{"other":"OK"}`, `{}`, `42`, `{"input":42}`, `{"input":"x","content":"y"}`, `{"input":"x","extra":true}`, `null`, `[]`, `{`} {
 		if _, err := ResponseToolItem(Turn{Name: "exec", Arguments: args}, bindings, "completed"); err == nil {
 			t.Fatalf("歧义或非法 custom 参数应拒绝: %s", args)
 		}

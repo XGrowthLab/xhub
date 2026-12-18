@@ -20,21 +20,20 @@ export function registerRuntimeSettings(locale: Locale) {
       prompts.push(body.messages[0].content);
       setTimeout(() => {
         res.setHeader("Content-Type", "application/json");
-        res.end(
-          JSON.stringify({
-            id: "runtime-e2e",
-            object: "chat.completion",
-            model: body.model,
-            choices: [
-              {
-                index: 0,
-                message: { role: "assistant", content: "Runtime settings verified." },
-                finish_reason: "stop",
-              },
-            ],
-            usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
-          }),
-        );
+        const reply = {
+          id: "runtime-e2e",
+          object: "chat.completion",
+          model: body.model,
+          choices: [
+            {
+              index: 0,
+              message: { role: "assistant", content: "Runtime settings verified." },
+              finish_reason: "stop",
+            },
+          ],
+          usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
+        };
+        res.end(JSON.stringify(reply));
       }, 250);
     });
     upstream.listen(0, "127.0.0.1");
@@ -42,7 +41,7 @@ export function registerRuntimeSettings(locale: Locale) {
     const address = upstream.address() as { port: number };
     const model = "runtime-settings-" + locale + "-" + Date.now();
     let headers: Record<string, string> = {};
-    let original: any;
+    let original: Record<string, unknown> | undefined;
     let key = "",
       templateID = "",
       modelCreated = false;
@@ -52,7 +51,16 @@ export function registerRuntimeSettings(locale: Locale) {
       headers = { Authorization: "Bearer " + (await sessionBearer(page)) };
       const initial = await page.request.get(GATEWAY + "/admin/runtime-settings", { headers });
       expect(initial.status()).toBe(200);
-      original = (await initial.json()).settings;
+      const defaults = await initial.json();
+      original = defaults.settings;
+      // 测试实例未覆盖启动参数。先检查默认预留总量，再验证管理员仍能缩容并恢复。
+      const expectedSpool = {
+        max_bytes: 2 ** 32,
+        record_bytes: 2 ** 24,
+        empty_capacity: 256,
+        source: "startup",
+      };
+      expect(defaults.spool).toMatchObject(expectedSpool);
       const created = await page.request.post(GATEWAY + "/model/new", {
         headers,
         data: {
@@ -76,7 +84,7 @@ export function registerRuntimeSettings(locale: Locale) {
       expect(created.status(), await created.text()).toBe(200);
       modelCreated = true;
       const teams = await (await page.request.get(GATEWAY + "/v2/team/list?page=1&page_size=500", { headers })).json();
-      const team = teams.teams.find((row: any) => row.team_alias === "e2e-fixture-team");
+      const team = teams.teams.find((row: { team_alias: string }) => row.team_alias === "e2e-fixture-team");
       const jwt = (await page.context().cookies()).find((cookie) => cookie.name === "token")!.value;
       const userID = JSON.parse(Buffer.from(jwt.split(".")[1], "base64url").toString()).user_id;
       const minted = await page.request.post(GATEWAY + "/key/generate", {
@@ -130,6 +138,7 @@ export function registerRuntimeSettings(locale: Locale) {
         };
       };
       let region = await openSettings();
+      await expect(region.getByLabel(tr("runtimeSettings.capacity"), { exact: true })).toHaveValue("4096");
       await region.getByLabel(tr("runtimeSettings.useStartup")).uncheck();
       await region.getByLabel(tr("runtimeSettings.capacity"), { exact: true }).fill("2048");
       await region.getByLabel(tr("runtimeSettings.useBuiltin")).uncheck();
