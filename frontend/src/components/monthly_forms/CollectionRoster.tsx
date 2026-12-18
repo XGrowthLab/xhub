@@ -69,7 +69,7 @@ export function rosterFor(form: MonthlyForm, entries: MonthlyEntry[], rows: Disp
         actual: e.applied_option_id,
       });
   for (const r of rows) {
-    if (r.form !== form.id || !r.verify) continue;
+    if (r.form !== form.id || (!r.verify && !(r.confirm && r.automatic))) continue;
     const prev = people.get(r.user);
     people.set(r.user, {
       id: r.user,
@@ -86,69 +86,6 @@ export function rosterFor(form: MonthlyForm, entries: MonthlyEntry[], rows: Disp
   return Array.from(people.values());
 }
 
-/** 按本团队整组送审，展示筛选外人数和未填写人数。各团队独立输入并二次确认，失败保留原因。 */
-function ArchiveGroup({
-  ops,
-  form,
-  group,
-  visible,
-}: {
-  ops: Operations;
-  form: MonthlyForm;
-  group: Person[];
-  visible: Person[];
-}) {
-  const { s: translate } = useStudioText(),
-    [reason, write] = useState(""),
-    [review, show] = useState(false);
-  const team = group[0].team;
-  const missing = group.filter((p) => p.source === "unfilled").length;
-  const waiting = ops.data.tickets.some(
-    (t) => t.kind === "archive" && t.form === form.id && t.team === team && t.state === "pending",
-  );
-  const keepBlank = missing > 0 && !form.default_option_id;
-  return (
-    <div className="space-y-2 rounded-xl border bg-muted/25 p-3">
-      <strong>{translate("archiveGroup", { team: group[0].teamName, n: group.length })}</strong>
-      <p className={hint}>
-        {translate("archiveScope", { n: group.length, missing, hidden: group.length - visible.length })}
-      </p>
-      {waiting && <Status state="pending" />}
-      {!waiting && keepBlank && <p className={hint}>{translate("archiveBlank")}</p>}
-      {!waiting && (
-        <div className="flex flex-wrap gap-2">
-          <Input
-            className="min-w-36 flex-1"
-            aria-label={translate("reason")}
-            placeholder={translate("reason")}
-            maxLength={1000}
-            value={reason}
-            onChange={(e) => {
-              write(e.target.value);
-              show(false);
-            }}
-          />
-          <Button
-            disabled={!reason.trim()}
-            onClick={async () => {
-              if (!review) {
-                show(true);
-                return;
-              }
-              if (await ops.send({ action: "submit", kind: "archive", form: form.id, team, reason })) {
-                write("");
-                show(false);
-              }
-            }}
-          >
-            {translate(review ? "archiveConfirm" : "archive")}
-          </Button>
-        </div>
-      )}
-    </div>
-  );
-}
-
 /** 用答卷来源筛选当前授权名单，不改写答卷。传入查询后的人员与选中的来源，返回可展示与导出的子集。
  * 默认方案与改选结果不改变原始提交来源。未知筛选项返回空集，避免导出范围意外扩大。 */
 export function responsesBySource(people: Person[], filter: string) {
@@ -158,7 +95,7 @@ export function responsesBySource(people: Person[], filter: string) {
   return [];
 }
 
-/** 以当前表单为唯一上下文，开放期查看进度，截止后才开放批量核对及按人更正。
+/** 以当前表单为唯一上下文，开放期查看进度，截止后展示发放状态及允许的更正。
  * 导出按独立权限执行，筛选、分页和操作共用同一名单；跳转时只传当前团队，不跨页保存任何预检令牌。 */
 export default function CollectionRoster({
   ops,
@@ -217,7 +154,7 @@ export default function CollectionRoster({
     "person",
     closed && form.linked ? "resolvedPlan" : "answers",
     "source",
-    ...(closed ? ["state"] : []),
+    ...(closed && form.linked ? ["state"] : []),
     ...(mayEdit ? ["entryActions"] : []),
   ];
   const plans = new Map(form.options.map((o) => [o.id, o]));
@@ -280,11 +217,7 @@ export default function CollectionRoster({
             ))}
           {closed && go && (
             <Button size="sm" onClick={() => go(team)}>
-              {translate(
-                people.some((p) => p.dispatch && !["applied", "expired"].includes(p.dispatch.state)) || !people.length
-                  ? "continueGrant"
-                  : "viewGrant",
-              )}
+              {translate("issueLog")}
               <ArrowRight size={15} />
             </Button>
           )}
@@ -440,7 +373,8 @@ export default function CollectionRoster({
                       p.source === "supplement"
                         ? "bg-primary/10 text-primary"
                         : "bg-emerald-500/10 text-emerald-800 dark:text-emerald-300";
-                    const state = collectionState(p);
+                    const hiddenState = p.actual ? "applied" : "noVisibility";
+                    const state = form.automatic && !d ? hiddenState : collectionState(p);
                     return (
                       <tr
                         key={p.id}
@@ -516,10 +450,10 @@ export default function CollectionRoster({
                             <div className="text-xs text-muted-foreground">{date(e.updated_at)}</div>
                           )}
                         </td>
-                        {closed && (
+                        {closed && form.linked && (
                           <td className="p-3">
                             <Status state={state} />
-                            {go && d?.confirm && ["waiting", "ready", "failed"].includes(d.state) && (
+                            {go && !d?.automatic && d?.confirm && ["waiting", "ready", "failed"].includes(d.state) && (
                               <button
                                 type="button"
                                 className="mt-1 block text-xs font-medium text-primary hover:underline"
@@ -578,23 +512,6 @@ export default function CollectionRoster({
               </Button>
             </div>
           )}
-          {closed &&
-            !form.linked &&
-            [
-              ...new Set(
-                visible
-                  .filter((p) => p.dispatch?.approval && ["warning", "blocked"].includes(p.dispatch.state))
-                  .map((p) => p.team),
-              ),
-            ].map((id) => (
-              <ArchiveGroup
-                key={id + ":" + filter + ":" + query}
-                ops={ops}
-                form={form}
-                group={people.filter((p) => p.team === id)}
-                visible={visible.filter((p) => p.team === id)}
-              />
-            ))}
         </>
       )}
     </section>

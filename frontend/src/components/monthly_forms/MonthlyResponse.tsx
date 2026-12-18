@@ -39,6 +39,10 @@ export default function MonthlyResponse({
   const blankHint = fallback
     ? t("monthlyForms.studio.awaitingDefault", { plan: fallback.label })
     : t("monthlyForms.studio.noDefaultYet");
+  const stored = t(form.linked ? "monthlyForms.studio.recordedOnly" : "monthlyForms.studio.surveySaved");
+  const savedHint = form.automatic
+    ? t("monthlyForms.studio.autoSaved", { date: formatMonthlyDate(form.period_start, locale, "Asia/Shanghai") })
+    : stored;
   const changed = !!choice && choice !== entry?.option_id;
 
   useEffect(() => {
@@ -158,11 +162,7 @@ export default function MonthlyResponse({
                 })
               : t("monthlyForms.studio.noReply")}
           </strong>
-          <span>
-            {!recorded
-              ? blankHint
-              : t(form.linked ? "monthlyForms.studio.recordedOnly" : "monthlyForms.studio.surveySaved")}
-          </span>
+          <span>{recorded ? savedHint : blankHint}</span>
         </div>
       )}
       {saved && !form.studio && (

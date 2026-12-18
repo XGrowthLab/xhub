@@ -89,7 +89,7 @@ func monthlyPreviewAudience(s *xorm.Session, f *MonthlyForm, a *monthlyAccess) e
 		Title string
 		Team  string
 	}
-	if err = s.Table("monthly_entries").Alias("e").Join("INNER", "monthly_forms p", "p.id=e.form_id").Select("e.user_id AS uid,p.title,e.team_id AS team").Where("p.organization_id=? AND (NOT p.studio OR p.linked) AND p.status='published' AND NOT p.voided AND p.period_start<? AND p.period_end>?", f.OrganizationID, f.PeriodEnd, f.PeriodStart).In("e.user_id", ids).Asc("e.user_id").Find(&clashes); err != nil {
+	if err = s.Table("monthly_entries").Alias("e").Join("INNER", "monthly_forms p", "p.id=e.form_id").Select("e.user_id AS uid,p.title,e.team_id AS team").Where("p.organization_id=? AND (NOT p.studio OR p.linked) AND p.status='published' AND NOT p.voided AND p.period_start<? AND p.period_end>?", f.OrganizationID, f.PeriodEnd, f.PeriodStart).And("(NOT ? OR p.auto_publisher='' OR p.period_start<>? OR p.period_end<>?)", f.Studio && f.Linked, f.PeriodStart, f.PeriodEnd).In("e.user_id", ids).Asc("e.user_id").Find(&clashes); err != nil {
 		return err
 	}
 	for _, c := range clashes {
@@ -246,17 +246,25 @@ func (db *DB) PublishMonthlyForm(ctx context.Context, by Actor, id string, revis
 			}
 		}
 		if f.Linked && f.Studio {
-			if err = registerCycleAudience(s, f, members, a.covers("cycle.confirm", f)); err != nil {
+			// 只有拥有完整名单发放权的发布者才能开启自动执行。默认零是明确的方案，也必须保留。
+			if !a.covers("cycle.confirm", f) {
+				return monthlyError("monthly_forbidden", "cycle.confirm")
+			}
+			if f.DefaultOptionID == "" || benefitOption(f, f.DefaultOptionID).AmountUSD == nil {
+				return monthlyError("monthly_invalid", "default_option_id")
+			}
+			f.AutoPublisher = by.ID
+			if err = registerCycleAudience(s, f, members, true); err != nil {
 				return err
 			}
 		}
-		// 同一成员的已发布周期不得重叠；事务写锁保证两个并发发布不能都通过。
+		// 仅同一完整周期的自动表允许累加，旧手工表与跨期交叉仍拦截。
 		memberIDs := make([]string, 0, len(members))
 		for _, member := range members {
 			memberIDs = append(memberIDs, member.ID)
 		}
 		var overlaps int64
-		_, err = s.Table("monthly_entries").Alias("e").Join("INNER", "monthly_forms p", "p.id=e.form_id").Select("count(*)").Where("p.organization_id=? AND (NOT p.studio OR p.linked) AND p.status='published' AND NOT p.voided AND p.period_start<? AND p.period_end>?", f.OrganizationID, f.PeriodEnd, f.PeriodStart).In("e.user_id", memberIDs).Get(&overlaps)
+		_, err = s.Table("monthly_entries").Alias("e").Join("INNER", "monthly_forms p", "p.id=e.form_id").Select("count(*)").Where("p.organization_id=? AND (NOT p.studio OR p.linked) AND p.status='published' AND NOT p.voided AND p.period_start<? AND p.period_end>?", f.OrganizationID, f.PeriodEnd, f.PeriodStart).And("(NOT ? OR p.auto_publisher='' OR p.period_start<>? OR p.period_end<>?)", f.Studio && f.Linked, f.PeriodStart, f.PeriodEnd).In("e.user_id", memberIDs).Get(&overlaps)
 		if err != nil {
 			return err
 		}
@@ -285,7 +293,7 @@ func (db *DB) PublishMonthlyForm(ctx context.Context, by Actor, id string, revis
 		f.Status = "published"
 		f.PublishedAt = &now
 		f.Revision++
-		if _, err = s.ID(id).Cols("status", "published_at", "revision", "updated_at").Update(f); err != nil {
+		if _, err = s.ID(id).Cols("status", "published_at", "revision", "updated_at", "auto_publisher").Update(f); err != nil {
 			return err
 		}
 		return writeAudit(s, by, Audit{Action: "monthly.form.publish", ObjectType: "monthly_form", ObjectID: id, Detail: map[string]any{"organization_id": f.OrganizationID, "participants": len(members), "revision": f.Revision}})

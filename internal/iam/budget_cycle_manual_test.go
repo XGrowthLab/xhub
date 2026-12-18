@@ -62,7 +62,7 @@ func TestCycleStudioAudienceAndFlow(t *testing.T) {
 	if _, err = audienceScope(&monthlyAccess{}, TemplateSpec{}); err == nil {
 		t.Fatal("无权设置全组织")
 	}
-	if !draftApprovalMatches("archive", false) || draftApprovalMatches("archive", true) || draftApprovalMatches("batch", false) || !draftApprovalMatches("change", true) || draftApprovalMatches("pool", true) {
+	if draftApprovalMatches("archive", false) || draftApprovalMatches("batch", true) || !draftApprovalMatches("increase", true) || draftApprovalMatches("archive", true) || draftApprovalMatches("batch", false) || !draftApprovalMatches("change", true) || draftApprovalMatches("pool", true) {
 		t.Fatal("审批场景匹配错误")
 	}
 	if names := pathNames([]string{"one", "missing", "two"}, map[string]string{"two": "B", "one": "A", "third": "X"}); !slices.Equal(names, []string{"A", "B"}) {

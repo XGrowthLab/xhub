@@ -28,8 +28,6 @@ function blankStep(): Step {
     reviewers: [],
     cc: [],
     notify: "",
-    threshold: 0,
-    reimbursement: false,
   };
 }
 /** 生成独立选项对象，未决定的池规则保持关闭，不能以 0 冒充未配置。 */
@@ -89,7 +87,7 @@ function People({
     </div>
   );
 }
-/** 编辑节点顺序、分支、抄送与决策方式，保存动作只创建新版本，不影响已提交单据。 */
+/** 编辑节点名称、审批人、抄送与通过方式，保存动作只创建新版本，不影响已提交单据。 */
 function StepEditor({
   step,
   org,
@@ -117,29 +115,6 @@ function StepEditor({
             ))}
           </MonthlySelect>
         </label>
-        <label className={column}>
-          {translate("threshold")}
-          <Input
-            type="number"
-            min={0}
-            step="any"
-            value={step.threshold}
-            onChange={(e) => onEdit({ threshold: Number(e.target.value) })}
-          />
-        </label>
-        <label className={column}>
-          {translate("approvalCondition")}
-          <MonthlySelect
-            value={step.reimbursement ? "expense" : "always"}
-            onChange={(e) => onEdit({ reimbursement: e.target.value === "expense" })}
-          >
-            <option value="always">{translate("allRequests")}</option>
-            <option value="expense">{translate("expenseOnly")}</option>
-          </MonthlySelect>
-        </label>
-        {step.reimbursement && (
-          <p className="text-xs text-amber-800 dark:text-amber-300 md:col-span-2">{translate("expenseHint")}</p>
-        )}
         <label>
           <input
             type="checkbox"
@@ -218,8 +193,6 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
     [def, setDefault] = useState("A"),
     [pool, setPool] = useState(false);
   const version = versionFor(list, name, base);
-  const [trial, setTrial] = useState("0"),
-    [expense, setExpense] = useState(false);
   /** 保存前复核名称版本与字段；无效数据或接口失败时保留用户的本地输入。 */
   async function saveTemplate(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -248,7 +221,8 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
   }
   const drafts = forms.filter((f) => f.studio && f.status === "draft" && !f.linked);
   const invalid = plan
-    ? options.some((o) => !o.label.trim() || o.amount_usd == null || (pool && o.pool_usd == null))
+    ? !options.some((o) => o.id === def) ||
+      options.some((o) => !o.label.trim() || o.amount_usd == null || (pool && o.pool_usd == null))
     : steps.some(
         (st) =>
           !st.name.trim() ||
@@ -377,9 +351,7 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
           {version < 0 && <p role="alert">{translate("duplicate")}</p>}
           {plan ? (
             <>
-              <label className="mr-5">
-                <input type="radio" checked={!def} onChange={() => setDefault("")} /> {translate("noDef")}
-              </label>
+              <p className={hint}>{translate("defaultHelp")}</p>
               <label>
                 <input type="checkbox" checked={pool} onChange={(e) => setPool(e.target.checked)} />{" "}
                 {translate("poolOpt")}
@@ -494,16 +466,7 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
               </Button>
             </>
           )}
-          {!plan && (
-            <FlowPreview
-              org={org}
-              amount={trial}
-              steps={steps}
-              price={setTrial}
-              reimburse={expense}
-              toggle={setExpense}
-            />
-          )}
+          {!plan && <FlowPreview org={org} steps={steps} />}
           {invalid && <p className={hint}>{translate(plan ? "missingChoice" : "missingStep")}</p>}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={() => edit(false)}>
@@ -519,45 +482,12 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
     </section>
   );
 }
-/** 按照增加额及报销变化试算有效节点；这里只预览，不改变版本和引用关系。 */
-export function previewSteps(steps: Step[], amount: number, reimburse: boolean) {
-  return steps.filter((step) => (!step.threshold || amount >= step.threshold) && (!step.reimbursement || reimburse));
-}
-/** 编辑或切换流程前查看条件路径和抄送时点；人员资格由后端提交时核定。 */
-function FlowPreview({
-  org,
-  steps,
-  amount,
-  price,
-  reimburse,
-  toggle,
-}: {
-  org: Operations["org"];
-  steps: Step[];
-  amount: string;
-  price: (v: string) => void;
-  reimburse: boolean;
-  toggle: (v: boolean) => void;
-}) {
+/** 按实际执行顺序预览所有节点，输入已选流程与组织名册。提交时由服务器校验人员资格，预览无写操作。 */
+function FlowPreview({ org, steps: visible }: { org: Operations["org"]; steps: Step[] }) {
   const { s: translate } = useStudioText();
-  const visible = previewSteps(steps, Number(amount), reimburse);
   return (
     <div className="space-y-3 rounded-lg bg-muted/40 p-3">
-      <div className="flex flex-wrap items-center gap-4">
-        <b>{translate("flowPreview")}</b>
-        {steps.some((n) => n.threshold > 0) && (
-          <label className="flex flex-wrap items-center gap-2">
-            {translate("flowTrial")}
-            <Input type="number" className="w-28" value={amount} onChange={(e) => price(e.target.value)} />
-          </label>
-        )}
-        {steps.some((n) => n.reimbursement) && (
-          <label>
-            <input type="checkbox" checked={reimburse} onChange={(e) => toggle(e.target.checked)} />{" "}
-            {translate("trialExpense")}
-          </label>
-        )}
-      </div>
+      <b>{translate("flowPreview")}</b>
       <ol className="grid gap-3 sm:grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))]">
         {visible.map((step, i) => (
           <li key={i} className="rounded-xl border bg-card p-4 min-w-0 space-y-3 break-words [overflow-wrap:anywhere]">
@@ -612,8 +542,6 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
     [scope, setScope] = useState("org"),
     [template, setTemplate] = useState("");
   const flows = latestTemplates(data.templates, "flow");
-  const [amount, price] = useState("0"),
-    [reimburse, toggle] = useState(false);
   const names: Record<string, string> = { org: translate("org") };
   org.teams.forEach((t) => {
     names["team:" + t.id] = translate("team") + " · " + t.name;
@@ -629,14 +557,10 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
     setKind(value);
     setScope("org");
     setTemplate("");
-    price("0");
-    toggle(false);
   }
-  /** 变更范围或版本时清除之前试填的金额和报销条件，不保存规则。 */
+  /** 选择要预览的审批模板编号，不保存规则。 */
   function previewVersion(id: string) {
     setTemplate(id);
-    price("0");
-    toggle(false);
   }
   /** 从下拉框或已有规则选择范围，撤销旧范围的未保存版本。 */
   function selectScope(value: string) {
@@ -662,7 +586,7 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
         <label className={column}>
           {translate("trigger")}
           <MonthlySelect value={kind} onChange={(e) => changeTrigger(e.target.value)}>
-            {["archive", "change", "increase", "department", "batch"].map((k) => (
+            {["increase", "department", "change"].map((k) => (
               <option key={k} value={k}>
                 {translate(k)}
               </option>
@@ -676,8 +600,7 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
               .filter(
                 ([k]) =>
                   !k.startsWith("form:") ||
-                  (kind !== "department" &&
-                    forms.some((f) => "form:" + f.id === k && Boolean(f.linked) !== (kind === "archive"))),
+                  (kind !== "department" && forms.some((f) => "form:" + f.id === k && f.linked)),
               )
               .map(([k, n]) => (
                 <option key={k} value={k}>
@@ -715,15 +638,7 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
       {flows
         .filter((t) => t.id === (template || old))
         .map((t) => (
-          <FlowPreview
-            org={org}
-            key={t.id}
-            steps={t.spec.steps ?? []}
-            amount={amount}
-            price={price}
-            reimburse={reimburse}
-            toggle={toggle}
-          />
+          <FlowPreview org={org} key={t.id} steps={t.spec.steps ?? []} />
         ))}
       {after && after.id !== old && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">

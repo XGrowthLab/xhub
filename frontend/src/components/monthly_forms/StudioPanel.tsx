@@ -156,7 +156,43 @@ export default function StudioPanel({
       {mode === "flow" && <TemplateLibrary {...ops} kind="flow" />}
       {mode === "plans" && <TemplateLibrary {...ops} kind="plan" />}
       {mode === "pools" && <PoolDashboard {...ops} initialTeam={focus?.team} />}
-      {mode === "records" && <IssueLog {...ops} />}
+      {mode === "records" && (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-lg font-semibold">{translate("issueLog")}</h3>
+            <div className="flex flex-wrap gap-2">
+              {openLedger && (
+                <Button variant="outline" size="sm" onClick={openLedger}>
+                  {translate("ledger")}
+                </Button>
+              )}
+              {openPool && (
+                <Button variant="outline" size="sm" onClick={openPool}>
+                  {translate("checkPool")}
+                </Button>
+              )}
+              <Button variant="outline" size="sm" onClick={refresh}>
+                {translate("refresh")}
+              </Button>
+            </div>
+          </div>
+          <IssueLog {...ops} initialForm={focus?.form} />
+          {data.rows.some(
+            (r) => r.linked && !r.automatic && r.confirm && ["waiting", "ready", "warning", "failed"].includes(r.state),
+          ) && (
+            <details
+              className={box}
+              open={Boolean(focus?.form && data.rows.some((r) => r.form === focus.form && !r.automatic))}
+            >
+              <summary className="cursor-pointer font-medium">{translate("legacyIssue")}</summary>
+              <GrantWindow
+                ops={ops}
+                focus={focus && data.rows.some((r) => r.form === focus.form && !r.automatic) ? focus : undefined}
+              />
+            </details>
+          )}
+        </>
+      )}
       {mode === "grants" && <GrantWindow ops={ops} focus={focus} openLedger={openLedger} openPool={openPool} />}
       {mode === "collection" && form?.studio && (
         <>
@@ -190,7 +226,14 @@ export function grantForms(ops: Operations) {
   >();
   const ends = new Map(ops.forms.filter((f) => f.linked && !f.voided).map((f) => [f.id, f.period_end]));
   for (const row of ops.data.rows) {
-    if (!row.linked || (!row.verify && !row.confirm) || !row.form || !Number.isFinite(Date.parse(row.start))) continue;
+    if (
+      row.automatic ||
+      !row.linked ||
+      (!row.verify && !row.confirm) ||
+      !row.form ||
+      !Number.isFinite(Date.parse(row.start))
+    )
+      continue;
     const end = row.end || ends.get(row.form);
     if (end && !(Date.parse(end) > Date.parse(row.start))) continue;
     const state = windowLabel({ start: row.start, end }, ops.data.observedAt);

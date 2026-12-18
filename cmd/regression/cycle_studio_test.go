@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// TestBudgetCycleStudioDispatch 从隔离组织建立两套方案，用真实管理接口验证冲突、撤权、会签、部门提额、失败重试幂等及数据范围。测试域时钟和所有表由 harness 回收。
+// TestBudgetCycleStudioDispatch 用迁移前的两套已发布方案，用真实管理接口验证冲突、撤权、会签、部门提额、失败重试幂等及数据范围。测试域时钟和所有表由 harness 回收。
 func TestBudgetCycleStudioDispatch(t *testing.T) {
 	f := newCycleFixture(t)
 	h := f.h
@@ -54,6 +54,10 @@ func TestBudgetCycleStudioDispatch(t *testing.T) {
 		id := strField(form, "id")
 		run(f.admin, "bind", map[string]any{"form": id, "template": plan, "version": form["revision"]})
 		h.ok("POST", "/monthly-forms/"+id+"/publish", f.admin, map[string]any{"revision": 2})
+		// 在本例私有数据库复现升级前无发布主体的旧表。不能通过任何公开请求选择旧版，历史确认和改选审批仍应可用。
+		if _, err := h.db.Engine.Exec("UPDATE monthly_forms SET auto_publisher='' WHERE id=?", id); err != nil {
+			t.Fatal(err)
+		}
 		return id
 	}
 	id := publish(f.team, "Design", 1000)
@@ -130,6 +134,10 @@ func TestBudgetCycleStudioDispatch(t *testing.T) {
 	grant(f.finance.id, "Reviewer one", "quota.review")
 	grant(f.peer.id, "Reviewer two", "quota.review")
 	flow := run(f.admin, "template", map[string]any{"kind": "flow", "name": "Dual", "spec": map[string]any{"steps": []any{map[string]any{"name": "Dual review", "mode": "all", "reviewers": []string{f.finance.id, f.peer.id}, "cc": []string{f.silent.id}, "notify": "submit"}}}})
+	// 旧模板的高门槛和仅报销条件不允许跳过新单的审批，降额也必须通过两位审批人。
+	if _, err := h.db.Engine.Exec("UPDATE cycle_templates SET spec=jsonb_set(jsonb_set(spec,'{steps,0,threshold}','99999'),'{steps,0,reimbursement}','true') WHERE id=?", flow); err != nil {
+		t.Fatal(err)
+	}
 	run(f.admin, "link", map[string]any{"kind": "change", "form": id, "template": flow})
 	if h.do("POST", "/cycle-studio", f.silent.session, cmd("submit", map[string]any{"kind": "change", "form": id, "option": "B", "reason": "over"})).status < 400 {
 		t.Fatal("已结算 510 美元仍能申请降到 500 美元")

@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// TestMonthlyFormsStudioBatch120 在私有数据库执行评审稿的 80+40 人分批样例；先确认 115 人，再修复归属和核实默认项，执行器反复运行不得重发。测试结束由 harness 清除整个 schema。
+// TestMonthlyFormsStudioBatch120 在私有数据库验证 80+40 人自动发放，恢复两名成员的原团队后自动重试，执行器反复运行不得重发。测试结束由 harness 清除整个 schema。
 func TestMonthlyFormsStudioBatch120(t *testing.T) {
 	f := newCycleFixture(t)
 	h := f.h
@@ -75,65 +75,48 @@ func TestMonthlyFormsStudioBatch120(t *testing.T) {
 	for _, id := range ids[118:] {
 		h.ok("POST", "/team/member_delete", f.admin, map[string]any{"team_id": f.peerTeam, "user_id": id})
 	}
-	// selectTokens 按状态及来源筛选所有页的可操作行，严格核对数量。
-	selectTokens := func(state string, filled int, n int) []string {
+	// 发布后转出的两人到期先暂停，恢复人员后自动重试。历史行原地更新，已生效的其他成员不重复发放。
+	tick := func(at string, expected int, want float64, zeros int) {
 		t.Helper()
-		tokens := []string{}
-		for _, row := range view("rows") {
-			if row["state"] != state || filled == 1 && row["source"] == "unfilled" || filled == 0 && row["source"] != "unfilled" {
-				continue
-			}
-			tokens = append(tokens, strField(row, "token"))
-		}
-		if len(tokens) != n {
-			t.Fatalf("%s 期望 %d 人，实际 %d", state, n, len(tokens))
-		}
-		return tokens
-	}
-	// execute 模拟同一批次预检、确认、定时执行与晚确认；校验按人员唯一的成功数、总额及零额。
-	execute := func(tokens []string, n int, sum float64, zero int) {
-		t.Helper()
-		trial := post("preflight", map[string]any{"tokens": tokens, "reason": "batch checked"})
-		post("confirm", map[string]any{"tokens": tokens, "reason": "batch checked", "previous": trial["id"]})
-		f.setTime("2027-02-15T00:01:00Z")
+		f.setTime(at)
 		for i := 0; i < 2; i++ {
 			if err := h.db.ReconcileManagedBudgetCycles(t.Context(), f.now()); err != nil {
 				t.Fatal(err)
 			}
 		}
 		paid := map[string]bool{}
-		var got float64
-		z := 0
-		for _, d := range view("history") {
+		zero := 0
+		sum := float64(0)
+		history := view("history")
+		if len(history) != 120 {
+			t.Fatalf("回执数量不符 %d", len(history))
+		}
+		for _, d := range history {
 			user := strField(d, "user")
+			if d["state"] == "failed" {
+				continue
+			}
 			if d["state"] != "applied" || paid[user] {
-				t.Fatalf("批次异常或重复 %v", d)
+				t.Fatalf("重复或错误发放 %v", d)
 			}
 			paid[user] = true
-			amount := d["amount"].(float64)
-			got += amount
-			if amount == 0 {
-				z++
+			sum += d["amount"].(float64)
+			if d["amount"] == float64(0) {
+				zero++
 			}
 		}
-		if len(paid) != n || got != sum || z != zero {
-			t.Fatalf("实发 %d 人 %g 美元，零额 %d 人", len(paid), got, z)
+		if len(paid) != expected || sum != want || zero != zeros {
+			t.Fatalf("实发 %d 人 %g 美元，零额 %d 人", len(paid), sum, zero)
 		}
-		t.Logf("已生效 %d 人 %g 美元，零额 %d 人", n, sum, zero)
 	}
-	selectTokens("blocked", -1, 2)
-	selectTokens("warning", 0, 3)
-	post("verify", map[string]any{"tokens": selectTokens("warning", 1, 115), "reason": "checked"})
-	// 两名成员在生效前恢复至发布名单所在团队，未核对时仍须暂停。
+	tick("2027-02-15T00:01:00Z", 118, 68400, 18)
 	for _, email := range emails[118:] {
 		h.ok("POST", "/team/member_add", f.admin, map[string]any{"team_id": f.peerTeam, "user_email": email, "password": "temporary-test-password", "role": "user"})
 	}
-	execute(selectTokens("ready", -1, 115), 115, 66400, 17)
-	post("verify", map[string]any{"tokens": selectTokens("warning", -1, 5), "reason": "defaults and membership checked"})
-	execute(selectTokens("waiting", -1, 5), 120, 69000, 18)
+	tick("2027-02-15T00:01:10Z", 120, 69000, 18)
 }
 
-// TestMonthlyFormsStudioArchiveAndAccess 通过只收集表单验证归档审批、过期授权、授权团队、跨组织拒绝、下载差异与无额度副作用；由私有 schema 回收。
+// TestMonthlyFormsStudioArchiveAndAccess 通过只收集表单验证不开放归档审批、过期授权、授权团队、跨组织拒绝、下载差异与无额度副作用；由私有 schema 回收。
 func TestMonthlyFormsStudioArchiveAndAccess(t *testing.T) {
 	f := newCycleFixture(t)
 	h := f.h
@@ -157,24 +140,21 @@ func TestMonthlyFormsStudioArchiveAndAccess(t *testing.T) {
 	if r := listField(h.ok("GET", url+f.org, f.finance.session, nil).json(), "resources"); len(r) != 1 || r[0]["team"] != f.team {
 		t.Fatalf("模型范围错误 %v", r)
 	}
-	// post 发送本组织的带回执指令，验证非审批人无法绕过归档审批。
+	// post 发送本组织的带回执指令，建立隔离审批模板用于非法关联测试。
 	post := func(session, act string, data map[string]any) string {
 		t.Helper()
 		data["action"], data["receipt"], data["organization_id"] = act, "archive-"+act, f.org
 		return strField(h.ok("POST", "/cycle-studio", session, data).json(), "id")
 	}
 	template := post(f.admin, "template", map[string]any{"name": "Review", "kind": "flow", "spec": map[string]any{"steps": []any{map[string]any{"name": "Collection check", "mode": "single", "reviewers": []string{f.finance.id}}}}})
-	post(f.admin, "link", map[string]any{"form": id, "template": template, "kind": "archive"})
-	// 已关联归档流程的问卷不允许再关联改选，也不允许管理员通过批量核对跳过审批。
-	row := listField(h.ok("GET", url+f.org, f.admin, nil).json(), "rows")[0]
-	if r := h.do("POST", "/cycle-studio", f.admin, map[string]any{"organization_id": f.org, "action": "link", "kind": "change", "receipt": "archive-wrong-kind", "template": template, "form": id}); r.status != 400 {
-		t.Fatalf("问卷不应接受改选审批，实际状态 %d", r.status)
+	for _, kind := range []string{"archive", "batch", "change", "increase"} {
+		if r := h.do("POST", "/cycle-studio", f.admin, map[string]any{"organization_id": f.org, "action": "link", "kind": kind, "form": id, "template": template, "receipt": "invalid-" + kind}); r.status != 400 {
+			t.Fatalf("独立问卷不应允许 %s 审批，实际 %s", kind, r.describe())
+		}
 	}
-	if r := h.do("POST", "/cycle-studio", f.admin, map[string]any{"organization_id": f.org, "action": "verify", "receipt": "archive-bypass", "tokens": []string{strField(row, "token")}, "reason": "manual"}); r.status != 409 {
-		t.Fatalf("归档审批被直接核对绕过，实际状态 %d", r.status)
+	if r := h.do("POST", "/cycle-studio", f.admin, map[string]any{"organization_id": f.org, "action": "submit", "kind": "archive", "form": id, "team": f.team, "receipt": "illegal-archive", "reason": "survey"}); r.status != 400 {
+		t.Fatalf("允许归档送审 %s", r.describe())
 	}
-	req := post(f.admin, "submit", map[string]any{"kind": "archive", "form": id, "team": f.team, "reason": "collect only"})
-	post(f.finance.session, "approve", map[string]any{"id": req, "version": 1, "reason": "approved"})
 	after := h.ok("GET", url+f.org, f.admin, nil).json()
 	if listField(after, "rows")[0]["state"] != "archived" || len(listField(after, "history")) != 0 || len(f.periods(f.admin)) != 0 {
 		t.Fatal("收集归档错误影响了额度")

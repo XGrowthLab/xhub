@@ -64,7 +64,7 @@ func TestStudioValidations(t *testing.T) {
 	if validStudioSpec(plan, now) == nil {
 		t.Fatal("部门池未逐项配置时不应生效")
 	}
-	for _, s := range []StudioStep{{Mode: "single", Name: "one"}, {Mode: "all", Name: "two", Reviewers: []string{"a", "a"}}, {Mode: "any", Name: "x", Reviewers: []string{"one"}}, {Name: "one", Mode: "single", Lead: true, Reviewers: []string{"a"}}, {Name: "x", Mode: "single", Lead: true, Threshold: -1}} {
+	for _, s := range []StudioStep{{Mode: "single", Name: "one"}, {Mode: "all", Name: "two", Reviewers: []string{"a", "a"}}, {Mode: "any", Name: "x", Reviewers: []string{"one"}}, {Name: "one", Mode: "single", Lead: true, Reviewers: []string{"a"}}, {Name: "x", Mode: "single", Lead: true, Notify: "invalid"}} {
 		if validStudioSteps([]StudioStep{s}) == nil {
 			t.Fatalf("错误节点通过 %v", s)
 		}

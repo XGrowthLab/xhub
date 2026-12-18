@@ -96,8 +96,6 @@ const ticket: Ticket = {
         reviewers: ["Lee"],
         cc: ["Jo"],
         notify: "enter",
-        threshold: 0,
-        reimbursement: false,
       },
     ],
   },
@@ -566,7 +564,7 @@ it("blocks overlapping windows and requires a fresh preview after an edit", asyn
   expect(Date.parse(command.manual_end)).toBe(Date.parse(c) + 60000);
 });
 
-/** 表单级流程只允许关联同类表单。切换触发类型需清空旧范围和试算，保存时须使用最新版本并带上原关联。使用内存工作区，公共钩子清理。 */
+/** 表单级流程只允许关联同类表单。切换触发类型需清空旧范围，保存时须使用最新版本并带上原关联。使用内存工作区，公共钩子清理。 */
 it("links the latest matching approval flow without carrying the previous form to a different trigger", async () => {
   const steps = ticket.payload.steps!;
   const first = { id: "t1", kind: "flow", name: "Team review", version: 1, spec: { steps } };
@@ -575,7 +573,7 @@ it("links the latest matching approval flow without carrying the previous form t
     kind: "flow",
     name: "Extra review",
     version: 1,
-    spec: { steps: [{ ...steps[0], threshold: 25, reimbursement: true }] },
+    spec: { steps: [{ ...steps[0], name: "Review all changes" }] },
   };
   const form = { id: "f1", title: "Product", month: "2027-02", studio: true, linked: true } as MonthlyForm;
   const s = mountTask(
@@ -600,20 +598,21 @@ it("links the latest matching approval flow without carrying the previous form t
   expect(within(flow).getByText("Extra review")).toHaveValue("t3");
   fireEvent.change(scope, { target: { value: "form:f1" } });
   fireEvent.change(flow, { target: { value: "t3" } });
-  fireEvent.change(screen.getByLabelText(s("flowTrial")), { target: { value: "50" } });
-  fireEvent.click(screen.getByLabelText(s("trialExpense")));
+  expect(
+    within(trigger)
+      .getAllByRole("option")
+      .map((o) => o.getAttribute("value")),
+  ).toEqual(["increase", "department", "change"]);
   expect(screen.getByRole("button", { name: s("link") })).toBeEnabled();
-  fireEvent.change(trigger, { target: { value: "archive" } });
+  fireEvent.change(trigger, { target: { value: "department" } });
   expect(scope).toHaveValue("org");
   expect(flow).toHaveValue("");
-  expect(within(scope).getByText(/Office survey/)).toBeInTheDocument();
+  expect(within(scope).queryByText(/Office survey/)).not.toBeInTheDocument();
   expect(within(scope).queryByText(/Product/)).not.toBeInTheDocument();
   expect(api.operate).not.toHaveBeenCalled();
   fireEvent.change(trigger, { target: { value: "change" } });
   fireEvent.change(scope, { target: { value: "form:f1" } });
   fireEvent.change(flow, { target: { value: "t3" } });
-  expect(screen.getByLabelText(s("flowTrial"))).toHaveValue(0);
-  expect(screen.getByLabelText(s("trialExpense"))).not.toBeChecked();
   fireEvent.click(screen.getByRole("button", { name: s("link") }));
   await waitFor(() =>
     expect(api.operate).toHaveBeenCalledWith(
@@ -919,42 +918,37 @@ it("requires an explicit manual period before binding a plan with a Beijing chan
   expect(new Date(command.until).toISOString()).toBe("2030-02-20T10:00:00.000Z");
 });
 
-/** 已过开始时间的补录记录需要整团队送审，预检时应显示原始回答、切换理由后旧回执失效，送审动作不能调用确认。使用独立查询缓存。 */
-it("reviews a supplement against its original answer and invalidates a batch preview on reason change", async () => {
-  const row = { ...baseRow, whole: false, batch_review: "required", source: "supplement" };
-  api.entries.mockResolvedValue({
-    entries: [{ user_id: "Ada", option_id: "B", original_option: "A", source: "supplement", revision: 2 }],
-  });
-  const s = mountTask(
-    "grants",
-    { rows: [row, { ...row, user: "Lee", name: "Lee", team: "ops", team_name: "Operations", token: "ops" }] },
-    "en",
-    { forms: [issuedForm], org: { ...org, grants: [{ action: "entry.read", team_ids: ["dev"] }] } },
-  );
-  fireEvent.click(await screen.findByLabelText(s("pick", { person: "Ada" })));
-  expect(screen.getByLabelText(s("pick", { person: "Lee" }))).toBeDisabled();
-  expect(await screen.findByText(/Gateway A/)).toBeInTheDocument();
-  expect(api.entries).toHaveBeenCalledWith("sample", "f1");
-  const note = screen.getByLabelText(s("reason"));
-  const check = screen.getByRole("button", { name: s("preflight") });
-  expect(check).toBeDisabled();
-  fireEvent.change(note, { target: { value: "Check original" } });
-  fireEvent.click(check);
-  await screen.findByRole("button", { name: s("submitBatch") });
-  fireEvent.change(note, { target: { value: "Revised reason" } });
-  expect(screen.queryByRole("button", { name: s("submitBatch") })).not.toBeInTheDocument();
-  fireEvent.click(check);
-  fireEvent.click(await screen.findByRole("button", { name: s("submitBatch") }));
-  await waitFor(() => expect(api.operate).toHaveBeenCalledTimes(3));
-  expect(api.operate.mock.calls.map((c) => c[1].action)).toEqual(["preflight", "preflight", "submit"]);
-  expect(api.operate.mock.calls.at(-1)?.[1]).toMatchObject({
-    kind: "batch",
-    form: "f1",
-    team: "dev",
-    tokens: ["one"],
-    reason: "Revised reason",
-  });
-});
+/** 同时挂载自动表的待发、预算失败、成功回执，校验中英文来源与状态。无手工发放入口或写入，组件卸载清缓存。 */
+it.each(["en", "zh-CN"] as const)(
+  "shows scheduled and retrying automatic credit without manual controls in %s",
+  async (locale) => {
+    const row = { ...baseRow, automatic: true, state: "scheduled" };
+    const failed = { ...row, user: "Lee", name: "Lee", state: "failed" };
+    const done = { ...row, user: "Sam", name: "Sam", state: "applied" };
+    const s = mountTask(
+      "records",
+      {
+        rows: [row, failed, done],
+        history: [failed, done].map((r) => ({
+          ...r,
+          batch: "system-1",
+          actor: "system",
+          reason: "default",
+          updated_at: start,
+          created_at: start,
+          detail: "budget_cycle_allocation",
+        })),
+      },
+      locale,
+    );
+    expect(await screen.findByText(s("scheduled"))).toBeInTheDocument();
+    expect(screen.getByText(s("autoBlocked"))).toBeInTheDocument();
+    expect(screen.getByText(s("whyBudget"))).toBeInTheDocument();
+    expect(screen.getAllByText(s("unfilled"))).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: s("preflight") })).not.toBeInTheDocument();
+    expect(api.operate).not.toHaveBeenCalled();
+  },
+);
 
 /** 历史表中存在成功、失败、审批失败和收集中记录。验证翻页、团队、方案、原因、状态各自清除勾选，失败重试只传当前可重试的记录。 */
 it("retries only the matching failed rows after paging and narrowing the filters", async () => {
@@ -1161,8 +1155,8 @@ it("corrects a closed response with a revision and mandatory note but never issu
   expect(api.operate).not.toHaveBeenCalled();
 });
 
-/** 独立问卷按团队送审。即使当前只搜到一个人，也要显示完整团队与隐藏人数，改动理由需重新确认，未填保持空白。 */
-it("submits archive approval for the whole team after confirming the hidden unfilled count", async () => {
+/** 独立问卷截止后只保留答卷与补录，包含旧审批标记时也不再送审。组件内存由公共钩子清理。 */
+it("shows survey responses without archive approvals or credit controls", async () => {
   const row = { ...baseRow, linked: false, approval: true, confirm: false, state: "warning" };
   const s = mountTask(
     "collection",
@@ -1175,22 +1169,7 @@ it("submits archive approval for the whole team after confirming the hidden unfi
     },
   );
   fireEvent.change(await screen.findByLabelText(s("entrySearch")), { target: { value: "Ada" } });
-  expect(screen.getByText(s("archiveBlank"))).toBeInTheDocument();
-  expect(screen.getByText(s("archiveScope", { n: 2, missing: 1, hidden: 1 }))).toBeInTheDocument();
-  const note = screen.getByLabelText(s("reason"));
-  fireEvent.change(note, { target: { value: "Review" } });
-  fireEvent.click(screen.getByRole("button", { name: s("archive") }));
-  expect(screen.getByRole("button", { name: s("archiveConfirm") })).toBeInTheDocument();
-  fireEvent.change(note, { target: { value: "Final review" } });
-  expect(screen.queryByRole("button", { name: s("archiveConfirm") })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: s("archive") }));
+  expect(screen.queryByRole("button", { name: s("archive") })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: s("preflight") })).not.toBeInTheDocument();
   expect(api.operate).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: s("archiveConfirm") }));
-  await waitFor(() =>
-    expect(api.operate).toHaveBeenCalledWith(
-      "sample",
-      expect.objectContaining({ action: "submit", kind: "archive", form: "f1", team: "dev", reason: "Final review" }),
-    ),
-  );
-  expect(api.entries).not.toHaveBeenCalled();
 });

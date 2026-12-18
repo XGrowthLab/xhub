@@ -2,10 +2,19 @@ const { chromium } = require("../frontend/node_modules/playwright");
 const fs = require("node:fs"),
   assert = require("node:assert/strict"),
   { randomUUID, randomBytes } = require("node:crypto");
+// 新发放规则固定使用独立的临时库和本地模型。历史快照走查不能混用写入模式。
+const automatic = process.env.STUDIO_AUTOMATIC === "yes";
+if (automatic)
+  assert(
+    !process.env.STUDIO_ACTIONS &&
+      !process.env.STUDIO_VERIFY &&
+      !process.env.STUDIO_EXPERIENCE,
+  );
 const lab = process.env.STUDIO_LAB,
   // 体验实例只用于登录和只读走查。创建数据的回归用例固定走单独端口和验收库。
-  url =
-    process.env.STUDIO_EXPERIENCE === "yes"
+  url = automatic
+    ? "http://127.0.0.1:33341"
+    : process.env.STUDIO_EXPERIENCE === "yes"
       ? "http://127.0.0.1:33121"
       : "http://127.0.0.1:33221",
   schema = process.env.STUDIO_EXPERIENCE === "yes" ? "studio" : "acceptance";
@@ -18,11 +27,13 @@ assert(
 const root = lab + "/" + schema,
   config = JSON.parse(fs.readFileSync(root + "/config.yaml"));
 const database = new URL(config.general_settings.database_url);
-assert.equal(database.host, "127.0.0.1:56412");
+assert.equal(database.host, automatic ? "127.0.0.1:56439" : "127.0.0.1:56412");
 assert.equal(database.searchParams.get("search_path"), schema);
 assert(
   config.model_list.every(
-    (m) => new URL(m.litellm_params.api_base).host === "127.0.0.1:33123",
+    (m) =>
+      new URL(m.litellm_params.api_base).host ===
+      (automatic ? "127.0.0.1:33343" : "127.0.0.1:33123"),
   ),
 );
 const accounts = {
@@ -231,13 +242,14 @@ async function seed() {
     ).user_id;
     await auth(code);
   }
-  fs.writeFileSync(
-    root + "/accounts.txt",
-    Object.entries(accounts)
-      .map(([key, o]) => [o.name || key, o.email, o.password].join("\t"))
-      .join("\n"),
-    { mode: 0o600 },
-  );
+  if (!automatic)
+    fs.writeFileSync(
+      root + "/accounts.txt",
+      Object.entries(accounts)
+        .map(([key, o]) => [o.name || key, o.email, o.password].join("\t"))
+        .join("\n"),
+      { mode: 0o600 },
+    );
   await grant("额度管理员", ["cycle.confirm"], ["budget"]);
   await grant("填报 · 个人提额", ["quota.request"], ["dev", "late", "ops"]);
   await grant(
@@ -344,7 +356,9 @@ async function seed() {
       },
     })
   ).id;
-  for (const kind of ["increase", "department", "archive", "change"])
+  for (const kind of automatic
+    ? ["increase", "department", "change"]
+    : ["increase", "department", "archive", "change"])
     await act("admin", "link", { kind, template: single });
   ok("隔离组织、两团队、最小权限及可复用审批模板");
   return { plans, choices, flow, revoke, single };
@@ -2283,11 +2297,355 @@ async function completeTaskChecks() {
   assert.deepEqual(await periods(), before);
   ok("独立问卷填报到分团队归档，财务抄送脱敏、审批接口拒绝，额度和批次无变化");
 }
+/** 使用独立本机网关和空白验收库，覆盖员工填写、未填默认、零额度、叠加、只收集与三类审批。
+ * 浏览器以真实角色提交，发放等待系统时钟，台账经授权接口读取。运行者须在结束后回收专用库。
+ */
+async function automaticIssueChecks() {
+  const { plans, flow } = await seed();
+  const admin = await pageAs("admin");
+  const start = Math.ceil((Date.now() + 45000) / 1000) * 1000;
+  const cutoff = new Date(start - 10000).toISOString();
+  const from = new Date(start).toISOString(),
+    until = new Date(start + 16 * 86400000).toISOString();
+  await api(
+    "admin",
+    "/budget-cycles",
+    {
+      organization_id: org,
+      enabled: true,
+      from_forms: true,
+      add_window: true,
+      revision: 0,
+      user_ids: [],
+      overrides: [],
+      default_budget: 0,
+      schedule: { timezone: "Asia/Shanghai", day: 0, hour: 0, minute: 0 },
+      manual_start: from,
+      manual_end: until,
+    },
+    "PUT",
+  );
+  const draft = {
+    organization_id: org,
+    studio: true,
+    title: "研发本期",
+    timezone: "Asia/Shanghai",
+    month: new Date(start + 28800000).toISOString().slice(0, 7),
+    opens_at: new Date(Date.now() - 3600000).toISOString(),
+    closes_at: cutoff,
+    period_start: from,
+    period_end: until,
+    options: [
+      { id: "A", label: "代码助手", amount_usd: null },
+      { id: "B", label: "文档整理", amount_usd: null },
+    ],
+    default_option_id: "",
+    revision: 0,
+    team_ids: [teams.dev],
+    user_ids: [ids.dev, ids.late],
+  };
+  const base = (
+    await api("admin", "/monthly-forms", {
+      ...draft,
+      plan_id: plans.dev,
+      approvals: { change: { template: flow } },
+    })
+  ).form;
+  assert(base.linked && base.automatic && base.default_option_id === "A");
+  await api(
+    "hr",
+    "/monthly-forms/" + base.id + "/publish",
+    { revision: base.revision },
+    "POST",
+    true,
+  );
+  await admin.reload();
+  await tab(admin, "信息收集");
+  await button(admin, "发布表单").click();
+  const dialog = admin.getByRole("dialog");
+  await dialog.getByText(/自动发放.*未填用.*A.*额度相加/).waitFor();
+  await write(admin, button(dialog, "发布表单"), "/publish");
+  ok("无发放权限不可发布额度表，管理员预览默认项后直接发布，无发放审批");
+  const member = await pageAs("dev");
+  await member.getByRole("radio", { name: /B ·/ }).check();
+  await write(member, button(member, "保存选择"), "/response");
+  await member.getByText(/已保存选择.*自动发放/).waitFor();
+  await member.reload();
+  await member.getByText(/已选择 · B/).waitFor();
+  assert.equal(await member.getByRole("tab", { name: "发放记录" }).count(), 0);
+  // publish 以同一时间段和独立名单发布另一份计划或问卷，返回表单编号，验收库整体销毁。
+  async function publish(title, team, user, plan) {
+    const f = (
+      await api("admin", "/monthly-forms", {
+        ...draft,
+        title,
+        team_ids: [teams[team]],
+        user_ids: [ids[user]],
+        plan_id: plan,
+      })
+    ).form;
+    await api("admin", "/monthly-forms/" + f.id + "/publish", {
+      revision: f.revision,
+    });
+    return f.id;
+  }
+  const extra = await publish("研发专项", "dev", "dev", plans.ops);
+  const ops = await publish("运营零额默认", "ops", "ops", plans.ops);
+  const survey = await publish("独立问卷", "ops", "ops", undefined);
+  // 专项用不同的正金额默认项，运营表保留未填的零额度选项。
+  const plus = await publish("研发补充", "dev", "dev", plans.dev);
+  const person = await pageAs("ops", "monthly-forms", 398);
+  await person.getByRole("combobox", { name: "表单期次" }).selectOption(survey);
+  await person.getByRole("radio", { name: /文档整理/ }).check();
+  await write(person, button(person, "保存选择"), "/response");
+  await person.getByText(/这份问卷不影响额度/).waitFor();
+  await shot(person, "auto-survey");
+  const before = await view();
+  assert(Date.now() < Date.parse(cutoff), "创建与填写耗时超过窗口");
+  assert.equal(before.history.length, 0);
+  assert.equal(before.tickets.length, 0);
+  await act(
+    "admin",
+    "submit",
+    { kind: "batch", team: teams.dev, form: base.id, reason: "旧批次审批" },
+    true,
+  );
+  await act(
+    "admin",
+    "submit",
+    { kind: "archive", team: teams.ops, form: survey, reason: "旧归档审批" },
+    true,
+  );
+  await act(
+    "admin",
+    "confirm",
+    {
+      tokens: [before.rows.find((r) => r.form === base.id).token],
+      reason: "手动发放",
+    },
+    true,
+  );
+  await admin.reload();
+  await tab(admin, "发放记录");
+  await admin
+    .getByText(/自动发放，未填用默认项/)
+    .first()
+    .waitFor();
+  assert.equal(await button(admin, "批量预检").count(), 0);
+  await shot(admin, "auto-schedule");
+  ok(
+    "员工填写并刷新，移动端独立问卷不发放，截止前零发放，接口拒绝手工确认和两种旧审批",
+  );
+  const access = await pageAs("admin", "platform-permissions");
+  await button(access, "审批模板").click();
+  const trigger = access.getByRole("combobox", { name: "申请类型" });
+  await trigger.waitFor();
+  assert.deepEqual(
+    (await trigger.getByRole("option").allTextContents()).map((x) => x.trim()),
+    ["个人提额", "团队提额", "方案改选"],
+  );
+  await button(access, "新建审批模板").click();
+  assert(
+    !/金额达到|报销说明有变化|试算增加金额/.test(
+      await access.locator("main").first().innerText(),
+    ),
+  );
+  await shot(access, "auto-template");
+  await button(access, "English").click();
+  await access.getByText("Review path preview", { exact: true }).waitFor();
+  await shot(access, "auto-template-en");
+  ok("审批绑定只剩三项，模板无金额与报销分支，中英文切换无翻译键泄漏");
+  await sleep(Math.max(0, Date.parse(cutoff) + 300 - Date.now()));
+  if (Date.now() < start) {
+    const waiting = await view();
+    assert.equal(waiting.history.length, 0);
+    assert(
+      waiting.rows
+        .filter((r) => r.linked)
+        .every((r) => r.state === "scheduled"),
+    );
+    await sleep(start - Date.now() + 900);
+  }
+  // 等网关自有任务轮询，无人工确认、改时钟或写库。多次读取得到相同发放结果。
+  let state;
+  for (let i = 0; i < 25; i++) {
+    state = await view();
+    if (state.history.length >= 5) break;
+    await sleep(900);
+  }
+  assert.equal(state.history.length, 5);
+  assert.equal(state.tickets.length, 0);
+  assert(
+    state.history.every((h) => h.state === "applied" && h.actor === "system"),
+    JSON.stringify(state.history.map((h) => [h.state, h.detail])),
+  );
+  assert.equal(state.history.filter((h) => h.reason === "default").length, 4);
+  assert.equal(
+    state.history.find((h) => h.form === base.id && h.user === ids.dev).amount,
+    500,
+  );
+  assert.equal(state.history.find((h) => h.form === extra).amount, 0);
+  assert.equal(state.history.find((h) => h.form === ops).amount, 0);
+  assert.equal(state.history.find((h) => h.form === plus).amount, 1000);
+  assert(!state.history.some((h) => h.form === survey));
+  assert(state.rows.some((r) => r.form === survey && r.state === "archived"));
+  /** 通过组织台账核对指定成员唯一额度周期的上限，不向网关写入额外数据。 */
+  async function total(who) {
+    const rows = (
+      await api("admin", "/budget-cycles/periods?organization_id=" + org)
+    ).periods.filter((p) => p.user_id === ids[who]);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].status, "active");
+    return rows[0].total_budget;
+  }
+  assert.equal(await total("dev"), 1500);
+  assert.equal(await total("late"), 1000);
+  assert.equal(await total("ops"), 0);
+  await button(admin, "刷新状态").click();
+  await admin
+    .getByText("系统自动发放", { exact: false })
+    .first()
+    .waitFor({ state: "attached" });
+  await shot(admin, "auto-results");
+  await button(admin, "English").click();
+  await tab(admin, "Issuance records");
+  await admin.getByRole("combobox", { name: "Record type" }).waitFor();
+  await shot(admin, "auto-results-en");
+  ok(
+    "跨真实时间边界，三人五条回执，员工选择 500 加 0 加 1000，未填按 1000 或 0，问卷零发放",
+  );
+  await member.reload();
+  await member
+    .getByRole("combobox", { name: "表单期次" })
+    .selectOption(base.id);
+  await member.getByText("申请改选或提高额度", { exact: true }).click();
+  await member.getByRole("combobox", { name: /改为/ }).selectOption("C");
+  await member.getByLabel("操作说明（必填）").fill("调整为仅报销");
+  await write(member, button(member, "提交申请"), "/cycle-studio");
+  const incoming = (await view("cc")).tickets.find((t) => t.kind === "change");
+  assert(incoming?.copied && !incoming.can_vote && !incoming.payload.reason);
+  await act(
+    "cc",
+    "approve",
+    { id: incoming.id, version: 1, reason: "越权" },
+    true,
+  );
+  assert.equal(await total("dev"), 1500);
+  const lead = await pageAs("lead");
+  await tab(lead, "申请与审批");
+  await lead
+    .getByLabel("操作说明（必填）")
+    .filter({ visible: true })
+    .fill("本期可改");
+  await write(lead, button(lead, "批准"), "/cycle-studio");
+  assert.equal(await total("dev"), 1500);
+  const final = await pageAs("final");
+  await tab(final, "申请与审批");
+  await final
+    .getByLabel("操作说明（必填）")
+    .filter({ visible: true })
+    .fill("同意本期改选");
+  await write(final, button(final, "批准"), "/cycle-studio");
+  assert.equal(await total("dev"), 1000);
+  await act(
+    "dev",
+    "submit",
+    { kind: "change", form: base.id, option: "A", reason: "重复改选" },
+    true,
+  );
+  ok("降额改选需双人会签，抄送不能表决，只改这一张，保留叠加额度");
+  const inc = await act("dev", "submit", {
+    kind: "increase",
+    form: plus,
+    amount: 1,
+    reason: "申请一美元",
+  });
+  assert.equal(await total("dev"), 1000);
+  await final.reload();
+  await final
+    .getByLabel("操作说明（必填）")
+    .filter({ visible: true })
+    .fill("未提供用途");
+  await write(final, button(final, "拒绝"), "/cycle-studio");
+  assert.equal(
+    (await view("dev")).tickets.find((t) => t.id === inc.id).state,
+    "rejected",
+  );
+  assert.equal(await total("dev"), 1000);
+  const again = await act("dev", "submit", {
+    kind: "increase",
+    form: plus,
+    amount: 1,
+    reason: "补充用途",
+  });
+  await act("final", "approve", {
+    id: again.id,
+    version: 1,
+    reason: "同意个人提额",
+  });
+  assert.equal(await total("dev"), 1001);
+  ok("个人提额一美元仍需审批，拒绝无变化，另提通过后增加一次");
+  const old = (await view("lead")).pools.find(
+    (p) => p.team === teams.dev,
+  ).extra;
+  await tab(lead, "部门额度池");
+  await lead.getByText("团队提额", { exact: true }).click();
+  await lead.getByRole("spinbutton", { name: /申请增加金额/ }).fill("1");
+  await lead
+    .getByLabel("操作说明（必填）")
+    .filter({ visible: true })
+    .fill("本期团队增加一美元");
+  await write(lead, button(lead, "提交申请"), "/cycle-studio");
+  const pending = (await view("final")).tickets.find(
+    (t) => t.kind === "department" && t.state === "pending",
+  );
+  assert(pending);
+  assert.equal(
+    (await view("lead")).pools.find((p) => p.team === teams.dev).extra,
+    old,
+  );
+  await act("final", "approve", {
+    id: pending.id,
+    version: pending.revision,
+    reason: "批准团队提额",
+  });
+  assert.equal(
+    (await view("lead")).pools.find((p) => p.team === teams.dev).extra,
+    old + 1,
+  );
+  assert.equal(await total("dev"), 1001);
+  assert.equal((await view()).history.length, 5);
+  ok("团队一美元申请也须审批，批准只改当期团队池，自动发放记录不重放");
+  // 只向配置中固定的本机模型替身请求。由真实网关鉴权和计费，临时密钥随空白验收库回收。
+  for (const who of ["dev", "ops"]) {
+    const issued = await api(who, "/key/generate", {
+      team_id: teams[who],
+      key_alias: "auto-" + who,
+    });
+    tokens.probe = issued.key || issued.token;
+    const res = await api(
+      "probe",
+      "/v1/chat/completions",
+      {
+        model: "gpt-4o-mini",
+        messages: [{ role: "user", content: "Check this test allowance." }],
+        max_tokens: 16,
+      },
+      "POST",
+      who === "ops",
+    );
+    if (who === "ops") assert.equal(res, 403);
+    else assert.equal(res.choices[0].message.content, "Local reply");
+  }
+  ok("真实密钥请求，非零额度可调用本地模型替身，零额度网关拒绝");
+}
+
 /** 启动浏览器，失败时只在本机记录脱敏路径和测试页面；finally 始终退出浏览器。 */
 (async () => {
   browser = await chromium.launch({ headless: true });
   try {
-    if (process.env.STUDIO_ACTIONS) await completeTaskChecks();
+    if (automatic) await automaticIssueChecks();
+    else if (process.env.STUDIO_ACTIONS) await completeTaskChecks();
     else if (process.env.STUDIO_VERIFY === "yes") await verifyExperience();
     else await run();
   } catch (e) {

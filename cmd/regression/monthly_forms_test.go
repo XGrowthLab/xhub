@@ -508,19 +508,14 @@ func TestMonthlyReviewUnanswered(t *testing.T) {
 	body["default_option_id"] = ""
 	id, _ := monthlyCreatePublished(t, f, body)
 	path := "/cycle-studio?organization_id=" + f.org
-	row := listField(f.h.ok("GET", path, f.admin, nil).json(), "rows")[0]
-	if row["state"] != "warning" || row["option"] != "" {
-		t.Fatal("仅收集问卷的未填项应可核对，且不应推定选项")
-	}
-	f.h.ok("POST", "/cycle-studio", f.admin, map[string]any{"organization_id": f.org, "action": "verify", "tokens": []string{strField(row, "token")}, "receipt": "archive-no-default", "reason": "keep unanswered"})
 	out := f.h.ok("GET", path, f.admin, nil).json()
-	row = listField(out, "rows")[0]
+	row := listField(out, "rows")[0]
 	if row["state"] != "archived" || row["option"] != "" || row["source"] != "unfilled" || len(listField(out, "history")) != 0 {
 		t.Fatal("空白归档被改选或发放")
 	}
 	f.h.ok("PUT", "/monthly-forms/"+id+"/entries/"+f.worker.id, f.admin, map[string]any{"option_id": "gateway", "reason": "correction", "revision": 0})
 	newRow := listField(f.h.ok("GET", path, f.admin, nil).json(), "rows")[0]
-	if newRow["state"] != "warning" || newRow["source"] != "supplement" {
-		t.Fatal("补录后应重新核对该成员")
+	if newRow["state"] != "archived" || newRow["source"] != "supplement" {
+		t.Fatal("补录独立问卷不得触发审批")
 	}
 }

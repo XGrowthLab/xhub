@@ -8,8 +8,6 @@ export type Step = {
   reviewers: string[];
   cc: string[];
   notify: string;
-  threshold: number;
-  reimbursement: boolean;
 };
 /** 保存方案只存配置，不携带员工答卷、已生效金额及审批单。复用后向草稿接口重新验证权限。 */
 export type Bundle = Pick<
@@ -41,6 +39,7 @@ export type Template = {
   };
 };
 export type Dispatch = {
+  automatic?: boolean;
   whole?: boolean;
   partial?: boolean;
   auto_default?: boolean;
@@ -150,6 +149,7 @@ export type Workspace = {
       amount?: number;
       assigned: number;
       spent: number;
+      shared?: boolean;
     }>;
     mode?: string;
     version?: number;
@@ -255,12 +255,11 @@ export function useStudioText() {
 export function covers(org: MonthlyOrganization, action: string, team = "") {
   return org.grants?.some((g) => g.action === action && (!g.team_ids.length || g.team_ids.includes(team))) ?? false;
 }
-/** 按当前状态选择唯一操作。单独归档走审批时，禁止从界面绕过审批。 */
+/** 根据发放行返回历史表可执行的操作。自动表没有手工操作，也不能再发起批次审批。 */
 export function rowOperation(row: Dispatch) {
+  if (row.automatic) return "";
   if (row.state === "warning" && row.verify && !row.approval) return "verify";
-  if (row.batch_review === "pending" || row.batch_review === "failed") return "";
-  if (row.batch_review === "required" && row.confirm && ["waiting", "ready", "failed"].includes(row.state))
-    return "submitBatch";
+  if (row.batch_review && row.batch_review !== "approved") return "";
   if (row.confirm && ["ready", "waiting"].includes(row.state)) return "confirm";
   if (row.confirm && row.state === "failed") return "retry";
   return "";

@@ -69,12 +69,9 @@ func configureDraft(s *xorm.Session, a *monthlyAccess, f *MonthlyForm, in Monthl
 	return writeAudit(s, Actor{Kind: "session", ID: a.UserID}, Audit{Action: "monthly.form.configure", ObjectType: "monthly_form", ObjectID: f.ID, Detail: map[string]any{"plan": in.PlanID, "approvals": in.Approvals, "organization_id": f.OrganizationID}})
 }
 
-// draftApprovalMatches 返回草稿所属的触发场景，防止把归档与发放混用或将部门提额误绑到表单。
+// draftApprovalMatches 用于保存草稿和组合模板。仅关联额度的表可指定个人提额和改选审批，团队提额按团队或组织设置。
 func draftApprovalMatches(kind string, linked bool) bool {
-	if !linked {
-		return kind == "archive"
-	}
-	return kind == "batch" || kind == "increase" || kind == "change"
+	return linked && (kind == "increase" || kind == "change")
 }
 
 // audienceScope 校验人员模板结构与编辑范围。空名单表示按团队动态选人，空团队表示组织范围，必须拥有相应写权限。
@@ -133,6 +130,11 @@ func filterAudiences(s *xorm.Session, a *monthlyAccess, v *CycleStudioView) erro
 	seen := map[string]bool{}
 	keep := v.Templates[:0]
 	for _, t := range v.Templates {
+		// 只过滤输出副本。历史方案中的归档和批次关联不再随新草稿复制，也不要求收表人有流程管理权。
+		if b := t.Spec.Bundle; b != nil {
+			delete(b.Approvals, "archive")
+			delete(b.Approvals, "batch")
+		}
 		if t.Kind == "bundle" {
 			key := "bundle:" + t.Name
 			if seen[key] {

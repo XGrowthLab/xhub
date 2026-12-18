@@ -53,13 +53,17 @@ func readCyclePool(s *xorm.Session, org, team string, now time.Time) (CyclePool,
 	seen := map[string]bool{}
 	for _, r := range rows {
 		o := benefitOption(&MonthlyForm{Options: r.Options}, r.Choice)
-		if o.PoolUSD == nil || seen[r.PID] {
+		if o.PoolUSD == nil {
+			continue
+		}
+		// 同人多表逐项增加池上限，人数和已下发金额只按个人周期统计一次。
+		p.Base += *o.PoolUSD
+		if seen[r.PID] {
 			continue
 		}
 		seen[r.PID] = true
 		p.Start = r.Begins
 		p.End = r.Ends
-		p.Base += *o.PoolUSD
 		p.Count++
 		p.Assigned += r.Amount
 	}
@@ -180,7 +184,7 @@ func archiveVersion(s *xorm.Session, f *MonthlyForm, team string) (string, error
 	return quotaFingerprint("archive", f.ID, entries), nil
 }
 
-// newCycleTicket 创建改选、个人提额、部门提额或信息归档申请。身份与金额按当前数据库重新解析，冻结模板与节点。
+// newCycleTicket 只创建改选、个人提额或团队提额申请。身份与金额按当前数据库重新解析，冻结模板与节点。
 func newCycleTicket(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time.Time) (*CycleTicket, error) {
 	t := &CycleTicket{ID: newID(), Org: in.Org, Team: in.Team, Requester: a.UserID, Kind: in.Kind, FormID: in.Form, Revision: 1, State: "pending", CreatedAt: now}
 	b := &t.Payload
@@ -190,44 +194,7 @@ func newCycleTicket(s *xorm.Session, a *monthlyAccess, in StudioCommand, now tim
 		return nil, err
 	}
 	b.Applicant = person.Name
-	reimburse := false
 	switch in.Kind {
-	case "batch":
-		// 只接受预检通过的单团队、单表单集合。重新在事务内验证令牌和预算，审批通过仍不能直接发放。
-		trial := in
-		trial.Action = "preflight"
-		checked, er := dispatchCommand(s, a, trial, now)
-		if er != nil {
-			return nil, er
-		}
-		if len(checked.selected) == 0 {
-			return nil, monthlyError("monthly_invalid", "tokens")
-		}
-		for _, r := range checked.selected {
-			if r.Form != t.FormID || r.Team != t.Team || r.BatchReview != "required" {
-				return nil, monthlyError("monthly_conflict", "batch")
-			}
-			b.Rows = append(b.Rows, r.proof)
-			b.Delta += r.Amount
-			b.Title = r.Title
-			b.Size++
-			t.StartAt = r.Start
-			t.EndAt = r.end
-		}
-	case "archive":
-		f, _, err := monthlyReadForm(s, Actor{ID: a.UserID, Kind: "session"}, in.Form)
-		if err != nil {
-			return nil, err
-		}
-		if f.OrganizationID != in.Org || f.Status != "published" || f.Voided || f.Linked || !f.Studio || now.Before(f.ClosesAt) || !a.allows("entry.verify", t.Team) {
-			return nil, monthlyError("monthly_forbidden", "archive")
-		}
-		b.Digest, err = archiveVersion(s, f, t.Team)
-		if err != nil {
-			return nil, err
-		}
-		t.StartAt = f.ClosesAt
-		t.EndAt = now.AddDate(0, 1, 0)
 	case "department":
 		if !a.allows("pool.request", in.Team) || in.Form != "" || in.Amount <= 0 {
 			return nil, monthlyError("monthly_forbidden", "pool.request")
@@ -277,15 +244,14 @@ func newCycleTicket(s *xorm.Session, a *monthlyAccess, in StudioCommand, now tim
 			if u.Spend > b.Old+b.Delta+1e-9 {
 				return nil, monthlyError("budget_cycle_allocation", "amount")
 			}
-			reimburse = orig.ReimbursementText != target.ReimbursementText || orig.Reimbursement != nil || target.Reimbursement != nil
 		}
 	default:
 		return nil, monthlyError("monthly_invalid", "kind")
 	}
 	b.Until = t.EndAt
 	b.Accepted = b.Delta
-	// 批次按已核实的行指纹判重，允许同一表单不重叠的批次同时送审。
-	if t.Kind != "batch" {
+	// 改选成功后同一表当期不再改选；三类申请均不能并发重复提交。
+	{
 		q := s.Where("org=? AND kind=? AND start_at=? AND team=? AND form_id=?", t.Org, t.Kind, t.StartAt, t.Team, t.FormID)
 		if t.Kind == "change" || t.Kind == "increase" {
 			q = q.And("requester=?", a.UserID)
@@ -311,7 +277,7 @@ func newCycleTicket(s *xorm.Session, a *monthlyAccess, in StudioCommand, now tim
 	if in.Template != "" && in.Template != flow.ID {
 		return nil, monthlyError("monthly_conflict", "template")
 	}
-	if err = resolveSteps(s, t, flow, reimburse); err != nil {
+	if err = resolveSteps(s, t, flow); err != nil {
 		return nil, err
 	}
 	return t, nil

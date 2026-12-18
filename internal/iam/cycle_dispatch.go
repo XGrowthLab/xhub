@@ -26,6 +26,7 @@ type CycleDispatch struct {
 func (CycleDispatch) TableName() string { return "cycle_dispatches" }
 
 type DispatchRow struct {
+	Automatic bool `json:"automatic,omitempty"`
 	// Whole 表示尚无首次确认，整表人数只在有权查看全部人员时返回，跨团队确认权不足时标出阻断。
 	Whole       bool         `json:"whole,omitempty"`
 	Partial     bool         `json:"partial,omitempty"`
@@ -182,7 +183,7 @@ func dispatchView(s *xorm.Session, a *monthlyAccess, policy *BudgetCyclePolicy, 
 				}
 			}
 		}
-		archives := map[string]bool{}
+
 		for _, e := range entries {
 			id := e.UserID
 			verify := a.allows("entry.verify", e.TeamID)
@@ -195,22 +196,13 @@ func dispatchView(s *xorm.Session, a *monthlyAccess, policy *BudgetCyclePolicy, 
 			aw := awards[id]
 			p := current[id]
 			row := DispatchRow{Form: f.ID, Title: f.Title, Month: f.Month, Start: f.PeriodStart, PeriodEnd: f.PeriodEnd, Team: e.TeamID, TeamName: e.TeamName, User: id, Name: e.Name, Source: e.Source, Choice: e.OptionLabel, State: "ready", Verify: verify, Confirm: confirm, entry: e, award: aw}
-			row.Whole = whole && confirm
+			row.Automatic = f.AutoPublisher != ""
+			row.Whole = !row.Automatic && whole && confirm
 			row.Partial = row.Whole && !fullScope
-			// 截止后明确设置的默认项只替代空白选择。保留未填来源，仍需走预算预检、审批和统一确认。
-			row.AutoDefault = f.Linked && policy.ManualEnd != nil && !now.Before(f.ClosesAt) && e.Source == "unfilled" && e.OptionID == "" && f.DefaultOptionID != "" && e.EffectiveOptionID == f.DefaultOptionID && e.AmountUSD != nil
+			// 只给空白答卷使用配置的默认项，区别于本人选择和有理由的补录。
+			row.AutoDefault = f.Linked && (row.Automatic || policy.ManualEnd != nil) && !now.Before(f.ClosesAt) && e.Source == "unfilled" && e.OptionID == "" && f.DefaultOptionID != "" && e.EffectiveOptionID == f.DefaultOptionID && e.AmountUSD != nil
 			row.Option = e.EffectiveOptionID
 			row.Linked = f.Linked
-			if !f.Linked && verify {
-				if _, ok := archives[e.TeamID]; !ok {
-					flow, er := resolveFlow(s, a.OrganizationID, "archive", f.ID, e.TeamID)
-					if er != nil {
-						return er
-					}
-					archives[e.TeamID] = flow.ID != ""
-				}
-				row.Approval = archives[e.TeamID]
-			}
 			if e.AmountUSD != nil {
 				row.Amount = *e.AmountUSD
 			}
@@ -236,7 +228,7 @@ func dispatchView(s *xorm.Session, a *monthlyAccess, policy *BudgetCyclePolicy, 
 				if !now.Before(f.PeriodEnd) {
 					row.State = "expired"
 				}
-			case !f.Linked && e.Verified:
+			case !f.Linked:
 				row.State = "archived"
 			case f.Linked && !now.Before(f.PeriodEnd):
 				row.State = "expired"
@@ -256,6 +248,11 @@ func dispatchView(s *xorm.Session, a *monthlyAccess, policy *BudgetCyclePolicy, 
 			case f.Linked && !now.Before(f.PeriodStart) && (!p.StartAt.Equal(f.PeriodStart) || p.Status != "blocked"):
 				row.State = "blocked"
 				row.Detail = "period"
+			case row.Automatic && latest[id] == "failed":
+				row.State = "failed"
+				row.Detail = p.Reason
+			case row.Automatic:
+				row.State = "scheduled"
 			case !e.Verified && !row.AutoDefault:
 				row.State = "warning"
 				row.Detail = "review"
@@ -273,7 +270,7 @@ func dispatchView(s *xorm.Session, a *monthlyAccess, policy *BudgetCyclePolicy, 
 			case !now.Before(f.PeriodStart):
 				row.State = "waiting"
 			}
-			if confirm && f.Linked && (e.Verified || row.AutoDefault) {
+			if !row.Automatic && confirm && f.Linked && (e.Verified || row.AutoDefault) {
 				row.proof = batchProof(&f, e.UserID, e.TeamID, e.Revision)
 				row.end = f.PeriodEnd
 				if now.Before(f.PeriodEnd) && aw.AppliedAt == nil {
@@ -326,6 +323,9 @@ func dispatchCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now ti
 		delete(rows, token)
 		if !ok {
 			return out, monthlyError("monthly_conflict", "revision")
+		}
+		if r.Automatic || !r.Linked {
+			return out, monthlyError("monthly_conflict", "state")
 		}
 		if in.Action == "verify" {
 			if !r.Verify {
@@ -588,10 +588,31 @@ func checkDispatchBudget(s *xorm.Session, p BudgetCyclePolicy, rows []DispatchRo
 	return nil
 }
 
-// applyCycleRows 分离旧周期原子投影和明确关联的成员。未确认留在 blocked 台账，准入直接拒绝，不能沿用原额度。
-// 先批量写入有确认的行，容量变化导致失败才逐行隔离，故障行持久化等待人工重试。
+// applyCycleRows 供调度器在组织事务中按期执行。分开处理老表和自动表，更新传入周期并记录团队汇总，错误交给外层回滚。
 func applyCycleRows(s *xorm.Session, periods []BudgetCyclePeriod, now time.Time) error {
-	if err := applyCycleRowsChecked(s, periods, now); err != nil {
+	if len(periods) == 0 {
+		return nil
+	}
+	groups, err := automaticGroups(s, periods, now)
+	if err != nil {
+		return err
+	}
+	var other []BudgetCyclePeriod
+	for _, p := range periods {
+		if _, ok := groups[p.UserID]; !ok {
+			other = append(other, p)
+		}
+	}
+	if err = applyCycleRowsChecked(s, other, now); err != nil {
+		return err
+	}
+	for i, j := 0, 0; i < len(periods); i++ {
+		if _, ok := groups[periods[i].UserID]; !ok {
+			periods[i] = other[j]
+			j++
+		}
+	}
+	if err = issueAutomatic(s, periods, groups, now); err != nil {
 		return err
 	}
 	seen := map[string]bool{}
@@ -628,7 +649,7 @@ func applyCycleRowsChecked(s *xorm.Session, periods []BudgetCyclePeriod, now tim
 		Template     string
 		Verified     bool
 	}
-	if err := s.SQL("SELECT e.user_id AS uid,e.form_id AS fid,e.team_id AS team,e.verified,e.revision,f.revision AS form_revision,f.template_id AS template FROM monthly_entries e JOIN monthly_forms f ON f.id=e.form_id WHERE f.studio AND f.linked AND NOT f.voided AND f.status='published' AND f.organization_id=? AND f.period_start=? AND f.period_end=?", first.OrganizationID, first.StartAt, first.EndAt).Find(&bindings); err != nil {
+	if err := s.SQL("SELECT e.user_id AS uid,e.form_id AS fid,e.team_id AS team,e.verified,e.revision,f.revision AS form_revision,f.template_id AS template FROM monthly_entries e JOIN monthly_forms f ON f.id=e.form_id WHERE f.studio AND f.linked AND f.auto_publisher='' AND NOT f.voided AND f.status='published' AND f.organization_id=? AND f.period_start=? AND f.period_end=?", first.OrganizationID, first.StartAt, first.EndAt).Find(&bindings); err != nil {
 		return err
 	}
 	if len(bindings) == 0 {

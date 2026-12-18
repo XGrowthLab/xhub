@@ -93,7 +93,7 @@ func TestBudgetCycleStudioPoolPolicy(t *testing.T) {
 	}
 }
 
-// TestBudgetCycleStudioCalendarOnly 在真实路由发布仅按表选人的方案，验证停用预览、延后停用、当期未确认门禁和下期停止；harness 回收所有记录。
+// TestBudgetCycleStudioCalendarOnly 在真实路由发布仅按表选人的方案，验证停用预览、延后停用、当期按默认发放和下期停止；harness 回收所有记录。
 func TestBudgetCycleStudioCalendarOnly(t *testing.T) {
 	f := newCycleFixture(t)
 	h := f.h
@@ -133,8 +133,8 @@ func TestBudgetCycleStudioCalendarOnly(t *testing.T) {
 	if err := h.db.ReconcileManagedBudgetCycles(t.Context(), f.now()); err != nil {
 		t.Fatal(err)
 	}
-	if p := f.period(f.worker.id, "2027-02-15T00:00:00Z"); p["status"] != "blocked" || p["reason"] != "cycle_waiting" {
-		t.Fatalf("未确认却发放 %#v", p)
+	if p := f.period(f.worker.id, "2027-02-15T00:00:00Z"); p["status"] != "active" || p["total_budget"] != float64(100) {
+		t.Fatalf("未按默认项发放 %#v", p)
 	}
 	f.setTime("2027-03-15T00:01:00Z")
 	if err := h.db.ReconcileManagedBudgetCycles(t.Context(), f.now()); err != nil {

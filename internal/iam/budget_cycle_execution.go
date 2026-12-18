@@ -19,17 +19,33 @@ func budgetCycleApplyPeriods(s *xorm.Session, periods []BudgetCyclePeriod) error
 	if err != nil {
 		return err
 	}
+	grouped := make(map[string][]monthlyAward, len(awards))
+	for id, a := range awards {
+		grouped[id] = []monthlyAward{a}
+	}
+	return projectPeriodAwards(s, periods, grouped)
+}
+
+// projectPeriodAwards 供到期任务与旧确认路径共用。按个人周期一次投影合计额度及多张表的团队计入额。
+// 输入是同一期待处理的周期、按周期编号归组的权益。原地写回状态，业务失败回滚整个投影，存储错误交给外层事务。
+func projectPeriodAwards(s *xorm.Session, periods []BudgetCyclePeriod, awards map[string][]monthlyAward) error {
+	var err error
 	blocked := false
 	for i := range periods {
 		p := &periods[i]
 		p.Reason = ""
-		u, _, err := budgetCycleUserTeam(s, p.UserID, p.OrganizationID)
+		u, team, err := budgetCycleUserTeam(s, p.UserID, p.OrganizationID)
 		if err != nil {
 			var detail *MonthlyError
 			if !errors.As(err, &detail) {
 				return err
 			}
 			p.Reason = detail.Code
+			blocked = true
+			continue
+		}
+		if list := awards[p.ID]; len(list) > 0 && list[0].Decision == "automatic" && team.ID != p.TeamID {
+			p.Reason = "monthly_cycle_member"
 			blocked = true
 			continue
 		}
@@ -98,8 +114,10 @@ func budgetCycleApplyPeriods(s *xorm.Session, periods []BudgetCyclePeriod) error
 			return err
 		}
 		if !blocked {
-			if err := applyConfirmedBenefit(s, p, awards[p.ID]); err != nil {
-				return err
+			for _, award := range awards[p.ID] {
+				if err := applyConfirmedBenefit(s, p, award); err != nil {
+					return err
+				}
 			}
 			if _, err := s.ID(p.UserID).Cols("status").Update(&budgetCycleEnrollment{Status: "managed"}); err != nil {
 				return err
@@ -109,7 +127,7 @@ func budgetCycleApplyPeriods(s *xorm.Session, periods []BudgetCyclePeriod) error
 	return nil
 }
 
-// reconcileBudgetCycleOrganization 只执行指定组织，到期成员完整批次原子更新；混合父级不足记录blocked，不影响账单或其他组织。
+// reconcileBudgetCycleOrganization 只执行指定组织。自动表逐人合并后原子发放，老表沿用按批次投影。未通过校验则留待重试。
 // 时钟由调用方传入；停机跨越多月只创建当前窗口，修改日期后的过渡窗口不重叠既有周期。
 func (db *DB) reconcileBudgetCycleOrganization(ctx context.Context, org string, now time.Time) error {
 	return db.tx(ctx, func(s *xorm.Session) error {
@@ -126,6 +144,16 @@ func (db *DB) reconcileBudgetCycleOrganization(ctx context.Context, org string, 
 		if len(retry) > 0 && budgetCycleRetryDeferred(&policy, now) {
 			return nil
 		}
+		// 到期时仅释放当前仍由该自动周期托管的余额，避免未续报成员挤占下一期团队预算。
+		// 不覆盖新周期或已解除托管的上限，已结算费用、预留及历史发放记录全部保留。
+		if _, err = s.Exec(`UPDATE users u SET max_budget=0
+			FROM budget_cycle_periods p
+			JOIN budget_cycle_enrollments e ON e.organization_id=p.organization_id AND e.user_id=p.user_id
+			WHERE p.organization_id=? AND p.status='active' AND p.end_at<=? AND e.status='managed'
+			AND u.id=p.user_id AND u.budget_period_start=p.start_at
+			AND EXISTS (SELECT 1 FROM monthly_awards a WHERE a.period_id=p.id AND a.decision='automatic' AND a.applied_at IS NOT NULL)`, org, now); err != nil {
+			return err
+		}
 		// 过期台账仍明确关闭，不能让旧临时提额在本月失败时继续使用。
 		if _, err = s.Where("organization_id=? AND end_at<=? AND status IN ('active','blocked')", org, now).Cols("status").Update(&BudgetCyclePeriod{Status: "closed"}); err != nil {
 			return err
@@ -140,8 +168,14 @@ func (db *DB) reconcileBudgetCycleOrganization(ctx context.Context, org string, 
 				return err
 			}
 			// 失败周期恢复单独留痕；仍blocked的重复检查不制造无意义的成功审计。
-			if retry[0].Status == "active" {
-				if err = writeAudit(s, Actor{Kind: "system"}, Audit{Action: "budget_cycle.recovered", ObjectType: "organization", ObjectID: org, Detail: map[string]any{"period_start": retry[0].StartAt, "period_end": retry[0].EndAt, "member_count": len(retry)}}); err != nil {
+			recovered := 0
+			for _, item := range retry {
+				if item.Status == "active" {
+					recovered++
+				}
+			}
+			if recovered > 0 {
+				if err = writeAudit(s, Actor{Kind: "system"}, Audit{Action: "budget_cycle.recovered", ObjectType: "organization", ObjectID: org, Detail: map[string]any{"period_start": retry[0].StartAt, "period_end": retry[0].EndAt, "member_count": recovered}}); err != nil {
 					return err
 				}
 			}

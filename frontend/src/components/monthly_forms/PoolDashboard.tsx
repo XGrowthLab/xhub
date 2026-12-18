@@ -565,7 +565,10 @@ function PoolLedger({ pools }: { pools: Pool[] }) {
                 </td>
                 <td className="p-3 text-right font-semibold">{r.amount != null ? money(r.amount) : "—"}</td>
                 <td className="p-3 text-right">{r.issued.length ? money(r.assigned) : "—"}</td>
-                <td className="p-3 text-right">{r.issued.length ? money(r.spent) : "—"}</td>
+                <td className="p-3 text-right">
+                  {!r.issued.length && "—"}
+                  {r.issued.length > 0 && (r.issued.some((o) => o.shared) ? s("sharedSpend") : money(r.spent))}
+                </td>
               </tr>
             ))}
           </tbody>

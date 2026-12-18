@@ -451,6 +451,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS team_limit_open ON team_limit_requests(team_id
 
 -- 新建的二代表单才启用独立关联，旧表的联动语义与历史快照保持不变。
 ALTER TABLE monthly_entries ADD COLUMN IF NOT EXISTS original_option text NOT NULL DEFAULT '';
+-- 只有新版发布动作赋值。存量记录保持空值，升级或重启不会给旧表追发。
+ALTER TABLE monthly_forms ADD COLUMN IF NOT EXISTS auto_publisher text NOT NULL DEFAULT '';
 ALTER TABLE monthly_forms ADD COLUMN IF NOT EXISTS studio boolean NOT NULL DEFAULT false;
 ALTER TABLE monthly_forms ADD COLUMN IF NOT EXISTS template_id text NOT NULL DEFAULT '';
 ALTER TABLE monthly_forms ADD COLUMN IF NOT EXISTS change_until timestamptz;

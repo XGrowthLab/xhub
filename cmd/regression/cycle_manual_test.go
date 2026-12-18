@@ -2,7 +2,7 @@ package regression
 
 import "testing"
 
-// TestBudgetCycleStudioManualForms 通过真实 HTTP 和隔离数据库验证人员模板授权与幂等、建表事务、发布锁、到期暂停和非整月关账。harness 自动清理。
+// TestBudgetCycleStudioManualForms 通过真实 HTTP 和隔离数据库验证人员模板授权与幂等、建表事务、发布锁、未填按默认发放和非整月关账。harness 自动清理。
 func TestBudgetCycleStudioManualForms(t *testing.T) {
 	f := newCycleFixture(t)
 	h := f.h
@@ -60,8 +60,8 @@ func TestBudgetCycleStudioManualForms(t *testing.T) {
 	if err := h.db.ReconcileManagedBudgetCycles(t.Context(), f.now()); err != nil {
 		t.Fatal(err)
 	}
-	if p := f.period(f.worker.id, "2027-02-15T00:00:00Z"); p["status"] != "blocked" || p["reason"] != "cycle_waiting" {
-		t.Fatalf("未确认却发放 %#v", p)
+	if p := f.period(f.worker.id, "2027-02-15T00:00:00Z"); p["status"] != "active" || p["base_budget"] != float64(100) {
+		t.Fatalf("未按默认选项自动发放 %#v", p)
 	}
 	f.setTime("2027-02-19T04:18:01Z")
 	if err := h.db.ReconcileManagedBudgetCycles(t.Context(), f.now()); err != nil {
@@ -134,12 +134,12 @@ func TestBudgetCycleStudioManualTransition(t *testing.T) {
 	if err := h.db.ReconcileManagedBudgetCycles(t.Context(), f.now()); err != nil {
 		t.Fatal(err)
 	}
-	if periods := f.periods(f.admin); len(periods) != 1 || periods[0]["user_id"] != f.worker.id || periods[0]["reason"] != "cycle_waiting" {
-		t.Fatalf("不应沿用固定名单或跳过待确认 %#v", periods)
+	if periods := f.periods(f.admin); len(periods) != 1 || periods[0]["user_id"] != f.worker.id || periods[0]["status"] != "active" || periods[0]["base_budget"] != float64(100) {
+		t.Fatalf("应仅给发布名单自动发放 %#v", periods)
 	}
 }
 
-// TestBudgetCycleStudioMultiplePeriods 在隔离库通过接口倒序发布两个手工期次，验证组合模板、未填默认、整表确认、间隔关账和按表归因。harness 自动回收组织与数据。
+// TestBudgetCycleStudioMultiplePeriods 在隔离库通过接口倒序发布两个手工期次，验证组合模板、未填默认、禁止手工确认、间隔关账和按表归因。harness 自动回收组织与数据。
 func TestBudgetCycleStudioMultiplePeriods(t *testing.T) {
 	f := newCycleFixture(t)
 	h := f.h
@@ -189,7 +189,7 @@ func TestBudgetCycleStudioMultiplePeriods(t *testing.T) {
 	var tokens []string
 	for _, r := range listField(v, "rows") {
 		if r["form"] == march {
-			if r["auto_default"] != true || r["whole"] != true || r["state"] != "ready" {
+			if r["auto_default"] != true || r["automatic"] != true || r["state"] != "scheduled" {
 				t.Fatalf("未填默认不应需要补录 %#v", r)
 			}
 			tokens = append(tokens, strField(r, "token"))
@@ -198,25 +198,15 @@ func TestBudgetCycleStudioMultiplePeriods(t *testing.T) {
 	if len(tokens) != 2 {
 		t.Fatalf("参与成员数量 %d", len(tokens))
 	}
-	// confirm 先预检再提交同一范围，验证失败不留半次发放，成功重放同一回执只写一次。
-	confirm := func(key string, selected []string, partial bool) {
-		t.Helper()
-		args := map[string]any{"organization_id": f.org, "action": "preflight", "tokens": selected, "reason": "checked", "receipt": key + "-preview"}
-		h.ok("POST", "/cycle-studio", f.admin, args)
-		args["action"], args["previous"], args["receipt"] = "confirm", args["receipt"], key+"-confirm"
-		if partial {
-			if r := h.do("POST", "/cycle-studio", f.admin, args); r.status != 409 {
-				t.Fatalf("未拦截拆单 %s", r.describe())
-			}
-			return
-		}
-		first := h.ok("POST", "/cycle-studio", f.admin, args).json()
-		if first["id"] != h.ok("POST", "/cycle-studio", f.admin, args).json()["id"] {
-			t.Fatal("重复提交生成多条发放")
+	// 手工确认接口不能改变自动排期，手选一行和全选都应拒绝。
+	for _, action := range []string{"preflight", "confirm", "verify", "retry"} {
+		if res := h.do("POST", "/cycle-studio", f.admin, map[string]any{"organization_id": f.org, "action": action, "tokens": tokens, "reason": "manual", "receipt": "manual-" + action}); res.status != 409 {
+			t.Fatalf("自动表接受了手工操作 %s %s", action, res.describe())
 		}
 	}
-	confirm("partial", tokens[:1], true)
-	confirm("complete", tokens, false)
+	if len(listField(view(), "history")) != 0 {
+		t.Fatal("生效前产生了发放记录")
+	}
 	// tick 仅推进本组织隔离时钟，验证非连续周期切换时不提前激活。
 	tick := func(at string) {
 		t.Helper()
@@ -225,12 +215,12 @@ func TestBudgetCycleStudioMultiplePeriods(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// 已有另一手动期次时，原日期重存不应抹掉第三个月已核验的回执。
+	// 已有另一手动期次时，原日期重存不应抹掉第三个月自动排期。
 	input["manual_start"], input["manual_end"], input["add_window"], input["replace_start"] = c, d, false, c
 	h.ok("PUT", "/budget-cycles", f.admin, input)
 	tick("2027-02-15T00:01:00Z")
-	if p := f.period(f.worker.id, a); p["reason"] != "cycle_waiting" {
-		t.Fatalf("二月未确认却发放 %v", p)
+	if p := f.period(f.worker.id, a); p["status"] != "active" {
+		t.Fatalf("二月未按默认选项自动发放 %v", p)
 	}
 	tick("2027-02-24T00:00:00Z")
 	if len(f.periods(f.admin)) != 1 {
@@ -239,7 +229,7 @@ func TestBudgetCycleStudioMultiplePeriods(t *testing.T) {
 	tick("2027-03-01T00:01:00Z")
 	for _, id := range []string{f.worker.id, f.silent.id} {
 		if p := f.period(id, c); p["status"] != "active" || p["base_budget"] != float64(100) {
-			t.Fatalf("三月应使用之前整表确认的额度 %v", p)
+			t.Fatalf("三月应使用本期默认额度 %v", p)
 		}
 	}
 	if err := h.db.CheckBudgetCycleReady(t.Context(), f.worker.id, f.now()); err != nil {
@@ -258,9 +248,9 @@ func TestBudgetCycleStudioMultiplePeriods(t *testing.T) {
 	}
 }
 
-// TestBudgetCycleStudioApprovalBeforeIssue 在私有组织发布带批次审批的手动周期表，核实整表审批不能替代管理员确认，
-// 审批中禁止确认，确认后只排期，到期执行一次并能从原审批单追溯。数据、时钟与会话随测试夹具释放。
-func TestBudgetCycleStudioApprovalBeforeIssue(t *testing.T) {
+// TestBudgetCycleStudioAutomatic 在私有组织验证自动表与旧审批入口互斥、同周期叠加、预算阻断与修复，
+// 通过真实接口检查回执和池归属，测试结束后夹具回收业务时钟与私有库。
+func TestBudgetCycleStudioAutomatic(t *testing.T) {
 	f := newCycleFixture(t)
 	h := f.h
 	const start = "2027-02-15T00:00:00Z"
@@ -282,54 +272,116 @@ func TestBudgetCycleStudioApprovalBeforeIssue(t *testing.T) {
 	}})
 	b := manualDraftBody(f, end)
 	b["approvals"] = map[string]any{"batch": map[string]any{"template": flow}}
-	form := h.ok("POST", "/monthly-forms", f.admin, b).json()["form"].(map[string]any)
-	id := strField(form, "id")
-	h.ok("POST", "/monthly-forms/"+id+"/publish", f.admin, map[string]any{"revision": form["revision"]})
-	// read 只读回管理员的单条发放记录或审批单。夹具只有一个员工，意外出现其他行应失败。
-	read := func(key string) map[string]any {
-		t.Helper()
-		rows := listField(h.ok("GET", "/cycle-studio?organization_id="+f.org, f.admin, nil).json(), key)
-		if len(rows) != 1 {
-			t.Fatalf("预期仅一条 %s 记录，实际 %d", key, len(rows))
+	if r := h.do("POST", "/monthly-forms", f.admin, b); r.status != 400 {
+		t.Fatalf("仍可建立发放审批 %s", r.describe())
+	}
+	delete(b, "approvals")
+	h.ok("POST", "/team/update", f.admin, map[string]any{"team_id": f.team, "max_budget": 150})
+	for _, title := range []string{"Standard", "Project"} {
+		b["title"] = title
+		form := h.ok("POST", "/monthly-forms", f.admin, b).json()["form"].(map[string]any)
+		id := strField(form, "id")
+		if form["automatic"] != true || len(listField(form, "clashes")) > 0 {
+			t.Fatalf("关联同一期的表应允许叠加 %v", form)
 		}
-		return rows[0]
+		h.ok("POST", "/monthly-forms/"+id+"/publish", f.admin, map[string]any{"revision": form["revision"]})
+		if res := h.do("POST", "/cycle-studio", f.admin, map[string]any{"organization_id": f.org, "action": "submit", "kind": "batch", "form": id, "team": f.team, "receipt": "illegal-" + title, "reason": "attempt"}); res.status != 400 {
+			t.Fatalf("意外允许批次送审 %s", res.describe())
+		}
 	}
-	row := read("rows")
-	if row["state"] == "warning" {
-		issue(f.admin, "verify", "verify-grant", map[string]any{"tokens": []string{strField(row, "token")}, "reason": "Review defaults"})
-		row = read("rows")
+	// tick 在同一业务时间重复调度验证幂等性，直接读后台明细以区分实际投影和预计值。
+	tick := func(at string) map[string]any {
+		t.Helper()
+		f.setTime(at)
+		for i := 0; i < 2; i++ {
+			if err := h.db.ReconcileManagedBudgetCycles(t.Context(), f.now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return h.ok("GET", "/cycle-studio?organization_id="+f.org, f.admin, nil).json()
 	}
-	if row["batch_review"] != "required" || row["amount"] != float64(100) {
-		t.Fatalf("默认项发放未按流程送审 %v", row)
+	v := tick(start)
+	if f.period(f.worker.id, start)["status"] != "blocked" || len(listField(v, "history")) != 2 {
+		t.Fatal("两份合计超过团队预算时不得部分发放")
 	}
-	tokens := []string{strField(row, "token")}
-	first := issue(f.admin, "preflight", "check-for-review", map[string]any{"tokens": tokens, "reason": "Check batch"})
-	ticket := issue(f.admin, "submit", "submit-review", map[string]any{"tokens": tokens, "kind": "batch", "form": id, "team": f.team, "reason": "Check batch"})
-	if r := h.do("POST", "/cycle-studio", f.admin, map[string]any{"organization_id": f.org, "action": "confirm", "receipt": "skip-review", "tokens": tokens, "previous": first, "reason": "Check batch"}); r.status != 409 {
-		t.Fatalf("审批中应拒绝直接确认 %s", r.describe())
+	for _, r := range listField(v, "history") {
+		if r["state"] != "failed" || r["detail"] != "budget_cycle_allocation" {
+			t.Fatalf("阻断记录不可定位 %v", r)
+		}
 	}
-	issue(f.finance.session, "approve", "approve-batch", map[string]any{"id": ticket, "version": 1, "reason": "Approved"})
-	row = read("rows")
-	if row["batch_review"] != "approved" || row["state"] != "ready" || len(f.periods(f.admin)) != 0 {
-		t.Fatalf("审批通过后应继续等待确认 %v", row)
+	h.ok("POST", "/team/update", f.admin, map[string]any{"team_id": f.team, "max_budget": 400})
+	v = tick("2027-02-15T00:00:06Z")
+	if len(listField(v, "history")) != 2 || len(listField(v, "tickets")) != 0 || len(f.periods(f.admin)) != 1 {
+		t.Fatalf("重试产生重复回执、虚假审批或多个周期 %v", v)
 	}
-	tokens = []string{strField(row, "token")}
-	check := issue(f.admin, "preflight", "check-for-issue", map[string]any{"tokens": tokens, "reason": "Issue after approval"})
-	issue(f.admin, "confirm", "schedule-grant", map[string]any{"tokens": tokens, "previous": check, "reason": "Issue after approval"})
-	if row = read("rows"); row["state"] != "scheduled" || len(f.periods(f.admin)) != 0 {
-		t.Fatalf("周期开始前提前发放 %v", row)
+	if p := f.period(f.worker.id, start); p["status"] != "active" || p["total_budget"] != float64(200) {
+		t.Fatalf("未按两表合计发放 %v", p)
 	}
-	f.setTime(start)
-	for i := 0; i < 2; i++ {
+	for _, r := range listField(v, "history") {
+		if r["state"] != "applied" || r["amount"] != float64(100) || r["reason"] != "default" {
+			t.Fatalf("重试后的明细不正确 %v", r)
+		}
+	}
+	for _, pool := range listField(v, "pools") {
+		if pool["team"] != f.team {
+			continue
+		}
+		if pool["count"] != float64(1) || pool["derived"] != float64(300) || pool["assigned"] != float64(200) {
+			t.Fatalf("同人多表汇总错误 %v", pool)
+		}
+		for _, src := range listField(pool, "sources") {
+			if src["assigned"] != float64(100) || src["shared"] != true {
+				t.Fatalf("重复归集个人额度 %v", src)
+			}
+		}
+		return
+	}
+	t.Fatal("缺少对应团队额度池")
+}
+
+// TestBudgetCycleStudioAutomaticPublisher 用隔离组织和两名员工模拟发布者撤权、恢复及期末释放。
+// 核实撤权不发、恢复只发一次、到期保留历史并释放团队可分配余额。harness 回收测试数据。
+func TestBudgetCycleStudioAutomaticPublisher(t *testing.T) {
+	f := newCycleFixture(t)
+	h := f.h
+	const start = "2027-02-15T00:00:00Z"
+	const end = "2027-02-18T00:00:00Z"
+	h.ok("PUT", "/budget-cycles", f.admin, map[string]any{
+		"organization_id": f.org, "enabled": true, "from_forms": true, "add_window": true, "manual_start": start, "manual_end": end,
+		"schedule": map[string]any{"day": 0, "hour": 0, "minute": 0, "timezone": "Asia/Shanghai"}, "default_budget": 0, "user_ids": []string{}, "overrides": []any{}, "revision": 0,
+	})
+	h.ok("POST", "/team/update", f.admin, map[string]any{"team_id": f.team, "max_budget": 100})
+	role := approvalGrant(t, f, "Publisher", []string{f.finance.id}, []string{f.team}, []string{"form.read", "form.publish", "cycle.confirm"})
+	form := h.ok("POST", "/monthly-forms", f.admin, manualDraftBody(f, end)).json()["form"].(map[string]any)
+	h.ok("POST", "/monthly-forms/"+strField(form, "id")+"/publish", f.finance.session, map[string]any{"revision": form["revision"]})
+	// replace 仅更新本例发布角色成员，带上服务端最新版本防止误覆盖。
+	replace := func(users []string) {
+		t.Helper()
+		role = h.ok("PUT", "/monthly-roles/"+strField(role, "id")+"/members", f.admin, map[string]any{"organization_id": f.org, "user_ids": users, "revision": role["revision"]}).json()["role"].(map[string]any)
+	}
+	// tick 只推进本例额度时钟，读取真实发放结果，错误立即使测试失败。
+	tick := func(at string) []map[string]any {
+		t.Helper()
+		f.setTime(at)
 		if err := h.db.ReconcileManagedBudgetCycles(t.Context(), f.now()); err != nil {
 			t.Fatal(err)
 		}
+		return listField(h.ok("GET", "/cycle-studio?organization_id="+f.org, f.admin, nil).json(), "history")
 	}
-	outcome, ok := read("tickets")["execution"].(map[string]any)
-	if !ok || outcome["applied"] != float64(1) || outcome["failed"] != float64(0) || len(f.periods(f.admin)) != 1 {
-		t.Fatalf("审批单未正确关联唯一生效的发放记录 %v", outcome)
+	replace([]string{})
+	if logs := tick(start); len(logs) != 1 || logs[0]["detail"] != "monthly_forbidden" || logs[0]["state"] != "failed" {
+		t.Fatalf("发布人已失权，发放应暂停 %v", logs)
 	}
-	if got := f.period(f.worker.id, start); got["total_budget"] != float64(100) {
-		t.Fatalf("重复执行时额度发生变化 %v", got)
+	replace([]string{f.finance.id})
+	if logs := tick("2027-02-15T00:00:06Z"); len(logs) != 1 || logs[0]["state"] != "applied" {
+		t.Fatalf("恢复权限后回执未正确更新 %v", logs)
+	}
+	tick(end)
+	var value float64
+	if ok, err := h.db.Engine.SQL("SELECT coalesce(max_budget,-1) FROM users WHERE id=?", f.worker.id).Get(&value); err != nil || !ok || value != 0 {
+		t.Fatalf("到期额度仍被预占 %v %v %v", ok, err, value)
+	}
+	if p := f.period(f.worker.id, start); p["base_budget"] != float64(100) {
+		t.Fatalf("历史额度被修改 %v", p)
 	}
 }

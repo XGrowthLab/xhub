@@ -225,11 +225,14 @@ func poolContribution(s *xorm.Session, form, option string, cache map[string]Mon
 }
 
 // raisePlanPools 在发放保存点内按确认选项增加同周期投影，后续额度树校验失败时与个人额度一起回滚。
-func raisePlanPools(s *xorm.Session, periods []BudgetCyclePeriod, awards map[string]monthlyAward) error {
+func raisePlanPools(s *xorm.Session, periods []BudgetCyclePeriod, awards map[string][]monthlyAward) error {
 	cache := map[string]MonthlyForm{}
 	delta := map[string]float64{}
 	for _, p := range periods {
-		if a, ok := awards[p.ID]; ok && a.AppliedAt == nil && a.FormID != "" {
+		for _, a := range awards[p.ID] {
+			if a.FormID == "" || (a.AppliedAt != nil && a.Decision != "automatic") {
+				continue
+			}
 			extra, err := poolContribution(s, a.FormID, a.OptionID, cache)
 			if err != nil {
 				return err

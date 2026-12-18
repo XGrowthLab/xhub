@@ -145,7 +145,7 @@ export default function MonthlyFormEditor({
   }
 
   const newLink = linked && !form?.template_id;
-  const planMissing = newLink && (!canBind || !plan || !period?.next || !period?.end);
+  const planMissing = newLink && (!canBind || !plan?.spec.default || !period?.next || !period?.end);
   const limitTime = until ? wallISO(until, "Asia/Shanghai") : undefined;
   const invalidLimit =
     newLink &&
@@ -325,6 +325,11 @@ export default function MonthlyFormEditor({
                 </div>
               )}
               <p className="text-sm text-muted-foreground">{s(form?.template_id ? "planLocked" : collectTip)}</p>
+              {newLink && plan && !plan.spec.default && (
+                <p role="alert" className="text-sm text-destructive">
+                  {s("defaultRequired")}
+                </p>
+              )}
               {plans.isLoading && <p role="status">{t("monthlyForms.loading")}</p>}
               {plans.error && (
                 <>

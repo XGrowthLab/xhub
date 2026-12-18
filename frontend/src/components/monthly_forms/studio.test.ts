@@ -16,7 +16,7 @@ import {
 } from "./studio";
 import { changedSteps } from "./FlowDifference";
 
-import { libraryPage, previewSteps } from "./TemplateLibrary";
+import { libraryPage } from "./TemplateLibrary";
 import { answerDelta, issueReason, byBatch, segment, grantSource, originalChoice } from "./DispatchBoard";
 import { rosterFor, answerSource, collectionState, responsesBySource } from "./CollectionRoster";
 import { grantForms, windowLabel } from "./StudioPanel";
@@ -84,17 +84,15 @@ describe("cycle studio", () => {
       }),
     ).toBe(false);
   });
-  /** 比较审批路径的增删与条件变化。输入固定配置，切换预览不修改原审批快照。 */
-  it("flags reviewer, threshold, CC and step changes", () => {
+  /** 比较审批路径的增删、顺序与人员变化。输入固定配置，切换预览不修改原审批快照。 */
+  it("flags reviewer, name, CC and step changes", () => {
     const first = {
       mode: "all",
       name: "First",
       reviewers: ["1", "2"],
       cc: [],
       notify: "enter",
-      threshold: 0,
       lead: false,
-      reimbursement: false,
     };
     expect(changedSteps([first], [{ ...first }])).toEqual([]);
     expect(changedSteps([first, first], [first])).toEqual([1]);
@@ -103,7 +101,7 @@ describe("cycle studio", () => {
       changedSteps(
         [first, first],
         [
-          { ...first, threshold: 42 },
+          { ...first, name: "Other" },
           { ...first, reviewers: ["2", "3"] },
         ],
       ),
@@ -144,17 +142,13 @@ describe("cycle studio", () => {
     ).toEqual({ n: 2, zero: 1, amount: 3, failed: 1 });
     expect(byBatch([]).n).toBe(0);
   });
-  /** 核实试算分支、阈值等号和无匹配路径，不改动任何模板版本。 */
-  it("applies conditional steps and distinguishes batch checks", () => {
-    const steps = [
-      { name: "A", threshold: 20, reimbursement: false },
-      { name: "B", threshold: 0, reimbursement: true },
-    ] as import("./studio").Step[];
-    expect(previewSteps(steps, 19, false)).toHaveLength(0);
-    expect(previewSteps(steps, 20, true)).toHaveLength(2);
-    expect(previewSteps(steps, -20, true)[0].name).toBe("B");
+  /** 以不同状态的自动行核对操作入口，阻止手动预检、确认或重发。历史表只允许处理已通过的历史申请。无持久化。 */
+  it("keeps automatic rows read-only during issuance and recovery", () => {
+    for (const state of ["scheduled", "warning", "ready", "failed", "waiting", "applied"]) {
+      expect(rowOperation({ automatic: true, confirm: true, verify: true, state } as Dispatch)).toBe("");
+    }
     const d = { confirm: true, state: "waiting", batch_review: "required" } as Dispatch;
-    expect(rowOperation(d)).toBe("submitBatch");
+    expect(rowOperation(d)).toBe("");
     expect(rowOperation({ ...d, batch_review: "pending" })).toBe("");
     expect(rowOperation({ ...d, batch_review: "approved" })).toBe("confirm");
   });
@@ -234,7 +228,7 @@ it("keeps unanswered defaults, blocked records and approval groups distinct", ()
   expect(rosterFor({ id: "F" } as MonthlyForm, [], [{ ...row, state: "expired" }])[0].actual).toBeUndefined();
   expect(segment({ ...row, state: "ready", confirm: false })).toBe("cannotIssue");
   expect(segment({ ...row, state: "ready", confirm: true, batch_review: "pending" })).toBe("pending");
-  expect(segment({ ...row, state: "ready", confirm: true, batch_review: "required" })).toBe("batchGroup");
+  expect(segment({ ...row, state: "ready", confirm: true, batch_review: "required" })).toBe("blockedGroup");
   expect(collectionState({ ...user, choice: undefined, dispatch: { ...row, state: "warning", linked: false } })).toBe(
     "noResponse",
   );

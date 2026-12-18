@@ -9,14 +9,12 @@ import (
 
 // StudioStep 为可复用节点，使用时解析负责人，提交后冻结人员、投票条件和抄送时机。
 type StudioStep struct {
-	Name          string   `json:"name"`
-	Mode          string   `json:"mode"`
-	Reviewers     []string `json:"reviewers"`
-	Lead          bool     `json:"lead"`
-	CC            []string `json:"cc"`
-	Notify        string   `json:"notify"`
-	Threshold     float64  `json:"threshold"`
-	Reimbursement bool     `json:"reimbursement"`
+	Name      string   `json:"name"`
+	Mode      string   `json:"mode"`
+	Reviewers []string `json:"reviewers"`
+	Lead      bool     `json:"lead"`
+	CC        []string `json:"cc"`
+	Notify    string   `json:"notify"`
 }
 
 // ReviewerChange 表示同一审批节点内一个待审席位的一对一改派；不允许多个席位合并为一票。
@@ -100,7 +98,7 @@ func validStudioSteps(steps []StudioStep) error {
 		return monthlyError("monthly_invalid", "steps")
 	}
 	for _, step := range steps {
-		if !quotaText(step.Name, 80, true) || !budgetCycleAmount(step.Threshold) || !slices.Contains([]string{"single", "all", "any"}, step.Mode) || !slices.Contains([]string{"", "enter", "submit", "finish"}, step.Notify) {
+		if !quotaText(step.Name, 80, true) || !slices.Contains([]string{"single", "all", "any"}, step.Mode) || !slices.Contains([]string{"", "enter", "submit", "finish"}, step.Notify) {
 			return monthlyError("monthly_invalid", "steps")
 		}
 		if _, err := monthlyIDs(step.Reviewers, 20, "reviewers"); err != nil {
@@ -141,8 +139,9 @@ func resolveFlow(s *xorm.Session, org, kind, form, team string) (CycleTemplate, 
 	return t, nil
 }
 
-// resolveSteps 解析条件、去除自审并验证目标团队的审批权。人数不符时要求重新配置，避免会签降级成单签。
-func resolveSteps(s *xorm.Session, t *CycleTicket, flow CycleTemplate, reimburse bool) error {
+// resolveSteps 为新申请冻结模板的全部节点，逐一核实该团队审批人与抄送人。旧金额和报销条件不再参与选择。
+// 无流程、自审或人数不符返回业务错误，调用方回滚本次提交。已在审的单据沿用原快照。
+func resolveSteps(s *xorm.Session, t *CycleTicket, flow CycleTemplate) error {
 	b := &t.Payload
 	if flow.ID == "" {
 		return monthlyError("quota_approval_disabled", "template")
@@ -151,9 +150,6 @@ func resolveSteps(s *xorm.Session, t *CycleTicket, flow CycleTemplate, reimburse
 	b.TemplateName = flow.Name
 	b.Version = flow.Version
 	for _, step := range flow.Spec.Steps {
-		if (step.Threshold > 0 && b.Delta < step.Threshold) || (step.Reimbursement && !reimburse) {
-			continue
-		}
 		if step.Lead {
 			var leads []TeamMembership
 			if err := s.Where("team_id=? AND role=?", t.Team, TeamAdmin).Asc("user_id").Find(&leads); err != nil {

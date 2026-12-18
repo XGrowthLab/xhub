@@ -13,11 +13,11 @@ import {
   DialogHeader,
   DialogDescription,
 } from "@/components/ui/dialog";
-import { monthlyFormState } from "./formState";
+import { formatMonthlyDate, monthlyFormState } from "./formState";
 import type { MonthlyForm, MonthlyOrganization } from "./types";
 import { MonthlyErrorNotice } from "./MonthlyControls";
 
-/** 核对发布前可见名单和员工选项。仅从当前组织后台已授权的成员中交叉筛选，非管理员不会取得全量名单。 */
+/** 核对发布前可见名单、自动发放时间、未填默认项和员工选项。仅从当前组织后台已授权的成员中交叉筛选，非管理员不会取得全量名单。 */
 export function AudiencePreview({ form, organization }: { form: MonthlyForm; organization: MonthlyOrganization }) {
   const { t, locale } = useI18n();
   const money = new Intl.NumberFormat(locale, { style: "currency", currency: "USD" });
@@ -80,7 +80,17 @@ export function AudiencePreview({ form, organization }: { form: MonthlyForm; org
               )
               .join(" — ")}
           </div>
-          <p className="text-xs text-muted-foreground">{t("monthlyForms.studio.windowMsg")}</p>
+          <p
+            role={form.default_option_id ? "note" : "alert"}
+            className={form.default_option_id ? "mt-2 font-medium text-primary" : "mt-2 font-medium text-destructive"}
+          >
+            {form.default_option_id
+              ? t("monthlyForms.studio.publishAuto", {
+                  date: formatMonthlyDate(form.period_start, locale, "Asia/Shanghai"),
+                  plan: form.options.find((o) => o.id === form.default_option_id)?.label ?? "",
+                })
+              : t("monthlyForms.studio.defaultRequired")}
+          </p>
         </div>
       )}
       {!!form.clashes?.length && (

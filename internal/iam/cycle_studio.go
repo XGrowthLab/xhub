@@ -253,7 +253,7 @@ func loadTemplates(s *xorm.Session, a *monthlyAccess, v *CycleStudioView) error 
 	}
 	if a.allows("workflow.manage", "") {
 		kinds = append(kinds, "flow")
-		if err := s.Where("org=?", a.OrganizationID).Find(&v.Links); err != nil {
+		if err := s.Where("org=? AND trigger_name IN ('increase','department','change')", a.OrganizationID).Find(&v.Links); err != nil {
 			return err
 		}
 	}
@@ -347,7 +347,7 @@ func templateCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now ti
 		if !a.allows("workflow.manage", "") || t.Kind != "flow" {
 			return "", monthlyError("monthly_forbidden", "workflow")
 		}
-		if !slices.Contains([]string{"change", "increase", "department", "archive", "batch"}, in.Kind) {
+		if !slices.Contains([]string{"change", "increase", "department"}, in.Kind) {
 			return "", monthlyError("monthly_invalid", "kind")
 		}
 		// 选择后到保存之间若模板已修订，拒绝把新申请重新指向过期流程，要求管理员按最新人员重新核对。
@@ -366,8 +366,8 @@ func templateCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now ti
 			if err != nil {
 				return "", err
 			}
-			// 独立收集只关联归档，额度流程须有周期，禁止保存永远无法触发的组合。
-			if !ok || in.Team != "" || (in.Kind == "archive") == f.Linked {
+			// 独立问卷不关联审批，额度流程须有周期，禁止保存永远无法触发的组合。
+			if !ok || in.Team != "" || !f.Linked {
 				return "", monthlyError("monthly_invalid", "form")
 			}
 			scope = "form:" + in.Form

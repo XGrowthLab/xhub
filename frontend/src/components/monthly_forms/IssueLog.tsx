@@ -1,18 +1,37 @@
 "use client";
 import { useState } from "react";
 import { deliveryProof } from "./dispatchChecks";
-import { issueReason, byBatch, Status } from "./DispatchBoard";
+import { grantSource, issueReason, byBatch, Status } from "./DispatchBoard";
 import { useStudioText, box, hint, type Operations } from "./studio";
 import { MonthlySelect } from "./MonthlyControls";
 
 /** 发放台账严格复用后端可见的发放回执与已执行审批，按单据来源和表单过滤。旧失败保留原因，补发成功后不重复计失败。 */
-export function IssueLog({ data, org }: Operations) {
+export function IssueLog({ data, org, initialForm }: Operations & { initialForm?: string }) {
   const { s: translate, date, money } = useStudioText();
   const [filter, select] = useState(""),
-    [form, choose] = useState("");
+    [form, choose] = useState(initialForm ?? "");
   const lookup = new Map(data.rows.map((r) => [r.form + ":" + r.user, r]));
   const options = new Map(data.rows.filter((r) => r.confirm && r.linked).map((r) => [r.form, r.title]));
-  const history = data.history.filter((d) => (!filter || filter === "forms") && (!form || d.form === form));
+  const history = data.history
+    .filter((d) => (!filter || filter === "forms") && (!form || d.form === form))
+    .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
+  // 只汇总有发放权限的人员；有失败回执的成员在结果区列原因，避免在待发列表二次计数。
+  const receipts = new Set(history.map((h) => h.form + ":" + h.user));
+  const upcoming = new Map<string, typeof data.rows>();
+  for (const r of data.rows) {
+    if (
+      !r.linked ||
+      !r.automatic ||
+      !r.confirm ||
+      (filter && filter !== "forms") ||
+      (form && r.form !== form) ||
+      !["scheduled", "collecting", "blocked"].includes(r.state) ||
+      receipts.has(r.form + ":" + r.user)
+    )
+      continue;
+    if (!upcoming.has(r.form)) upcoming.set(r.form, []);
+    upcoming.get(r.form)!.push(r);
+  }
   const batches = new Map<string, typeof history>();
   for (const h of history) {
     if (!batches.has(h.batch)) batches.set(h.batch, []);
@@ -55,7 +74,49 @@ export function IssueLog({ data, org }: Operations) {
           </MonthlySelect>
         )}
       </div>
-      {!changes.length && !history.length && <p className={hint}>{translate("emptyRecords")}</p>}
+      {Array.from(upcoming).map(([id, rows]) => {
+        const blocked = rows.filter((r) => r.state === "blocked");
+        return (
+          <details key={id} className="rounded-xl border p-4">
+            <summary className="cursor-pointer">
+              <span className="font-semibold">{rows[0].title}</span>
+              <span className="mx-3 text-muted-foreground">{translate("issuedPeople", { n: rows.length })}</span>
+              <Status state={rows[0].state === "collecting" ? "collecting" : "scheduled"} />
+              <p className="mt-2 text-sm">{translate("autoAt", { date: date(rows[0].start) })}</p>
+              {blocked.length > 0 && (
+                <p className="mt-1 font-medium text-destructive">{translate("autoHold", { n: blocked.length })}</p>
+              )}
+            </summary>
+            <ul className="mt-3 max-h-96 divide-y overflow-auto border-t">
+              {rows.map((r) => (
+                <li key={r.user} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                  <strong>
+                    {r.name} · {r.team_name}
+                  </strong>
+                  <span>{translate(grantSource(r))}</span>
+                  {r.state === "blocked" ? (
+                    <span className="text-destructive">{translate(issueReason(r.detail))}</span>
+                  ) : (
+                    !(r.state === "collecting" && r.source === "unfilled") && (
+                      <span>
+                        {r.choice} · {money(r.amount)}
+                      </span>
+                    )
+                  )}
+                </li>
+              ))}
+            </ul>
+          </details>
+        );
+      })}
+      {history.some(
+        (d) => d.actor === "system" && d.state === "failed" && lookup.get(d.form + ":" + d.user)?.state !== "expired",
+      ) && (
+        <p className="rounded-lg bg-amber-50 p-3 text-amber-900 dark:bg-amber-950 dark:text-amber-200" role="alert">
+          {translate("autoBlocked")}
+        </p>
+      )}
+      {!upcoming.size && !changes.length && !history.length && <p className={hint}>{translate("emptyRecords")}</p>}
       {history.length > 0 && (
         <div className="space-y-3">
           <h4 className="font-semibold">
@@ -78,7 +139,9 @@ export function IssueLog({ data, org }: Operations) {
                     </span>
                     <span className="ml-2 text-sm text-muted-foreground">{date(records[0].updated_at)}</span>
                     <span className="ml-2 text-sm text-muted-foreground">
-                      {translate("byBatch", { id: id.slice(0, 8), n: records.length })}
+                      {records[0].actor === "system"
+                        ? translate("issuedPeople", { n: records.length })
+                        : translate("byBatch", { id: id.slice(0, 8), n: records.length })}
                     </span>
                     <span className="mt-1 flex flex-wrap gap-2 pl-5 text-xs font-medium">
                       {totals.n > 0 &&
@@ -104,6 +167,8 @@ export function IssueLog({ data, org }: Operations) {
                   <div className="mt-3 divide-y border-t">
                     {records.map((d) => {
                       const row = lookup.get(d.form + ":" + d.user);
+                      const inputSource = d.reason === "supplement" ? "supplement" : "self";
+                      const origin = d.reason === "default" ? "unfilled" : inputSource;
                       const resolved = d.state === "failed" && row?.state === "applied";
                       const later = resolved ? deliveryProof(d, history) : undefined;
                       return (
@@ -143,10 +208,12 @@ export function IssueLog({ data, org }: Operations) {
                             )}
                           </div>
                           <div className="break-words text-xs">
-                            <p>{d.reason}</p>
+                            <p>{d.actor === "system" ? translate(origin) : d.reason}</p>
                             <p className="mt-1 text-muted-foreground">
-                              {org.members?.find((m) => m.id === d.actor)?.name || d.actor.slice(0, 8)} ·{" "}
-                              {date(d.updated_at)}
+                              {d.actor === "system"
+                                ? translate("autoSystem")
+                                : org.members?.find((m) => m.id === d.actor)?.name || d.actor.slice(0, 8)}{" "}
+                              · {date(d.updated_at)}
                             </p>
                           </div>
                         </div>

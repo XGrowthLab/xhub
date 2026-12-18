@@ -12,7 +12,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Layers3,
   Wallet,
-  Send,
   Building2,
   CalendarClock,
   ClipboardList,
@@ -48,7 +47,7 @@ import { formatMonthlyDate, monthlyFormState } from "./formState";
 import type { MonthlyForm, MonthlyOrganization } from "./types";
 
 /** 为刚进入组织的用户选择首个任务。只读取后端授予的动作，不根据岗位名称扩大权限。
- * 显式点击和审批深链优先，组织管理员可从收集页开始，只有发放权限的专员直达周期。
+ * 显式点击和审批深链优先，组织管理员可从收集页开始，只有发放权限的专员直达发放记录。
  */
 export function initialMonthlyTask(org?: MonthlyOrganization) {
   if (!org) return "mine";
@@ -56,7 +55,7 @@ export function initialMonthlyTask(org?: MonthlyOrganization) {
   if (!org.can_manage_roles && permissions.includes("quota.review")) return "approvals";
   if (permissions.some((p) => p.startsWith("entry.") || p.startsWith("form.") || p === "usage.export"))
     return "collection";
-  if (permissions.includes("cycle.confirm")) return "grants";
+  if (permissions.includes("cycle.confirm")) return "records";
   return "mine";
 }
 
@@ -141,7 +140,7 @@ export default function MonthlyFormsPanel({
   const viewAllowed =
     (view !== "bundles" || organization?.permissions.includes("form.write")) &&
     (view !== "budget-cycles" || canSchedule) &&
-    (!["grants", "records"].includes(view) || canGrant) &&
+    (view !== "records" || canGrant) &&
     (view !== "pools" || canPool) &&
     (view !== "roles" || organization?.can_manage_roles) &&
     (view !== "collection" || canCollect);
@@ -156,7 +155,6 @@ export default function MonthlyFormsPanel({
   if (activeView === "bundles") taskHint = "bundleInfo";
   if (activeView === "budget-cycles") taskHint = "templateTask";
   if (activeView === "records") taskHint = "recordHelp";
-  if (activeView === "grants") taskHint = "grantTask";
   if (activeView === "pools") taskHint = "poolTask";
   if (activeView === "collection") {
     taskHint = "readTask";
@@ -171,7 +169,7 @@ export default function MonthlyFormsPanel({
     enabled: Boolean(
       accessToken &&
         organization &&
-        (activeView === "mine" || activeView === "collection" || (activeView === "grants" && canCollect)),
+        (activeView === "mine" || activeView === "collection" || (activeView === "records" && canCollect)),
     ),
     retry: false,
   });
@@ -336,12 +334,6 @@ export default function MonthlyFormsPanel({
                 <TabsTrigger value="budget-cycles">
                   <CalendarClock aria-hidden />
                   {t("monthlyForms.studio.calendar")}
-                </TabsTrigger>
-              )}
-              {canGrant && (
-                <TabsTrigger value="grants">
-                  <Send aria-hidden />
-                  {t("monthlyForms.studio.issueTab")}
                 </TabsTrigger>
               )}
               {canGrant && (
@@ -616,7 +608,7 @@ export default function MonthlyFormsPanel({
                             go={
                               form.linked && permissions.includes("cycle.confirm")
                                 ? (team) => {
-                                    changeView("grants");
+                                    changeView("records");
                                     setFocus({ form: form.id, team, start: form.period_start });
                                   }
                                 : undefined
@@ -705,7 +697,7 @@ export default function MonthlyFormsPanel({
                     />
                   </TabsContent>
                 )}
-                {(["grants", "records", "pools"] as const)
+                {(["records", "pools"] as const)
                   .filter((task) => (task === "pools" ? canPool : canGrant))
                   .map((task) => (
                     <TabsContent key={task} value={task} className="min-w-0 space-y-4">
@@ -805,7 +797,14 @@ export default function MonthlyFormsPanel({
                   <Button variant="outline" disabled={busy} onClick={() => setPublishing(false)}>
                     {t("monthlyForms.cancel")}
                   </Button>
-                  <Button disabled={busy || Boolean(form.clashes?.length)} onClick={publish}>
+                  <Button
+                    disabled={
+                      busy ||
+                      Boolean(form.clashes?.length) ||
+                      Boolean(form.studio && form.linked && !form.default_option_id)
+                    }
+                    onClick={publish}
+                  >
                     {t(busy ? "monthlyForms.pending" : "monthlyForms.publish")}
                   </Button>
                 </DialogFooter>

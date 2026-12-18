@@ -60,6 +60,8 @@ type MonthlyClash struct {
 	Form   string `json:"form,omitempty"`
 }
 type MonthlyForm struct {
+	AutoPublisher    string          `xorm:"'auto_publisher'" json:"-"`
+	Automatic        bool            `xorm:"-" json:"automatic,omitempty"`
 	Preview          []MonthlyMember `xorm:"-" json:"preview,omitempty"`
 	Clashes          []MonthlyClash  `xorm:"-" json:"clashes,omitempty"`
 	Studio           bool            `json:"studio"`

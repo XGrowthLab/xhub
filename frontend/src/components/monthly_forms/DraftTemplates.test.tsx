@@ -29,13 +29,9 @@ it("sends only matching draft flow changes with their previous version", () => {
       { scope: "form:g", trigger: "batch", template: "two" },
     ],
   } as Workspace;
-  expect(draftApprovals(true, "f", data, { change: "one", archive: "ignore", batch: "two" })).toEqual({
-    batch: { template: "two", previous: "" },
-  });
+  expect(draftApprovals(true, "f", data, { change: "one", archive: "ignore", batch: "two" })).toEqual({});
   expect(draftApprovals(true, "f", data, { change: "" })).toEqual({ change: { template: "", previous: "one" } });
-  expect(draftApprovals(false, "", undefined, { change: "one", archive: "two" })).toEqual({
-    archive: { template: "two", previous: "" },
-  });
+  expect(draftApprovals(false, "", undefined, { change: "one", archive: "two" })).toEqual({});
   expect(draftApprovals(false, "", undefined, {})).toEqual({});
 });
 

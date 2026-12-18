@@ -132,6 +132,9 @@ func (a *monthlyAccess) formPermissions(f *MonthlyForm) []string {
 		if !formAction(action) {
 			continue
 		}
+		if action == "form.publish" && f.Status == "draft" && f.Studio && f.Linked && !a.covers("cycle.confirm", f) {
+			continue
+		}
 		allowed := false
 		if (action == "cycle.confirm" || action == "workflow.manage") && !f.Studio {
 			continue
@@ -312,6 +315,8 @@ func monthlyReadForm(s *xorm.Session, by Actor, id string) (*MonthlyForm, *month
 // monthlyVisibleForm 仅在对外返回时收窄名单元数据；内部月度读写仍使用完整配置，避免裁剪范围导致写入授权扩大。
 // 完整表单读/写/发布权限保留配置；其他读者只看到可操作团队及本人，AudienceLimited 明确空名单不是全组织。
 func monthlyVisibleForm(s *xorm.Session, f *MonthlyForm, a *monthlyAccess) error {
+	// 内部执行主体不随表单公开。新草稿在发布前就明确告知发放方式。
+	f.Automatic = f.Studio && f.Linked && (f.Status == "draft" || f.AutoPublisher != "")
 	if a.covers("form.read", f) || a.covers("form.write", f) || a.covers("form.publish", f) {
 		return nil
 	}
@@ -384,6 +389,10 @@ func monthlyVisibleForm(s *xorm.Session, f *MonthlyForm, a *monthlyAccess) error
 // supplementWindow 使用真实填报截止和额度业务时钟判断当前能否办理补录。
 // 名单和写接口共用，已执行、权限和修订号另行校验，独立问卷不受虚拟的统计期末限制。
 func supplementWindow(f *MonthlyForm, now, cycleNow time.Time) bool {
+	if f.AutoPublisher != "" && !cycleNow.Before(f.PeriodStart) {
+		// 周期开始后只能申请改选，重试窗口内也不能通过补录绕开审批。
+		return false
+	}
 	return f.Status == "published" && !f.Voided && (!f.Studio || (!now.Before(f.ClosesAt) && (!f.Linked || cycleNow.Before(f.PeriodEnd))))
 }
 

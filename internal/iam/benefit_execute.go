@@ -139,6 +139,14 @@ func applyConfirmedBenefit(s *xorm.Session, p *BudgetCyclePeriod, a monthlyAward
 	if _, err := s.ID(p.ID).Cols("base_budget").Update(p); err != nil {
 		return err
 	}
+	// 自动权益仅在额度树校验成功后写入，每表每人唯一。没有人工确认人或确认时间。
+	if a.Decision == "automatic" {
+		a.PeriodID = p.ID
+		if _, err := s.Insert(&a); err != nil {
+			return err
+		}
+		return writeAudit(s, Actor{Kind: "system"}, Audit{Action: "monthly.benefit.auto", ObjectType: "monthly_entry", ObjectID: a.FormID + ":" + p.UserID, TeamID: p.TeamID, Detail: map[string]any{"organization_id": p.OrganizationID, "period_id": p.ID, "option_id": a.OptionID, "combined_base": p.BaseBudget, "entry_revision": a.EntryRevision, "applied_at": a.AppliedAt}})
+	}
 	result, err := s.Exec("UPDATE monthly_awards SET period_id=?, applied_at=?, revision=revision+1 WHERE form_id=? AND user_id=? AND revision=? AND applied_at IS NULL", p.ID, p.StartAt, a.FormID, p.UserID, a.Revision)
 	if err != nil {
 		return err

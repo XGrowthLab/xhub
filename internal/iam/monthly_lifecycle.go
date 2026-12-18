@@ -99,7 +99,8 @@ func (db *DB) ChangeMonthlyLifecycle(ctx context.Context, by Actor, id string, i
 			}
 			f.Status = "draft"
 			f.PublishedAt = nil
-			cols = append(cols, "status", "published_at")
+			f.AutoPublisher = ""
+			cols = append(cols, "status", "published_at", "auto_publisher")
 		case "close":
 			f.ClosesAt = now
 			cols = append(cols, "closes_at")

@@ -71,6 +71,11 @@ export function MyPlan({
   const closed = form.change_until && Date.parse(form.change_until) <= data.observedAt;
   const limited = kind === "change" && (changed || closed);
   const effect = r.state === "applied" ? "currentTip" : "notEffective";
+  let explanation = translate(form.linked ? effect : "noGrant");
+  if (r.automatic && ["collecting", "scheduled"].includes(r.state))
+    explanation = translate("autoAt", { date: date(r.start) });
+  if (r.automatic && ["blocked", "failed"].includes(r.state)) explanation = translate("autoBlocked");
+  if (r.automatic && r.state === "expired") explanation = translate("expired");
   return (
     <section className={box}>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -86,7 +91,7 @@ export function MyPlan({
           translate("noChoice")
         )}
       </p>
-      <p className={hint}>{translate(form.linked ? effect : "noGrant")}</p>
+      <p className={hint}>{explanation}</p>
       {r.state === "applied" && r.own && (
         <dl className="grid grid-cols-1 gap-2 rounded-xl bg-muted/40 p-4 sm:grid-cols-3">
           <div>
@@ -298,7 +303,7 @@ export function PoolCards({ org, data, send }: Operations) {
                     {translate("reason")}
                     <Input name="reason" required maxLength={1000} />
                   </label>
-                  <Button>{translate("submit")}</Button>
+                  <Button type="submit">{translate("submit")}</Button>
                 </form>
               </details>
             </section>

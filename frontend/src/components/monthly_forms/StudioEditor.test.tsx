@@ -136,7 +136,7 @@ it("copies a bundle into a different window, normalizes the approval and submits
   expect(save).toBeDisabled();
   select("formUntil", "2090-03-17T17:30");
   select("applyPeople", "roster");
-  select("batch", "audit");
+  select("increase", "audit");
   fireEvent.change(screen.getByLabelText(translate("en", "monthlyForms.titleField")), {
     target: { value: "研发工具选择" },
   });
@@ -152,7 +152,7 @@ it("copies a bundle into a different window, normalizes the approval and submits
     team_ids: ["dev"],
     user_ids: ["Lee"],
     default_option_id: "B",
-    approvals: { change: { template: "review-next", previous: "" }, batch: { template: "audit", previous: "" } },
+    approvals: { change: { template: "review-next", previous: "" }, increase: { template: "audit", previous: "" } },
   });
   expect(Date.parse(payload.period_start)).toBe(Date.parse(windowB.start));
   expect(Date.parse(payload.draft_until)).toBe(Date.parse("2090-03-17T09:30Z"));
@@ -191,19 +191,19 @@ it("retains the audience receipt for an unchanged retry without saving a form", 
   expect(saved).not.toHaveBeenCalled();
 });
 
-/** 独立收集无需额度授权。取消关联后仅保留归档审批，填报没有生成发放命令，也没有复用旧方案的改选审批。 */
+/** 独立收集无需额度授权。取消关联后无审批，填报没有生成发放命令，也没有复用旧方案的改选审批。 */
 it("clears quota-only approval associations when the draft switches back to a survey", async () => {
   const saved = editor();
   await screen.findByLabelText(label("useBundle"));
   select("useBundle", "preset");
   fireEvent.click(screen.getByLabelText(label("surveyOnly")));
   expect(screen.queryByLabelText(label("batch"))).not.toBeInTheDocument();
-  select("archive", "audit");
+  expect(screen.queryByLabelText(label("archive"))).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: translate("en", "monthlyForms.saveDraft") }));
   await waitFor(() => expect(saved).toHaveBeenCalledOnce());
   const payload = api.saveForm.mock.calls[0][1];
   expect(payload).not.toHaveProperty("plan_id");
-  expect(payload.approvals).toEqual({ archive: { template: "audit", previous: "" } });
+  expect(payload.approvals).toEqual({});
   expect(api.operate).not.toHaveBeenCalled();
 });
 
@@ -211,7 +211,7 @@ it("clears quota-only approval associations when the draft switches back to a su
 it.each(["Spring", "New round"])("saves a reusable bundle independently as %s", async (name) => {
   const saveBlueprint = vi.fn().mockResolvedValue(undefined);
   const saved = editor({ blueprint: bundle, saveBlueprint });
-  await screen.findByLabelText(label("batch"));
+  await screen.findByLabelText(label("change"));
   select("bundleName", name);
   fireEvent.click(screen.getByRole("button", { name: label("saveBundle") }));
   const same = name === bundle.name;
@@ -301,7 +301,7 @@ it("updates the library in place and opens the separate option template editor",
   renderWorkspacePage([org]);
   fireEvent.click(await screen.findByRole("tab", { name: label("planLibrary") }));
   fireEvent.click(await screen.findByRole("button", { name: label("reviseBundle") }));
-  await screen.findByLabelText(label("batch"));
+  await screen.findByLabelText(label("change"));
   fireEvent.click(screen.getByRole("button", { name: label("saveBundle") }));
   expect(await screen.findByText(label("bundleSaved"))).toBeInTheDocument();
   expect(api.operate.mock.calls[0][1]).toMatchObject({ action: "template", kind: "bundle", version: bundle.version });

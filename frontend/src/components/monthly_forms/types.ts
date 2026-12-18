@@ -40,6 +40,7 @@ export interface MonthlyOption {
 
 export interface MonthlyForm {
   studio?: boolean;
+  automatic?: boolean;
   preview?: { id: string; name: string; email: string; team_id?: string }[];
   clashes?: { member: string; form?: string }[];
   template_id?: string;

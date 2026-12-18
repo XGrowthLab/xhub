@@ -184,7 +184,7 @@ it("chooses the first task by scope without granting access", () => {
   expect(initialMonthlyTask({ ...org, permissions: ["quota.review", "entry.read"] })).toBe("approvals");
   expect(initialMonthlyTask({ ...org, permissions: ["usage.export"] })).toBe("collection");
   expect(initialMonthlyTask({ ...org, permissions: ["entry.supplement"] })).toBe("collection");
-  expect(initialMonthlyTask({ ...org, permissions: ["cycle.confirm"] })).toBe("grants");
+  expect(initialMonthlyTask({ ...org, permissions: ["cycle.confirm"] })).toBe("records");
   expect(initialMonthlyTask(fixtureOrganization(true))).toBe("collection");
 });
 /** 模拟下期开放与本期申请并存，只允许进入本人有效关联期。重叠截止时优先额度表，过期或作废表从候选移除。 */
