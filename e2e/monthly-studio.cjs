@@ -2331,15 +2331,24 @@ async function automaticIssueChecks() {
   // 嵌套短周期在第一批审批验收后启用，不能提前发放。输入使用北京时间，浏览器所在时区故意设为纽约。
   const shortStart = start + 35000,
     shortEnd = start + 70000;
+  // datetime-local 在秒为零时会省略秒位。用浏览器规范值填入北京时间，避免整分钟随机触发 Playwright 的无效值错误。
+  const beginValue = new Date(shortStart + 28800000)
+    .toISOString()
+    .slice(0, 19)
+    .replace(/:00$/, "");
+  const endValue = new Date(shortEnd + 28800000)
+    .toISOString()
+    .slice(0, 19)
+    .replace(/:00$/, "");
   const calendars = await pageAs("admin");
   await tab(calendars, "周期模板");
   await button(calendars, "新建周期").click();
   const begins = calendars.getByLabel("生效时间", { exact: true });
   const ends = calendars.getByLabel("结束时间", { exact: true });
-  await begins.fill(new Date(shortStart + 28800000).toISOString().slice(0, 19));
-  await ends.fill(new Date(shortStart + 28800000).toISOString().slice(0, 19));
+  await begins.fill(beginValue);
+  await ends.fill(beginValue);
   assert(await button(calendars, "预览周期").isDisabled());
-  await ends.fill(new Date(shortEnd + 28800000).toISOString().slice(0, 19));
+  await ends.fill(endValue);
   await calendars.getByText(/优先扣最早到期/).waitFor();
   await write(
     calendars,
@@ -2364,12 +2373,8 @@ async function automaticIssueChecks() {
   await button(calendars, "English").click();
   await tab(calendars, "Cycle schedule");
   await button(calendars, "Create cycle").click();
-  await calendars
-    .getByLabel("Starts at", { exact: true })
-    .fill(new Date(shortStart + 28800000).toISOString().slice(0, 19));
-  await calendars
-    .getByLabel("Ends at", { exact: true })
-    .fill(new Date(shortEnd + 28800000).toISOString().slice(0, 19));
+  await calendars.getByLabel("Starts at", { exact: true }).fill(beginValue);
+  await calendars.getByLabel("Ends at", { exact: true }).fill(endValue);
   await calendars.getByText(/These dates are already scheduled/).waitFor();
   assert(await button(calendars, "Preview cycle").isEnabled());
   await shot(calendars, "overlap-reuse-en");
