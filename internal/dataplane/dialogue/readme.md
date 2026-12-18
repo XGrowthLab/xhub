@@ -16,6 +16,12 @@ After recovering Responses history, combine it with the incremental input using 
 | BuildDialogue / BuildRegisteredOperation | Build an upstream request using an explicit transport |
 | ProbeDialogue(ctx, client, dep) | Send a real minimal probe request |
 
+### Prefix caching and tool continuation
+
+For Chat or Messages requests routed to Responses, an explicit `prompt_cache_key` takes precedence. Otherwise the gateway hashes an explicit session or the converted prefix through the first user input, scoped to the authenticated caller, source protocol, public model and upstream model. Without a reliable signal the gateway omits the generated key. Native Responses, bypass and probes keep their existing behavior. Providers determine prefix reuse and report usage for billing. Full response cache hits have a separate metric.
+
+When a Responses client uses a Chat upstream, the gateway validates tool arguments before saving history in client-visible order. A custom tool accepts a JSON string or a single string field named `input` or `content`. Ambiguous arguments produce `unsupported_response_bridge` and a failure event for streams. That turn cannot be used for continuation.
+
 ### Integration demo
 
 Save the code as `demo/main.go` inside the repository and run `go run ./demo` from the repository root. Remove the demo directory after use.

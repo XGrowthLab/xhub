@@ -24,8 +24,9 @@ import (
 )
 
 const (
-	// DefaultBytes 限制本机待结算文件与并发在途预留总量，默认一 GiB，不代表可跨磁盘故障恢复。
-	DefaultBytes int64 = 1 << 30
+	// DefaultBytes 限制本机待结算文件与并发在途预留总量，默认四 GiB。
+	// 长流会持有整笔预留到结算，空队列可容纳 256 笔；不缩小单笔上限，不覆盖运维显式设置。
+	DefaultBytes int64 = 4 << 30
 	// DefaultEntries 限制待结算文件及在途请求数量，防止无界目录扫描。
 	DefaultEntries = 8192
 	// DefaultGroupSize 限制一批并行文件同步占用的文件描述符，不额外等待凑批。

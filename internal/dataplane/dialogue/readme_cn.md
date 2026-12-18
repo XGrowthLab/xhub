@@ -16,6 +16,12 @@
 | BuildDialogue / BuildRegisteredOperation | 构造显式 transport 的上游请求 |
 | ProbeDialogue(ctx, client, dep) | 发送真实最小探测请求 |
 
+### 前缀缓存与工具续聊
+
+Chat 或 Messages 转到 Responses 时，客户端指定的 `prompt_cache_key` 优先。缺少该键时，网关按已认证的调用方、入口协议、公开模型和上游模型隔离，结合显式会话或转换后截至首条用户输入的稳定前缀生成摘要。没有可靠信号就不补键。原生 Responses、透传和探测请求保持原行为。上游决定是否复用前缀，账单按上游返回的用量计算。日志里的整条响应缓存有独立的命中统计。
+
+Responses 调用 Chat 上游时，网关先校验工具参数，再按返回给客户端的顺序保存历史。自定义工具接受 JSON 字符串或只有一个字符串字段的 `input`、`content` 对象。参数无法无损还原时返回 `unsupported_response_bridge`，流式调用给出失败事件。该轮无法用于续聊。
+
 ### 接入 demo
 
 将下面代码保存为仓库内的 `demo/main.go`，在仓库根目录执行 `go run ./demo`；运行后删除本次创建的 demo 目录。

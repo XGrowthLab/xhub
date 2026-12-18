@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/sunqirui1987/xhub/internal/config"
+	dpcontract "github.com/sunqirui1987/xhub/internal/dataplane/contract"
 	dptransport "github.com/sunqirui1987/xhub/internal/dataplane/transport"
 	llmdialogue "github.com/sunqirui1987/xhub/internal/llm/dialogue"
 	providercapability "github.com/sunqirui1987/xhub/internal/provider/capability"
@@ -91,7 +92,7 @@ func ProbeDialogue(ctx context.Context, client *http.Client, dep config.ModelEnt
 	upstream, err := BuildDialogue(dep, llmdialogue.Dialogue{
 		Turns:   []llmdialogue.Turn{{Role: "user", Text: "Reply with OK."}},
 		Options: map[string]any{"max_tokens": 1},
-	}, nil)
+	}, nil, nil)
 	if err != nil {
 		return &DialogueProbeError{Kind: DialogueProbeConfiguration}
 	}
@@ -262,19 +263,19 @@ func DialogueRequestBody(body map[string]any) map[string]any {
 	delete(out, "guardrails")
 	delete(out, "litellm_trace_id")
 	delete(out, "disable_fallbacks")
-	// 会话身份已由 PlanRoute 读取；统一对话没有原厂缓存键的跨协议表示。
+	// 会话身份已由 PlanRoute 读取。跨协议出站只使用隔离后的摘要，不向上游传递原始会话 ID。
 	delete(out, "session_id")
 	// prompt_cache_key 是 OpenAI 原生缓存参数，同协议必须保留。
 	return out
 }
 
 // BuildDialogue 按部署登记的执行配置编码统一对话上游请求。
-// 参数 dep 为已附加凭据的部署，d 为治理后解析的对话，inbound 为调用方请求头，探测时为 nil。
+// 参数 dep 为已附加凭据的部署，d 为治理后解析的对话，inbound 为调用方请求头，plan 提供已鉴权的会话范围。探测时后两者为 nil。
 // 返回 Upstream 或凭据、能力、编码错误。
 // Serve 与 ProbeDialogue 调用；只使用登记 create 动作、鉴权头和协议编码器，不从域名或供应商名称猜路径。
 // 地址或密钥缺失返回 ErrDialogueCredentials；Google 流式使用登记 streaming 动作与 alt=sse。
 // 同为 Anthropic Messages 时保留客户端 beta 标记。构造 URL、Header、Body，不发 HTTP 或修改输入；执行器负责重试和资源生命周期。
-func BuildDialogue(dep config.ModelEntry, d llmdialogue.Dialogue, inbound http.Header) (dptransport.Upstream, error) {
+func BuildDialogue(dep config.ModelEntry, d llmdialogue.Dialogue, inbound http.Header, plan *dpcontract.RoutePlan) (dptransport.Upstream, error) {
 	t, ok := providerdeployment.Execution(dep)
 	if !ok {
 		return dptransport.Upstream{}, fmt.Errorf("explicit upstream execution profile required")
@@ -282,6 +283,10 @@ func BuildDialogue(dep config.ModelEntry, d llmdialogue.Dialogue, inbound http.H
 	payload, dropped, err := providerdeployment.EncodeDialogue(dep, d)
 	if err != nil {
 		return dptransport.Upstream{}, err
+	}
+	// 只在候选独立的请求体上补键，不能污染客户端原始输入及重试到其他协议的候选。
+	if t.Protocol == "openai-responses" {
+		applyBridgeCacheKey(payload, d.Source, plan)
 	}
 	// 出站由治理及协议编码后的字段重新序列化，所有候选共用同一个已解析的请求。
 	raw, err := json.Marshal(payload)

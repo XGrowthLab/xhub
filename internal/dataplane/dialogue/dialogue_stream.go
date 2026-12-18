@@ -372,6 +372,43 @@ func (s *dialogueStream) observeUsage(u map[string]any) {
 	}
 }
 
+// commitProjectedResponse 在 finish 发送首个完成项前，按客户端已观察到的顺序提交 Responses 桥接结果。
+// r 为已组装回复，response 为标准编码结果，indices 为排序后的工具索引，items 为流的公开输出缓冲。
+// 返回结构或历史存储错误。只改写本轮输出，不发布不完整历史，原生 Responses 及 Messages 引用走各自独立路径。
+func (s *dialogueStream) commitProjectedResponse(r llmdialogue.DialogueResult, response map[string]any, indices []int, items []any) error {
+	output := streamList(response["output"])
+	if len(output) != len(items) {
+		return fmt.Errorf("%w: unexpected Responses output count", dpdiagnostics.ErrUnsupportedResponseBridge)
+	}
+	tool := 0
+	for _, raw := range output {
+		item := streamMap(raw)
+		index := -1
+		switch item["type"] {
+		case "reasoning":
+			index = s.reasoningBlock
+			item["id"] = llmdialogue.ResponseItemID("rs", s.responseItemSeed)
+		case "message":
+			index = s.textBlock
+			item["id"] = llmdialogue.ResponseItemID("msg", s.responseItemSeed)
+		case "function_call", "custom_tool_call", "tool_search_call":
+			if tool < len(indices) {
+				if block, ok := s.blocks[indices[tool]]; ok {
+					index = block
+				}
+				tool++
+			}
+		}
+		if index < 0 || index >= len(items) || items[index] != nil {
+			return fmt.Errorf("%w: invalid Responses output index", dpdiagnostics.ErrUnsupportedResponseBridge)
+		}
+		items[index] = item
+	}
+	response["output"] = items
+	r.Source, r.Native = "openai-responses", response
+	return s.checkedCommit(r)
+}
+
 // finish 验证累计回复并输出调用方协议要求的完成事件。
 // 无参数；返回工具不完整、参数 JSON 非法或写出错误；PipeDialogue 确认上游完成后调用。
 // 按稳定索引收集工具，校验 ID、名称与完整 JSON 参数，再归一用量和 stop 原因。
@@ -436,11 +473,6 @@ func (s *dialogueStream) finish() error {
 	if len(r.Calls) > 0 && r.Stop != "length" {
 		r.Stop = "tool_calls"
 	}
-	if s.checkedCommit != nil {
-		if err := s.checkedCommit(r); err != nil {
-			return err
-		}
-	}
 	switch s.protocol {
 	case "gemini", "vertex":
 		// 正文和公开推理已按增量发送，终态只发送完整工具参数和用量。
@@ -478,12 +510,20 @@ func (s *dialogueStream) finish() error {
 	case "openai-responses":
 		raw, err := llmdialogue.EncodeDialogueResult(r, s.protocol, s.model)
 		if err != nil {
-			return err
+			// 无法表达的工具必须保留具体转换原因。未验证的返回值不能写入历史或生成成功事件。
+			return fmt.Errorf("%w: %v", dpdiagnostics.ErrUnsupportedResponseBridge, err)
 		}
 		var response map[string]any
-		_ = json.Unmarshal(raw, &response)
-		// 完成事件按已发送的输出索引重排，保留工具和文本块的生命周期及稳定 ID。
+		if err := json.Unmarshal(raw, &response); err != nil {
+			return err
+		}
+		// 仅使用已经验证的公开输出提交续接，避免为历史再编码工具，掩盖错误或改变输出顺序。
 		items := make([]any, s.nextBlock)
+		if s.checkedCommit != nil {
+			if err := s.commitProjectedResponse(r, response, indices, items); err != nil {
+				return err
+			}
+		}
 		if s.messagesReasoning {
 			item := streamMap(streamList(r.Native["output"])[0])
 			item["id"] = llmdialogue.ResponseItemID("rs", s.responseItemSeed)
@@ -522,11 +562,15 @@ func (s *dialogueStream) finish() error {
 		for _, index := range indices {
 			c := s.calls[index]
 			block := s.blocks[index]
-			item, err := llmdialogue.ResponseToolItem(*c, s.toolBindings, "completed")
-			if err != nil {
-				return err
+			item := streamMap(items[block])
+			if item == nil {
+				// Messages 预处理和不保存历史的调用没有走 checkedCommit，仍按原绑定恢复工具。
+				item, err = llmdialogue.ResponseToolItem(*c, s.toolBindings, "completed")
+				if err != nil {
+					return err
+				}
+				items[block] = item
 			}
-			items[block] = item
 			if item["type"] == "tool_search_call" {
 				// 客户端搜索参数是完整 JSON 对象，不能冒充 function_call_arguments 的字符串 delta。
 				// 和 LiteLLM 的专用搜索生命周期一样，仅发布 added/done 项，再由客户端执行并续轮。

@@ -186,7 +186,7 @@ func projectAgentCall(item map[string]any) error {
 
 // ResponseToolItem 根据本请求的映射还原 Responses 工具项；参数为完整函数调用、映射和生命周期状态，返回项或 custom/搜索参数错误。
 // JSON 及 SSE 编码器共用；函数 item.id 使用 fc_ 合成身份，与关联 call_id 分离；原生 custom/客户端搜索保持既有身份契约。
-// custom 兼容 content/input 单字符串包装，不修补代码；客户端负责执行和语法校验。
+// custom 接受 JSON 字符串及 content/input 单字符串包装，原样保留文本，客户端负责执行和语法校验。
 func ResponseToolItem(call Turn, bindings map[string]ToolBinding, status string) (map[string]any, error) {
 	item := map[string]any{"id": ResponseItemID("fc", call.ID), "type": "function_call", "call_id": call.ID, "name": call.Name, "arguments": call.Arguments, "status": status}
 	binding, ok := bindings[call.Name]
@@ -207,16 +207,20 @@ func ResponseToolItem(call Turn, bindings map[string]ToolBinding, status string)
 		delete(item, "name")
 	} else if binding.Custom {
 		item["id"] = call.ID
-		var args map[string]any
-		if json.Unmarshal([]byte(call.Arguments), &args) != nil {
+		var value any
+		if json.Unmarshal([]byte(call.Arguments), &value) != nil {
 			return nil, fmt.Errorf("invalid custom tool arguments")
 		}
-		content, valid := args["content"].(string)
-		if !valid {
-			// 七牛 DeepSeek 实测会用 Responses 的 input 单字段包装；只接受明确字符串别名，不猜测其他字段或改写代码。
-			content, valid = args["input"].(string)
+		// 部分 Chat 兼容端直接把 custom 的原文编码成 JSON 字符串。只解码一层，
+		// 不能把文本中的 JSON 再解释成工具选项，也不猜测畸形对象里哪个字段是可执行输入。
+		content, valid := value.(string)
+		if args, ok := value.(map[string]any); ok && len(args) == 1 {
+			content, valid = args["content"].(string)
+			if !valid {
+				content, valid = args["input"].(string)
+			}
 		}
-		if !valid || len(args) != 1 {
+		if !valid {
 			return nil, fmt.Errorf("custom tool requires a content string")
 		}
 		item["type"], item["input"] = "custom_tool_call", content
