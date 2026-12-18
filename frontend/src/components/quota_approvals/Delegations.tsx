@@ -14,7 +14,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { QuotaError, QuotaPersonSelect, quotaTime } from "./Shared";
-import { quotaDelegationStatus, quotaUTCDate, validQuotaDelegation } from "./state";
+import { wallInput, wallISO } from "../monthly_forms/zone";
+import { quotaDelegationStatus, validQuotaDelegation } from "./state";
 import type { QuotaContext, QuotaDelegation, QuotaDelegationInput } from "./types";
 
 /** 有效期代理管理；接收实时授权候选范围，提供新增/编辑/撤销，不支持代理链或隐式扩大团队范围。 */
@@ -164,16 +165,18 @@ export default function QuotaDelegations({
                   {t("quotaApprovals.startsAt")}
                   <Input
                     type="datetime-local"
-                    value={editor.starts_at.slice(0, 16)}
-                    onChange={(e) => setEditor({ ...editor, starts_at: quotaUTCDate(e.target.value) })}
+                    value={wallInput(editor.starts_at, "Asia/Shanghai").slice(0, 16)}
+                    onChange={(e) =>
+                      setEditor({ ...editor, starts_at: wallISO(e.target.value, "Asia/Shanghai") ?? "" })
+                    }
                   />
                 </label>
                 <label className="grid gap-2 text-sm font-medium">
                   {t("quotaApprovals.endsAt")}
                   <Input
                     type="datetime-local"
-                    value={editor.ends_at.slice(0, 16)}
-                    onChange={(e) => setEditor({ ...editor, ends_at: quotaUTCDate(e.target.value) })}
+                    value={wallInput(editor.ends_at, "Asia/Shanghai").slice(0, 16)}
+                    onChange={(e) => setEditor({ ...editor, ends_at: wallISO(e.target.value, "Asia/Shanghai") ?? "" })}
                   />
                 </label>
               </div>

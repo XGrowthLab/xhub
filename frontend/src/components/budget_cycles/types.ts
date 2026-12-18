@@ -1,5 +1,11 @@
 /** 月度额度接口的显式配置；金额均为 USD，day=0 表示月底，名单与覆盖金额必须显式提交。 */
 export interface BudgetCycleInput {
+  add_window?: boolean;
+  replace_start?: string;
+  manual_start?: string;
+  manual_end?: string;
+  from_forms?: boolean;
+  finish_published?: boolean;
   schedule: { day: number; hour: number; minute: number; timezone: string };
   default_budget: number;
   user_ids: string[];
@@ -10,6 +16,7 @@ export interface BudgetCycleInput {
 
 /** 服务端保存的下一次执行策略；页面不能修改生效时间或已执行周期。 */
 export interface BudgetCyclePolicy extends BudgetCycleInput {
+  stop_after?: string;
   organization_id: string;
   effective_at: string;
   next_run_at: string;
@@ -49,6 +56,7 @@ export interface BudgetCycleMember {
   name: string;
   email: string;
   team_id?: string;
+  team_name?: string;
 }
 
 /** 读取接口的权限裁剪视图；普通成员看不到策略与其他员工名单。 */
@@ -71,6 +79,8 @@ export interface BudgetCycleIssue {
 }
 /** 无写入预览结果；生效边界由服务器计算，can_apply 不保证未来容量。 */
 export interface BudgetCyclePreview {
+  published?: string[];
+  stop_after?: string;
   capacity?: CycleCapacity[];
   effective_at: string;
   next_end: string;

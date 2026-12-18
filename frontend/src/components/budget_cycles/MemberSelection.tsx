@@ -25,7 +25,7 @@ export default function MemberSelection({
   const [page, setPage] = useState(0);
   const query = search.trim().toLocaleLowerCase();
   const filtered = members.filter((member) =>
-    `${member.name} ${member.email} ${member.id}`.toLocaleLowerCase().includes(query),
+    `${member.name} ${member.email} ${member.team_name ?? ""} ${member.id}`.toLocaleLowerCase().includes(query),
   );
   const pages = Math.max(1, Math.ceil(filtered.length / 20));
   const current = Math.min(page, pages - 1);
@@ -111,7 +111,10 @@ export default function MemberSelection({
                 />
                 <span className="min-w-0">
                   <span className="block break-words text-sm font-medium">{name}</span>
-                  <span className="block break-all text-xs text-muted-foreground">{member.email || member.id}</span>
+                  <span className="block break-all text-xs text-muted-foreground">
+                    {member.team_name && <>{member.team_name} · </>}
+                    {member.email || member.id}
+                  </span>
                 </span>
               </label>
               <Input

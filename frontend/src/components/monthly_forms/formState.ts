@@ -2,6 +2,7 @@ import { wallInput, wallISO } from "./zone";
 import type { MonthlyForm, MonthlyOption, MonthlyOrganization } from "./types";
 
 export interface FormDraft {
+  studio?: boolean;
   linked?: boolean;
   id?: string;
   title: string;
@@ -83,6 +84,21 @@ export function makeFormDraft(
   };
 }
 
+/** 新收集表只输入开放与截止，返回截止日所在的收集月份和归档窗口。历史表单沿用原周期，关联时由后台替换为真实额度周期。 */
+export function collectionWindow(form: FormDraft): FormDraft {
+  if (!form.studio) return form;
+  const closed = wallISO(form.closes_at, "Asia/Shanghai");
+  if (!closed) return form;
+  const end = new Date(closed);
+  end.setUTCMonth(end.getUTCMonth() + 1);
+  return {
+    ...form,
+    month: form.closes_at.slice(0, 7),
+    period_start: form.closes_at,
+    period_end: wallInput(end.toISOString(), "Asia/Shanghai"),
+  };
+}
+
 /** 检查草稿的可见输入；参数为当前表单，返回翻译键或空串。前端提前反馈，后台仍是权限与期限的最终判定方。 */
 export function validateFormDraft(draft: FormDraft): string {
   if (!draft.title.trim() || !/^\d{4}-(0[1-9]|1[0-2])$/.test(draft.month)) return "required";
@@ -110,7 +126,8 @@ export function validateFormDraft(draft: FormDraft): string {
     return "options";
   if (
     new Set(draft.options.map((option) => option.id)).size !== draft.options.length ||
-    !draft.options.some((option) => option.id === draft.default_option_id)
+    (!(draft.studio && !draft.default_option_id) &&
+      !draft.options.some((option) => option.id === draft.default_option_id))
   )
     return "default";
   return "";
@@ -132,17 +149,16 @@ export function monthlyFormState(form: MonthlyForm, now: number): "draft" | "sch
   return now < Date.parse(form.closes_at) ? "open" : "closed";
 }
 
-/** 格式化接口时间用于展示；参数为时间、语言与表单时区，返回带时区日期文本，缺失返回破折号。
+/** 格式化接口时间用于展示；参数为时间、语言、表单时区和是否显示秒数，返回带时区日期文本，缺失返回破折号。
  * 所有周期卡片共用，错误时区回退 UTC，用户自定义标题不经翻译。 */
-export function formatMonthlyDate(value: string | null, locale: string, timezone: string): string {
+export function formatMonthlyDate(value: string | null, locale: string, timezone: string, seconds = false): string {
   if (!value) return "—";
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return "—";
+  const timeStyle = seconds ? "medium" : "short";
   try {
-    return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone: timezone }).format(
-      date,
-    );
+    return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle, timeZone: timezone }).format(date);
   } catch {
-    return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }).format(date);
+    return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle, timeZone: "UTC" }).format(date);
   }
 }

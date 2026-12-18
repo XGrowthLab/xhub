@@ -27,6 +27,19 @@ const isPageAccessibleToInternalUsers = (pageRoles?: string[]): boolean => {
 };
 
 describe("Page Utils - LeftNav Sync", () => {
+  /** 用真实导航检查权限页的中英文名称与说明，避免展示翻译键。验证后恢复默认语言，不写入配置。 */
+  it.each([
+    ["en", "Access & workflows", "Manage roles, team access and approval workflows by organization"],
+    ["zh-CN", "权限与审批", "按组织管理角色、团队授权和审批流程"],
+  ] as const)("localizes access management in %s", (locale, label, description) => {
+    setActiveLocale(locale);
+    try {
+      expect(getAvailablePages().find((page) => page.page === "platform-permissions")).toMatchObject({ label, description });
+      expect(pageDescriptions["platform-permissions"]).toBe("desc.platform-permissions");
+    } finally {
+      setActiveLocale("en");
+    }
+  });
   /** 月度填报的页面设置使用实际双语说明而非未翻译键；前置真实导航及词典，验证标签和说明后恢复英文运行时。 */
   it.each([
     ["en", "Monthly forms", "Collect monthly choices and export submissions and usage reports"],

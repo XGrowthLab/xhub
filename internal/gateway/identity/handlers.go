@@ -1812,6 +1812,7 @@ func teamPublic(t *iam.Team, role string) map[string]any {
 		"status":          t.Status,
 		"blocked":         t.Status == iam.StatusBlocked,
 		"max_budget":      floatJSON(t.MaxBudget),
+		"cycle_mode":      t.CycleMode,
 		"rpm_limit":       t.RPMLimit, "tpm_limit": t.TPMLimit,
 		"spend":              t.Spend,
 		"budget_duration":    budgetDuration,

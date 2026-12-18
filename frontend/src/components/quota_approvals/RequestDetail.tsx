@@ -96,7 +96,7 @@ export default function QuotaRequestDetail({
         if (!open && !busy) onClose();
       }}
     >
-      <DialogContent showCloseButton={false} className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+      <DialogContent showCloseButton={false} className="monthly-surface max-h-[90vh] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>{t("quotaApprovals.detailTitle")}</DialogTitle>
           <DialogDescription>{t("quotaApprovals.description")}</DialogDescription>

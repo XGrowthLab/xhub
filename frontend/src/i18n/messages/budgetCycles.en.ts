@@ -44,14 +44,18 @@ export const budgetCyclesEn = {
   remove: "Remove",
   exportTitle: "Export period report",
   exportHint:
-    "Export period allowances, actual usage and adjustment details separately. Report dates use UTC and the end date is excluded. Parent limits are not added to personal allowances.",
-  exportStart: "Report start (UTC, inclusive)",
-  exportEnd: "Report end (UTC, exclusive)",
+    "Export allowances, usage and adjustments for this interval. Defaults to the selected period, or this calendar month if none exists.",
+  exportStart: "Report start (Beijing, inclusive)",
+  exportEnd: "Report end (Beijing, exclusive)",
   exportDownload: "Download Excel",
   exportSnapshot: "Download this snapshot",
   exportSaved: "Report version {version}, generated {time}.",
   exportRangeInvalid: "Enter valid dates with the start before the end.",
   issues: {
+    monthly_cycle_member: "A published form reserves these members. Keep their existing enrollment settings.",
+    monthly_cycle_mismatch: "Keep the published schedule or stop after the published cycle.",
+    cycle_waiting: "Awaiting administrator confirmation. Grants are paused.",
+    cycle_failed: "Grant failed. Review and retry in Check & issue.",
     budget_cycle_report_scope_conflict:
       "The selected range includes usage after a department transfer, but your permissions do not cover both that usage and its period allowance. Ask an administrator authorized for all related departments to export the complete report.",
     budget_cycle_scope_removed:
@@ -120,7 +124,7 @@ export const budgetCyclesEn = {
   dayNumber: "Day {day}",
   lastDay: "Last day of the month",
   time: "Renewal time",
-  timezone: "IANA time zone",
+  timezone: "Renewal time zone",
   calendarHint:
     "Dates missing in a shorter month use that month's last day. Skipped daylight-saving times move forward; repeated times use the first occurrence. The server preview shows the actual boundaries.",
   defaultBudget: "Default personal allowance (USD)",
@@ -159,7 +163,7 @@ export const budgetCyclesEn = {
   ownTitle: "My current period",
   noActive: "You have no active budget period in this organization.",
   statementHint:
-    "The balance is the period limit minus recorded spending. In-flight reservations and parent limits may reduce the amount currently usable.",
+    "The balance is the period limit minus recorded spending. Parent limits may reduce the amount currently usable.",
   period: "Period",
   member: "Member",
   team: "Team",

@@ -112,13 +112,19 @@ func (Organization) TableName() string { return "organizations" }
 
 // Team belongs to exactly one organization.
 type Team struct {
-	RPMLimit       *int   `xorm:"'rpm_limit'" json:"rpm_limit"`
-	TPMLimit       *int   `xorm:"'tpm_limit'" json:"tpm_limit"`
-	ID             string `xorm:"pk 'id'" json:"id"`
-	OrganizationID string `xorm:"'organization_id'" json:"organization_id"`
-	Name           string `xorm:"'name'" json:"name"`
-	Description    string `xorm:"'description'" json:"description"`
-	Status         string `xorm:"'status'" json:"status"`
+	// 团队月度模式只保存一份准入投影。历史累计与原上限仅供恢复，不对团队成员返回。
+	CycleMode         string     `xorm:"'cycle_mode'" json:"cycle_mode,omitempty"`
+	CycleVersion      int64      `xorm:"'cycle_version'" json:"-"`
+	CycleFixed        float64    `xorm:"'cycle_fixed'" json:"-"`
+	CycleOriginal     *float64   `xorm:"'cycle_original'" json:"-"`
+	BudgetPeriodStart *time.Time `xorm:"'budget_period_start'" json:"budget_period_start,omitempty"`
+	RPMLimit          *int       `xorm:"'rpm_limit'" json:"rpm_limit"`
+	TPMLimit          *int       `xorm:"'tpm_limit'" json:"tpm_limit"`
+	ID                string     `xorm:"pk 'id'" json:"id"`
+	OrganizationID    string     `xorm:"'organization_id'" json:"organization_id"`
+	Name              string     `xorm:"'name'" json:"name"`
+	Description       string     `xorm:"'description'" json:"description"`
+	Status            string     `xorm:"'status'" json:"status"`
 	// Models is the team's model set and the ceiling for everything under it.
 	// An empty list means no restriction, so a team created a moment ago can
 	// reach the deployment's models; a team that must reach nothing is blocked.

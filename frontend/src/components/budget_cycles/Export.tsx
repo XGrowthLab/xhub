@@ -16,19 +16,32 @@ import {
 import { Input } from "@/components/ui/input";
 import { saveMonthlyDownload } from "@/components/monthly_forms/MonthlyControls";
 import { BudgetCycleError } from "./Feedback";
-import { budgetCycleReportRange, defaultBudgetReportDates, formatBudgetCycleDate } from "./state";
+import { formatBudgetCycleDate } from "./state";
+import { wallInput, wallISO } from "../monthly_forms/zone";
+/** 从选定周期生成北京时间输入。没有任何周期时，取北京时间当月首日到下月首日，不能按浏览器所在时区偏移。 */
+export function reportWindow(period?: { start: string; end: string }, now = new Date()) {
+  const local = wallInput(now.toISOString(), "Asia/Shanghai");
+  const first = local.slice(0, 7) + "-01T00:00:00";
+  const next = new Date(first + "Z");
+  next.setUTCMonth(next.getUTCMonth() + 1);
+  return period
+    ? { start: wallInput(period.start, "Asia/Shanghai"), end: wallInput(period.end, "Asia/Shanghai") }
+    : { start: first, end: next.toISOString().slice(0, 19) };
+}
 
-/** 独立周期报表入口；只由有 usage.export 的页面挂载，日期明确使用 UTC，后台再次裁剪权限。
+/** 独立周期报表入口；只由有 usage.export 的页面挂载，默认采用所选周期，显示北京时间，按绝对时刻提交，后台再次裁剪权限。
  * 工具栏按钮打开对话框，关闭后保留当前组织的日期及快照。接收组织与会话，下载成功后保留快照编号/版本；失败不生成文件，修改日期不会篡改旧快照。 */
 export default function BudgetCycleExport({
   accessToken,
   organizationID,
+  period,
 }: {
   accessToken: string;
   organizationID: string;
+  period?: { start: string; end: string };
 }) {
   const { t, locale } = useI18n();
-  const [dates, setDates] = useState(() => defaultBudgetReportDates(new Date()));
+  const [dates, setDates] = useState(() => reportWindow(period));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [invalid, setInvalid] = useState(false);
@@ -38,7 +51,11 @@ export default function BudgetCycleExport({
    * 不缓存 Blob；历史下载每次经过服务器权限检查，旧权限被撤销时不能依靠页面状态绕过。 */
   const download = async (snapshot: boolean) => {
     if (busy) return;
-    const range = budgetCycleReportRange(dates);
+    const initial = reportWindow(period);
+    // 保留原始周期毫秒精度，手动修改后才按本地表单时间转换。
+    const start = period && initial.start === dates.start ? period.start : wallISO(dates.start, "Asia/Shanghai");
+    const end = period && initial.end === dates.end ? period.end : wallISO(dates.end, "Asia/Shanghai");
+    const range = start && end && Date.parse(start) < Date.parse(end) ? { start, end } : null;
     setInvalid(!snapshot && !range);
     if (snapshot ? !report?.id : !range) return;
     setBusy(true);
@@ -86,7 +103,8 @@ export default function BudgetCycleExport({
             <label className="grid gap-2 text-sm font-medium">
               {t("budgetCycles.exportStart")}
               <Input
-                type="date"
+                type="datetime-local"
+                step="1"
                 value={dates.start}
                 onChange={(event) => setDates({ ...dates, start: event.target.value })}
               />
@@ -94,7 +112,8 @@ export default function BudgetCycleExport({
             <label className="grid gap-2 text-sm font-medium">
               {t("budgetCycles.exportEnd")}
               <Input
-                type="date"
+                type="datetime-local"
+                step="1"
                 value={dates.end}
                 onChange={(event) => setDates({ ...dates, end: event.target.value })}
               />
@@ -109,7 +128,7 @@ export default function BudgetCycleExport({
               <p role="status" className="text-sm text-muted-foreground">
                 {t("budgetCycles.exportSaved", {
                   version: report.version || "—",
-                  time: formatBudgetCycleDate(report.createdAt, locale, "UTC"),
+                  time: formatBudgetCycleDate(report.createdAt, locale, "Asia/Shanghai"),
                 })}
               </p>
               {report.id && (

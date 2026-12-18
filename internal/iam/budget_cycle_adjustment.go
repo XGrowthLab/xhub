@@ -53,6 +53,14 @@ func (db *DB) AdjustBudgetCycle(ctx context.Context, by Actor, org, periodID str
 		if out.Revision != in.Revision {
 			return monthlyError("budget_cycle_conflict", "revision")
 		}
+		// 手工入口不能代替关联方案的改选或提额审批。
+		managed, err := s.SQL("SELECT 1 FROM monthly_awards a JOIN monthly_forms f ON a.form_id=f.id WHERE a.period_id=? AND f.studio AND a.applied_at IS NOT NULL", periodID).Exist()
+		if err != nil {
+			return err
+		}
+		if managed {
+			return monthlyError("monthly_forbidden", "workflow")
+		}
 		return applyBudgetCycleAdjustment(s, by, org, &out, in, now)
 	})
 	if err != nil {
@@ -73,6 +81,11 @@ func (db *DB) AdjustBudgetCycle(ctx context.Context, by Actor, org, periodID str
 // applyBudgetCycleAdjustment 在调用方已完成身份、当前周期、版本与幂等校验后写入额度和追加流水。
 // 供直接调额与最终审批共用；同一事务内仍执行既有父级/Key分配限制，失败要求调用方回滚或回滚至保存点。
 func applyBudgetCycleAdjustment(s *xorm.Session, by Actor, org string, period *BudgetCyclePeriod, in BudgetCycleAdjustmentInput, now time.Time) error {
+	return applyCheckedAdjustment(s, by, org, period, in, now, false)
+}
+
+// applyCheckedAdjustment 根据可信的内部业务来源选择降额校验口径，用户输入不能覆盖校验策略。失败由调用方回滚。
+func applyCheckedAdjustment(s *xorm.Session, by Actor, org string, period *BudgetCyclePeriod, in BudgetCycleAdjustmentInput, now time.Time, settledOnly bool) error {
 	total := period.BaseBudget + period.Adjustment + in.Amount
 	if !budgetCycleAmount(total) {
 		return monthlyError("monthly_invalid", "amount")
@@ -80,7 +93,7 @@ func applyBudgetCycleAdjustment(s *xorm.Session, by Actor, org string, period *B
 	if _, err := s.ID(period.UserID).Cols("max_budget").Update(&User{MaxBudget: &total}); err != nil {
 		return err
 	}
-	if err := validateQuota(s, "user", period.UserID); err != nil {
+	if err := validateQuotaLimit(s, "user", period.UserID, settledOnly); err != nil {
 		if errors.Is(err, ErrQuotaAllocation) {
 			return monthlyError("budget_cycle_allocation", "amount")
 		}

@@ -92,7 +92,7 @@ func (db *DB) ChangeTeamLimit(ctx context.Context, by Actor, in TeamLimitInput) 
 			if err != nil {
 				return err
 			}
-			if t.OrganizationID != in.OrganizationID || t.MaxBudget == nil || !budgetCycleAmount(in.Target) || in.Target <= *t.MaxBudget {
+			if isMonthlyTeam(t.CycleMode) || t.OrganizationID != in.OrganizationID || t.MaxBudget == nil || !budgetCycleAmount(in.Target) || in.Target <= *t.MaxBudget {
 				return monthlyError("monthly_invalid", "target")
 			}
 			pending, err := s.Where("team_id=? AND status='pending'", t.ID).Exist(&TeamLimitRequest{})
@@ -135,7 +135,7 @@ func (db *DB) ChangeTeamLimit(ctx context.Context, by Actor, in TeamLimitInput) 
 				if err != nil {
 					return err
 				}
-				if t.OrganizationID != r.OrganizationID || t.Status != StatusActive || t.MaxBudget == nil || *t.MaxBudget != r.Original {
+				if isMonthlyTeam(t.CycleMode) || t.OrganizationID != r.OrganizationID || t.Status != StatusActive || t.MaxBudget == nil || *t.MaxBudget != r.Original {
 					return monthlyError("monthly_conflict", "team_id")
 				}
 				var membership TeamMembership

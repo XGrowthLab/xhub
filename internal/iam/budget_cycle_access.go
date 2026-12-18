@@ -23,10 +23,15 @@ func normalizeBudgetCycleInput(in BudgetCycleInput) (BudgetCycleInput, error) {
 	if err := validateBudgetCycleSchedule(in.Schedule); err != nil {
 		return in, err
 	}
+	if in.ManualStart != nil || in.ManualEnd != nil || in.AddWindow || in.ReplaceStart != nil {
+		if err := normalizeManualCycle(&in); err != nil {
+			return in, err
+		}
+	}
 	if !budgetCycleAmount(in.DefaultBudget) || in.Revision < 0 {
 		return in, monthlyError("monthly_invalid", "default_budget")
 	}
-	if len(in.UserIDs) == 0 || len(in.UserIDs) > MaxBulkUserBudgets {
+	if (len(in.UserIDs) == 0 && !in.FromForms) || len(in.UserIDs) > MaxBulkUserBudgets {
 		return in, monthlyError("monthly_participant_limit", "user_ids")
 	}
 	in.UserIDs = slices.Clone(in.UserIDs)
@@ -145,13 +150,22 @@ func budgetCycleReadPeriods(s *xorm.Session, by Actor, org string, now time.Time
 	if err = budgetCycleUsage(s, rows); err != nil {
 		return nil, err
 	}
+	// 关联方案的人工调整要经过模板流程。批量提取当期编号，避免每行额外查询。
+	var linked []string
+	if err = s.SQL("SELECT a.period_id FROM monthly_awards a JOIN monthly_forms f ON a.form_id=f.id WHERE f.studio AND f.organization_id=? AND a.applied_at IS NOT NULL AND f.period_start<=? AND f.period_end>?", org, now, now).Find(&linked); err != nil {
+		return nil, err
+	}
+	locked := map[string]bool{}
+	for _, id := range linked {
+		locked[id] = true
+	}
 	for i := range rows {
 		p := &rows[i]
 		p.TotalBudget = p.BaseBudget + p.Adjustment
 		if !now.Before(p.EndAt) && (p.Status == "active" || p.Status == "blocked") {
 			p.Status = "closed"
 		}
-		p.CanAdjust = p.Status == "active" && !now.Before(p.StartAt) && now.Before(p.EndAt) && (a.Admin || slices.Contains(teams, p.TeamID))
+		p.CanAdjust = !locked[p.ID] && p.Status == "active" && !now.Before(p.StartAt) && now.Before(p.EndAt) && (a.Admin || slices.Contains(teams, p.TeamID))
 	}
 	if err = budgetCycleReleaseFlags(s, by, org, rows, a.Admin, now); err != nil {
 		return nil, err

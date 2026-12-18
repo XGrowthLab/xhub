@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { wallInput, wallISO } from "./zone";
+import { Fragment, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Copy, Plus, ShieldCheck, Users } from "lucide-react";
 import { MonthlyEmptyState } from "./MonthlyLayout";
@@ -157,6 +158,13 @@ export default function MonthlyRoles({
       if (operation === "members")
         await monthlyAPI.roleMembers(accessToken, role.id, {
           user_ids: role.user_ids,
+          ...(role.member_expiry
+            ? {
+                member_expiry: Object.fromEntries(
+                  Object.entries(role.member_expiry).filter(([id]) => role.user_ids.includes(id)),
+                ),
+              }
+            : {}),
           revision: role.revision,
           organization_id: organization.id,
         });
@@ -172,8 +180,25 @@ export default function MonthlyRoles({
     }
   };
 
+  const current = roles.data?.roles.find((r) => r.id === members?.id);
+  const delta =
+    members && current
+      ? (organization.members ?? []).flatMap((m) => {
+          const before = current.user_ids.includes(m.id),
+            after = members.user_ids.includes(m.id);
+          let type = "";
+          if (before !== after) type = after ? "addedGrant" : "lostGrant";
+          else if (after && (members.member_expiry?.[m.id] ?? null) !== (current.member_expiry?.[m.id] ?? null))
+            type = "changedGrant";
+          return type ? [{ ...m, type }] : [];
+        })
+      : [];
+  const teamNames = new Map(organization.teams.map((t) => [t.id, t.name]));
+  const memberNames = new Map(organization.members?.map((m) => [m.id, m.name || m.email]));
   const visibleMembers = (organization.members ?? []).filter((member) =>
-    `${member.name} ${member.email}`.toLocaleLowerCase().includes(search.toLocaleLowerCase()),
+    `${member.name} ${member.email} ${member.id} ${teamNames.get(member.team_id ?? "") ?? ""}`
+      .toLocaleLowerCase()
+      .includes(search.toLocaleLowerCase()),
   );
 
   /** 打开独立成员授权窗口；参数为已读角色，复制成员列表并清理筛选和错误，不直接修改后台授权。 */
@@ -185,7 +210,9 @@ export default function MonthlyRoles({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="max-w-2xl flex-1 basis-64 text-sm leading-6 text-muted-foreground">{t("monthlyForms.roleHint")}</p>
+        <p className="max-w-2xl flex-1 basis-64 text-sm leading-6 text-muted-foreground">
+          {t("monthlyForms.roleHint")}
+        </p>
         <Button onClick={() => edit()}>
           <Plus aria-hidden className="size-4" />
           {t("monthlyForms.createRole")}
@@ -209,18 +236,34 @@ export default function MonthlyRoles({
                 <h3 className="flex items-center gap-2 font-semibold">
                   <ShieldCheck aria-hidden className="size-4 text-primary" />
                   {role.name}
+                  {role.expires_at && (
+                    <span className="ml-2 text-xs font-normal text-muted-foreground">
+                      {t("monthlyForms.studio.expires")} ·{" "}
+                      {wallInput(role.expires_at, "Asia/Shanghai").replace("T", " ")}
+                    </span>
+                  )}
                 </h3>
                 <span className="text-xs text-muted-foreground">
                   {t("monthlyForms.memberCount", { count: role.user_ids.length })}
                 </span>
               </div>
+              {role.user_ids.length > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  {role.user_ids
+                    .map((id) => memberNames.get(id))
+                    .filter(Boolean)
+                    .slice(0, 5)
+                    .join(" · ")}
+                  {role.user_ids.length > 5 && " …"}
+                </p>
+              )}
               <ul className="space-y-2 text-sm">
                 {role.grants.map((grant) => (
                   <li key={grant.action} className="flex justify-between gap-3">
                     <span>{t(`monthlyForms.permission.${grant.action.replace(".", "_")}`)}</span>
                     <span className="text-muted-foreground">
                       {grant.team_ids.length
-                        ? t("monthlyForms.teamCount", { count: grant.team_ids.length })
+                        ? grant.team_ids.map((id) => teamNames.get(id) || t("budgetCycles.unknownTeam")).join(" · ")
                         : t("monthlyForms.allScope")}
                     </span>
                   </li>
@@ -280,46 +323,93 @@ export default function MonthlyRoles({
                   onChange={(event) => setEditor({ ...editor, name: event.target.value })}
                 />
               </label>
+              <label className="grid gap-2 text-sm font-medium">
+                {t("monthlyForms.studio.expires")}
+                <Input
+                  type="datetime-local"
+                  value={editor.expires_at ? wallInput(editor.expires_at, "Asia/Shanghai") : ""}
+                  onChange={(e) => setEditor({ ...editor, expires_at: wallISO(e.target.value, "Asia/Shanghai") })}
+                />
+              </label>
               <fieldset className="space-y-3">
                 <legend className="mb-3 text-sm font-semibold">{t("monthlyForms.permissions")}</legend>
-                {monthlyActions.map((action) => {
-                  const grant = editor.grants.find((item) => item.action === action);
-                  return (
-                    <div key={action} className="rounded-lg border p-3">
-                      <label className="flex items-center gap-2 text-sm font-medium">
-                        <input
-                          type="checkbox"
-                          className="accent-primary"
-                          checked={Boolean(grant)}
-                          onChange={(event) =>
-                            setEditor({
-                              ...editor,
-                              grants: event.target.checked
-                                ? [...editor.grants, { action, team_ids: [] }]
-                                : editor.grants.filter((item) => item.action !== action),
-                            })
-                          }
-                        />
-                        {t(`monthlyForms.permission.${action.replace(".", "_")}`)}
-                      </label>
-                      {grant && (
-                        <GrantScope
-                          organization={organization}
-                          action={action}
-                          teamIDs={grant.team_ids}
-                          onChange={(team_ids) =>
-                            setEditor({
-                              ...editor,
-                              grants: editor.grants.map((item) =>
-                                item.action === action ? { ...item, team_ids } : item,
-                              ),
-                            })
-                          }
-                        />
-                      )}
-                    </div>
-                  );
-                })}
+                <p className="text-xs text-muted-foreground">{t("monthlyForms.studio.scopeWarning")}</p>
+                {monthlyActions
+                  .slice()
+                  .sort(
+                    (a, b) =>
+                      Number(a.startsWith("model.")) * 2 +
+                      Number(/^(quota|workflow|pool|cycle)\./.test(a)) -
+                      (Number(b.startsWith("model.")) * 2 + Number(/^(quota|workflow|pool|cycle)\./.test(b))),
+                  )
+                  .map((action) => {
+                    const grant = editor.grants.find((item) => item.action === action);
+                    return (
+                      <Fragment key={action}>
+                        {["form.read", "cycle.confirm", "model.read"].includes(action) && (
+                          <p className="pt-2 text-xs font-semibold text-muted-foreground">
+                            {t(
+                              "monthlyForms.studio." +
+                                (
+                                  {
+                                    "form.read": "accessForm",
+                                    "model.read": "accessModel",
+                                    "cycle.confirm": "accessCycle",
+                                  } as Record<string, string>
+                                )[action],
+                            )}
+                          </p>
+                        )}
+                        <div className="rounded-lg border p-3">
+                          <label className="flex items-center gap-2 text-sm font-medium">
+                            <input
+                              type="checkbox"
+                              className="accent-primary"
+                              checked={Boolean(grant)}
+                              onChange={(event) =>
+                                setEditor({
+                                  ...editor,
+                                  grants: event.target.checked
+                                    ? [
+                                        ...editor.grants,
+                                        { action, team_ids: action === "workflow.manage" ? [] : ["__select_team__"] },
+                                      ]
+                                    : editor.grants.filter((item) => item.action !== action),
+                                })
+                              }
+                            />
+                            {t(`monthlyForms.permission.${action.replace(".", "_")}`)}
+                          </label>
+                          {grant && action === "workflow.manage" && (
+                            <p className="mt-2 text-xs text-muted-foreground">{t("monthlyForms.studio.org")}</p>
+                          )}
+                          {grant && action === "entry.supplement" && (
+                            <p className="ml-6 text-sm text-muted-foreground">
+                              {t("monthlyForms.studio.requiresRead")}
+                            </p>
+                          )}
+                          {grant && action === "cycle.confirm" && (
+                            <p className="ml-6 text-sm text-muted-foreground">{t("monthlyForms.studio.grantHint")}</p>
+                          )}
+                          {grant && action !== "workflow.manage" && (
+                            <GrantScope
+                              organization={organization}
+                              action={action}
+                              teamIDs={grant.team_ids}
+                              onChange={(team_ids) =>
+                                setEditor({
+                                  ...editor,
+                                  grants: editor.grants.map((item) =>
+                                    item.action === action ? { ...item, team_ids } : item,
+                                  ),
+                                })
+                              }
+                            />
+                          )}
+                        </div>
+                      </Fragment>
+                    );
+                  })}
               </fieldset>
             </fieldset>
             <DialogFooter>
@@ -354,28 +444,75 @@ export default function MonthlyRoles({
             <fieldset disabled={busy} className="max-h-80 space-y-2 overflow-y-auto">
               <legend className="sr-only">{t("monthlyForms.members")}</legend>
               {visibleMembers.map((member) => (
-                <label key={member.id} className="flex items-center gap-3 rounded-lg border p-3 text-sm">
-                  <input
-                    type="checkbox"
-                    className="accent-primary"
-                    checked={members.user_ids.includes(member.id)}
-                    onChange={(event) =>
-                      setMembers({
-                        ...members,
-                        user_ids: event.target.checked
-                          ? [...members.user_ids, member.id]
-                          : members.user_ids.filter((id) => id !== member.id),
-                      })
-                    }
-                  />
-                  <span className="min-w-0">
-                    <span className="block font-medium">{member.name || member.email}</span>
-                    <span className="block break-all text-xs text-muted-foreground">{member.email}</span>
-                  </span>
-                </label>
+                <div key={member.id} className="space-y-2 rounded-lg border p-3 text-sm">
+                  <label className="flex items-center gap-3">
+                    <input
+                      type="checkbox"
+                      className="accent-primary"
+                      checked={members.user_ids.includes(member.id)}
+                      onChange={(event) =>
+                        setMembers({
+                          ...members,
+                          user_ids: event.target.checked
+                            ? [...members.user_ids, member.id]
+                            : members.user_ids.filter((id) => id !== member.id),
+                        })
+                      }
+                    />
+                    <span className="min-w-0">
+                      <span className="block font-medium">
+                        {member.name || member.email} ·{" "}
+                        {teamNames.get(member.team_id ?? "") || t("budgetCycles.unknownTeam")}
+                      </span>
+                      <span className="block break-all text-xs text-muted-foreground">{member.email}</span>
+                    </span>
+                  </label>
+                  {members.user_ids.includes(member.id) && (
+                    <label className="grid gap-1 text-xs text-muted-foreground">
+                      {t("monthlyForms.studio.grantEnd")}
+                      <Input
+                        type="datetime-local"
+                        value={wallInput(members.member_expiry?.[member.id] || "", "Asia/Shanghai")}
+                        onChange={(e) =>
+                          setMembers({
+                            ...members,
+                            member_expiry: {
+                              ...members.member_expiry,
+                              [member.id]: wallISO(e.target.value, "Asia/Shanghai"),
+                            },
+                          })
+                        }
+                      />
+                    </label>
+                  )}
+                </div>
               ))}
               {!visibleMembers.length && <p className="text-sm text-muted-foreground">{t("monthlyForms.noMembers")}</p>}
             </fieldset>
+            <div className="max-h-40 space-y-2 overflow-auto rounded-xl bg-muted/50 p-3 text-sm">
+              <b>{t("monthlyForms.studio.reviewGrant")}</b>
+              <p className="text-xs text-muted-foreground">{t("monthlyForms.studio.accessNote")}</p>
+              {members.grants.map((g) => (
+                <p key={g.action} className="text-xs">
+                  {t("monthlyForms.permission." + g.action.replace(".", "_"))} ·{" "}
+                  {g.team_ids.length
+                    ? organization.teams
+                        .filter((t) => g.team_ids.includes(t.id))
+                        .map((t) => t.name)
+                        .join(" / ")
+                    : t("monthlyForms.allTeams")}
+                </p>
+              ))}
+              {delta.length ? (
+                delta.map((d) => (
+                  <p key={d.id} className="text-xs font-medium">
+                    {t("monthlyForms.studio." + d.type)} · {d.name || d.email}
+                  </p>
+                ))
+              ) : (
+                <p>{t("monthlyForms.studio.unchangedGrant")}</p>
+              )}
+            </div>
             <DialogFooter>
               <Button variant="outline" disabled={busy} onClick={() => setMembers(null)}>
                 {t("monthlyForms.cancel")}

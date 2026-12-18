@@ -45,6 +45,9 @@ func budgetCycleApplyPeriods(s *xorm.Session, periods []BudgetCyclePeriod) error
 		if _, err := s.Exec("SAVEPOINT budget_cycle_projection"); err != nil {
 			return err
 		}
+		if err = raisePlanPools(s, periods, awards); err != nil {
+			return err
+		}
 		ids := make([]string, len(periods))
 		for i, p := range periods {
 			amount := p.BaseBudget + p.Adjustment
@@ -116,7 +119,7 @@ func (db *DB) reconcileBudgetCycleOrganization(ctx context.Context, org string, 
 			return err
 		}
 		var retry []BudgetCyclePeriod
-		if err = s.Where("organization_id=? AND start_at<=? AND end_at>? AND status='blocked'", org, now, now).Asc("user_id").Find(&retry); err != nil {
+		if err = s.Where("organization_id=? AND start_at<=? AND end_at>? AND status='blocked' AND reason NOT IN ('cycle_waiting','cycle_failed')", org, now, now).Asc("user_id").Find(&retry); err != nil {
 			return err
 		}
 		// 同一全局事务内复核持久退避，跨网关并发也不会反复更新千人失败批次；新周期不受退避影响。
@@ -133,7 +136,7 @@ func (db *DB) reconcileBudgetCycleOrganization(ctx context.Context, org string, 
 			if _, err = s.ID(org).Cols("last_attempt_at").Update(&policy); err != nil {
 				return err
 			}
-			if err = budgetCycleApplyPeriods(s, retry); err != nil {
+			if err = applyCycleRows(s, retry, now); err != nil {
 				return err
 			}
 			// 失败周期恢复单独留痕；仍blocked的重复检查不制造无意义的成功审计。
@@ -146,12 +149,49 @@ func (db *DB) reconcileBudgetCycleOrganization(ctx context.Context, org string, 
 		if now.Before(policy.NextRunAt) {
 			return nil
 		}
+		// 手动到期先关旧账，再选下一条真实排期。若中间有空档，只关闭旧额度，保留后续首次登记人员的原门禁。
+		if policy.Enabled && policy.ManualEnd != nil && !now.Before(*policy.ManualEnd) {
+			boundary := *policy.ManualEnd
+			hasNext, er := selectNextWindow(s, &policy, now)
+			if er != nil {
+				return er
+			}
+			if hasNext {
+				if _, er = s.ID(org).Cols("manual_end", "effective_at", "next_run_at").Update(&policy); er != nil {
+					return er
+				}
+				if now.Before(policy.NextRunAt) {
+					if _, er = s.Exec("UPDATE budget_cycle_enrollments SET status='stopped' WHERE organization_id=? AND starts_at<=?", org, now); er != nil {
+						return er
+					}
+					return rollPoolWindows(s, org, boundary, false)
+				}
+			}
+		}
+		// 先检查计划停用，再把本期表单名单加入内存副本，防止未续填的人员永久获得固定额度。
+		// 保存下一期前也可能触发一次核对。已结束的单次周期不能再次自增修订号，否则每次保存都会报冲突。
+		if policy.Enabled && ((policy.StopAfter != nil && !now.Before(*policy.StopAfter)) || (policy.ManualEnd != nil && !now.Before(*policy.ManualEnd))) {
+			policy.Enabled = false
+			policy.StopAfter = nil
+			policy.Revision++
+			if _, err = s.ID(org).Cols("enabled", "stop_after", "revision").Update(&policy); err != nil {
+				return err
+			}
+		}
+		if policy.Enabled {
+			if err = mergeFormUsers(s, &policy, now); err != nil {
+				return err
+			}
+		}
 		// 保存后的名单在下一次边界生效；名单外托管不删除，停止后只有显式新周期可恢复调用。
 		var enrollments []budgetCycleEnrollment
 		if err = s.Where("organization_id=?", org).Find(&enrollments); err != nil {
 			return err
 		}
 		for _, e := range enrollments {
+			if policy.Enabled && e.StartsAt.After(now) {
+				continue
+			}
 			if !policy.Enabled || !slices.Contains(policy.UserIDs, e.UserID) {
 				if _, err = s.ID(e.UserID).Cols("status").Update(&budgetCycleEnrollment{Status: "stopped"}); err != nil {
 					return err
@@ -159,9 +199,9 @@ func (db *DB) reconcileBudgetCycleOrganization(ctx context.Context, org string, 
 			}
 		}
 		if !policy.Enabled {
-			return nil
+			return rollPoolWindows(s, org, policy.NextRunAt, false)
 		}
-		start, end, err := budgetCycleWindow(now, policy.Schedule)
+		start, end, err := runningCycleWindow(now, policy)
 		if err != nil {
 			return err
 		}
@@ -173,6 +213,18 @@ func (db *DB) reconcileBudgetCycleOrganization(ctx context.Context, org string, 
 		}
 		if !end.After(start) {
 			return monthlyError("budget_cycle_conflict", "period")
+		}
+		if err = rollPoolWindows(s, org, start, true); err != nil {
+			return err
+		}
+		// 其他日期的编辑只提高组织配置版本，本期发放仍使用关联时的版本。
+		if policy.ManualEnd != nil {
+			var w CycleWindow
+			if ok, e := s.Where("organization_id=? AND start_at=? AND end_at=?", org, start, end).Get(&w); e != nil {
+				return e
+			} else if ok {
+				policy.Revision = w.Revision
+			}
 		}
 		periods := make([]BudgetCyclePeriod, 0, len(policy.UserIDs))
 		in := budgetCycleInput(&policy)
@@ -206,7 +258,7 @@ func (db *DB) reconcileBudgetCycleOrganization(ctx context.Context, org string, 
 			}
 			periods = append(periods, p)
 		}
-		if err = budgetCycleApplyPeriods(s, periods); err != nil {
+		if err = applyCycleRows(s, periods, now); err != nil {
 			return err
 		}
 		policy.NextRunAt = end
@@ -224,7 +276,7 @@ func (db *DB) reconcileBudgetCycleOrganization(ctx context.Context, org string, 
 func (db *DB) ReconcileManagedBudgetCycles(ctx context.Context, now time.Time) error {
 	s := db.session(ctx)
 	var ids []string
-	err := s.SQL(`SELECT p.organization_id FROM budget_cycle_policies p WHERE (p.next_run_at<=? AND (p.enabled OR EXISTS(SELECT 1 FROM budget_cycle_enrollments e WHERE e.organization_id=p.organization_id AND e.status='managed'))) OR ((p.last_attempt_at IS NULL OR p.last_attempt_at<=?) AND EXISTS(SELECT 1 FROM budget_cycle_periods r WHERE r.organization_id=p.organization_id AND r.status='blocked' AND r.start_at<=? AND r.end_at>?)) ORDER BY p.organization_id`, now, now.Add(-5*time.Second), now, now).Find(&ids)
+	err := s.SQL(`SELECT p.organization_id FROM budget_cycle_policies p WHERE (p.next_run_at<=? AND (p.enabled OR EXISTS(SELECT 1 FROM budget_cycle_enrollments e WHERE e.organization_id=p.organization_id AND e.status='managed'))) OR ((p.last_attempt_at IS NULL OR p.last_attempt_at<=?) AND EXISTS(SELECT 1 FROM budget_cycle_periods r WHERE r.organization_id=p.organization_id AND r.status='blocked' AND r.reason NOT IN ('cycle_waiting','cycle_failed') AND r.start_at<=? AND r.end_at>?)) ORDER BY p.organization_id`, now, now.Add(-5*time.Second), now, now).Find(&ids)
 	s.Close()
 	if err != nil {
 		return err
@@ -262,6 +314,10 @@ func (db *DB) CheckBudgetCycleReady(ctx context.Context, userID string, now time
 	var p BudgetCyclePeriod
 	ok, err := s.Where("organization_id=? AND user_id=? AND start_at<=? AND end_at>?", e.OrganizationID, userID, now, now).Get(&p)
 	if err == nil && ok && p.Status == "blocked" {
+		if p.Reason == "cycle_waiting" || p.Reason == "cycle_failed" {
+			s.Close()
+			return budgetCyclePeriodError(p)
+		}
 		var policy BudgetCyclePolicy
 		var exists bool
 		exists, err = s.ID(e.OrganizationID).Get(&policy)

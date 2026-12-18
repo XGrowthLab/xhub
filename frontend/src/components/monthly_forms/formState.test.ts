@@ -121,3 +121,11 @@ it("keeps form writing scopes separate from every other permission", () => {
     teams: base.teams,
   });
 });
+
+/** 同一分钟的开放和提前截止应能分辨秒数。确认北京时间、无效时区回退与坏时间占位，不涉及外部数据。 */
+it("shows seconds for short collection windows", () => {
+  const at = "2026-12-17T04:18:35Z";
+  expect(formatMonthlyDate(at, "zh-CN", "Asia/Shanghai", true)).toContain("12:18:35");
+  expect(formatMonthlyDate(at, "en", "bad", true)).toContain("4:18:35");
+  expect(formatMonthlyDate("bad", "en", "UTC", true)).toBe("—");
+});

@@ -1,0 +1,246 @@
+/* 页签选中条跟随实际按钮，换行后同样定位到选中行。测量前保留现有高亮，避免首屏闪动。 */
+.monthly-nav > .monthly-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--active-tab-width);
+  height: var(--active-tab-height);
+  transform: translate(var(--active-tab-left), var(--active-tab-top));
+  pointer-events: none;
+}
+.monthly-nav[data-variant="line"] > .monthly-indicator::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--primary);
+}
+.monthly-nav[data-variant="default"] > .monthly-indicator {
+  background: var(--card);
+  border-radius: var(--radius-md);
+  box-shadow:
+    0 1px 3px rgb(0 0 0 / 10%),
+    0 0 0 1px rgb(0 0 0 / 3%);
+}
+.monthly-nav > [role="tab"] {
+  transition-property: color, border-color;
+}
+.monthly-nav:has(> .monthly-indicator:not([hidden])) > [role="tab"][data-active] {
+  background: transparent;
+  box-shadow: none;
+}
+.monthly-nav:has(> .monthly-indicator:not([hidden])) > [role="tab"]::after {
+  display: none;
+}
+.monthly-nav > [role="tab"]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+/* 系统选择器保留键盘、长列表定位和表单行为。细指针浏览器支持原生自定义菜单时才装饰弹层。 */
+.monthly-picker > select {
+  background-image: none;
+}
+.monthly-picker > select:not(:disabled) {
+  cursor: pointer;
+}
+.monthly-picker > select:open {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 16%, transparent);
+}
+.monthly-picker > select:open + svg {
+  rotate: 180deg;
+  color: var(--primary);
+}
+@media (pointer: fine) {
+  @supports (appearance: base-select) and selector(select::picker(select)) {
+    .monthly-picker > select:not([multiple], [size]),
+    .monthly-picker > select:not([multiple], [size])::picker(select) {
+      appearance: base-select;
+    }
+    .monthly-picker > select::picker-icon {
+      display: none;
+    }
+    .monthly-picker > select:not([multiple], [size]) {
+      align-items: center;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .monthly-picker > select::picker(select) {
+      margin-block: 5px;
+      padding: 4px;
+      max-block-size: min(21rem, 50dvh);
+      max-inline-size: min(38rem, 94vw);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      color: var(--popover-foreground);
+      background: var(--popover);
+      box-shadow:
+        0 12px 30px -8px rgb(15 23 42 / 16%),
+        0 3px 6px rgb(15 23 42 / 5%);
+      overscroll-behavior: contain;
+    }
+    .monthly-picker option {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 36px;
+      padding: 7px 10px;
+      border-radius: 7px;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      font-weight: 400;
+      line-height: 1.45;
+    }
+    .monthly-picker option::checkmark {
+      order: 1;
+      margin-inline-start: auto;
+      color: var(--primary);
+    }
+    .monthly-picker option:checked {
+      background: color-mix(in srgb, var(--primary) 11%, transparent);
+      font-weight: 600;
+    }
+    .monthly-picker option:enabled:is(:hover, :focus-visible) {
+      background: var(--muted);
+      outline-offset: -2px;
+    }
+  }
+}
+
+/* 只替换没有自带图标的原生三角标记，保留 summary 的点击、焦点和键盘语义。 */
+.monthly-surface summary:not(:has(> svg)) {
+  list-style: none;
+}
+.monthly-surface summary::-webkit-details-marker {
+  display: none;
+}
+.monthly-surface summary:not(:has(> svg))::before {
+  content: "";
+  display: inline-block;
+  width: 0.48em;
+  height: 0.48em;
+  border: solid currentColor;
+  border-width: 0 1.6px 1.6px 0;
+  margin-inline: 0.14em 0.7em;
+  vertical-align: 0.15em;
+  rotate: -45deg;
+}
+.monthly-surface details[open] > summary:not(:has(> svg))::before {
+  rotate: 45deg;
+}
+.monthly-surface details:not([open]) > summary > svg.lucide-chevron-down:first-child {
+  rotate: -90deg;
+}
+
+/* 仅新内容进场，旧面板随业务状态立即退出。没有快照、等待计时器和二次提交窗口。 */
+@keyframes monthly-panel-in {
+  from {
+    opacity: 0.38;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes monthly-content-in {
+  from {
+    opacity: 0.58;
+    translate: 0 5px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .monthly-nav > .monthly-indicator {
+    transition:
+      transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      width 180ms ease-out,
+      height 180ms ease-out;
+  }
+  .monthly-surface .console-tab-panel:not([hidden], [inert]) {
+    animation: monthly-panel-in 190ms ease-out;
+  }
+  .monthly-surface :is(.monthly-arrival, .monthly-form-pane > section, .monthly-form-pane > details) {
+    animation: monthly-content-in 210ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .monthly-picker > select {
+    transition:
+      border-color 140ms ease,
+      box-shadow 140ms ease;
+  }
+  .monthly-picker > svg,
+  .monthly-surface summary::before,
+  .monthly-surface summary > svg.lucide-chevron-down {
+    transition:
+      rotate 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      color 140ms ease;
+  }
+  @media (pointer: fine) {
+    @supports (appearance: base-select) and selector(select::picker(select)) and (transition-behavior: allow-discrete) {
+      .monthly-picker > select::picker(select) {
+        opacity: 0;
+        translate: 0 -4px;
+        transition:
+          opacity 110ms ease-out,
+          translate 110ms ease-out,
+          overlay 110ms allow-discrete,
+          display 110ms allow-discrete;
+      }
+      .monthly-picker > select:not(:open)::picker(select) {
+        pointer-events: none;
+      }
+      .monthly-picker > select:open::picker(select) {
+        opacity: 1;
+        translate: 0 0;
+        transition-duration: 165ms;
+        transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      @starting-style {
+        .monthly-picker > select:open::picker(select) {
+          opacity: 0;
+          translate: 0 -4px;
+        }
+      }
+    }
+  }
+
+  /* 浏览器负责测量内容高度，收起时保持可见直至过渡结束。旧浏览器仍可正常折叠。 */
+  @supports selector(details::details-content) and (interpolate-size: allow-keywords) and
+    (transition-behavior: allow-discrete) {
+    .monthly-surface details::details-content {
+      interpolate-size: allow-keywords;
+      overflow: clip;
+      block-size: 0;
+      opacity: 0;
+      transition:
+        block-size 190ms cubic-bezier(0.25, 0.8, 0.25, 1),
+        opacity 150ms ease-out,
+        content-visibility 190ms allow-discrete;
+    }
+    .monthly-surface details[open]::details-content {
+      block-size: auto;
+      opacity: 1;
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .monthly-surface summary > svg.lucide-chevron-down {
+    transition: none;
+  }
+}
+
+/* 筛选时保留计数占位，只平滑移动选中底色。结果区不重新淡入，减少连续切换的闪烁。 */
+@media (prefers-reduced-motion: no-preference) {
+  .monthly-surface .monthly-filter,
+  .monthly-surface .monthly-filter span {
+    transition:
+      color 150ms ease,
+      background-color 180ms ease,
+      border-color 180ms ease,
+      box-shadow 180ms ease;
+  }
+}

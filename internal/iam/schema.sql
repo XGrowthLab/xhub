@@ -415,6 +415,7 @@ CREATE TABLE IF NOT EXISTS monthly_role_assignments (
  role_id TEXT NOT NULL REFERENCES monthly_roles(id) ON DELETE CASCADE,
  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(role_id,user_id)
 );
+ALTER TABLE monthly_role_assignments ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS monthly_role_assignments_user ON monthly_role_assignments(user_id);
 -- 保存不可变导出数据而非 XLSX；读取和下载仍需重验当前动作及原导出范围。
 CREATE TABLE IF NOT EXISTS monthly_exports (
@@ -447,3 +448,31 @@ CREATE TABLE IF NOT EXISTS team_limit_requests (
  created_at TIMESTAMPTZ NOT NULL, decided_at TIMESTAMPTZ
 );
 CREATE UNIQUE INDEX IF NOT EXISTS team_limit_open ON team_limit_requests(team_id) WHERE status='pending';
+
+-- 新建的二代表单才启用独立关联，旧表的联动语义与历史快照保持不变。
+ALTER TABLE monthly_entries ADD COLUMN IF NOT EXISTS original_option text NOT NULL DEFAULT '';
+ALTER TABLE monthly_forms ADD COLUMN IF NOT EXISTS studio boolean NOT NULL DEFAULT false;
+ALTER TABLE monthly_forms ADD COLUMN IF NOT EXISTS template_id text NOT NULL DEFAULT '';
+ALTER TABLE monthly_forms ADD COLUMN IF NOT EXISTS change_until timestamptz;
+ALTER TABLE monthly_roles ADD COLUMN IF NOT EXISTS expires_at timestamptz;
+ALTER TABLE monthly_entries ADD COLUMN IF NOT EXISTS verified boolean NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS cycle_templates (
+ id text PRIMARY KEY, org text NOT NULL REFERENCES organizations(id) ON DELETE CASCADE, kind text NOT NULL, name text NOT NULL,
+ version bigint NOT NULL, spec jsonb NOT NULL, UNIQUE(org,kind,name,version));
+CREATE TABLE IF NOT EXISTS cycle_links (
+ org text NOT NULL REFERENCES organizations(id) ON DELETE CASCADE, trigger_name text NOT NULL,
+ scope text NOT NULL, template_id text NOT NULL REFERENCES cycle_templates(id) ON DELETE CASCADE, PRIMARY KEY(org,trigger_name,scope));
+CREATE TABLE IF NOT EXISTS cycle_tickets (
+ id text PRIMARY KEY, org text NOT NULL REFERENCES organizations(id) ON DELETE CASCADE, requester text NOT NULL,
+ team text NOT NULL, kind text NOT NULL, state text NOT NULL, revision bigint NOT NULL,
+ form_id text NOT NULL, start_at timestamptz NOT NULL, end_at timestamptz NOT NULL,
+ payload jsonb NOT NULL, created_at timestamptz NOT NULL);
+CREATE INDEX IF NOT EXISTS cycle_ticket_scope ON cycle_tickets(org,team,start_at,state);
+CREATE TABLE IF NOT EXISTS cycle_receipts (
+ org text NOT NULL REFERENCES organizations(id) ON DELETE CASCADE, receipt text NOT NULL, actor text NOT NULL, fingerprint text NOT NULL, response jsonb NOT NULL,
+ created_at timestamptz NOT NULL, PRIMARY KEY(org,receipt));
+CREATE TABLE IF NOT EXISTS cycle_dispatches (
+ batch text NOT NULL, form_id text NOT NULL, user_id text NOT NULL, actor text NOT NULL, reason text NOT NULL, amount numeric NOT NULL,
+ state text NOT NULL, detail text NOT NULL DEFAULT '', created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL,
+ PRIMARY KEY(batch,form_id,user_id), FOREIGN KEY(form_id,user_id) REFERENCES monthly_entries(form_id,user_id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS cycle_dispatch_owner ON cycle_dispatches(form_id,user_id,state);

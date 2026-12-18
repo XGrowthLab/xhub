@@ -1132,6 +1132,14 @@
       "status": "peripheral-unmigrated"
     },
     {
+      "route": "GET /cycle-studio",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
       "route": "GET /debug/asyncio-tasks",
       "sources": [
         "catalog"
@@ -4580,6 +4588,14 @@
       "status": "peripheral-unmigrated"
     },
     {
+      "route": "POST /cycle-studio",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
       "route": "POST /debug/memory/gc/configure",
       "sources": [
         "catalog"
@@ -5221,6 +5237,14 @@
     },
     {
       "route": "POST /monthly-forms/{form_id}/benefits",
+      "sources": [
+        "internal/gateway/identity/monthly_mount.go"
+      ],
+      "contract": null,
+      "status": "peripheral-unmigrated"
+    },
+    {
+      "route": "POST /monthly-forms/{form_id}/export",
       "sources": [
         "internal/gateway/identity/monthly_mount.go"
       ],

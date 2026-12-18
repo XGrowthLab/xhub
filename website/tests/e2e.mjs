@@ -32,7 +32,12 @@ try {
     for (const [locale, guide, title, slug] of [["zh-CN", "月度填报指南", "月度填报与报表", "monthly-forms.zh-CN"], ["en", "Monthly forms guide", "Monthly forms and reports", "monthly-forms"]]) {
       await page.goto(base + `docs/development/${locale}/handler-index.html`);
       const article = page.getByRole("article");
-      for (const route of ["GET /monthly-forms/context", "POST /monthly-forms/{form_id}/publish", "GET /monthly-exports/{export_id}", "PUT /monthly-roles/{role_id}/members"]) {
+      for (const route of [
+        "GET /cycle-studio", "POST /cycle-studio",
+        "GET /monthly-forms/context", "POST /monthly-forms/{form_id}/publish",
+        "POST /monthly-forms/{form_id}/export", "GET /monthly-exports/{export_id}",
+        "PUT /monthly-roles/{role_id}/members",
+      ]) {
         await expect(article.getByRole("cell", { name: route, exact: true })).toBeVisible();
       }
       await expect(article.getByRole("link", { name: "monthly_mount.go", exact: true }).first()).toHaveAttribute("href", "https://github.com/qiniu/xhub/blob/main/internal/gateway/identity/monthly_mount.go");

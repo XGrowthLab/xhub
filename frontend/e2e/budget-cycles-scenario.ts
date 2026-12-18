@@ -30,8 +30,8 @@ async function cycleSave(page: Page, route: string, method: string, action: () =
   return response.json();
 }
 
-/** 注册中英文组织周期完整闭环：页面预览/下期启用/成员覆盖/当期调整、真实普通与SSE计费及自然月跨周期Excel。
- * 验证首次配置入口、历史结果页签、导出对话框和员工可见范围。前置私有PG、浏览器和本地供应商；专属_test.go时钟只推进额度，不改变认证。finally删自建资源，脚本回收schema。
+/** 注册中英文组织周期完整闭环：手动排期/历史续期策略/成员覆盖/当期调整、真实普通与SSE计费及自然月跨周期Excel。
+ * 验证新周期入口、原有表单编辑、历史周期切换、导出对话框和员工可见范围。前置私有PG、浏览器和本地供应商；专属_test.go时钟只推进额度，不改变认证。finally删自建资源，脚本回收schema。
  */
 export function registerBudgetCyclesScenario(locale: Locale) {
   test("budget cycles activate adjust expire and export " + locale, async ({ page }) => {
@@ -76,64 +76,78 @@ export function registerBudgetCyclesScenario(locale: Locale) {
       const workerHeaders = { Authorization: "Bearer " + (workerLogin.token || workerLogin.key) };
       const keyData = await cycleRequest(page.request, workerHeaders, "/key/generate", { team_id: primary.team, key_alias: prefix + "-key", models: [model] });
       const key = keyData.key || keyData.token; resources.keys.push(key);
-      await stableGoto(page, "/monthly-forms");
-      await page.getByRole("combobox", { name: mt("organization"), exact: true }).selectOption(primary.org);
-      await page.getByRole("tab", { name: tr("title"), exact: true }).click();
-      const results = page.getByRole("tablist", { name: tr("title"), exact: true });
-      await expect(results.getByRole("tab", { name: tr("overview"), exact: true })).toHaveAttribute("aria-selected", "true");
-      await expect(page.getByText(tr("parentHint"), { exact: true })).toHaveCount(1);
-      await expect(page.getByText(tr("issues.budget_cycle_parent_modes"), { exact: true })).toHaveCount(0);
-      // 手机宽度下所有可见主入口和结果页签都应完整显示，切换语言后也不应把选中项挤出视窗。
       const desktop = page.viewportSize();
+      // 新版组织只通过页面手动排期。用独立组织验证预览失效、北京时间和两期连续保存，避免影响下方旧策略账单。
+      await stableGoto(page, "/monthly-forms");
+      const organization = page.getByRole("combobox", { name: mt("organization"), exact: true });
+      await organization.selectOption(foreign.org);
+      await page.getByRole("tab", { name: mt("studio.calendar"), exact: true }).click();
       try {
         await page.setViewportSize({ width: 390, height: 830 });
         const mainTabs = page.getByRole("tablist", { name: mt("title"), exact: true });
-        for (const navigation of [mainTabs, results]) {
-          for (const tab of await navigation.getByRole("tab").all()) {
-            await expect(tab).toBeInViewport({ ratio: 0.99 });
-          }
+        for (const tab of await mainTabs.getByRole("tab").all()) {
+          await tab.scrollIntoViewIfNeeded();
+          await expect(tab).toBeInViewport({ ratio: 0.99 });
         }
-        await page.getByRole("button", { name: tr("configure"), exact: true }).click();
+        await expect(page.getByLabel(tr("enabled"), { exact: true })).toHaveCount(0);
+        for (const month of ["02", "03"]) {
+          await page.getByRole("button", { name: mt("studio.manualCreate"), exact: true }).click();
+          const save = page.getByRole("button", { name: mt("studio.saveWindow"), exact: true });
+          const endField = page.getByLabel(mt("studio.manualTo"), { exact: true });
+          const end = month === "02" ? "03" : "04";
+          await page.getByLabel(mt("studio.manualFrom"), { exact: true }).fill(`2030-${month}-15T08:00`);
+          await endField.fill(`2030-${end}-15T08:01`);
+          await expect(save).toBeDisabled();
+          const preview = await cycleSave(page, "/budget-cycles/preview", "POST", () => page.getByRole("button", { name: tr("preview"), exact: true }).click());
+          expect(preview.can_apply).toBe(true);
+          expect(new Date(preview.effective_at).toISOString()).toBe(`2030-${month}-15T00:00:00.000Z`);
+          await expect(save).toBeEnabled();
+          await endField.fill(`2030-${end}-15T08:00`);
+          await expect(save).toBeDisabled();
+          await cycleSave(page, "/budget-cycles/preview", "POST", () => page.getByRole("button", { name: tr("preview"), exact: true }).click());
+          await cycleSave(page, "/budget-cycles", "PUT", () => save.click());
+          await expect(page.getByText(mt("studio.manualSaved"), { exact: true })).toBeVisible();
+        }
+        await expect(page.getByRole("button", { name: mt("studio.manualEdit"), exact: true })).toHaveCount(2);
       } finally {
         if (desktop) await page.setViewportSize(desktop);
       }
-      await expect(results.getByRole("tab", { name: tr("settings"), exact: true })).toHaveAttribute("aria-selected", "true");
-      await expect(page.getByRole("button", { name: tr("save"), exact: true })).toBeDisabled();
-      await page.getByLabel(tr("enabled"), { exact: true }).check();
-      await page.getByRole("combobox", { name: tr("day"), exact: true }).selectOption("15");
-      await page.getByLabel(tr("time"), { exact: true }).fill("00:00");
-      await page.getByLabel(tr("timezone"), { exact: true }).fill("UTC");
-      await page.getByLabel(tr("defaultBudget"), { exact: true }).fill("100");
-      await page.getByRole("checkbox", { name: tr("selectMember", { name: worker.name }), exact: true }).check();
-      await page.getByRole("checkbox", { name: tr("selectMember", { name: silent.name }), exact: true }).check();
-      await page.getByRole("spinbutton", { name: tr("override", { name: silent.name }), exact: true }).fill("50");
-      const preview = await cycleSave(page, "/budget-cycles/preview", "POST", () => page.getByRole("button", { name: tr("preview"), exact: true }).click());
-      await expect(page.getByText(tr("issues.budget_cycle_parent_modes"), { exact: true })).toHaveCount(0);
-      await expect(page.getByText(tr("parentHint"), { exact: true })).toHaveCount(1);
-      expect(preview.can_apply).toBe(true); expect(new Date(preview.effective_at).toISOString()).toBe("2027-02-15T00:00:00.000Z");
-      // 任意改动都必须作废旧预览；不能用之前的can_apply保存另一个额度。
-      await page.getByLabel(tr("defaultBudget"), { exact: true }).fill("101");
-      await expect(page.getByRole("button", { name: tr("save"), exact: true })).toBeDisabled();
-      await page.getByLabel(tr("defaultBudget"), { exact: true }).fill("100");
-      await cycleSave(page, "/budget-cycles/preview", "POST", () => page.getByRole("button", { name: tr("preview"), exact: true }).click());
-      await cycleSave(page, "/budget-cycles", "PUT", () => page.getByRole("button", { name: tr("save"), exact: true }).click());
-      await expect(page.getByText(tr("saved"), { exact: true })).toBeVisible();
-      const before = await cycleRequest(page.request, adminHeaders, "/user/info?user_id=" + worker.id, undefined);
+      // 自动续期和提前开通已移出新建流程，使用原有 HTTP 契约准备升级前的数据，随后从真实页面编辑和发布。
+      const policy = {
+        organization_id: primary.org, schedule: { day: 15, hour: 0, minute: 0, timezone: "UTC" }, default_budget: 100,
+        user_ids: [worker.id, silent.id], overrides: [{ user_id: silent.id, budget: 50 }], revision: 0, enabled: true,
+      };
+      /** 用管理员会话更新本例的旧策略。入参是启用状态及当前版本，返回保存后的策略，
+       * 预览受阻或服务端拒绝时直接使测试失败，和组织一起由本例回收。 */
+      const saveLegacyPolicy = async (enabled: boolean, revision: number) => {
+        const data = { ...policy, enabled, revision };
+        const preview = await cycleRequest(page.request, adminHeaders, "/budget-cycles/preview", data);
+        expect(preview.can_apply).toBe(true);
+        if (enabled) expect(new Date(preview.effective_at).toISOString()).toBe("2027-02-15T00:00:00.000Z");
+        const result = await page.request.put(GATEWAY + "/budget-cycles", { headers: adminHeaders, data });
+        expect(result.status(), await result.text()).toBe(200);
+        return (await result.json()).policy;
+      };
+      const savedPolicy = await saveLegacyPolicy(true, 0);
+      const before = await cycleRequest(page.request, adminHeaders, "/user/info?user_id=" + worker.id);
       expect(before.user_info.max_budget).toBe(30); expect(before.user_info.spend).toBe(0);
-
-      // 提前启用只对静默员工生效，不提前改变真实调用者的额度。原配置仍从下月完整生效。
-      await page.getByText(tr("launch.startEarly"),{exact:true}).click();
-      await page.getByRole("checkbox",{name:new RegExp(silent.email)}).check();
-      const bridge=await cycleSave(page,"/budget-cycles/bridge","POST",()=>page.getByRole("button",{name:tr("launch.previewEarly")}).click());
-      expect(bridge.periods.map((p:{user_id:string})=>p.user_id)).toEqual([silent.id]);
-      await page.getByLabel(tr("launch.reason"),{exact:true}).fill("Early access for a new member");
-      await cycleSave(page,"/budget-cycles/bridge","POST",()=>page.getByRole("button",{name:tr("launch.confirmEarly")}).click());
-      await expect(page.getByText(tr("launch.earlyDone"))).toBeVisible();
-      // 表单显式复用日期，核对单人范围和分开储存的两项福利，截止后确认一笔。
-
+      const early = { organization_id: primary.org, user_ids: [silent.id], revision: savedPolicy.revision };
+      const bridge = await cycleRequest(page.request, adminHeaders, "/budget-cycles/bridge", early);
+      expect(bridge.periods.map((p: { user_id: string }) => p.user_id)).toEqual([silent.id]);
+      await cycleRequest(page.request, adminHeaders, "/budget-cycles/bridge", {
+        ...early, reason: "Early access for a new member", token: bridge.token,
+      });
+      const original = await cycleRequest(page.request, adminHeaders, "/monthly-forms", {
+        organization_id: primary.org, title: "Legacy draft", month: "2027-04", timezone: "UTC",
+        opens_at: "2026-01-01T00:00:00Z", closes_at: "2027-04-01T00:00:00Z",
+        period_start: "2027-04-01T00:00:00Z", period_end: "2027-05-01T00:00:00Z",
+        options: [{ id: "company", label: "Company gateway", amount_usd: 1000 }, { id: "reimbursement", label: "Reimbursement", amount_usd: 0 }],
+        default_option_id: "company", team_ids: [], user_ids: [], revision: 0,
+      });
+      await organization.selectOption(primary.org);
       await page.getByRole("tab", { name: mt("collection"), exact: true }).click();
-      await page.getByRole("button", { name: mt("newForm"), exact: true }).click();
-      const formEditor = page.getByRole("dialog", { name: mt("newForm"), exact: true });
+      await page.getByRole("button", { name: mt("editForm"), exact: true }).click();
+      const formEditor = page.getByRole("dialog", { name: mt("editForm"), exact: true });
       await formEditor.getByLabel(mt("titleField"), { exact: true }).fill("Keep the original title 中文");
       await formEditor.getByLabel(mt("closesAt"), { exact: true }).fill("2027-04-01T00:00");
       await formEditor.getByRole("button", { name: tr("reusePeriod"), exact: true }).click();
@@ -143,12 +157,14 @@ export function registerBudgetCyclesScenario(locale: Locale) {
       await expect(formEditor.getByLabel(mt("closesAt"), { exact: true })).toHaveValue(/^2027-02-15T00:00/);
       await expect(formEditor.getByLabel(mt("titleField"), { exact: true })).toHaveValue("Keep the original title 中文");
       await formEditor.getByRole("radio",{name:new RegExp(mt("linked"))}).check();
+      await expect(formEditor.getByText(mt("memberScope"), {exact:false})).toBeVisible();
+      await formEditor.getByRole("radio", {name:mt("studio.scopePeople"), exact:true}).check();
       await formEditor.getByRole("checkbox",{name:new RegExp(worker.email)}).check();
       await formEditor.getByLabel(mt("opensAt"),{exact:true}).fill("2026-01-01T00:00");
       await formEditor.getByLabel(mt("closesAt"),{exact:true}).fill("2026-01-09T00:00");
       await formEditor.getByLabel(mt("optionAmount",{index:1}),{exact:true}).fill("80");
       await formEditor.getByLabel(mt("optionReimburse",{index:1}),{exact:true}).fill("20");
-      const {form}=await cycleSave(page,"/monthly-forms","POST",()=>formEditor.getByRole("button",{name:mt("saveDraft"),exact:true}).click());
+      const {form}=await cycleSave(page,"/monthly-forms/"+original.form.id,"PUT",()=>formEditor.getByRole("button",{name:mt("saveDraft"),exact:true}).click());
       expect(form.options[0]).toMatchObject({amount_usd:80,reimbursement_usd:20});
       await page.getByRole("button",{name:mt("publish"),exact:true}).click();
       const publishing=page.getByRole("dialog");
@@ -169,7 +185,7 @@ export function registerBudgetCyclesScenario(locale: Locale) {
       await cycleSave(page,"/monthly-forms/"+form.id+"/benefits","POST",()=>confirm.getByRole("button",{name:mt("benefits.confirm"),exact:true}).click());
       await expect(page.getByText(mt("benefits.scheduled"),{exact:true})).toBeVisible();
       if(process.env.XHUB_BENEFIT_REPORT)await page.screenshot({path:path.join(process.env.XHUB_BENEFIT_REPORT,"benefits-"+locale+".png"),fullPage:true});
-      await page.getByRole("tab", { name: tr("title"), exact: true }).click();
+      await page.getByRole("tab", { name: mt("studio.issueTab"), exact: true }).click();
 
       /** 真实调用本地供应商；普通/SSE均核对终态，账单由生产管道入库，不使用直接插入usage fixture。 */
       const call = async (stream: boolean, prompt: string) => {
@@ -195,9 +211,9 @@ export function registerBudgetCyclesScenario(locale: Locale) {
       const restored=await cycleRequest(page.request,workerHeaders,benefitsPath);
       expect(restored.rows[0]).toMatchObject({decision:"rejected",state:"applied",base:80,total:80});
       expect(restored.rows[0].spend).toBeGreaterThan(0);
-      await page.getByRole("tab", { name: tr("title"), exact: true }).click();
+      await page.getByRole("tab", { name: mt("studio.issueTab"), exact: true }).click();
 
-      await page.getByRole("tab", { name: tr("overview"), exact: true }).click();
+      await page.getByRole("button", { name: mt("studio.ledger"), exact: true }).click();
       await page.getByRole("button", { name: tr("refresh"), exact: true }).click();
       const workerRow = page.getByRole("row").filter({ hasText: worker.email });
       await expect(workerRow).toBeVisible();
@@ -230,14 +246,20 @@ export function registerBudgetCyclesScenario(locale: Locale) {
       expect(newest).toMatchObject({ total_budget: 100, adjustment: 0, requests: 1 }); expect(newest.spend).toBeCloseTo(0.12, 8);
       expect(previous).toMatchObject({ total_budget: 125, adjustment: 45, requests: 2 }); expect(previous.spend).toBeCloseTo(0.24, 8);
       await page.getByRole("button", { name: tr("refresh"), exact: true }).click();
-      await results.getByRole("tab", { name: tr("history"), exact: true }).click();
-      await expect(page.getByRole("region", { name: tr("history"), exact: true }).getByRole("row").filter({ hasText: worker.email })).toHaveCount(2);
+      // 周期明细按窗口切换；核对当期和历史只各自显示一条本人记录。
+      const windows = page.getByRole("combobox", { name: mt("studio.periodRange"), exact: true });
+      await expect(windows.getByRole("option")).toHaveCount(3);
+      await windows.selectOption({ index: 1 });
+      await expect(workerRow).toHaveCount(1);
+      await expect(workerRow).toContainText("125.00");
+      await windows.selectOption({ index: 0 });
+      await expect(workerRow).toContainText("100.00");
       // 导出自然月跨两个额度周期；周期限额分别列出125和100，三月真实用量只有两次，不能把整期三次算进来。
       await page.getByRole("button", { name: tr("exportTitle"), exact: true }).click();
       const reportDialog = page.getByRole("dialog", { name: tr("exportTitle"), exact: true });
       await expect(reportDialog).toBeVisible();
-      await page.getByLabel(tr("exportStart"), { exact: true }).fill("2027-03-01");
-      await page.getByLabel(tr("exportEnd"), { exact: true }).fill("2027-04-01");
+      await page.getByLabel(tr("exportStart"), { exact: true }).fill("2027-03-01T00:00");
+      await page.getByLabel(tr("exportEnd"), { exact: true }).fill("2027-04-01T00:00");
       const downloadPending = page.waitForEvent("download", { timeout: 15_000 });
       await page.getByRole("button", { name: tr("exportDownload"), exact: true }).click();
       const downloaded = await downloadPending, downloadedPath = await downloaded.path(); expect(downloadedPath).toBeTruthy();
@@ -259,12 +281,13 @@ export function registerBudgetCyclesScenario(locale: Locale) {
       expect(cycleWorkbook(await fs.readFile(snapshotFile!))).toEqual(sheets);
       await page.keyboard.press("Escape");
       await expect(reportDialog).toBeHidden();
+      await page.keyboard.press("Escape");
       // 员工页面只能查看自身，不因参与表单而获得设置、调整或财务导出权限。
       await login(page, worker.email, worker.password, locale);
       // login仅提交表单；必须等真实会话进入控制台，不能用下一次导航打断登录响应。
       await expect(page.getByRole("complementary").getByRole("link", { name: translate(locale, "nav.apiKeys"), exact: true })).toBeVisible();
       await stableGoto(page, "/monthly-forms");
-      await page.getByRole("tab", { name: tr("title"), exact: true }).click();
+      await page.getByRole("button", { name: mt("studio.ledger"), exact: true }).click();
       await expect(page.getByRole("tab", { name: tr("settings"), exact: true })).toHaveCount(0);
       await expect(page.getByRole("button", { name: tr("adjust"), exact: true })).toHaveCount(0);
       await expect(page.getByText(tr("exportTitle"), { exact: true })).toHaveCount(0);
@@ -275,17 +298,14 @@ export function registerBudgetCyclesScenario(locale: Locale) {
       await expect(page.getByRole("complementary").getByRole("link", { name: translate(locale, "nav.apiKeys"), exact: true })).toBeVisible();
       await stableGoto(page, "/monthly-forms");
       await page.getByRole("combobox", { name: mt("organization"), exact: true }).selectOption(primary.org);
-      await page.getByRole("tab", { name: tr("title"), exact: true }).click();
-      await page.getByRole("tab", { name: tr("settings"), exact: true }).click();
-      await page.getByLabel(tr("enabled"), { exact: true }).uncheck();
-      await cycleSave(page, "/budget-cycles/preview", "POST", () => page.getByRole("button", { name: tr("preview"), exact: true }).click());
-      await cycleSave(page, "/budget-cycles", "PUT", () => page.getByRole("button", { name: tr("save"), exact: true }).click());
+      await saveLegacyPolicy(false, savedPolicy.revision);
+      await page.getByRole("tab", { name: mt("studio.issueTab"), exact: true }).click();
       await clock("third");
       const expired = await page.request.post(GATEWAY + "/v1/chat/completions", { headers: { Authorization: "Bearer " + key }, data: { model, messages: [{ role: "user", content: "An expired allowance must remain blocked." }] } });
       expect(expired.status(), await expired.text()).toBe(429);
       expect((await expired.json()).error.code).toBe("budget_cycle_not_ready");
       const stopped = await cycleRequest(page.request, adminHeaders, "/user/info?user_id=" + worker.id);
-      await page.getByRole("tab", { name: tr("overview"), exact: true }).click();
+      await page.getByRole("button", { name: mt("studio.ledger"), exact: true }).click();
       await page.getByRole("button", { name: tr("refresh"), exact: true }).click();
       const releaseRow = page.getByRole("row").filter({ hasText: worker.email }).filter({ has: page.getByRole("button", { name: tr("release"), exact: true }) });
       await releaseRow.getByRole("button", { name: tr("release"), exact: true }).click();

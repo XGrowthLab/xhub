@@ -66,7 +66,7 @@ func monthlyAccessFor(s *xorm.Session, by Actor, orgID string) (*monthlyAccess, 
 		return access, nil
 	}
 	var roles []MonthlyRole
-	if err = s.SQL(`SELECT r.* FROM monthly_roles r JOIN monthly_role_assignments a ON a.role_id=r.id WHERE a.user_id=? AND r.organization_id=? ORDER BY r.id`, by.ID, orgID).Find(&roles); err != nil {
+	if err = s.SQL(`SELECT r.* FROM monthly_roles r JOIN monthly_role_assignments a ON a.role_id=r.id WHERE a.user_id=? AND r.organization_id=? AND (a.expires_at IS NULL OR a.expires_at>now()) AND (r.expires_at IS NULL OR r.expires_at>now()) ORDER BY r.id`, by.ID, orgID).Find(&roles); err != nil {
 		return nil, err
 	}
 	for _, role := range roles {
@@ -120,12 +120,23 @@ func (a *monthlyAccess) covers(action string, f *MonthlyForm) bool {
 	return true
 }
 
+// formAction 区分收集资源和平台能力，防止仅持有审批权的用户读取未发布的草稿和人员。
+func formAction(action string) bool {
+	return strings.HasPrefix(action, "form.") || strings.HasPrefix(action, "entry.") || action == "usage.export" || action == "cycle.confirm" || action == "workflow.manage"
+}
+
 // formPermissions 返回该表单可执行的动作；管理写入要求全部范围，逐行操作允许局部范围并在查询时收窄。
 func (a *monthlyAccess) formPermissions(f *MonthlyForm) []string {
 	out := []string{}
 	for _, action := range monthlyActions {
+		if !formAction(action) {
+			continue
+		}
 		allowed := false
-		if action == "form.write" || action == "form.publish" {
+		if (action == "cycle.confirm" || action == "workflow.manage") && !f.Studio {
+			continue
+		}
+		if action == "form.write" || action == "form.publish" || action == "cycle.confirm" || action == "workflow.manage" {
 			allowed = a.covers(action, f)
 		} else {
 			all, ids := a.scope(action)
@@ -210,8 +221,11 @@ func (db *DB) MonthlyContext(ctx context.Context, by Actor) (*MonthlyContext, er
 				}
 			}
 		}
-		if a.Admin {
-			members, err := monthlyMembers(s, org.ID, nil, nil)
+		if all, teams := a.scope("form.write"); a.Admin || all || len(teams) > 0 || a.allows("workflow.manage", "") || a.allows("quota.reassign", "") {
+			if all || a.allows("workflow.manage", "") || a.allows("quota.reassign", "") {
+				teams = nil
+			}
+			members, err := monthlyMembers(s, org.ID, teams, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -304,6 +318,9 @@ func monthlyVisibleForm(s *xorm.Session, f *MonthlyForm, a *monthlyAccess) error
 	f.AudienceLimited = true
 	all, teams := false, []string{}
 	for _, grant := range a.Grants {
+		if !formAction(grant.Action) {
+			continue
+		}
 		if len(grant.TeamIDs) == 0 {
 			all = true
 		}
@@ -364,9 +381,15 @@ func monthlyVisibleForm(s *xorm.Session, f *MonthlyForm, a *monthlyAccess) error
 	return nil
 }
 
+// supplementWindow 使用真实填报截止和额度业务时钟判断当前能否办理补录。
+// 名单和写接口共用，已执行、权限和修订号另行校验，独立问卷不受虚拟的统计期末限制。
+func supplementWindow(f *MonthlyForm, now, cycleNow time.Time) bool {
+	return f.Status == "published" && !f.Voided && (!f.Studio || (!now.Before(f.ClosesAt) && (!f.Linked || cycleNow.Before(f.PeriodEnd))))
+}
+
 // monthlyDecorateEntry 填充答卷的有效选项和当前操作按钮；权限标志每次读取重新计算，不持久化。
 func monthlyDecorateEntry(f *MonthlyForm, a *monthlyAccess, e *MonthlyEntry) {
 	monthlyEffectiveEntry(f, e)
 	e.CanSubmit = e.UserID == a.UserID && monthlyFormState(f, time.Now()) == "open"
-	e.CanSupplement = !f.Voided && f.Status == "published" && a.allows("entry.supplement", e.TeamID)
+	e.CanSupplement = supplementWindow(f, time.Now(), time.Now()) && a.allows("entry.supplement", e.TeamID)
 }

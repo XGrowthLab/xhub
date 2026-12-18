@@ -11,6 +11,9 @@ import (
 
 // budgetCycleEffective 返回不早于当前周期结束的下一次规则生效时间；首次启用取下一完整边界，已生成周期不缩短。
 func budgetCycleEffective(s *xorm.Session, org string, in BudgetCycleInput, now time.Time) (time.Time, time.Time, error) {
+	if in.ManualStart != nil {
+		return *in.ManualStart, *in.ManualEnd, nil
+	}
 	effective, err := budgetCycleNext(now, in.Schedule)
 	if err != nil {
 		return time.Time{}, time.Time{}, err
@@ -56,8 +59,49 @@ func budgetCyclePreview(s *xorm.Session, org string, in BudgetCycleInput, now ti
 	if (!found && in.Revision != 0) || (found && current.Revision != in.Revision) {
 		return nil, monthlyError("budget_cycle_conflict", "revision")
 	}
+	if in.ManualStart != nil {
+		return manualCyclePreview(s, org, current, in, out, now)
+	}
+	// 已经切换为手工排期后，旧页面不能恢复固定名单或自动续期。
+	if current.ManualEnd != nil {
+		return nil, monthlyError("budget_cycle_conflict", "schedule")
+	}
+	// 预览与保存都使用同一快照检查发布承诺，避免先提示可保存、提交才阻断。
+	var protected []MonthlyForm
+	if err = s.Where("organization_id=? AND studio AND linked AND NOT voided AND status='published' AND period_start>?", org, now).Asc("id").Find(&protected); err != nil {
+		return nil, err
+	}
+	if in.FinishPublished && (in.Enabled || !found || !current.Enabled || current.Schedule != in.Schedule || len(protected) == 0 || current.DefaultBudget != in.DefaultBudget || !slices.Equal(current.UserIDs, in.UserIDs) || !slices.Equal(current.Overrides, in.Overrides)) {
+		return nil, monthlyError("budget_cycle_conflict", "schedule")
+	}
+	for _, f := range protected {
+		out.Published = append(out.Published, f.Title)
+		if (!in.Enabled && !in.FinishPublished) || !start.Equal(f.PeriodStart) || !end.Equal(f.PeriodEnd) {
+			out.Issues = append(out.Issues, BudgetCycleIssue{Code: "monthly_cycle_mismatch"})
+		} else if in.FinishPublished {
+			out.StopAfter = &end
+		}
+	}
+	// 表单名单不是固定续期授权。已有发布的人员不得在编辑日历时被悄悄改成固定续期，反向亦然。
+	linkedMembers := map[string]bool{}
+	for _, form := range protected {
+		var ids []string
+		if err = s.SQL("SELECT user_id FROM monthly_entries WHERE form_id=?", form.ID).Find(&ids); err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			linkedMembers[id] = true
+			if slices.Contains(current.UserIDs, id) != slices.Contains(in.UserIDs, id) {
+				out.Issues = append(out.Issues, BudgetCycleIssue{Code: "monthly_cycle_member", UserID: id})
+			}
+		}
+	}
 	valid := []string{}
 	for _, id := range in.UserIDs {
+		// 已发布表单接管的本期金额在对应方案预检时核对，此处不能再把旧固定额度预留一次。
+		if linkedMembers[id] {
+			continue
+		}
 		u, t, err := budgetCycleUserTeam(s, id, org)
 		if err != nil {
 			var detail *MonthlyError
@@ -81,7 +125,7 @@ func budgetCyclePreview(s *xorm.Session, org string, in BudgetCycleInput, now ti
 		}
 		valid = append(valid, id)
 	}
-	if in.Enabled && len(out.Issues) == 0 {
+	if in.Enabled && len(out.Issues) == 0 && len(valid) > 0 {
 		nodes, err := quotaTree(s)
 		if err != nil {
 			return nil, err
@@ -109,7 +153,7 @@ func budgetCyclePreview(s *xorm.Session, org string, in BudgetCycleInput, now ti
 			}
 		}
 	}
-	out.CanApply = !in.Enabled || len(out.Issues) == 0
+	out.CanApply = len(out.Issues) == 0 || (!in.Enabled && !in.FinishPublished && len(protected) == 0)
 	return out, nil
 }
 
@@ -186,9 +230,37 @@ func (db *DB) SaveBudgetCycle(ctx context.Context, by Actor, org string, input B
 			return err
 		}
 		if !preview.CanApply {
+			if preview.Issues[0].Code == "monthly_cycle_mismatch" {
+				return monthlyError("monthly_cycle_mismatch", "schedule")
+			}
 			return monthlyError(preview.Issues[0].Code, "user_ids")
 		}
-		p := BudgetCyclePolicy{OrganizationID: org, Schedule: in.Schedule, DefaultBudget: in.DefaultBudget, UserIDs: in.UserIDs, Overrides: in.Overrides, Revision: in.Revision + 1, Enabled: in.Enabled, EffectiveAt: preview.EffectiveAt, NextRunAt: preview.EffectiveAt, UpdatedAt: now.UTC()}
+		p := BudgetCyclePolicy{ManualEnd: in.ManualEnd, OrganizationID: org, Schedule: in.Schedule, DefaultBudget: in.DefaultBudget, UserIDs: in.UserIDs, Overrides: in.Overrides, Revision: in.Revision + 1, Enabled: in.Enabled, EffectiveAt: preview.EffectiveAt, NextRunAt: preview.EffectiveAt, UpdatedAt: now.UTC()}
+		// 延后停用不改变已确认发放的日历、名单或金额，只迁移完全相同的待执行版本。
+		if preview.StopAfter != nil {
+			p.Enabled = true
+			p.StopAfter = preview.StopAfter
+			in.Enabled = true
+			if _, err = s.Exec("UPDATE monthly_awards SET policy_revision=? WHERE policy_revision=? AND applied_at IS NULL AND form_id IN (SELECT id FROM monthly_forms WHERE organization_id=? AND studio AND linked AND NOT voided AND status='published' AND period_start=? AND period_end=?)", p.Revision, in.Revision, org, p.NextRunAt, *p.StopAfter); err != nil {
+				return err
+			}
+		}
+		// 从旧日历接管完全同一段已发布日期时，未执行的确认仍有效。变更窗口在预览阶段已被拒绝。
+		if in.ManualEnd != nil {
+			var current BudgetCyclePolicy
+			if _, err = s.ID(org).Get(&current); err != nil {
+				return err
+			}
+			if err = persistManualWindow(s, org, current, in, &p, now); err != nil {
+				return err
+			}
+			// 手动期次的版本独立保存。只有从旧自动日历首次接管时才迁移相同时间的未执行确认。
+			if current.ManualEnd == nil && len(preview.Published) > 0 {
+				if _, err = s.Exec("UPDATE monthly_awards SET policy_revision=? WHERE policy_revision=? AND applied_at IS NULL AND form_id IN (SELECT id FROM monthly_forms WHERE organization_id=? AND studio AND linked AND NOT voided AND status='published' AND period_start=? AND period_end=?)", p.Revision, in.Revision, org, *in.ManualStart, *in.ManualEnd); err != nil {
+					return err
+				}
+			}
+		}
 		if in.Revision == 0 {
 			_, err = s.Insert(&p)
 		} else {
@@ -227,7 +299,22 @@ func (db *DB) SaveBudgetCycle(ctx context.Context, by Actor, org string, input B
 		if err = s.Where("organization_id=?", org).Find(&enrollments); err != nil {
 			return err
 		}
+		protectedIDs, err := cycleFormUsers(s, org, p.NextRunAt)
+		if err != nil {
+			return err
+		}
+		if in.ManualEnd != nil {
+			// 更改一个日期不得释放其他未来表单已经登记的门禁。
+			var pending []string
+			if err = s.SQL("SELECT DISTINCT e.user_id FROM monthly_entries e JOIN monthly_forms f ON e.form_id=f.id WHERE f.organization_id=? AND f.linked AND NOT f.voided AND f.status='published' AND f.period_end>?", org, now).Find(&pending); err != nil {
+				return err
+			}
+			protectedIDs = append(protectedIDs, pending...)
+		}
 		for _, e := range enrollments {
+			if slices.Contains(protectedIDs, e.UserID) {
+				continue
+			}
 			if in.Enabled && slices.Contains(in.UserIDs, e.UserID) {
 				continue
 			}
@@ -243,10 +330,12 @@ func (db *DB) SaveBudgetCycle(ctx context.Context, by Actor, org string, input B
 				}
 			}
 		}
-		if err = budgetCycleRepairBlockedScope(s, by, org, in, now); err != nil {
-			return err
+		if in.ManualEnd == nil {
+			if err = budgetCycleRepairBlockedScope(s, by, org, in, now); err != nil {
+				return err
+			}
 		}
-		return writeAudit(s, by, Audit{Action: "budget_cycle.configure", ObjectType: "organization", ObjectID: org, Detail: map[string]any{"revision": p.Revision, "enabled": p.Enabled, "effective_at": p.EffectiveAt, "user_count": len(p.UserIDs), "parent_budgets_unchanged": true}})
+		return writeAudit(s, by, Audit{Action: "budget_cycle.configure", ObjectType: "organization", ObjectID: org, Detail: map[string]any{"revision": p.Revision, "enabled": p.Enabled, "stop_after": p.StopAfter, "effective_at": preview.EffectiveAt, "manual_end": in.ManualEnd, "replaced_start": in.ReplaceStart, "user_count": len(p.UserIDs), "parent_budgets_unchanged": true}})
 	})
 	if err != nil {
 		return nil, err
@@ -267,7 +356,15 @@ func budgetCycleRepairBlockedScope(s *xorm.Session, by Actor, org string, in Bud
 	}
 	remaining := []BudgetCyclePeriod{}
 	cancelled := []string{}
+	formIDs, err := cycleFormUsers(s, org, now)
+	if err != nil {
+		return err
+	}
 	for _, p := range rows {
+		// 日历编辑只能取消旧固定名单，不得把等待确认的表单记录转成固定发放或误停。
+		if slices.Contains(formIDs, p.UserID) {
+			continue
+		}
 		if in.Enabled && slices.Contains(in.UserIDs, p.UserID) {
 			remaining = append(remaining, p)
 			continue

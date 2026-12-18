@@ -16,12 +16,18 @@ function policyBody(organization_id: string, input: BudgetCycleInput) {
   const { day, hour, minute, timezone } = input.schedule;
   return {
     organization_id,
+    ...(input.add_window ? { add_window: true } : {}),
+    ...(input.replace_start ? { replace_start: input.replace_start } : {}),
+    ...(input.manual_start ? { manual_start: input.manual_start } : {}),
+    ...(input.manual_end ? { manual_end: input.manual_end } : {}),
     schedule: { day, hour, minute, timezone },
     default_budget: input.default_budget,
     user_ids: [...input.user_ids],
     overrides: input.overrides.map(({ user_id, budget }) => ({ user_id, budget })),
     revision: input.revision,
     enabled: input.enabled,
+    ...(input.from_forms ? { from_forms: true } : {}),
+    ...(input.finish_published ? { finish_published: true } : {}),
   };
 }
 

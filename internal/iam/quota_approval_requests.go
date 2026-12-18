@@ -151,6 +151,14 @@ func (db *DB) CreateQuotaApprovalRequest(ctx context.Context, by Actor, org stri
 		if !ok || period.OrganizationID != org || period.UserID != by.ID {
 			return monthlyError("monthly_not_found", "period_id")
 		}
+		// 新版生效记录的提额必须走关联流程，禁止绕过部门余额与会签。
+		modern, err := s.SQL("SELECT 1 FROM monthly_awards a JOIN monthly_forms f ON f.id=a.form_id WHERE f.studio AND a.period_id=? AND a.user_id=?", period.ID, by.ID).Exist()
+		if err != nil {
+			return err
+		}
+		if modern {
+			return monthlyError("monthly_conflict", "workflow")
+		}
 		if !a.allows("quota.request", period.TeamID) {
 			return monthlyError("monthly_forbidden", "quota.request")
 		}

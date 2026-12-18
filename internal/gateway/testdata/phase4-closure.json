@@ -1,7 +1,7 @@
 {
   "baseline": "939e0d6c0ba174bd03d6dad4c1035da8bf0be8cd",
-  "reviewed_at": "2026-12-03",
-  "scope": "Catalog-owned management declarations (301) after integration of #229. Route main_status/observation retain the 939e0d6c historical audit; group conclusions and pending_prs track current integration separately. Candidate #231/#233/#235/#237/#239 cover the final 71 declarations. This inventory is not a production completion claim. Boundary review 2026-12-01: reconciliation contributes fifteen source/run/pricing/coverage/resolution routes and reconciliation-jobs contributes six queue/schedule routes, verified by cmd/regression/reconciliation_test.go, reconciliation_jobs_test.go and reconciliation_auth_test.go; models adds four deployment-price policy/reference/history/check routes; the historical catalog scope remains unchanged. Boundary review 2026-12-03: reconciliation additionally owns GET /reconciliation/runs/{id}/review-summary and GET /reconciliation/sources/{id}/period (seventeen module-only routes total). Their exact ownership is checked by TestReconciliationReadRouteOwnership; anonymous 401, non-admin 403, immutable evidence and period collection behavior are verified by cmd/regression/reconciliation_review_summary_test.go and reconciliation_period_test.go. Historical catalog declarations and conclusions remain unchanged.",
+  "reviewed_at": "2026-12-18",
+  "scope": "Catalog-owned management declarations (301) after integration of #229. Route main_status/observation retain the 939e0d6c historical audit; group conclusions and pending_prs track current integration separately. Candidate #231/#233/#235/#237/#239 cover the final 71 declarations. This inventory is not a production completion claim. Boundary review 2026-12-01: reconciliation contributes fifteen source/run/pricing/coverage/resolution routes and reconciliation-jobs contributes six queue/schedule routes, verified by cmd/regression/reconciliation_test.go, reconciliation_jobs_test.go and reconciliation_auth_test.go; models adds four deployment-price policy/reference/history/check routes; the historical catalog scope remains unchanged. Boundary review 2026-12-03: reconciliation additionally owns GET /reconciliation/runs/{id}/review-summary and GET /reconciliation/sources/{id}/period (seventeen module-only routes total). Their exact ownership is checked by TestReconciliationReadRouteOwnership; anonymous 401, non-admin 403, immutable evidence and period collection behavior are verified by cmd/regression/reconciliation_review_summary_test.go and reconciliation_period_test.go. Historical catalog declarations and conclusions remain unchanged. Boundary review 2026-12-18 (#312): the identity module additionally owns GET and POST /cycle-studio and POST /monthly-forms/{form_id}/export. See cmd/regression/cycle_studio_test.go, studio_batch_test.go and monthly_forms_test.go. The historical catalog scope is unchanged.",
   "groups": {
     "access-vector": {
       "title": "访问组与向量库配置",
@@ -5506,7 +5506,7 @@
   "module_only_counts": {
     "access": 2,
     "directory": 43,
-    "identity": 72,
+    "identity": 75,
     "ingress": 2,
     "models": 22,
     "prefs": 5,

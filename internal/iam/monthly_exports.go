@@ -41,6 +41,22 @@ func monthlyExportAction(kind string) (string, error) {
 // CreateMonthlyExport 按实时权限产生完整且不可变的报表快照；选择表和用量表使用各自动作，不沿用查看权限。
 // 返回版本化 JSON 数据供 HTTP 编码为 XLSX；包含未填与零用量员工，记录审计但不修改任何预算。
 func (db *DB) CreateMonthlyExport(ctx context.Context, by Actor, formID, kind string) (*MonthlyExport, error) {
+	return db.createMonthlySnapshot(ctx, by, formID, kind, nil)
+}
+
+// CreateFilteredMonthlyExport 按前台当前筛选到的人员生成独立快照，调用者仍需独立导出权限。
+// 拒绝空列表和重复编号，不能让一次范围错误降级成导出全员。
+func (db *DB) CreateFilteredMonthlyExport(ctx context.Context, by Actor, formID, kind string, ids []string) (*MonthlyExport, error) {
+	valid, err := monthlyIDs(ids, 1000, "user_ids")
+	if err != nil || len(valid) == 0 {
+		return nil, monthlyError("monthly_invalid", "user_ids")
+	}
+	return db.createMonthlySnapshot(ctx, by, formID, kind, valid)
+}
+
+// createMonthlySnapshot 在同一事务内重读导出范围并构造选择或用量快照。
+// ids 为 nil 仅用于原有全量路径，指定员工有任意一人越权或已不在名单则整次拒绝。
+func (db *DB) createMonthlySnapshot(ctx context.Context, by Actor, formID, kind string, ids []string) (*MonthlyExport, error) {
 	action, err := monthlyExportAction(kind)
 	if err != nil {
 		return nil, err
@@ -57,6 +73,22 @@ func (db *DB) CreateMonthlyExport(ctx context.Context, by Actor, formID, kind st
 		entries, err := monthlyEntriesFor(s, f, a, action, false)
 		if err != nil {
 			return err
+		}
+		if ids != nil {
+			people := map[string]bool{}
+			for _, id := range ids {
+				people[id] = true
+			}
+			filtered := make([]MonthlyEntry, 0, len(ids))
+			for _, e := range entries {
+				if people[e.UserID] {
+					filtered = append(filtered, e)
+				}
+			}
+			if len(filtered) != len(ids) {
+				return monthlyError("monthly_forbidden", action)
+			}
+			entries = filtered
 		}
 		rows := make([]MonthlyExportRow, 0, len(entries))
 		for _, e := range entries {
@@ -88,6 +120,39 @@ func (db *DB) CreateMonthlyExport(ctx context.Context, by Actor, formID, kind st
 				opt := benefitOption(f, a.OptionID)
 				r.Executed = &opt
 				r.AppliedAt = a.AppliedAt
+			}
+		}
+		if f.Studio {
+			// 比较同一导出人、同类报表的上一版；只比较本次有权导出的行，不泄露已撤销范围。
+			var last monthlyExportRecord
+			ok, er := s.Where("form_id=? AND actor_id=? AND kind=?", f.ID, by.ID, kind).Desc("version").Get(&last)
+			if er != nil {
+				return er
+			}
+			prev := map[string]MonthlyExportRow{}
+			if ok {
+				var saved MonthlyExport
+				if er = json.Unmarshal([]byte(last.Snapshot), &saved); er != nil {
+					return er
+				}
+				for _, r := range saved.Rows {
+					prev[r.UserID] = r
+				}
+			}
+			for i := range rows {
+				r := &rows[i]
+				r.OriginalLabel = benefitOption(f, r.OriginalOption).Label
+				r.ReimburseNote = benefitOption(f, r.EffectiveOptionID).ReimbursementText
+				if r.Executed != nil {
+					r.ReimburseNote = r.Executed.ReimbursementText
+				}
+				r.Change = "version_new"
+				if old, found := prev[r.UserID]; found {
+					r.Change = "version_same"
+					if old.Revision != r.Revision || old.Verified != r.Verified || old.AppliedAt == nil && r.AppliedAt != nil || old.AppliedAt != nil && (r.AppliedAt == nil || !r.AppliedAt.Equal(*old.AppliedAt)) {
+						r.Change = "version_changed"
+					}
+				}
 			}
 		}
 		var version int64

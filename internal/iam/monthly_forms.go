@@ -3,6 +3,7 @@ package iam
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -56,10 +57,54 @@ func (db *DB) GetMonthlyForm(ctx context.Context, by Actor, id string) (*Monthly
 	if err != nil {
 		return nil, err
 	}
+	if f.Studio && f.Status == "draft" && a.covers("form.publish", f) {
+		if err = monthlyPreviewAudience(s, f, a); err != nil {
+			return nil, err
+		}
+	}
 	if err = monthlyVisibleForm(s, f, a); err != nil {
 		return nil, err
 	}
 	return f, nil
+}
+
+// monthlyPreviewAudience 仅用于单个有发布权的草稿详情。名单按实时组织过滤，跨团队不可见的冲突只提示成员；正式发布仍在写事务里复核。
+func monthlyPreviewAudience(s *xorm.Session, f *MonthlyForm, a *monthlyAccess) error {
+	people, err := monthlyMembers(s, f.OrganizationID, f.TeamIDs, f.UserIDs)
+	if err != nil {
+		return err
+	}
+	f.Preview = people
+	if !f.Linked || len(people) == 0 {
+		return nil
+	}
+	byID := map[string]MonthlyMember{}
+	ids := []string{}
+	for _, m := range people {
+		byID[m.ID] = m
+		ids = append(ids, m.ID)
+	}
+	var clashes []struct {
+		UID   string `xorm:"'uid'"`
+		Title string
+		Team  string
+	}
+	if err = s.Table("monthly_entries").Alias("e").Join("INNER", "monthly_forms p", "p.id=e.form_id").Select("e.user_id AS uid,p.title,e.team_id AS team").Where("p.organization_id=? AND (NOT p.studio OR p.linked) AND p.status='published' AND NOT p.voided AND p.period_start<? AND p.period_end>?", f.OrganizationID, f.PeriodEnd, f.PeriodStart).In("e.user_id", ids).Asc("e.user_id").Find(&clashes); err != nil {
+		return err
+	}
+	for _, c := range clashes {
+		m := byID[c.UID]
+		name := m.Name
+		if name == "" {
+			name = m.Email
+		}
+		title := c.Title
+		if c.Team != m.TeamID || !a.allows("form.read", c.Team) {
+			title = ""
+		}
+		f.Clashes = append(f.Clashes, MonthlyClash{Member: name, Form: title})
+	}
+	return nil
 }
 
 // validateMonthlyAudience 校验配置引用的团队和指定用户均在组织适用范围；发布前再次校验避免草稿过期扩权。
@@ -105,6 +150,9 @@ func (db *DB) CreateMonthlyForm(ctx context.Context, by Actor, orgID string, in 
 		if _, err = s.Insert(f); err != nil {
 			return err
 		}
+		if err = configureDraft(s, a, f, in, db.BudgetCycleNow()); err != nil {
+			return err
+		}
 		return writeAudit(s, by, Audit{Action: "monthly.form.create", ObjectType: "monthly_form", ObjectID: f.ID, Detail: map[string]any{"organization_id": orgID, "revision": f.Revision}})
 	})
 	if err != nil {
@@ -126,7 +174,22 @@ func (db *DB) UpdateDraftMonthlyForm(ctx context.Context, by Actor, id string, i
 			return err
 		}
 		next.OrganizationID = cur.OrganizationID
-		if ((cur.Linked || next.Linked) && !a.Admin) || !a.covers("form.write", cur) || !a.covers("form.write", next) {
+		if next.Studio != cur.Studio {
+			return monthlyError("monthly_conflict", "template_id")
+		}
+		// 绑定后仍可编辑标题和填报窗口。名单变更必须同时覆盖新旧范围的发放权限，
+		// 模板选项、改选截止和额度周期一律以已绑定的版本为准。
+		if cur.TemplateID != "" {
+			if !a.covers("cycle.confirm", cur) || !a.covers("cycle.confirm", next) {
+				return monthlyError("monthly_forbidden", "cycle.confirm")
+			}
+			if !cur.Linked || !cur.Studio || !reflect.DeepEqual(next.Options, cur.Options) || next.DefaultOptionID != cur.DefaultOptionID || next.ClosesAt.After(cur.PeriodStart) {
+				return monthlyError("monthly_conflict", "template_id")
+			}
+			next.Linked, next.TemplateID, next.ChangeUntil = true, cur.TemplateID, cur.ChangeUntil
+			next.PeriodStart, next.PeriodEnd, next.Month = cur.PeriodStart, cur.PeriodEnd, cur.Month
+		}
+		if ((cur.Linked || next.Linked) && cur.TemplateID == "" && !a.Admin) || !a.covers("form.write", cur) || !a.covers("form.write", next) {
 			return monthlyError("monthly_forbidden", "form.write")
 		}
 		if cur.Status != "draft" || cur.Revision != in.Revision {
@@ -140,6 +203,9 @@ func (db *DB) UpdateDraftMonthlyForm(ctx context.Context, by Actor, id string, i
 		next.Revision = cur.Revision + 1
 		next.CreatedAt = cur.CreatedAt
 		if _, err = s.ID(id).AllCols().Omit("created_at", "published_at").Update(next); err != nil {
+			return err
+		}
+		if err = configureDraft(s, a, next, in, db.BudgetCycleNow()); err != nil {
 			return err
 		}
 		return writeAudit(s, by, Audit{Action: "monthly.form.update", ObjectType: "monthly_form", ObjectID: id, Detail: map[string]any{"organization_id": cur.OrganizationID, "previous_revision": cur.Revision, "revision": next.Revision}})
@@ -158,7 +224,7 @@ func (db *DB) PublishMonthlyForm(ctx context.Context, by Actor, id string, revis
 		if err != nil {
 			return err
 		}
-		if (f.Linked && !a.Admin) || !a.covers("form.publish", f) {
+		if (f.Linked && !f.Studio && !a.Admin) || !a.covers("form.publish", f) {
 			return monthlyError("monthly_forbidden", "form.publish")
 		}
 		if f.Status != "draft" || f.Revision != revision {
@@ -179,17 +245,22 @@ func (db *DB) PublishMonthlyForm(ctx context.Context, by Actor, id string, revis
 				return err
 			}
 		}
+		if f.Linked && f.Studio {
+			if err = registerCycleAudience(s, f, members, a.covers("cycle.confirm", f)); err != nil {
+				return err
+			}
+		}
 		// 同一成员的已发布周期不得重叠；事务写锁保证两个并发发布不能都通过。
 		memberIDs := make([]string, 0, len(members))
 		for _, member := range members {
 			memberIDs = append(memberIDs, member.ID)
 		}
 		var overlaps int64
-		_, err = s.Table("monthly_entries").Alias("e").Join("INNER", "monthly_forms p", "p.id=e.form_id").Select("count(*)").Where("p.organization_id=? AND p.status='published' AND NOT p.voided AND p.period_start<? AND p.period_end>?", f.OrganizationID, f.PeriodEnd, f.PeriodStart).In("e.user_id", memberIDs).Get(&overlaps)
+		_, err = s.Table("monthly_entries").Alias("e").Join("INNER", "monthly_forms p", "p.id=e.form_id").Select("count(*)").Where("p.organization_id=? AND (NOT p.studio OR p.linked) AND p.status='published' AND NOT p.voided AND p.period_start<? AND p.period_end>?", f.OrganizationID, f.PeriodEnd, f.PeriodStart).In("e.user_id", memberIDs).Get(&overlaps)
 		if err != nil {
 			return err
 		}
-		if overlaps > 0 {
+		if overlaps > 0 && (!f.Studio || f.Linked) {
 			return monthlyError("monthly_conflict", "participants")
 		}
 		teams := []Team{}
@@ -251,8 +322,23 @@ func monthlyEntriesFor(s *xorm.Session, f *MonthlyForm, a *monthlyAccess, action
 	if len(rows) > 10000 {
 		return nil, monthlyError("monthly_participant_limit", "members")
 	}
+	// 生效后的更正走本人改选。列表与补录接口使用相同的发放记录，避免向经办人呈现无效按钮。
+	applied := map[string]string{}
+	if f.Studio && f.Linked && selfFallback {
+		var done []monthlyAward
+		if err := s.Where("form_id=? AND applied_at IS NOT NULL", f.ID).Find(&done); err != nil {
+			return nil, err
+		}
+		for _, aw := range done {
+			applied[aw.UserID] = aw.OptionID
+		}
+	}
 	for i := range rows {
 		monthlyDecorateEntry(f, a, &rows[i])
+		if plan, ok := applied[rows[i].UserID]; ok {
+			rows[i].AppliedOptionID = plan
+			rows[i].CanSupplement = false
+		}
 	}
 	return rows, nil
 }
@@ -314,6 +400,19 @@ func (db *DB) saveMonthlyEntry(ctx context.Context, by Actor, id, userID, option
 			if !a.allows("entry.supplement", e.TeamID) {
 				return monthlyError("monthly_forbidden", "entry.supplement")
 			}
+			// V2 在截止前由员工自行提交，历史表单保留原有代填能力。
+			if !supplementWindow(f, time.Now(), db.BudgetCycleNow()) {
+				return monthlyError("monthly_supplement_closed", "closes_at")
+			}
+			if f.Studio && f.Linked {
+				applied, er := s.Where("form_id=? AND user_id=? AND applied_at IS NOT NULL", id, userID).Exist(&monthlyAward{})
+				if er != nil {
+					return er
+				}
+				if applied || !db.BudgetCycleNow().Before(f.PeriodEnd) {
+					return monthlyError("monthly_conflict", "period")
+				}
+			}
 			if strings.TrimSpace(reason) == "" || utf8.RuneCountInString(reason) > 2000 {
 				return monthlyError("monthly_invalid", "reason")
 			}
@@ -335,15 +434,29 @@ func (db *DB) saveMonthlyEntry(ctx context.Context, by Actor, id, userID, option
 		if !slices.ContainsFunc(f.Options, func(o MonthlyOption) bool { return o.ID == optionID }) {
 			return monthlyError("monthly_invalid", "option_id")
 		}
+		// 未填者显式确认默认项属于补录。已有相同答案时不能因重复保存撤销既有排期。
+		if f.Studio && supplement && e.OptionID == optionID {
+			return monthlyError("monthly_conflict", "option_id")
+		}
 		before := e
 		now := time.Now()
+		e.Verified = false
+		// 补录只撤销此人的待生效确认。其余人员和历史发放记录保持不变。
+		if f.Studio && f.Linked && supplement {
+			if _, err = s.Exec("UPDATE cycle_dispatches SET state='superseded',updated_at=? WHERE form_id=? AND user_id=? AND state='scheduled'", now, id, userID); err != nil {
+				return err
+			}
+		}
+		if !supplement && f.Studio {
+			e.OriginalOption = optionID
+		}
 		e.OptionID = optionID
 		e.Source = source
 		e.Reason = reason
 		e.Revision++
 		e.UpdatedBy = by.ID
 		e.UpdatedAt = &now
-		if _, err = s.Where("form_id=? AND user_id=?", id, userID).Cols("option_id", "source", "reason", "revision", "updated_by", "updated_at").Update(&e); err != nil {
+		if _, err = s.Where("form_id=? AND user_id=?", id, userID).Cols("option_id", "original_option", "verified", "source", "reason", "revision", "updated_by", "updated_at").Update(&e); err != nil {
 			return err
 		}
 		if err = writeAudit(s, by, Audit{Action: "monthly.entry." + source, ObjectType: "monthly_entry", ObjectID: id + ":" + userID, TeamID: e.TeamID, Detail: map[string]any{"organization_id": f.OrganizationID, "form_id": id, "user_id": userID, "before": before, "after": e, "reason": reason}}); err != nil {

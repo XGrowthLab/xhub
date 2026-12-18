@@ -1,4 +1,10 @@
 export type MonthlyAction =
+  | "model.read"
+  | "cycle.confirm"
+  | "pool.request"
+  | "pool.read"
+  | "entry.verify"
+  | "workflow.manage"
   | "form.read"
   | "form.write"
   | "form.publish"
@@ -23,6 +29,9 @@ export interface MonthlyOrganization {
 }
 
 export interface MonthlyOption {
+  note?: string;
+  reimbursement_text?: string;
+  pool_usd?: number | null;
   reimbursement_usd?: number | null;
   id: string;
   label: string;
@@ -30,6 +39,11 @@ export interface MonthlyOption {
 }
 
 export interface MonthlyForm {
+  studio?: boolean;
+  preview?: { id: string; name: string; email: string; team_id?: string }[];
+  clashes?: { member: string; form?: string }[];
+  template_id?: string;
+  change_until?: string;
   linked?: boolean;
   voided?: boolean;
   id: string;
@@ -63,6 +77,9 @@ export interface MonthlyEntry {
   team_name: string;
   option_id: string;
   effective_option_id: string;
+  applied_option_id?: string;
+  verified?: boolean;
+  original_option?: string;
   source: "unfilled" | "self" | "supplement";
   revision: number;
   updated_at: string | null;
@@ -72,6 +89,8 @@ export interface MonthlyEntry {
 }
 
 export interface MonthlyRole {
+  expires_at?: string | null;
+  member_expiry?: Record<string, string | null>;
   id: string;
   organization_id: string;
   name: string;
@@ -90,6 +109,12 @@ export const monthlyActions: MonthlyAction[] = [
   "form.write",
   "form.publish",
   "entry.read",
+  "entry.verify",
+  "cycle.confirm",
+  "pool.read",
+  "pool.request",
+  "workflow.manage",
+  "model.read",
   "entry.supplement",
   "entry.export",
   "usage.export",

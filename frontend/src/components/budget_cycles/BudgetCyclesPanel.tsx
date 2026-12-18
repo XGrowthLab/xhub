@@ -12,7 +12,7 @@ import { BudgetCycleError, BudgetCycleWarnings } from "./Feedback";
 import { BridgePanel, TeamLimits } from "./Launch";
 import BudgetCycleSettings from "./Settings";
 import BudgetCycleOverview from "./Overview";
-import BudgetCycleExport from "./Export";
+
 import { formatBudgetCycleDate } from "./state";
 import type { BudgetCyclePolicy, BudgetCycleView } from "./types";
 
@@ -23,31 +23,41 @@ export default function BudgetCyclesPanel({
   organizationID,
   currentUserID,
   accessToken,
+  task,
   canExport = false,
+  teamNames = [],
 }: {
   organizationID: string;
   currentUserID?: string | null;
   accessToken: string;
+  task?: "overview" | "settings";
   canExport?: boolean;
+  teamNames?: { id: string; name: string }[];
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const client = useQueryClient();
   const queryKey = ["budget-cycles", accessToken, organizationID];
   const query = useQuery({ queryKey, queryFn: () => budgetCycleAPI.view(accessToken, organizationID), retry: false });
+  // 独立使用时保留旧入口；月度工作台按任务只显示一个面板。
   const [tab, setTab] = useState("overview");
+  const navigate = (value: string) => {
+    setTab(value);
+    setSavedNotice(false);
+  };
   const [savedNotice, setSavedNotice] = useState(false);
   const view = query.data;
-  const activeTab = tab === "settings" && !view?.can_manage ? "overview" : tab;
-
+  const activeTab = task ?? (view?.can_manage ? tab : "overview");
   /** 保存成功后使用服务器完整视图更新缓存；参数为真实返回值，不把预览当作生效结果，保留成功提示。 */
   const saved = (next: BudgetCycleView) => {
     client.setQueryData(queryKey, next);
+    void client.invalidateQueries({ queryKey: ["cycle-studio", accessToken, organizationID] });
     setSavedNotice(true);
   };
 
-  /** 刷新余额与当前打开的历史记录；没有写操作。仅标记尚未打开的历史缓存过期，不主动读取成员历史。 */
+  /** 刷新当前组织的余额、周期选择与工作区缓存；未挂载的查询只标记为过期。 */
   const refresh = () => {
     void query.refetch();
+    void client.invalidateQueries({ queryKey: ["cycle-studio", accessToken, organizationID] });
     void client.invalidateQueries({ queryKey: ["budget-cycle-history", accessToken, organizationID], exact: true });
   };
 
@@ -66,86 +76,112 @@ export default function BudgetCyclesPanel({
         </p>
       )}
       {view && !query.isError && (
-        <Tabs
-          className="min-w-0 gap-4"
-          value={activeTab}
-          onValueChange={(value) => {
-            setTab(String(value));
-            setSavedNotice(false);
-          }}
-        >
-          <MonthlyNavigation
-            label={t("budgetCycles.title")}
-            actions={
-              <>
-                {activeTab !== "settings" && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    title={t("budgetCycles.refresh")}
-                    onClick={refresh}
-                    aria-busy={query.isFetching}
-                  >
-                    <RefreshCw aria-hidden className={query.isFetching ? "motion-safe:animate-spin" : ""} />
-                    <span className={canExport ? "max-sm:sr-only" : undefined}>{t("budgetCycles.refresh")}</span>
-                  </Button>
-                )}
-                {canExport && <BudgetCycleExport accessToken={accessToken} organizationID={organizationID} />}
-              </>
-            }
-          >
-            <TabsTrigger value="overview">{t("budgetCycles.overview")}</TabsTrigger>
-            <TabsTrigger value="history">{t("budgetCycles.history")}</TabsTrigger>
-            {view.can_manage && <TabsTrigger value="settings">{t("budgetCycles.settings")}</TabsTrigger>}
-          </MonthlyNavigation>
-          {activeTab !== "history" && <RenewalStatus policy={view.policy} />}
-          <BudgetCycleWarnings codes={view.warnings} />
-          {(["overview", "history"] as const).map((key) => (
-            <TabsContent value={key} key={key}>
-              <BudgetCycleOverview
+        <Tabs className="min-w-0 gap-4" value={activeTab} onValueChange={(value) => navigate(String(value))}>
+          {!task && (
+            <MonthlyNavigation
+              label={t("budgetCycles.title")}
+              actions={
+                <>
+                  {activeTab === "overview" && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      title={t("budgetCycles.refresh")}
+                      onClick={refresh}
+                      aria-busy={query.isFetching}
+                    >
+                      <RefreshCw aria-hidden className={query.isFetching ? "motion-safe:animate-spin" : ""} />
+                      <span className={canExport ? "max-sm:sr-only" : undefined}>{t("budgetCycles.refresh")}</span>
+                    </Button>
+                  )}
+                </>
+              }
+            >
+              <TabsTrigger value="overview">{t("budgetCycles.overview")}</TabsTrigger>
+              {view.can_manage && <TabsTrigger value="settings">{t("budgetCycles.settings")}</TabsTrigger>}
+            </MonthlyNavigation>
+          )}
+          {!task && !view.policy?.manual_end && activeTab === "overview" && <RenewalStatus policy={view.policy} />}
+          {["overview", "settings"].includes(activeTab) && <BudgetCycleWarnings codes={view.warnings} />}
+          <TabsContent value="overview" className="space-y-3">
+            {task && (
+              <div className="flex justify-end">
+                <Button variant="outline" size="sm" onClick={refresh}>
+                  <RefreshCw size={15} />
+                  {t("budgetCycles.refresh")}
+                </Button>
+              </div>
+            )}
+            <BudgetCycleOverview
+              view={view}
+              organizationID={organizationID}
+              currentUserID={currentUserID}
+              accessToken={accessToken}
+              canExport={canExport}
+              onRefresh={refresh}
+              onConfigure={view.can_manage && !task ? () => navigate("settings") : undefined}
+            />
+            {activeTab === "overview" && (
+              <TeamLimits
                 view={view}
-                organizationID={organizationID}
                 currentUserID={currentUserID}
                 accessToken={accessToken}
-                historyOnly={key === "history"}
-                onRefresh={refresh}
-                onConfigure={view.can_manage ? () => setTab("settings") : undefined}
+                organizationID={organizationID}
+                refresh={refresh}
               />
-              {key === "overview" && (
-                <TeamLimits
-                  view={view}
-                  currentUserID={currentUserID}
-                  accessToken={accessToken}
-                  organizationID={organizationID}
-                  refresh={refresh}
-                />
-              )}
-            </TabsContent>
-          ))}
+            )}
+          </TabsContent>
           {view.can_manage && (
-            <TabsContent value="settings">
-              {view.policy?.enabled && (
-                <BridgePanel
-                  key={"launch" + view.policy.revision}
-                  view={view}
-                  accessToken={accessToken}
-                  organizationID={organizationID}
-                  refresh={refresh}
-                />
+            <TabsContent value="settings" className="space-y-4">
+              {view.policy && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4">
+                  <div className="space-y-1.5">
+                    <RenewalStatus policy={view.policy} />
+                  </div>
+                  {view.policy.stop_after && (
+                    <strong className="text-sm text-amber-700">
+                      {t("monthlyForms.studio.stopOn", {
+                        date: formatBudgetCycleDate(view.policy.stop_after, locale, "Asia/Shanghai"),
+                      })}
+                    </strong>
+                  )}
+                </div>
+              )}
+              {view.policy?.enabled && !!view.policy.user_ids.length && (
+                <details className="rounded-xl border bg-card p-4">
+                  <summary className="cursor-pointer text-sm font-medium">
+                    {t("monthlyForms.studio.legacyBridge")}
+                  </summary>
+                  <BridgePanel
+                    key={"launch" + view.policy.revision}
+                    view={view}
+                    accessToken={accessToken}
+                    organizationID={organizationID}
+                    refresh={refresh}
+                  />
+                </details>
               )}
               <BudgetCycleSettings
                 key={`${organizationID}-${view.policy?.revision ?? 0}`}
-                view={view}
+                view={{
+                  ...view,
+                  members: view.members.map((m) => ({
+                    ...m,
+                    team_name: teamNames.find((x) => x.id === m.team_id)?.name,
+                  })),
+                }}
                 organizationID={organizationID}
                 accessToken={accessToken}
                 onSaved={saved}
               />
             </TabsContent>
           )}
-          <p className="flex items-start gap-2 text-xs leading-5 text-muted-foreground">
-            <Info aria-hidden className="mt-0.5 size-4 shrink-0" />
-            {t("budgetCycles.parentHint")}
-          </p>
+          {activeTab === "overview" && (
+            <p className="flex items-start gap-2 text-xs leading-5 text-muted-foreground">
+              <Info aria-hidden className="mt-0.5 size-4 shrink-0" />
+              {t("budgetCycles.parentHint")}
+            </p>
+          )}
         </Tabs>
       )}
     </div>

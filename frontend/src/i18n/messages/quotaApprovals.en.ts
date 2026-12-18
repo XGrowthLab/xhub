@@ -24,7 +24,7 @@ export const quotaApprovals = {
   empty: "No requests yet.",
   emptyInbox: "No requests currently need your attention.",
   noPeriod: "There is no active allowance period available for a request.",
-  disabled: "Allowance requests are not enabled for this organization.",
+  disabled: "The legacy workflow is off. Return to Requests & approvals to manage new requests.",
   requestPermission:
     "You do not have permission to request an increase. Ask an organization administrator to assign the appropriate role.",
   details: "View request",
@@ -88,10 +88,10 @@ export const quotaApprovals = {
   delegationTitle: "Set an approval delegation",
   principal: "Original approver",
   delegate: "Delegate",
-  startsAt: "Starts at (UTC)",
-  endsAt: "Ends at (UTC, exclusive)",
+  startsAt: "Starts at (Beijing time)",
+  endsAt: "Ends at (Beijing time, exclusive)",
   delegationHint:
-    "Delegates handle the original approver’s requests only within the chosen teams and validity period. Both people must remain active and authorized. Enter dates in UTC.",
+    "Delegates handle the original approver’s requests only within the chosen teams and validity period. Both people must remain active and authorized. Enter dates in Beijing time.",
   allTeams: "All authorized teams in this organization",
   specificTeams: "Specific teams",
   scope: "Team scope",

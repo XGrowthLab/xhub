@@ -1,6 +1,7 @@
 export const pageDescriptionsEn = {
   reconciliation: "Compare supplier bills and pricing evidence",
   "monthly-forms": "Collect monthly choices and export submissions and usage reports",
+  "platform-permissions": "Manage roles, team access and approval workflows by organization",
   "model-providers": "Manage supplier connections and credentials",
   "route-templates": "Route templates, including the platform default. Organizations, teams and keys each select one.",
   "api-keys": "Manage virtual keys for API access and authentication",

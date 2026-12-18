@@ -10,17 +10,13 @@ import (
 	"xorm.io/xorm"
 )
 
-// checkLinkedPeriod 在发布时用服务器周期核对表单和真实受众；预览错位或名单未托管均不能生效，不修改配置。
+// checkLinkedPeriod 在发布时用服务器周期核对表单和真实受众；旧表仍检查固定名单，新表按发布快照登记，不修改配置。
 func checkLinkedPeriod(s *xorm.Session, f *MonthlyForm, members []MonthlyMember, now time.Time) error {
-	var p BudgetCyclePolicy
-	ok, err := s.ID(f.OrganizationID).Get(&p)
+	p, err := policyForStart(s, f.OrganizationID, f.PeriodStart, now)
 	if err != nil {
 		return err
 	}
-	if !ok || !p.Enabled || !p.NextRunAt.After(now) || !p.NextRunAt.Equal(f.PeriodStart) {
-		return monthlyError("monthly_cycle_mismatch", "period_start")
-	}
-	end, err := budgetCycleNext(p.NextRunAt, p.Schedule)
+	end, err := plannedCycleEnd(p)
 	if err != nil {
 		return err
 	}
@@ -28,7 +24,7 @@ func checkLinkedPeriod(s *xorm.Session, f *MonthlyForm, members []MonthlyMember,
 		return monthlyError("monthly_cycle_mismatch", "period_end")
 	}
 	for _, m := range members {
-		if m.TeamID == "" || !slices.Contains(p.UserIDs, m.ID) {
+		if m.TeamID == "" || (!f.Studio && !slices.Contains(p.UserIDs, m.ID)) {
 			return monthlyError("monthly_cycle_member", "user_ids")
 		}
 	}
@@ -76,6 +72,16 @@ func (db *DB) ChangeMonthlyLifecycle(ctx context.Context, by Actor, id string, i
 		now := time.Now().UTC().Truncate(time.Microsecond)
 		if f.Revision != in.Revision || !lifecycleAllowed(f, in.Action, now) {
 			return monthlyError("monthly_conflict", "status")
+		}
+		// 仅释放本表创建、从未执行且不属于旧固定名单的门禁，避免取消表单影响其他已生效成员。
+		if f.Studio && f.Linked && in.Action != "close" && now.Before(f.PeriodStart) {
+			if _, err = s.Exec(`DELETE FROM budget_cycle_enrollments b USING budget_cycle_policies p
+ WHERE b.organization_id=? AND b.starts_at=? AND p.organization_id=b.organization_id AND NOT jsonb_exists(p.user_ids,b.user_id)
+ AND b.user_id IN (SELECT user_id FROM monthly_entries WHERE form_id=?)
+ AND NOT EXISTS(SELECT 1 FROM budget_cycle_periods c WHERE c.user_id=b.user_id)
+ AND NOT EXISTS(SELECT 1 FROM monthly_forms m JOIN monthly_entries e ON e.form_id=m.id WHERE m.id<>? AND m.linked AND m.status='published' AND NOT m.voided AND e.user_id=b.user_id AND m.period_end>?)`, f.OrganizationID, f.PeriodStart, id, id, now); err != nil {
+				return err
+			}
 		}
 		cols := []string{"revision", "updated_at"}
 		previous := f.ClosesAt

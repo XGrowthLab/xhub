@@ -103,7 +103,7 @@ func quotaTree(s *xorm.Session) (map[string]*quotaNode, error) {
 		nodes["org:"+o.ID] = &quotaNode{ID: o.ID, Kind: "org", PeriodStart: o.BudgetPeriodStart, Limit: o.MaxBudget, Spend: o.Spend, RPM: o.RPMLimit, TPM: o.TPMLimit}
 	}
 	for _, t := range teams {
-		nodes["team:"+t.ID] = &quotaNode{ID: t.ID, Kind: "team", Parent: "org:" + t.OrganizationID, Limit: t.MaxBudget, Spend: t.Spend, RPM: t.RPMLimit, TPM: t.TPMLimit}
+		nodes["team:"+t.ID] = &quotaNode{ID: t.ID, Kind: "team", PeriodStart: t.BudgetPeriodStart, Parent: "org:" + t.OrganizationID, Limit: t.MaxBudget, Spend: t.Spend, RPM: t.RPMLimit, TPM: t.TPMLimit}
 	}
 	for _, u := range users {
 		nodes["user:"+u.ID] = &quotaNode{ID: u.ID, Kind: "user", PeriodStart: u.BudgetPeriodStart, Parent: parents[u.ID], Limit: u.MaxBudget, Spend: u.Spend, RPM: u.RPMLimit, TPM: u.TPMLimit}
@@ -181,6 +181,11 @@ func linkQuotaNodes(nodes map[string]*quotaNode) map[string]*quotaNode {
 // validateQuota 校验指定节点及祖先。参数 kind/id 标识修改对象；返回分配错误，事务调用方负责回滚。
 // 只验证受影响路径；直接修改对象仍不得低于自身消费与预占，递归兄弟节点允许历史软预算超支。
 func validateQuota(s *xorm.Session, kind, id string) error {
+	return validateQuotaLimit(s, kind, id, false)
+}
+
+// validateQuotaLimit 仅对已审批的二代改选以已结算金额判断个人降额。父级预留、速率和新增调用的准入不放宽。
+func validateQuotaLimit(s *xorm.Session, kind, id string, settledOnly bool) error {
 	nodes, err := quotaTree(s)
 	if err != nil {
 		return err
@@ -189,11 +194,12 @@ func validateQuota(s *xorm.Session, kind, id string) error {
 	if n == nil {
 		return ErrNotFound
 	}
+	settledSpend := n.Spend
 	if err := applyBudgetHolds(s, nodes); err != nil {
 		return err
 	}
 	// 保留直接修改对象的降额约束；仅递归扫描到的历史超支不阻塞此次分配。
-	if kind != "key" && n.Limit != nil && n.Spend > *n.Limit+1e-9 {
+	if kind != "key" && n.Limit != nil && n.Spend > *n.Limit+1e-9 && (!settledOnly || settledSpend > *n.Limit+1e-9) {
 		return ErrQuotaAllocation
 	}
 	for n != nil {
@@ -292,7 +298,7 @@ func quotaPath(nodes map[string]*quotaNode, target string, hot func(string, stri
 			if node.Kind == "key" {
 				ref = node.HotID
 			}
-			if (node.Kind == "org" || node.Kind == "user") && node.PeriodStart != nil {
+			if (node.Kind == "org" || node.Kind == "user" || node.Kind == "team") && node.PeriodStart != nil {
 				node.Spend += hot(node.Kind, ref, *node.PeriodStart)
 			} else {
 				node.Spend += hot(node.Kind, ref)

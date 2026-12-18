@@ -14,14 +14,14 @@ export interface BudgetCycleDraft {
   revision: number;
 }
 
-/** 从已保存策略生成独立编辑态；空策略默认每月一日 UTC 零时，但不自动选择员工。
+/** 从已保存策略生成独立编辑态；空策略默认每月一日北京零时，但不自动选择员工。
  * 设置页初始化调用，返回深复制列表，保存前仍必须显式预览，无预算写入。 */
 export function makeBudgetCycleDraft(policy: BudgetCyclePolicy | null): BudgetCycleDraft {
   if (!policy)
     return {
       day: 1,
       time: "00:00",
-      timezone: "UTC",
+      timezone: "Asia/Shanghai",
       defaultBudget: "1000",
       userIDs: [],
       overrides: {},
@@ -50,7 +50,7 @@ export function parseBudgetAmount(value: string): number | null {
 
 /** 检查本地配置的可见输入；返回翻译后缀或空串，后台仍是日历、成员及预算规则的最终裁决方。
  * 预览前执行；时区只校验格式支持，不在浏览器推算 DST 或未来生效边界。 */
-export function validateBudgetCycleDraft(draft: BudgetCycleDraft): string {
+export function validateBudgetCycleDraft(draft: BudgetCycleDraft, fromForms = false): string {
   const invalidDay = !Number.isInteger(draft.day) || draft.day < 0 || draft.day > 31;
   if (invalidDay || !/^([01]\d|2[0-3]):[0-5]\d$/.test(draft.time)) return "schedule";
   if (!draft.timezone || draft.timezone === "Local") return "timezone";
@@ -60,7 +60,11 @@ export function validateBudgetCycleDraft(draft: BudgetCycleDraft): string {
     return "timezone";
   }
   if (parseBudgetAmount(draft.defaultBudget) === null) return "amount";
-  if (!draft.userIDs.length || draft.userIDs.length > 1000 || new Set(draft.userIDs).size !== draft.userIDs.length)
+  if (
+    (!fromForms && !draft.userIDs.length) ||
+    draft.userIDs.length > 1000 ||
+    new Set(draft.userIDs).size !== draft.userIDs.length
+  )
     return "members";
   for (const userID of draft.userIDs) {
     if (!userID.trim()) return "members";

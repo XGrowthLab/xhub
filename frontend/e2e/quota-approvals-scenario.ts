@@ -88,11 +88,12 @@ export function registerQuotaApprovalsScenario(locale: Locale) {
       await login(page, user?.email ?? "admin", user?.password ?? MASTER, locale);
       await expect(page.getByRole("complementary").getByRole("link", { name: translate(locale, "nav.apiKeys"), exact: true })).toBeVisible();
     };
-    /** 通过控制台进入已授权组织的审批页；这里只切换视图，不通过API代替审批操作。 */
+    /** 在当前登录态下使用消息中心保留的旧审批深链打开指定组织，不携带授权信息。
+     * 等待旧审批页载入并验证返回新版入口，后续配置和审批仍在真实页面完成，测试结束由浏览器释放页面。 */
     const openApprovals = async (org: string) => {
-      await stableGoto(page, "/monthly-forms");
-      await page.getByRole("combobox", { name: mt("organization"), exact: true }).selectOption(org);
-      await page.getByRole("tab", { name: tr("title"), exact: true }).click();
+      await stableGoto(page, "/monthly-forms?view=approvals&organization_id=" + encodeURIComponent(org));
+      await expect(page.getByRole("tab", { name: mt("studio.requests"), exact: true })).toHaveAttribute("aria-selected", "true");
+      await expect(page.getByRole("button", { name: new RegExp(mt("studio.backInbox")) })).toBeVisible();
     };
     /** 在申请弹窗输入目标及原始原因，返回页面真实提交的申请；先测试客户端错误能清晰显示。 */
     const submit = async (target: number, reason: string, validate = false): Promise<ApprovalRecord> => {

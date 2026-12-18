@@ -1,0 +1,125 @@
+"use client";
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useSessionIdentity, CAPABILITIES } from "@/app/(dashboard)/hooks/sessionIdentity/useSessionIdentity";
+import { uiHref } from "@/utils/uiHref";
+import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
+import { monthlyAPI } from "@/lib/http/monthlyForms";
+import { ConsolePageHeader } from "@/components/console/ConsolePrimitives";
+import { Button } from "@/components/ui/button";
+import { MonthlySelect, MonthlyErrorNotice } from "@/components/monthly_forms/MonthlyControls";
+import MonthlyRoles from "@/components/monthly_forms/MonthlyRoles";
+import StudioPanel from "@/components/monthly_forms/StudioPanel";
+import { useStudioText, covers } from "@/components/monthly_forms/studio";
+
+/** 平台综合权限页。使用组织授权实时限制可见范围，URL 只作初选。切换组织时卸载编辑器和选人上下文，禁止沿用上个组织的草稿。 */
+export default function Permissions() {
+  const { accessToken } = useAuthorized(),
+    { s } = useStudioText();
+  // 模型列表的可见范围来自组织授权，只有平台管理员才额外展示前往团队配置页的入口。
+  const { data: session } = useSessionIdentity();
+  const admin = session?.capabilities?.includes(CAPABILITIES.platformAdmin);
+  const [orgId, setId] = useState(() =>
+    typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("organization_id") || "",
+  );
+  const [tab, setTab] = useState("");
+  const context = useQuery({
+    queryKey: ["monthly-context", accessToken],
+    queryFn: () => monthlyAPI.context(accessToken!),
+    enabled: !!accessToken,
+    refetchInterval: 30000,
+    retry: false,
+  });
+  const orgs =
+    context.data?.organizations.filter(
+      (o) => o.can_manage_roles || covers(o, "workflow.manage") || o.permissions.includes("model.read"),
+    ) ?? [];
+  const org = orgs.find((o) => o.id === orgId) ?? orgs[0];
+  const tabs = [
+    ...(org?.can_manage_roles ? ["roles"] : []),
+    ...(org && covers(org, "workflow.manage") ? ["flowLibrary"] : []),
+    ...(!admin && org?.permissions.includes("model.read") ? ["catalog"] : []),
+  ];
+  const current = tabs.includes(tab) ? tab : tabs[0],
+    show = current === "flowLibrary";
+  const forms = useQuery({
+    queryKey: ["monthly-forms", accessToken, org?.id, false],
+    queryFn: () => monthlyAPI.forms(accessToken!, org!.id, false),
+    enabled: !!accessToken && show,
+    retry: false,
+  });
+  return (
+    <main className="monthly-surface mx-auto max-w-6xl space-y-5 p-5 sm:p-7">
+      <ConsolePageHeader
+        title={s("platform")}
+        description={s("permissionsTip")}
+        actions={
+          org && (
+            <label className="flex min-w-0 flex-wrap items-center gap-2 text-sm text-muted-foreground">
+              {s("scopeOrg")}
+              {orgs.length === 1 ? (
+                <strong className="rounded-lg border bg-card px-3 py-2 font-medium text-foreground">{org.name}</strong>
+              ) : (
+                <MonthlySelect
+                  aria-label={s("scopeOrg")}
+                  className="w-56"
+                  value={org.id}
+                  onChange={(e) => {
+                    setId(e.target.value);
+                    setTab("");
+                  }}
+                >
+                  {orgs.map((o) => (
+                    <option value={o.id} key={o.id}>
+                      {o.name}
+                    </option>
+                  ))}
+                </MonthlySelect>
+              )}
+            </label>
+          )
+        }
+      />
+      <MonthlyErrorNotice error={context.error || forms.error} />
+      {!org ? (
+        <p role="status">{s(context.isPending ? "loading" : "denied")}</p>
+      ) : (
+        accessToken && (
+          <>
+            <div className="grid w-fit max-w-full grid-cols-1 gap-1 rounded-xl border bg-muted/50 p-1 sm:grid-flow-col sm:auto-cols-fr sm:grid-cols-none">
+              {tabs.map((k) => (
+                <Button
+                  key={k}
+                  variant="ghost"
+                  size="sm"
+                  className="h-9 min-w-32 px-4 text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm"
+                  onClick={() => setTab(k)}
+                  aria-pressed={current === k}
+                >
+                  {s(k)}
+                </Button>
+              ))}
+            </div>
+            <div className="monthly-arrival space-y-5" key={current}>
+              {current === "catalog" && <StudioPanel mode="catalog" key={org.id} org={org} accessToken={accessToken} />}
+              {current === "roles" && admin && (
+                <a
+                  className="inline-flex items-center text-sm font-medium text-primary hover:underline"
+                  href={uiHref("teams")}
+                >
+                  {s("teamSettings")} →
+                </a>
+              )}
+              {show && (
+                <StudioPanel key={org.id} mode="flow" org={org} accessToken={accessToken} forms={forms.data?.forms} />
+              )}
+              {current === "roles" && org.can_manage_roles && (
+                <MonthlyRoles key={org.id} organization={org} accessToken={accessToken} />
+              )}
+            </div>
+          </>
+        )
+      )}
+    </main>
+  );
+}
