@@ -551,3 +551,145 @@ it("blocks overlapping windows and requires a fresh preview after an edit", asyn
   expect(Date.parse(command.manual_start)).toBe(Date.parse(b));
   expect(Date.parse(command.manual_end)).toBe(Date.parse(c) + 60000);
 });
+
+/** 表单级流程只允许关联同类表单。切换触发类型需清空旧范围和试算，保存时须使用最新版本并带上原关联。使用内存工作区，公共钩子清理。 */
+it("links the latest matching approval flow without carrying the previous form to a different trigger", async () => {
+  const steps = ticket.payload.steps!;
+  const first = { id: "t1", kind: "flow", name: "Team review", version: 1, spec: { steps } };
+  const second = {
+    id: "t2",
+    kind: "flow",
+    name: "Extra review",
+    version: 1,
+    spec: { steps: [{ ...steps[0], threshold: 25, reimbursement: true }] },
+  };
+  const form = { id: "f1", title: "Product", month: "2027-02", studio: true, linked: true } as MonthlyForm;
+  const s = mountTask(
+    "flow",
+    {
+      templates: [first, second, { ...second, id: "t3", version: 2 }],
+      links: [{ scope: "form:f1", trigger: "change", template: "t1" }],
+    },
+    "en",
+    {
+      forms: [
+        form,
+        { ...form, id: "survey", title: "Office survey", linked: false },
+        { ...form, id: "void", title: "Withdrawn", voided: true },
+      ],
+    },
+  );
+  const trigger = await screen.findByLabelText(s("trigger"));
+  const scope = screen.getByLabelText(s("scope"));
+  const flow = screen.getByLabelText(s("chooseFlow"));
+  expect(within(scope).queryByText(/Office survey|Withdrawn/)).not.toBeInTheDocument();
+  expect(within(flow).getByText("Extra review")).toHaveValue("t3");
+  fireEvent.change(scope, { target: { value: "form:f1" } });
+  fireEvent.change(flow, { target: { value: "t3" } });
+  fireEvent.change(screen.getByLabelText(s("flowTrial")), { target: { value: "50" } });
+  fireEvent.click(screen.getByLabelText(s("trialExpense")));
+  expect(screen.getByRole("button", { name: s("link") })).toBeEnabled();
+  fireEvent.change(trigger, { target: { value: "archive" } });
+  expect(scope).toHaveValue("org");
+  expect(flow).toHaveValue("");
+  expect(within(scope).getByText(/Office survey/)).toBeInTheDocument();
+  expect(within(scope).queryByText(/Product/)).not.toBeInTheDocument();
+  expect(api.operate).not.toHaveBeenCalled();
+  fireEvent.change(trigger, { target: { value: "change" } });
+  fireEvent.change(scope, { target: { value: "form:f1" } });
+  fireEvent.change(flow, { target: { value: "t3" } });
+  expect(screen.getByLabelText(s("flowTrial"))).toHaveValue(0);
+  expect(screen.getByLabelText(s("trialExpense"))).not.toBeChecked();
+  fireEvent.click(screen.getByRole("button", { name: s("link") }));
+  await waitFor(() =>
+    expect(api.operate).toHaveBeenCalledWith(
+      "sample",
+      expect.objectContaining({
+        action: "link",
+        kind: "change",
+        form: "f1",
+        template: "t3",
+        previous: "t1",
+        organization_id: "org",
+      }),
+    ),
+  );
+});
+
+/** 方案模板把网关金额、报销说明和计入池金额分开。验证空金额阻止保存、显式零额度可作默认项，新增再删除选项不更改默认项。每例卸载清理。 */
+it("keeps zero gateway amounts, pool contributions and expense descriptions distinct in a plan", async () => {
+  const s = mountTask("plans", {}, "zh-CN");
+  fireEvent.click(await screen.findByRole("button", { name: s("newplan") }));
+  fireEvent.change(screen.getByLabelText(s("name")), { target: { value: "Operations" } });
+  fireEvent.change(screen.getByLabelText(s("label") + " 1"), { target: { value: "Gateway" } });
+  fireEvent.change(screen.getByLabelText(s("label") + " 2"), { target: { value: "Receipt only" } });
+  const amounts = screen.getAllByLabelText(s("usd"));
+  fireEvent.change(amounts[0], { target: { value: "300" } });
+  fireEvent.change(amounts[1], { target: { value: "0" } });
+  fireEvent.change(screen.getAllByLabelText(s("reimbursement_text"))[1], { target: { value: "Receipt required" } });
+  fireEvent.click(screen.getAllByLabelText(s("def"))[1]);
+  const save = screen.getByRole("button", { name: s("saveConfig") });
+  expect(save).toBeEnabled();
+  fireEvent.click(screen.getByLabelText(s("poolOpt")));
+  expect(save).toBeDisabled();
+  const pools = screen.getAllByLabelText(s("poolAmount"));
+  fireEvent.change(pools[0], { target: { value: "500" } });
+  fireEvent.change(pools[1], { target: { value: "0" } });
+  fireEvent.click(screen.getByRole("button", { name: s("addOption") }));
+  expect(save).toBeDisabled();
+  const remove = screen.getAllByRole("button", { name: s("remove") });
+  expect(remove[1]).toBeDisabled();
+  fireEvent.click(remove[2]);
+  expect(save).toBeEnabled();
+  fireEvent.click(save);
+  await waitFor(() =>
+    expect(api.operate).toHaveBeenCalledWith(
+      "sample",
+      expect.objectContaining({
+        action: "template",
+        kind: "plan",
+        name: "Operations",
+        version: 0,
+        spec: {
+          default: "B",
+          options: [
+            expect.objectContaining({ id: "A", label: "Gateway", amount_usd: 300, pool_usd: 500 }),
+            expect.objectContaining({
+              id: "B",
+              label: "Receipt only",
+              amount_usd: 0,
+              pool_usd: 0,
+              reimbursement_text: "Receipt required",
+            }),
+          ],
+        },
+      }),
+    ),
+  );
+});
+
+/** 有改派权但无投票权的管理员不可将请求交回申请人或当前审批人，必须说明原因并提交带版本的替换关系。只发往接口替身，公共钩子清理。 */
+it("lets a manager reassign a pending reviewer without voting or assigning the applicant", async () => {
+  const s = mountTask("approvals", { tickets: [{ ...ticket, can_vote: false, can_manage: true }] });
+  fireEvent.click(await screen.findByText(s("reassign")));
+  const select = screen.getByLabelText(s("newHandler", { who: "Lee" }));
+  expect(within(select).queryByText(/Ada|Lee/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: s("approve") })).not.toBeInTheDocument();
+  fireEvent.change(select, { target: { value: "Jo" } });
+  const change = screen.getByRole("button", { name: s("replaceAction", { n: 1 }) });
+  expect(change).toBeDisabled();
+  fireEvent.change(screen.getByLabelText(s("reason")), { target: { value: "Leave cover" } });
+  fireEvent.click(change);
+  await waitFor(() =>
+    expect(api.operate).toHaveBeenCalledWith(
+      "sample",
+      expect.objectContaining({
+        action: "reassign",
+        id: "req",
+        version: 3,
+        reason: "Leave cover",
+        replacements: [{ from: "Lee", to: "Jo" }],
+      }),
+    ),
+  );
+});
