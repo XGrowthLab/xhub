@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// TestStudioBatch120 在私有数据库执行评审稿的 80+40 人分批样例；先确认 115 人，再修复归属和核实默认项，执行器反复运行不得重发。测试结束由 harness 清除整个 schema。
-func TestStudioBatch120(t *testing.T) {
+// TestMonthlyFormsStudioBatch120 在私有数据库执行评审稿的 80+40 人分批样例；先确认 115 人，再修复归属和核实默认项，执行器反复运行不得重发。测试结束由 harness 清除整个 schema。
+func TestMonthlyFormsStudioBatch120(t *testing.T) {
 	f := newCycleFixture(t)
 	h := f.h
 	var ids, emails []string
@@ -133,8 +133,8 @@ func TestStudioBatch120(t *testing.T) {
 	execute(selectTokens("waiting", -1, 5), 120, 69000, 18)
 }
 
-// TestStudioArchiveAndAccess 通过只收集表单验证归档审批、过期授权、授权团队、跨组织拒绝、下载差异与无额度副作用；由私有 schema 回收。
-func TestStudioArchiveAndAccess(t *testing.T) {
+// TestMonthlyFormsStudioArchiveAndAccess 通过只收集表单验证归档审批、过期授权、授权团队、跨组织拒绝、下载差异与无额度副作用；由私有 schema 回收。
+func TestMonthlyFormsStudioArchiveAndAccess(t *testing.T) {
 	f := newCycleFixture(t)
 	h := f.h
 	b := monthlyFormBody(f.org, true)

@@ -134,7 +134,7 @@ export function registerMonthlyFormsScenario(locale: Locale) {
       const title = "Choose your AI benefit " + prefix;
       const description = "Original 中文说明 must stay unchanged";
       const now = new Date();
-      const start = new Date(now.getTime() + 2 * 86400000);
+      const start = new Date(now.getTime() + 86400000);
       // 在隔离浏览器里选用控制台本身作为网关地址，复现同域部署。经真实 Next 代理和网关读取两种列表，
       // 不拦截请求。下次整页跳转前恢复初始地址，使后续员工路径也覆盖常规的分域或 /gw 配置。
       const previousWorker = await page.evaluate(() => localStorage.getItem("litellm_worker_url"));
@@ -157,11 +157,13 @@ export function registerMonthlyFormsScenario(locale: Locale) {
           expect(new URL(response.url()).pathname).toBe("/gw/monthly-forms");
           expect((await response.json()).forms).toEqual([]);
         };
-        await expectList(true, () => stableGoto(page, "/?page=monthly-forms&source=monthly-bookmark"));
+        // 管理员从收集页进入，显式切换本人视角再返回，验证两个查询都走同源代理。
+        await expectList(false, () => stableGoto(page, "/?page=monthly-forms&source=monthly-bookmark"));
         await expect(page).toHaveURL(/\/ui\/monthly-forms\/?\?source=monthly-bookmark$/);
         await expect(page.getByRole("heading", { name: tr("title"), exact: true })).toBeVisible();
-        await expect(page.getByText(tr("emptyMine"), { exact: true })).toBeVisible();
         await page.getByRole("combobox", { name: tr("organization"), exact: true }).selectOption(organization);
+        await expectList(true, () => page.getByRole("tab", { name: tr("mine"), exact: true }).click());
+        await expect(page.getByText(tr("emptyMine"), { exact: true })).toBeVisible();
         await expectList(false, () => page.getByRole("tab", { name: tr("collection"), exact: true }).click());
         await expect(page.getByText(tr("empty"), { exact: true })).toBeVisible();
       } finally {
@@ -174,15 +176,12 @@ export function registerMonthlyFormsScenario(locale: Locale) {
       const editor = page.getByRole("dialog", { name: tr("newForm"), exact: true });
       await editor.getByLabel(tr("titleField"), { exact: true }).fill(title);
       await editor.getByLabel(tr("descriptionField"), { exact: true }).fill(description);
-      await editor.getByLabel(tr("month"), { exact: true }).fill(monthlyUTC(start).slice(0, 7));
-      await editor.getByLabel(tr("timezone"), { exact: true }).fill("Asia/Shanghai");
-      for (const [field, date] of [
-        ["opensAt", new Date(now.getTime() - 86400000)],
-        ["closesAt", new Date(now.getTime() + 86400000)],
-        ["periodStart", start],
-        ["periodEnd", new Date(start.getTime() + 30 * 86400000)],
-      ] as const)
-        await editor.getByLabel(tr(field), { exact: true }).fill(monthlyUTC(date));
+      // 独立收集不关联周期，服务端应保存北京时间窗口，并从截止时刻生成归档区间。
+      await expect(editor.getByLabel(tr("timezone"), { exact: true })).toHaveCount(0);
+      await expect(editor.getByLabel(tr("periodStart"), { exact: true })).toHaveCount(0);
+      await editor.getByLabel(tr("opensAt"), { exact: true }).fill(monthlyUTC(new Date(now.getTime() - 86400000)));
+      await editor.getByLabel(tr("closesAt"), { exact: true }).fill(monthlyUTC(start));
+      await editor.getByRole("radio", { name: tr("optionDefault", { index: 1 }), exact: true }).check();
       await editor.getByLabel(tr("optionLabel", { index: 1 }), { exact: true }).fill("Company gateway");
       await editor.getByLabel(tr("optionLabel", { index: 2 }), { exact: true }).fill("工具报销");
       const draft = (
@@ -194,7 +193,8 @@ export function registerMonthlyFormsScenario(locale: Locale) {
         )
       ).form;
       expect(new Date(draft.period_start).toISOString().slice(0,19)).toBe(start.toISOString().slice(0,19));
-      expect(draft.linked).toBe(false);
+      expect(draft).toMatchObject({ studio: true, linked: false, timezone: "Asia/Shanghai", default_option_id: "company" });
+      expect(Date.parse(draft.period_start)).toBe(Date.parse(draft.closes_at));
       await expect(editor).toBeHidden();
       await page.getByRole("button", { name: tr("publish"), exact: true }).click();
       const confirmation = page.getByRole("dialog");
@@ -218,15 +218,19 @@ export function registerMonthlyFormsScenario(locale: Locale) {
       });
 
       // 经真实UI创建角色、为每个动作选择范围并授权成员；财务本人所属团队不自动扩大范围。
-      await page.getByRole("tab", { name: tr("roles"), exact: true }).click();
+      await page.getByRole("main").getByRole("link", { name: tr("studio.platform"), exact: true }).click();
+      await expect(page).toHaveURL(new RegExp("platform-permissions/?" + "[?]organization_id=" + encodeURIComponent(organization)));
       await page.getByRole("button", { name: tr("createRole"), exact: true }).click();
       const roleEditor = page.getByRole("dialog", { name: tr("createRole"), exact: true });
       await roleEditor.getByLabel(tr("roleName"), { exact: true }).fill("Scoped finance");
       for (const action of ["form.read", "entry.read", "entry.supplement", "entry.export", "usage.export"]) {
         const actionName = tr(`permission.${action.replace(".", "_")}`);
         await roleEditor.getByRole("checkbox", { name: actionName, exact: true }).check();
-        if (!["form.read", "entry.read"].includes(action)) {
-          const scope = roleEditor.getByRole("group", { name: tr("roleScope", { action: actionName }), exact: true });
+        const scope = roleEditor.getByRole("group", { name: tr("roleScope", { action: actionName }), exact: true });
+        // 新角色默认不授予任何团队。显式授予组织只读，写入和导出仍限设计团队。
+        if (["form.read", "entry.read"].includes(action)) {
+          await scope.getByRole("radio", { name: tr("allTeams"), exact: true }).check();
+        } else {
           await scope.getByRole("radio", { name: tr("specificTeams"), exact: true }).check();
           await scope.getByRole("checkbox", { name: prefix + "-design", exact: true }).check();
         }
@@ -240,6 +244,9 @@ export function registerMonthlyFormsScenario(locale: Locale) {
         )
       ).role;
       await expect(roleEditor).toBeHidden();
+      // 从旧书签重新进入平台管理，核实同一组织的真实角色和成员操作仍可用。
+      await stableGoto(page, "/?page=platform-permissions&organization_id=" + encodeURIComponent(organization));
+      await expect(page).toHaveURL(new RegExp("platform-permissions/?[?]organization_id=" + encodeURIComponent(organization)));
       await page
         .getByRole("region", { name: "Scoped finance", exact: true })
         .getByRole("button", { name: tr("assignMembers"), exact: true })
@@ -260,7 +267,7 @@ export function registerMonthlyFormsScenario(locale: Locale) {
       // 普通员工只查本人权限，不显示角色维护入口。两个语言版本均检查组织管理员申请指引。
       await page.getByText(tr("ownAccess"), {exact:true}).click();
       await expect(page.getByText(tr("ownHelp"), {exact:true})).toBeVisible();
-      await expect(page.getByRole("tab", {name:tr("roles"),exact:true})).toHaveCount(0);
+      await expect(page.getByRole("link", { name: tr("studio.platform"), exact: true })).toHaveCount(0);
       await selectForm(draft.id);
       await expect(page.getByText(title, { exact: true })).toBeVisible();
       await expect(page.getByText(description, { exact: true })).toBeVisible();

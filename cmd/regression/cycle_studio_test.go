@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// TestCycleStudioDispatch 从隔离组织建立两套方案，用真实管理接口验证冲突、撤权、等待、补发、重试、会签及数据范围。测试域时钟和所有表由 harness 回收。
-func TestCycleStudioDispatch(t *testing.T) {
+// TestBudgetCycleStudioDispatch 从隔离组织建立两套方案，用真实管理接口验证冲突、撤权、等待、补发、重试、会签及数据范围。测试域时钟和所有表由 harness 回收。
+func TestBudgetCycleStudioDispatch(t *testing.T) {
 	f := newCycleFixture(t)
 	h := f.h
 	input := f.input()

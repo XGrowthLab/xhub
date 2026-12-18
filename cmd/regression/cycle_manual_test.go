@@ -2,8 +2,8 @@ package regression
 
 import "testing"
 
-// TestCycleStudioManualForms 通过真实 HTTP 和隔离数据库验证人员模板授权与幂等、建表事务、发布锁、到期暂停和非整月关账。harness 自动清理。
-func TestCycleStudioManualForms(t *testing.T) {
+// TestBudgetCycleStudioManualForms 通过真实 HTTP 和隔离数据库验证人员模板授权与幂等、建表事务、发布锁、到期暂停和非整月关账。harness 自动清理。
+func TestBudgetCycleStudioManualForms(t *testing.T) {
 	f := newCycleFixture(t)
 	h := f.h
 	input := f.input()
@@ -110,8 +110,8 @@ func manualDraftBody(f *cycleFixture, end string) map[string]any {
 	return b
 }
 
-// TestCycleStudioManualTransition 模拟原有自动续期组织已发布下期表单。切换只保留精确匹配的日期和发布名单，不续发未入选的固定人员；harness 回收数据库。
-func TestCycleStudioManualTransition(t *testing.T) {
+// TestBudgetCycleStudioManualTransition 模拟原有自动续期组织已发布下期表单。切换只保留精确匹配的日期和发布名单，不续发未入选的固定人员；harness 回收数据库。
+func TestBudgetCycleStudioManualTransition(t *testing.T) {
 	f := newCycleFixture(t)
 	h := f.h
 	legacy := f.input()
@@ -139,8 +139,8 @@ func TestCycleStudioManualTransition(t *testing.T) {
 	}
 }
 
-// TestCycleStudioMultiplePeriods 在隔离库通过接口倒序发布两个手工期次，验证组合模板、未填默认、整表确认、间隔关账和按表归因。harness 自动回收组织与数据。
-func TestCycleStudioMultiplePeriods(t *testing.T) {
+// TestBudgetCycleStudioMultiplePeriods 在隔离库通过接口倒序发布两个手工期次，验证组合模板、未填默认、整表确认、间隔关账和按表归因。harness 自动回收组织与数据。
+func TestBudgetCycleStudioMultiplePeriods(t *testing.T) {
 	f := newCycleFixture(t)
 	h := f.h
 	const a = "2027-02-15T00:00:00Z"

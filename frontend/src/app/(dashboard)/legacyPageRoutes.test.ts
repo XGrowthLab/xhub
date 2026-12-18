@@ -5,6 +5,13 @@ import { legacyPageRedirectHref } from "./legacyPageRoutes";
 const redirect = (query: string) => legacyPageRedirectHref(new URLSearchParams(query));
 
 describe("legacyPageRedirectHref", () => {
+  /** 权限书签仅匹配准确页名，保留编码后的组织参数，避免切换到默认组织。纯函数验证，无需清理。 */
+  it("keeps the organization when opening the access management bookmark", () => {
+    expect(redirect("page=platform-permissions&organization_id=org%2B1")).toBe(
+      "/ui/platform-permissions?organization_id=org%2B1",
+    );
+    expect(redirect("page=platform-permissions-private")).toBeNull();
+  });
   /** 月度填报首页书签应进入独立页面，保留业务查询且不接受近似入口；前置纯查询参数，无外部资源或清理。 */
   it("opens monthly form bookmarks without dropping unrelated query parameters", () => {
     const original = new URLSearchParams("page=monthly-forms&organization_id=org%2B1&source=bookmark");

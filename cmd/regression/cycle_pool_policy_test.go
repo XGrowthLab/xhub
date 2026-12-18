@@ -6,8 +6,8 @@ import (
 	"time"
 )
 
-// TestCycleStudioPoolPolicy 在隔离组织实际切换累计、固定和按方案汇总三种来源，验证越权、行版本、旧入口保护、迟到消费及恢复；harness 删除测试库。
-func TestCycleStudioPoolPolicy(t *testing.T) {
+// TestBudgetCycleStudioPoolPolicy 在隔离组织实际切换累计、固定和按方案汇总三种来源，验证越权、行版本、旧入口保护、迟到消费及恢复；harness 删除测试库。
+func TestBudgetCycleStudioPoolPolicy(t *testing.T) {
 	f := newCycleFixture(t)
 	h := f.h
 	h.ok("POST", "/team/update", f.admin, map[string]any{"team_id": f.team, "max_budget": 1200})
@@ -93,8 +93,8 @@ func TestCycleStudioPoolPolicy(t *testing.T) {
 	}
 }
 
-// TestCycleStudioCalendarOnly 在真实路由发布仅按表选人的方案，验证停用预览、延后停用、当期未确认门禁和下期停止；harness 回收所有记录。
-func TestCycleStudioCalendarOnly(t *testing.T) {
+// TestBudgetCycleStudioCalendarOnly 在真实路由发布仅按表选人的方案，验证停用预览、延后停用、当期未确认门禁和下期停止；harness 回收所有记录。
+func TestBudgetCycleStudioCalendarOnly(t *testing.T) {
 	f := newCycleFixture(t)
 	h := f.h
 	input := f.input()
