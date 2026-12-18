@@ -161,7 +161,8 @@ export default function ManualCycle({
   );
 }
 
-/** 管理员编辑一段起止时间。检查关联表单后先预览再保存，日期变化清空凭据，冲突和出错时保留输入供核对。 */
+/** 供周期模板页展示未来排期与编辑器。组织、令牌和两份快照由父组件提供，建方案、开始编辑和保存后分别通知父组件。
+ * 已生效的区间仅用于建议新日期和判断重叠。编辑日期清空预览，校验失败保留输入，只有明确保存才写入排期。 */
 function CalendarEditor({
   org,
   accessToken,
@@ -210,14 +211,14 @@ function CalendarEditor({
     previewed(null);
     setError(null);
   }
-  // 每人都有一条台账。日历只显示不同区间，并优先列出最近到期的额度。
+  // 多名成员可共用一个区间。去重后的生效区间只参与新建日期建议和重叠提示。
   const active = Array.from(
     new Map(
       view.periods
         .filter((p) => Date.parse(p.start_at) <= now && Date.parse(p.end_at) > now)
         .map((p) => [windowKey(p.start_at, p.end_at), { start: p.start_at, end: p.end_at }]),
     ).values(),
-  ).sort((a, b) => Date.parse(a.end) - Date.parse(b.end));
+  );
   const input = manualPeriodInput(from, to, view.policy?.revision ?? 0, now);
   const overlap = !legacy && overlapsWindow(input, [...active, ...periods], target);
   const sameDates =
@@ -271,14 +272,6 @@ function CalendarEditor({
           </Button>
         )}
       </div>
-      {active.map((row) => (
-        <div key={windowKey(row.start, row.end)} className="flex flex-wrap gap-x-5 gap-y-1 text-muted-foreground">
-          <span>{s("nowPeriod")}</span>
-          <span className="tabular-nums">
-            {date(row.start)} — {date(row.end)}
-          </span>
-        </div>
-      ))}
       {legacy && (
         <p className="rounded-xl border border-amber-300/50 bg-amber-50 p-3 leading-6 text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
           {s("manualLegacy")}

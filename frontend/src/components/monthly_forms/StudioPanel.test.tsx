@@ -495,6 +495,62 @@ it("recovers an inaccessible grant queue without accidentally issuing a request"
   expect(api.operate).not.toHaveBeenCalled();
 });
 
+/** 管理员已有两个生效区间，另有锁定和可编辑的未来期次。验证中英文列表省略本期，仍能判断与生效区间的重叠。
+ * 不合法的区间不得提交，取消时恢复原排期。网络用内存快照替代，afterEach 清理查询和组件。 */
+it.each(["zh-CN", "en"] as const)("shows only scheduled rows while retaining overlap checks in %s", async (locale) => {
+  const now = Date.now();
+  const activeStart = new Date(now - 86400000).toISOString();
+  const activeEnd = new Date(now + 4 * 86400000).toISOString();
+  const next = new Date(now + 7 * 86400000).toISOString();
+  const later = new Date(now + 14 * 86400000).toISOString();
+  const last = new Date(now + 21 * 86400000).toISOString();
+  cycle.view.mockResolvedValue({
+    can_manage: true,
+    periods: [
+      { start_at: activeStart, end_at: activeEnd },
+      { start_at: activeStart, end_at: new Date(now + 86400000).toISOString() },
+    ],
+  });
+  const schedule: Partial<Workspace> = {
+    next,
+    end: later,
+    windows: [
+      { start: next, end: later },
+      { start: later, end: last },
+    ],
+    rows: [{ ...baseRow, start: next, end: later }],
+  };
+  api.studio.mockResolvedValue(schedule);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  clients.add(client);
+  render(
+    <QueryClientProvider client={client}>
+      <I18nProvider initialLocale={locale}>
+        <ManualCycle accessToken="sample" org="org" onCollect={vi.fn()} />
+      </I18nProvider>
+    </QueryClientProvider>,
+  );
+  const s = (key: string) => translate(locale, "monthlyForms.studio." + key);
+  expect(await screen.findByText(baseRow.title)).toBeVisible();
+  expect(screen.queryByText(s("nowPeriod"))).not.toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: s("composeForPeriod") })).toHaveLength(2);
+  expect(screen.getByRole("button", { name: s("manualEdit") })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: s("manualCreate") }));
+  const from = screen.getByLabelText(s("manualFrom"));
+  const to = screen.getByLabelText(s("manualTo"));
+  // 两天后只和正在生效的长周期重叠，不与列表里的未来周期相交。
+  fireEvent.change(from, { target: { value: new Date(now + 2 * 86400000).toISOString().slice(0, 16) } });
+  fireEvent.change(to, { target: { value: new Date(now + 3 * 86400000).toISOString().slice(0, 16) } });
+  expect(screen.getByText(s("overlapWindow"))).toBeVisible();
+  fireEvent.change(to, { target: { value: "" } });
+  expect(screen.getByRole("alert")).toHaveTextContent(s("manualInvalid"));
+  expect(screen.getByRole("button", { name: translate(locale, "budgetCycles.preview") })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: translate(locale, "monthlyForms.cancel") }));
+  expect(screen.queryByText(s("nowPeriod"))).not.toBeInTheDocument();
+  expect(screen.getByText(baseRow.title)).toBeVisible();
+  expect(cycle.save).not.toHaveBeenCalled();
+});
+
 /** 新组织用北京时间手动建期，重叠区间可预览并说明扣款顺序，变更结束时间废弃首次校验。保存请求需携带组织和版本且无人员。 */
 it("allows overlapping windows and requires a fresh preview after an edit", async () => {
   const a = "2030-01-31T16:00:00Z",

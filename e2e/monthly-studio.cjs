@@ -2301,7 +2301,8 @@ async function completeTaskChecks() {
   ok("独立问卷填报到分团队归档，财务抄送脱敏、审批接口拒绝，额度和批次无变化");
 }
 /** 使用独立本机网关和空白验收库，覆盖员工填写、未填默认、零额度、叠加、只收集与三类审批。
- * 浏览器以真实角色提交，发放等待系统时钟，台账经授权接口读取。运行者须在结束后回收专用库。
+ * 浏览器以真实角色提交，发放等待系统时钟，台账经授权接口读取。双周期生效时核对模板页省略本期且不影响个人扣款。
+ * 页面或账单不符时抛错，由外层关闭浏览器，运行者在结束后回收专用库。
  */
 async function automaticIssueChecks() {
   const { plans, flow } = await seed();
@@ -2757,6 +2758,19 @@ async function automaticIssueChecks() {
   ok(
     "两个不同截止时间的周期叠加为 2000，网关首笔只扣先到期的短期，员工汇总与台账一致",
   );
+  // 两段额度确实同时生效后，重新打开管理员日历，避免对未加载或尚未生效的旧页面作否定断言。
+  const schedule = await pageAs("admin");
+  await tab(schedule, "周期模板");
+  await schedule.getByText(/尚未安排下一期/).waitFor();
+  assert.equal(await schedule.getByText("本期", { exact: true }).count(), 0);
+  assert(await button(schedule, "新建周期").isEnabled());
+  await button(schedule, "English").click();
+  await tab(schedule, "Cycle schedule");
+  await schedule.getByText(/No upcoming cycle/).waitFor();
+  assert.equal(await schedule.getByText("Current", { exact: true }).count(), 0);
+  assert(await button(schedule, "Create cycle").isEnabled());
+  await shot(schedule, "calendar-active-en");
+  ok("双周期同时有效时，中英文周期模板页均不列本期，保留新建入口和未来排期空态");
   await sleep(Math.max(0, shortEnd - Date.now() + 300));
   await probe("Check the surviving allowance after expiry.");
   const expired = await waitLedger(
