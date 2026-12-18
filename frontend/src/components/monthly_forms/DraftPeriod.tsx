@@ -1,7 +1,7 @@
 import { Input } from "@/components/ui/input";
 import { MonthlySelect } from "./MonthlyControls";
 import { PlanOptions } from "./TeamPlans";
-import { useStudioText, type ScheduleRange, type Template } from "./studio";
+import { windowKey, useStudioText, type ScheduleRange, type Template } from "./studio";
 import type { FormDraft } from "./formState";
 import type { MonthlyForm } from "./types";
 
@@ -53,7 +53,7 @@ export function DraftPeriod({
         {newLink && ranges.length > 0 && (
           <MonthlySelect
             aria-label={s("periodRange")}
-            value={period?.next ?? ""}
+            value={period ? windowKey(period.next, period.end) : ""}
             onChange={(e) => {
               choosePeriod(e.target.value);
             }}
@@ -62,7 +62,7 @@ export function DraftPeriod({
               {s(periodKey ? "expiredWindow" : "chooseWindow")}
             </option>
             {ranges.map((r) => (
-              <option key={r.start} value={r.start}>
+              <option key={windowKey(r.start, r.end)} value={windowKey(r.start, r.end)}>
                 {date(r.start)} — {date(r.end)}
               </option>
             ))}

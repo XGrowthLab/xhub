@@ -117,6 +117,7 @@ export type Ticket = {
   };
 };
 export type Workspace = {
+  balance?: { count: number; available: number; first_end?: string; first_amount: number };
   resources?: { team: string; name: string; models: string[] }[];
   windows?: ScheduleRange[];
   next?: string;
@@ -240,7 +241,7 @@ export function useStudioText() {
   return {
     locale,
     s: (key: string, params?: Record<string, string | number>) => t("monthlyForms.studio." + key, params),
-    date: (v?: string) => (v ? formatMonthlyDate(v, locale, "Asia/Shanghai") : "—"),
+    date: (v?: string) => (v ? formatMonthlyDate(v, locale, "Asia/Shanghai", new Date(v).getUTCSeconds() > 0) : "—"),
     money: (n: number) =>
       new Intl.NumberFormat(locale, {
         style: "currency",
@@ -267,7 +268,7 @@ export function rowOperation(row: Dispatch) {
 /** 返回筛选内允许提交的令牌，旧预检、未勾选、跨周期或不同动作的行均不纳入。 */
 export function tokensFor(rows: Dispatch[], picked: string[], operation: string) {
   const chosen = rows.filter((r) => picked.includes(r.token) && operation && rowOperation(r) === operation);
-  if (new Set(chosen.map((r) => r.start)).size > 1 || chosen.length > 1000) return [];
+  if (new Set(chosen.map((r) => windowKey(r.start, r.end))).size > 1 || chosen.length > 1000) return [];
   return chosen.map((r) => r.token);
 }
 /** 定位不可变版本，改名生成新模板，原名保存仅允许从当前最新版本递增。 */
@@ -283,11 +284,22 @@ export const hint = "text-sm leading-6 text-muted-foreground";
 export function calendarRanges(space?: Workspace): ScheduleRange[] {
   return space?.windows ?? (space?.next && space.end ? [{ start: space.next, end: space.end }] : []);
 }
-/** 选择已保存的时间。多期必须显式选择，已失效的期次不能静默回退到另一日期。 */
+/** 用完整起止时间标识下拉选项和草稿来源。历史记录无截止值时仅保留起点，不解析或更改原时区。 */
+export function windowKey(start: string, end?: string) {
+  return end ? start + "|" + end : start;
+}
+/** 依起止匹配已保存区间，等价时区允许复用。旧链接只给起点时须唯一命中，失效和歧义均留空请用户重选。 */
 export function selectWindow(list: ScheduleRange[], chosen: string) {
-  const fallback = list.length === 1 ? list[0] : undefined;
-  const hit = chosen ? list.find((w) => Date.parse(w.start) === Date.parse(chosen)) : fallback;
-  return hit ? { next: hit.start, end: hit.end } : undefined;
+  const parts = chosen.split("|");
+  if (parts.length > 2) return;
+  const matches = chosen
+    ? list.filter(
+        (w) =>
+          Date.parse(w.start) === Date.parse(parts[0]) &&
+          (parts.length === 1 || Date.parse(parts[1]) === Date.parse(w.end)),
+      )
+    : list;
+  return matches.length === 1 ? { next: matches[0].start, end: matches[0].end } : undefined;
 }
 /** 模板按名称取最新修订，原始列表仍用于查找历史关联与并发检测。 */
 export function latestTemplates(list: Template[], kind: string) {

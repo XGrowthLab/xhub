@@ -129,8 +129,8 @@ func budgetCycleReportRows(s *xorm.Session, a *monthlyAccess, orgID string, star
 		p.TotalBudget = p.BaseBudget + p.Adjustment
 		p.CanAdjust = false
 	}
-	// 使用记录的原始TS与组织关联，迟到入账也只进入其原始周期；时间范围另作交集，不能重算整期消费。
-	usage := s.Table("usage_events").Alias("e").Join("INNER", "budget_cycle_periods p", "p.user_id=e.user_id AND p.organization_id=e.organization_id AND e.ts>=p.start_at AND e.ts<p.end_at").Select("p.id AS period_id,e.user_id,e.team_id,max(e.team_alias) AS team_name,count(*) AS requests,coalesce(sum(e.prompt_tokens),0) AS prompt_tokens,coalesce(sum(e.completion_tokens),0) AS completion_tokens,coalesce(sum(e.cost),0) AS cost_usd").Where("e.organization_id=? AND e.ts>=? AND e.ts<?", orgID, start, end).In("p.id", periodIDs)
+	// 使用实际拆分金额，次数与 Token 只计一次，迟到入账也只进入其原始周期；时间范围另作交集，不能重算整期消费。
+	usage := s.Table("budget_cycle_usage").Alias("e").Join("INNER", "budget_cycle_periods p", "p.id=e.period_id").Select("p.id AS period_id,e.user_id,e.team_id,max(e.team_alias) AS team_name,sum(e.requests) AS requests,coalesce(sum(e.prompt_tokens),0) AS prompt_tokens,coalesce(sum(e.completion_tokens),0) AS completion_tokens,coalesce(sum(e.cost),0) AS cost_usd").Where("e.organization_id=? AND e.ts>=? AND e.ts<?", orgID, start, end).In("p.id", periodIDs)
 	if !all {
 		usage.In("e.team_id", teams)
 	}

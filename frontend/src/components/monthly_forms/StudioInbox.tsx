@@ -26,7 +26,7 @@ import {
 } from "./studio";
 import type { MonthlyForm } from "./types";
 
-/** 显示本人填报到执行之间的实际状态。仅有效期内已经生效的表单提供申请，不让旧额度冒充本期额度。 */
+/** 显示本人填报到执行之间的实际状态。同人多期显示汇总和优先扣款提示，申请仅改变本表所属周期。仅有效期内已经生效的表单提供申请，不让旧额度冒充本期额度。 */
 export function MyPlan({
   form,
   data,
@@ -57,6 +57,7 @@ export function MyPlan({
       }),
   });
   if (!r) return null;
+  const balance = r.own && r.state === "applied" ? data.balance : undefined;
   const pending = data.tickets.find(
     (t) => t.form === form.id && t.mine && t.kind === kind && ["pending", "failed"].includes(t.state),
   );
@@ -91,7 +92,22 @@ export function MyPlan({
           translate("noChoice")
         )}
       </p>
-      <p className={hint}>{explanation}</p>
+      {balance ? (
+        <div className="space-y-2 rounded-xl border border-primary/15 bg-primary/5 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-medium">{translate("combinedAvailable", { count: balance.count })}</span>
+            <strong className="text-xl tabular-nums text-primary">{money(balance.available)}</strong>
+          </div>
+          {balance.first_end && balance.first_amount > 0 && (
+            <p className="leading-6">
+              {translate("firstToSpend", { amount: money(balance.first_amount), date: date(balance.first_end) })}
+            </p>
+          )}
+          <p className={hint}>{translate("thisCycle", { from: date(r.start), to: date(r.end) })}</p>
+        </div>
+      ) : (
+        <p className={hint}>{explanation}</p>
+      )}
       {r.state === "applied" && r.own && (
         <dl className="grid grid-cols-1 gap-2 rounded-xl bg-muted/40 p-4 sm:grid-cols-3">
           <div>

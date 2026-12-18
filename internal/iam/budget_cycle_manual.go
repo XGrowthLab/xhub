@@ -8,7 +8,7 @@ import (
 
 // normalizeManualCycle 校验管理员的单次起止，按数据库精度统一成 UTC。仅在预览及保存请求中调用，拒绝混入固定发放或旧续期指令。
 func normalizeManualCycle(in *BudgetCycleInput) error {
-	if (in.AddWindow && in.ReplaceStart != nil) || in.ManualStart == nil || in.ManualEnd == nil || !in.FromForms || !in.Enabled || in.FinishPublished || len(in.UserIDs) > 0 || len(in.Overrides) > 0 || in.DefaultBudget != 0 || in.Schedule != (BudgetCycleSchedule{Timezone: "Asia/Shanghai"}) {
+	if (in.ReplaceEnd != nil && in.ReplaceStart == nil) || (in.AddWindow && in.ReplaceStart != nil) || in.ManualStart == nil || in.ManualEnd == nil || !in.FromForms || !in.Enabled || in.FinishPublished || len(in.UserIDs) > 0 || len(in.Overrides) > 0 || in.DefaultBudget != 0 || in.Schedule != (BudgetCycleSchedule{Timezone: "Asia/Shanghai"}) {
 		return monthlyError("monthly_invalid", "schedule")
 	}
 	start, end := in.ManualStart.UTC().Truncate(time.Microsecond), in.ManualEnd.UTC().Truncate(time.Microsecond)
@@ -28,13 +28,7 @@ func manualCyclePreview(s *xorm.Session, org string, old BudgetCyclePolicy, in B
 	if !start.After(now) {
 		return nil, monthlyError("monthly_invalid", "period_start")
 	}
-	overlap, err := s.Where("organization_id=? AND start_at<? AND end_at>?", org, end, start).Exist(new(BudgetCyclePeriod))
-	if err != nil {
-		return nil, err
-	}
-	if overlap || (old.ManualEnd != nil && old.Enabled && !old.EffectiveAt.After(now) && start.Before(*old.ManualEnd)) {
-		return nil, monthlyError("budget_cycle_conflict", "period_start")
-	}
+	// 周期仅提供时间，允许跨越正在使用或将生效的其他周期。只检查本次要修改的已发布窗口。
 	windows, err := upcomingWindows(s, org, old, now)
 	if err != nil {
 		return nil, err
@@ -49,7 +43,7 @@ func manualCyclePreview(s *xorm.Session, org string, old BudgetCyclePolicy, in B
 	}
 	for _, f := range published {
 		// 已发布只锁对应期次。旧自动续期首次转手动仍须原样承接已发布承诺。
-		if old.ManualEnd != nil && !f.PeriodStart.Equal(replaced) {
+		if old.ManualEnd != nil && (!f.PeriodStart.Equal(replaced) || in.ReplaceEnd != nil && !f.PeriodEnd.Equal(*in.ReplaceEnd)) {
 			continue
 		}
 		out.Published = append(out.Published, f.Title)

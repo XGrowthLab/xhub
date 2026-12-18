@@ -102,7 +102,7 @@ func legacyPoolSeries(s *xorm.Session, org string, p CyclePool) ([]PoolSample, e
 }
 
 // poolWithSpending 以实际快照和有消费日的末笔请求为采样点，使用一次有索引的时间段聚合计算每段金额。
-// 分期重新累计，避免逐点扫描全部历史；不在没有上限记录的区间填入虚构数值，历史跨部门数据不会混用。
+// 分期重新累计，避免逐点扫描全部历史。按方案管理的团队扣除该时刻已过期的分摊，固定池保留共享预算内的全部消费。
 func poolWithSpending(s *xorm.Session, org, team string, points []PoolSample, since, now time.Time) ([]PoolSample, error) {
 	if len(points) == 0 {
 		return nil, nil
@@ -139,8 +139,12 @@ func poolWithSpending(s *xorm.Session, org, team string, points []PoolSample, si
 		expanded = collapsed
 	}
 	var result []struct{ Cost float64 }
+	planPoints := []int{}
 	stamps, starts := make([]time.Time, len(expanded)), make([]time.Time, len(expanded))
 	for i, v := range expanded {
+		if v.Mode != "fixed" {
+			planPoints = append(planPoints, i+1)
+		}
 		stamps[i] = v.Observed
 		starts[i] = v.Starts
 	}
@@ -152,10 +156,17 @@ func poolWithSpending(s *xorm.Session, org, team string, points []PoolSample, si
 	if err != nil {
 		return nil, err
 	}
+	modes, err := json.Marshal(planPoints)
+	if err != nil {
+		return nil, err
+	}
 	err = s.SQL(`WITH samples AS (SELECT i,at::timestamptz AS observed,bound::timestamptz AS begins FROM ROWS FROM(jsonb_array_elements_text(?::jsonb),jsonb_array_elements_text(?::jsonb)) WITH ORDINALITY AS s(at,bound,i)),
  intervals AS (SELECT *,lag(observed) OVER(PARTITION BY begins ORDER BY i) AS prev FROM samples)
- SELECT SUM(cost) OVER (PARTITION BY begins ORDER BY i) AS cost FROM (
- SELECT i,begins,coalesce((SELECT SUM(e.cost) FROM usage_events e WHERE e.organization_id=? AND e.team_id=? AND e.ts>=begins AND e.ts<=observed AND e.ts>coalesce(prev,begins-interval '1 microsecond')),0) AS cost FROM intervals) a ORDER BY i`, string(times), string(bounds), org, team).Find(&result)
+ SELECT SUM(cost) OVER (PARTITION BY begins ORDER BY i) -
+ CASE WHEN i IN (SELECT value::bigint FROM jsonb_array_elements_text(?::jsonb)) THEN
+ COALESCE((SELECT SUM(c.amount) FROM budget_cycle_periods p JOIN budget_cycle_charges c ON c.period_id=p.id JOIN usage_events e ON e.id=c.event_id
+ WHERE p.organization_id=? AND p.team_id=? AND p.end_at<=observed AND p.end_at>begins AND e.ts>=begins AND e.team_id=p.team_id),0) ELSE 0 END AS cost FROM (
+ SELECT i,begins,observed,coalesce((SELECT SUM(e.cost) FROM usage_events e WHERE e.organization_id=? AND e.team_id=? AND e.ts>=begins AND e.ts<=observed AND e.ts>coalesce(prev,begins-interval '1 microsecond')),0) AS cost FROM intervals) a ORDER BY i`, string(times), string(bounds), string(modes), org, team, org, team).Find(&result)
 	if err != nil {
 		return nil, err
 	}

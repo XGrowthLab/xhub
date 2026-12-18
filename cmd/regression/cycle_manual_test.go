@@ -139,7 +139,7 @@ func TestBudgetCycleStudioManualTransition(t *testing.T) {
 	}
 }
 
-// TestBudgetCycleStudioMultiplePeriods 在隔离库通过接口倒序发布两个手工期次，验证组合模板、未填默认、禁止手工确认、间隔关账和按表归因。harness 自动回收组织与数据。
+// TestBudgetCycleStudioMultiplePeriods 在隔离库通过接口倒序发布两个手工期次，验证交叠空模板、组合模板、未填默认、禁止手工确认、间隔关账和按表归因。harness 自动回收组织与数据。
 func TestBudgetCycleStudioMultiplePeriods(t *testing.T) {
 	f := newCycleFixture(t)
 	h := f.h
@@ -172,9 +172,8 @@ func TestBudgetCycleStudioMultiplePeriods(t *testing.T) {
 	input["revision"], input["manual_start"], input["manual_end"] = 1, a, b
 	h.ok("PUT", "/budget-cycles", f.admin, input)
 	input["revision"], input["manual_start"], input["manual_end"] = 2, b, "2027-03-02T01:00:00Z"
-	if res := h.do("PUT", "/budget-cycles", f.admin, input); res.status < 400 || res.status >= 500 {
-		t.Fatalf("交叉期次未被拒绝 %s", res.describe())
-	}
+	h.ok("PUT", "/budget-cycles", f.admin, input)
+	input["revision"] = 3
 	body["period_start"], body["period_end"], body["month"], body["user_ids"] = a, b, "2027-02", []string{f.worker.id}
 	publish()
 	// view 查询完整后台工作区验证排序、状态和权限，任何接口失败立即终止。
@@ -183,7 +182,7 @@ func TestBudgetCycleStudioMultiplePeriods(t *testing.T) {
 		return h.ok("GET", "/cycle-studio?organization_id="+f.org, f.admin, nil).json()
 	}
 	v := view()
-	if w := listField(v, "windows"); len(w) != 2 || !sameCycleInstant(strField(w[0], "start"), a) || !sameCycleInstant(strField(w[1], "start"), c) {
+	if w := listField(v, "windows"); len(w) != 3 || !sameCycleInstant(strField(w[0], "start"), a) || !sameCycleInstant(strField(w[1], "start"), b) || !sameCycleInstant(strField(w[2], "start"), c) {
 		t.Fatalf("手动期次排序错误 %v", w)
 	}
 	var tokens []string

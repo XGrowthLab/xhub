@@ -56,7 +56,7 @@ it("suggests dates without renewing and locks only published future usage", () =
     periods: [{ start_at: "2027-01-01T00:00:00Z", end_at: next }],
     policy: { enabled: true },
   } as BudgetCycleView;
-  const row = { form: "d", title: "Dev", linked: true, start: next };
+  const row = { form: "d", title: "Dev", linked: true, start: next, end };
   const space = { rows: [row, row, { ...row, form: "s", title: "Survey", linked: false }], next, end } as Workspace;
   expect(manualWindow(view, space, now)).toMatchObject({
     legacy: true,

@@ -24,14 +24,22 @@ import {
   currentFlows,
   calendarRanges,
   latestTemplates,
+  windowKey,
   selectWindow,
   type Template,
   useStudioText,
   covers,
 } from "./studio";
-import { collectionWindow } from "./formState";
 import { wallInput, wallISO } from "./zone";
-import { formWriteScope, makeFormDraft, nextOptionID, validateFormDraft, type FormDraft } from "./formState";
+import {
+  initializeCollection,
+  collectionWindow,
+  formWriteScope,
+  makeFormDraft,
+  nextOptionID,
+  validateFormDraft,
+  type FormDraft,
+} from "./formState";
 import type { MonthlyForm, MonthlyOrganization } from "./types";
 
 /** 月度草稿编辑对话框；接收当前组织、可选草稿、会话与完成/取消回调，返回完整单选题编辑器。
@@ -59,7 +67,8 @@ export default function MonthlyFormEditor({
   const scope = formWriteScope(organization);
   const preset = blueprint?.spec.bundle;
   const [name, rename] = useState(blueprint?.name ?? "");
-  const [periodKey, choosePeriod] = useState(initialStart || (preset?.plan_id ? preset.period_start : ""));
+  const presetKey = preset?.plan_id ? windowKey(preset.period_start, preset.period_end) : "";
+  const [periodKey, choosePeriod] = useState(initialStart || presetKey);
   const [bundleID, setBundle] = useState(blueprint?.id ?? "");
   const [individuals, chooseIndividuals] = useState(!!(form ?? preset)?.user_ids?.length);
   const { s } = useStudioText();
@@ -88,17 +97,7 @@ export default function MonthlyFormEditor({
       },
       form,
     );
-    if (!form) {
-      initial.studio = true;
-      initial.options = initial.options.map((o) => ({ ...o, amount_usd: null }));
-      initial.default_option_id = "";
-      initial.timezone = "Asia/Shanghai";
-      initial.opens_at = wallInput(new Date().toISOString(), initial.timezone);
-      const today = initial.opens_at.slice(0, 10);
-      const next = new Date(today + "T00:00:00Z");
-      next.setUTCMonth(next.getUTCMonth() + 1, 0);
-      initial.closes_at = next.toISOString().slice(0, 10) + "T23:59";
-    }
+    if (!form) initializeCollection(initial, new Date());
     if (!form && !scope.all) initial.team_ids = scope.teams.map((team) => team.id);
     if (preset) return { ...initial, ...copyBundle(preset) };
     return initial;
@@ -136,7 +135,7 @@ export default function MonthlyFormEditor({
     chooseIndividuals(!!b.user_ids?.length);
     linkPeriod(!!b.plan_id);
     choosePlan(b.plan_id ?? "");
-    choosePeriod(b.plan_id ? b.period_start : "");
+    choosePeriod(b.plan_id ? windowKey(b.period_start, b.period_end) : "");
     setUntil(b.draft_until ? wallInput(b.draft_until, "Asia/Shanghai") : "");
     setApprovals(Object.fromEntries(Object.entries(b.approvals ?? {}).map(([kind, r]) => [kind, r.template])));
     setInvalid("");

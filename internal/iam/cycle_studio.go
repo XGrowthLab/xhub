@@ -23,6 +23,7 @@ type StudioCommand struct {
 	Template     string           `json:"template"`
 	Replacements []ReviewerChange `json:"replacements,omitempty"`
 	Previous     string           `json:"previous"`
+	End          *time.Time       `json:"end,omitempty"`
 	Start        *time.Time       `json:"start,omitempty"`
 	Until        *time.Time       `json:"until"`
 	Version      int64            `json:"version"`
@@ -65,6 +66,7 @@ func (cycleReceipt) TableName() string { return "cycle_receipts" }
 
 // CycleStudioView 仅含当前用户有权看到的模板、待办、发放记录和当前周期信息。
 type CycleStudioView struct {
+	Balance     *combinedBalance `json:"balance,omitempty"`
 	Resources   []TeamModelScope `json:"resources"`
 	Templates   []CycleTemplate  `json:"templates"`
 	Links       []CycleLink      `json:"links"`
@@ -423,7 +425,11 @@ func templateCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now ti
 			in.Start = &list[0].Start
 		}
 		if in.Start != nil {
-			p, err = policyForStart(s, in.Org, *in.Start, now)
+			var ends []time.Time
+			if in.End != nil {
+				ends = append(ends, *in.End)
+			}
+			p, err = policyForStart(s, in.Org, *in.Start, now, ends...)
 			if err != nil {
 				return "", err
 			}

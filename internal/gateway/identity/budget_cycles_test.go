@@ -195,7 +195,8 @@ func TestBudgetCycleWindowFields(t *testing.T) {
 	}
 	body.AddWindow = false
 	body.ReplaceStart = body.ManualStart
-	if in, err = body.input(); err != nil || in.ReplaceStart == nil || !in.ReplaceStart.Equal(*body.ManualStart) {
+	body.ReplaceEnd = body.ManualEnd
+	if in, err = body.input(); err != nil || in.ReplaceStart == nil || in.ReplaceEnd == nil || !in.ReplaceEnd.Equal(*body.ManualEnd) || !in.ReplaceStart.Equal(*body.ManualStart) {
 		t.Fatalf("丢失修改目标 %v", err)
 	}
 	if json.Unmarshal([]byte(`{"replace_start":"invalid"}`), &body) == nil {

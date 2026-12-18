@@ -20,7 +20,7 @@ type PoolSource struct {
 	Spent    float64   `json:"spent"`
 }
 
-// poolSources 从已发布快照和真实周期读取授权团队的来源。只按匹配的生效用户及其周期归属已结算费用；部门提额和未归属支出不平摊到表单。
+// poolSources 从已发布快照和真实周期读取授权团队的来源。只计团队及周期实际承担的拆分费用；部门提额和未归属支出不平摊到表单。
 func poolSources(s *xorm.Session, org, team string, now time.Time) ([]PoolSource, error) {
 	var facts []struct {
 		Shared   int
@@ -47,7 +47,7 @@ func poolSources(s *xorm.Session, org, team string, now time.Time) ([]PoolSource
     ON a.form_id=f.id AND a.user_id=e.user_id
 	LEFT JOIN budget_cycle_periods p ON p.id=a.period_id AND p.organization_id=f.organization_id AND p.user_id=e.user_id
 		AND p.team_id=e.team_id AND p.status IN ('active','closed') AND p.start_at=f.period_start AND p.end_at=f.period_end
-	LEFT JOIN LATERAL (SELECT sum(cost) AS cost FROM usage_events WHERE organization_id=p.organization_id AND team_id=p.team_id AND user_id=p.user_id AND ts>=p.start_at AND ts<p.end_at AND ts<=?) u ON TRUE
+	LEFT JOIN LATERAL (SELECT sum(cost) AS cost FROM budget_cycle_usage WHERE period_id=p.id AND team_id=p.team_id AND ts<=?) u ON TRUE
 	WHERE f.organization_id=? AND f.status='published' AND NOT f.voided AND f.studio AND f.linked
 	GROUP BY f.id,choice ORDER BY f.period_start DESC,f.id,choice`, team, org, now, org).Find(&facts)
 	if err != nil {

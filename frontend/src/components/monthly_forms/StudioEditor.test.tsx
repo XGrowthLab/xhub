@@ -129,9 +129,9 @@ it("copies a bundle into a different window, normalizes the approval and submits
   await screen.findByLabelText(label("useBundle"));
   select("useBundle", "preset");
   expect(screen.getByLabelText(label("change"))).toHaveValue("review-next");
-  expect(screen.getByLabelText(label("periodRange"))).toHaveValue(windowA.start);
+  expect(screen.getByLabelText(label("periodRange"))).toHaveValue(windowA.start + "|" + windowA.end);
   const save = screen.getByRole("button", { name: translate("en", "monthlyForms.saveDraft") });
-  select("periodRange", windowB.start);
+  select("periodRange", windowB.start + "|" + windowB.end);
   expect(screen.getByText(label("invalidUntil"))).toBeInTheDocument();
   expect(save).toBeDisabled();
   select("formUntil", "2090-03-17T17:30");

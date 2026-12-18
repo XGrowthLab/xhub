@@ -1976,8 +1976,8 @@ async function completeTaskChecks() {
         .toISOString()
         .slice(0, 16),
     );
-    await page.getByText(/和已有周期重叠/).waitFor();
-    assert(await button(page, "预览周期").isDisabled());
+    await page.getByText(/优先扣最早到期/).waitFor();
+    assert(await button(page, "预览周期").isEnabled());
     await from.fill(suggested);
     await write(page, button(page, "预览周期"), "/budget-cycles/preview");
     await write(page, button(page, "保存周期"), "/budget-cycles");
@@ -2002,7 +2002,7 @@ async function completeTaskChecks() {
       name: "额度周期（北京时间）",
     });
     assert.equal(await windowSelect.inputValue(), "");
-    await windowSelect.selectOption(second.start);
+    await windowSelect.selectOption(second.start + "|" + second.end);
     await d
       .getByRole("combobox", { name: "套用人员模板" })
       .selectOption(people.id);
@@ -2027,7 +2027,10 @@ async function completeTaskChecks() {
     await d
       .getByRole("combobox", { name: "套用已有方案" })
       .selectOption(template.id);
-    assert.equal(await windowSelect.inputValue(), second.start);
+    assert.equal(
+      await windowSelect.inputValue(),
+      second.start + "|" + second.end,
+    );
     assert.equal(
       await d.getByLabel("问题标题").inputValue(),
       "研发 · 多期发放验收",
@@ -2325,6 +2328,52 @@ async function automaticIssueChecks() {
     },
     "PUT",
   );
+  // 嵌套短周期在第一批审批验收后启用，不能提前发放。输入使用北京时间，浏览器所在时区故意设为纽约。
+  const shortStart = start + 35000,
+    shortEnd = start + 70000;
+  const calendars = await pageAs("admin");
+  await tab(calendars, "周期模板");
+  await button(calendars, "新建周期").click();
+  const begins = calendars.getByLabel("生效时间", { exact: true });
+  const ends = calendars.getByLabel("结束时间", { exact: true });
+  await begins.fill(new Date(shortStart + 28800000).toISOString().slice(0, 19));
+  await ends.fill(new Date(shortStart + 28800000).toISOString().slice(0, 19));
+  assert(await button(calendars, "预览周期").isDisabled());
+  await ends.fill(new Date(shortEnd + 28800000).toISOString().slice(0, 19));
+  await calendars.getByText(/优先扣最早到期/).waitFor();
+  await write(
+    calendars,
+    button(calendars, "预览周期"),
+    "/budget-cycles/preview",
+  );
+  await shot(calendars, "overlap-preview");
+  await write(calendars, button(calendars, "保存周期"), "/budget-cycles");
+  await calendars.getByText(/周期已保存/).waitFor();
+  const windows = (await view()).windows;
+  assert.equal(windows.length, 2);
+  const short = windows.find((w) => Date.parse(w.end) === shortEnd);
+  assert.equal(Date.parse(short.start), shortStart);
+  await button(calendars, "用此周期建方案").last().click();
+  const choice = calendars
+    .getByRole("dialog")
+    .getByRole("combobox", { name: "额度周期（北京时间）" });
+  await choice.waitFor();
+  assert.equal(await choice.inputValue(), short.start + "|" + short.end);
+  await calendars.keyboard.press("Escape");
+  await calendars.reload();
+  await button(calendars, "English").click();
+  await tab(calendars, "Cycle schedule");
+  await button(calendars, "Create cycle").click();
+  await calendars
+    .getByLabel("Starts at", { exact: true })
+    .fill(new Date(shortStart + 28800000).toISOString().slice(0, 19));
+  await calendars
+    .getByLabel("Ends at", { exact: true })
+    .fill(new Date(shortEnd + 28800000).toISOString().slice(0, 19));
+  await calendars.getByText(/These dates are already scheduled/).waitFor();
+  assert(await button(calendars, "Preview cycle").isEnabled());
+  await shot(calendars, "overlap-reuse-en");
+  ok("中英文周期页可预览、保存嵌套排期，拒绝空区间，创建方案带入完整起止时间");
   const draft = {
     organization_id: org,
     studio: true,
@@ -2374,10 +2423,19 @@ async function automaticIssueChecks() {
   await member.getByText(/已选择 · B/).waitFor();
   assert.equal(await member.getByRole("tab", { name: "发放记录" }).count(), 0);
   // publish 以同一时间段和独立名单发布另一份计划或问卷，返回表单编号，验收库整体销毁。
-  async function publish(title, team, user, plan) {
+  async function publish(title, team, user, plan, window) {
     const f = (
       await api("admin", "/monthly-forms", {
         ...draft,
+        ...(window
+          ? {
+              period_start: window.start,
+              period_end: window.end,
+              month: new Date(Date.parse(window.start) + 28800000)
+                .toISOString()
+                .slice(0, 7),
+            }
+          : {}),
         title,
         team_ids: [teams[team]],
         user_ids: [ids[user]],
@@ -2394,6 +2452,7 @@ async function automaticIssueChecks() {
   const survey = await publish("独立问卷", "ops", "ops", undefined);
   // 专项用不同的正金额默认项，运营表保留未填的零额度选项。
   const plus = await publish("研发补充", "dev", "dev", plans.dev);
+  const bonus = await publish("短期叠加", "dev", "late", plans.dev, short);
   const person = await pageAs("ops", "monthly-forms", 398);
   await person.getByRole("combobox", { name: "表单期次" }).selectOption(survey);
   await person.getByRole("radio", { name: /文档整理/ }).check();
@@ -2638,6 +2697,85 @@ async function automaticIssueChecks() {
     else assert.equal(res.choices[0].message.content, "Local reply");
   }
   ok("真实密钥请求，非零额度可调用本地模型替身，零额度网关拒绝");
+  // waitLedger 以真实时间轮询两份个人台账，校验发放、计费和到期，无管理写入；超时时只报告状态与金额。
+  async function waitLedger(phase, check) {
+    let rows = [];
+    for (let n = 0; n < 30; n++) {
+      rows = (
+        await api("admin", "/budget-cycles/periods?organization_id=" + org)
+      ).periods.filter((p) => p.user_id === ids.late);
+      const rapid = rows.find((p) => Date.parse(p.end_at) === shortEnd);
+      const normal = rows.find(
+        (p) => Date.parse(p.end_at) === Date.parse(until),
+      );
+      if (rapid && normal && check(rapid, normal)) return { rapid, normal };
+      await sleep(500);
+    }
+    assert.fail(
+      phase + JSON.stringify(rows.map((r) => [r.status, r.spend, r.requests])),
+    );
+  }
+  // probe 使用同一把测试密钥经真实网关调用计价替身。传不同阶段的英文提示避免复用零费用缓存，失败抛错，数据随验收库销毁。
+  async function probe(prompt) {
+    const answer = await api("probe", "/v1/chat/completions", {
+      model: "gpt-4o-mini",
+      messages: [{ role: "user", content: prompt }],
+      max_tokens: 16,
+    });
+    assert.equal(answer.choices[0].message.content, "Local reply");
+  }
+  await sleep(Math.max(0, shortStart - Date.now() + 300));
+  await waitLedger(
+    "短周期未生效",
+    (a, b) => a.status === "active" && b.status === "active",
+  );
+  const issued = await api("late", "/key/generate", {
+    team_id: teams.dev,
+    key_alias: "nested-test",
+  });
+  tokens.probe = issued.key || issued.token;
+  const wallet = await pageAs("late");
+  await wallet.getByRole("combobox", { name: "表单期次" }).selectOption(bonus);
+  await wallet.getByText("2 个生效周期合计可用").waitFor();
+  assert.equal((await view("late")).balance.available, 2000);
+  await probe("Check overlapping allowances.");
+  const charged = await waitLedger(
+    "未优先扣短期",
+    (a, b) => a.spend > 0 && a.requests === 1 && b.spend === 0,
+  );
+  const current = (await view("late")).balance;
+  assert.equal(current.available, 2000 - charged.rapid.spend);
+  assert.equal(current.first_amount, 1000 - charged.rapid.spend);
+  await wallet.reload();
+  await wallet.getByText(/优先扣除/).waitFor();
+  await shot(wallet, "overlap-live");
+  ok(
+    "两个不同截止时间的周期叠加为 2000，网关首笔只扣先到期的短期，员工汇总与台账一致",
+  );
+  await sleep(Math.max(0, shortEnd - Date.now() + 300));
+  await probe("Check the surviving allowance after expiry.");
+  const expired = await waitLedger(
+    "到期后未正确切换",
+    (a, b) =>
+      a.status === "closed" &&
+      b.status === "active" &&
+      b.requests === 1 &&
+      b.spend > 0,
+  );
+  assert.equal(expired.rapid.spend, charged.rapid.spend);
+  assert.equal(expired.normal.total_budget, 1000);
+  assert.equal((await view("late")).balance, undefined);
+  await wallet.reload();
+  await wallet
+    .getByRole("combobox", { name: "表单期次" })
+    .selectOption(base.id);
+  await wallet.getByText("申请改选或提高额度", { exact: true }).waitFor();
+  assert.equal(await wallet.getByText(/个生效周期合计可用/).count(), 0);
+  await shot(wallet, "overlap-expired");
+  assert.equal((await view()).history.length, 6);
+  ok(
+    "真实等到短期结束，同一把密钥继续使用长期，短期历史和六张发放回执均不重放",
+  );
 }
 
 /** 启动浏览器，失败时只在本机记录脱敏路径和测试页面；finally 始终退出浏览器。 */

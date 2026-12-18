@@ -26,7 +26,7 @@ func budgetCycleApplyPeriods(s *xorm.Session, periods []BudgetCyclePeriod) error
 	return projectPeriodAwards(s, periods, grouped)
 }
 
-// projectPeriodAwards 供到期任务与旧确认路径共用。按个人周期一次投影合计额度及多张表的团队计入额。
+// projectPeriodAwards 供到期任务与旧确认路径共用。合并同人仍有效的其他周期额度和消费，保留每期的独立余额及团队计入额。
 // 输入是同一期待处理的周期、按周期编号归组的权益。原地写回状态，业务失败回滚整个投影，存储错误交给外层事务。
 func projectPeriodAwards(s *xorm.Session, periods []BudgetCyclePeriod, awards map[string][]monthlyAward) error {
 	var err error
@@ -68,8 +68,15 @@ func projectPeriodAwards(s *xorm.Session, periods []BudgetCyclePeriod, awards ma
 		for i, p := range periods {
 			amount := p.BaseBudget + p.Adjustment
 			ids[i] = p.UserID
-			u := User{MaxBudget: &amount, Spend: p.Spend, BudgetPeriodStart: &p.StartAt}
-			if _, err := s.ID(p.UserID).Cols("max_budget", "spend", "budget_period_start", "budget_reset_day", "budget_reset_at").Update(&u); err != nil {
+			// 本期仍为 blocked，先只在保存点内投影，避免失败时污染已有余额。
+			if _, err = s.Exec(`WITH other AS (SELECT SUM(base_budget+adjustment) AS cap,SUM(consumed) AS spent,min(start_at) AS starts
+     FROM budget_cycle_periods WHERE organization_id=? AND user_id=? AND status='active' AND id<>?)
+     UPDATE users SET max_budget=coalesce(other.cap,0)+?,spend=coalesce(other.spent,0)+?,
+     budget_period_start=least(other.starts,?::timestamptz),budget_reset_day=0,budget_reset_at=NULL FROM other WHERE users.id=?`,
+				p.OrganizationID, p.UserID, p.ID, amount, p.Spend, p.StartAt, p.UserID); err != nil {
+				return err
+			}
+			if _, err = s.Exec("UPDATE budget_cycle_periods SET consumed=? WHERE id=?", p.Spend, p.ID); err != nil {
 				return err
 			}
 		}
@@ -128,13 +135,16 @@ func projectPeriodAwards(s *xorm.Session, periods []BudgetCyclePeriod, awards ma
 }
 
 // reconcileBudgetCycleOrganization 只执行指定组织。自动表逐人合并后原子发放，老表沿用按批次投影。未通过校验则留待重试。
-// 时钟由调用方传入；停机跨越多月只创建当前窗口，修改日期后的过渡窗口不重叠既有周期。
+// 手工排期逐个核对所有有效窗口，旧自动续期沿用单期策略。停机期间已过期的窗口不会补发。
 func (db *DB) reconcileBudgetCycleOrganization(ctx context.Context, org string, now time.Time) error {
 	return db.tx(ctx, func(s *xorm.Session) error {
 		var policy BudgetCyclePolicy
 		found, err := s.ID(org).Get(&policy)
 		if err != nil || !found {
 			return err
+		}
+		if policy.ManualEnd != nil && policy.Enabled {
+			return reconcileManualWindows(s, &policy, now)
 		}
 		var retry []BudgetCyclePeriod
 		if err = s.Where("organization_id=? AND start_at<=? AND end_at>? AND status='blocked' AND reason NOT IN ('cycle_waiting','cycle_failed')", org, now, now).Asc("user_id").Find(&retry); err != nil {
@@ -183,28 +193,9 @@ func (db *DB) reconcileBudgetCycleOrganization(ctx context.Context, org string, 
 		if now.Before(policy.NextRunAt) {
 			return nil
 		}
-		// 手动到期先关旧账，再选下一条真实排期。若中间有空档，只关闭旧额度，保留后续首次登记人员的原门禁。
-		if policy.Enabled && policy.ManualEnd != nil && !now.Before(*policy.ManualEnd) {
-			boundary := *policy.ManualEnd
-			hasNext, er := selectNextWindow(s, &policy, now)
-			if er != nil {
-				return er
-			}
-			if hasNext {
-				if _, er = s.ID(org).Cols("manual_end", "effective_at", "next_run_at").Update(&policy); er != nil {
-					return er
-				}
-				if now.Before(policy.NextRunAt) {
-					if _, er = s.Exec("UPDATE budget_cycle_enrollments SET status='stopped' WHERE organization_id=? AND starts_at<=?", org, now); er != nil {
-						return er
-					}
-					return rollPoolWindows(s, org, boundary, false)
-				}
-			}
-		}
 		// 先检查计划停用，再把本期表单名单加入内存副本，防止未续填的人员永久获得固定额度。
 		// 保存下一期前也可能触发一次核对。已结束的单次周期不能再次自增修订号，否则每次保存都会报冲突。
-		if policy.Enabled && ((policy.StopAfter != nil && !now.Before(*policy.StopAfter)) || (policy.ManualEnd != nil && !now.Before(*policy.ManualEnd))) {
+		if policy.Enabled && (policy.StopAfter != nil && !now.Before(*policy.StopAfter)) {
 			policy.Enabled = false
 			policy.StopAfter = nil
 			policy.Revision++
@@ -250,15 +241,6 @@ func (db *DB) reconcileBudgetCycleOrganization(ctx context.Context, org string, 
 		}
 		if err = rollPoolWindows(s, org, start, true); err != nil {
 			return err
-		}
-		// 其他日期的编辑只提高组织配置版本，本期发放仍使用关联时的版本。
-		if policy.ManualEnd != nil {
-			var w CycleWindow
-			if ok, e := s.Where("organization_id=? AND start_at=? AND end_at=?", org, start, end).Get(&w); e != nil {
-				return e
-			} else if ok {
-				policy.Revision = w.Revision
-			}
 		}
 		periods := make([]BudgetCyclePeriod, 0, len(policy.UserIDs))
 		in := budgetCycleInput(&policy)
@@ -325,7 +307,7 @@ func (db *DB) ReconcileManagedBudgetCycles(ctx context.Context, now time.Time) e
 }
 
 // CheckBudgetCycleReady 在每个新请求受理时校验当前用户托管周期；未托管和首次生效前沿用既有软预算。
-// 只有指定组织到期才惰性执行，过期/停用/归属异常明确拒绝；已开始账单不调用这里并保留原TS结算。
+// 多个重叠期优先选仍有效的额度；指定组织到期才惰性执行，过期/停用/归属异常明确拒绝；已开始账单不调用这里并保留原TS结算。
 func (db *DB) CheckBudgetCycleReady(ctx context.Context, userID string, now time.Time) error {
 	if userID == "" {
 		return nil
@@ -345,8 +327,27 @@ func (db *DB) CheckBudgetCycleReady(ctx context.Context, userID string, now time
 		s.Close()
 		return nil
 	}
+	// 一个短期结束或另一份额度开始时，即使长周期仍生效也必须先重投影，避免后台轮询前使用过期余额。
+	var schedule BudgetCyclePolicy
+	hasSchedule, err := s.ID(e.OrganizationID).Get(&schedule)
+	if err != nil {
+		s.Close()
+		return err
+	}
+	if hasSchedule && schedule.Enabled && schedule.ManualEnd != nil && !now.Before(schedule.NextRunAt) {
+		s.Close()
+		if err = db.reconcileBudgetCycleOrganization(ctx, e.OrganizationID, now); err != nil {
+			return err
+		}
+		s = db.session(ctx)
+		e = budgetCycleEnrollment{}
+		if found, err = s.ID(userID).Get(&e); err != nil || !found {
+			s.Close()
+			return err
+		}
+	}
 	var p BudgetCyclePeriod
-	ok, err := s.Where("organization_id=? AND user_id=? AND start_at<=? AND end_at>?", e.OrganizationID, userID, now, now).Get(&p)
+	ok, err := s.Where("organization_id=? AND user_id=? AND start_at<=? AND end_at>?", e.OrganizationID, userID, now, now).Asc("status", "end_at").Get(&p)
 	if err == nil && ok && p.Status == "blocked" {
 		if p.Reason == "cycle_waiting" || p.Reason == "cycle_failed" {
 			s.Close()
@@ -380,7 +381,7 @@ func (db *DB) CheckBudgetCycleReady(ctx context.Context, userID string, now time
 		return monthlyError("budget_cycle_not_ready", "period")
 	}
 	p = BudgetCyclePeriod{}
-	ok, err = s.Where("organization_id=? AND user_id=? AND start_at<=? AND end_at>?", e.OrganizationID, userID, now, now).Get(&p)
+	ok, err = s.Where("organization_id=? AND user_id=? AND start_at<=? AND end_at>?", e.OrganizationID, userID, now, now).Asc("status", "end_at").Get(&p)
 	if err != nil {
 		return err
 	}

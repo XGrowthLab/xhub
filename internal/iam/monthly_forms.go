@@ -89,7 +89,7 @@ func monthlyPreviewAudience(s *xorm.Session, f *MonthlyForm, a *monthlyAccess) e
 		Title string
 		Team  string
 	}
-	if err = s.Table("monthly_entries").Alias("e").Join("INNER", "monthly_forms p", "p.id=e.form_id").Select("e.user_id AS uid,p.title,e.team_id AS team").Where("p.organization_id=? AND (NOT p.studio OR p.linked) AND p.status='published' AND NOT p.voided AND p.period_start<? AND p.period_end>?", f.OrganizationID, f.PeriodEnd, f.PeriodStart).And("(NOT ? OR p.auto_publisher='' OR p.period_start<>? OR p.period_end<>?)", f.Studio && f.Linked, f.PeriodStart, f.PeriodEnd).In("e.user_id", ids).Asc("e.user_id").Find(&clashes); err != nil {
+	if err = s.Table("monthly_entries").Alias("e").Join("INNER", "monthly_forms p", "p.id=e.form_id").Select("e.user_id AS uid,p.title,e.team_id AS team").Where("p.organization_id=? AND (NOT p.studio OR p.linked) AND p.status='published' AND NOT p.voided AND p.period_start<? AND p.period_end>?", f.OrganizationID, f.PeriodEnd, f.PeriodStart).And("(NOT ? OR NOT (p.studio AND p.linked))", f.Studio && f.Linked).In("e.user_id", ids).Asc("e.user_id").Find(&clashes); err != nil {
 		return err
 	}
 	for _, c := range clashes {
@@ -258,13 +258,13 @@ func (db *DB) PublishMonthlyForm(ctx context.Context, by Actor, id string, revis
 				return err
 			}
 		}
-		// 仅同一完整周期的自动表允许累加，旧手工表与跨期交叉仍拦截。
+		// 工作台额度表各自冻结时间，允许同一人员同时获发。保留旧版独立填报的名单互斥。
 		memberIDs := make([]string, 0, len(members))
 		for _, member := range members {
 			memberIDs = append(memberIDs, member.ID)
 		}
 		var overlaps int64
-		_, err = s.Table("monthly_entries").Alias("e").Join("INNER", "monthly_forms p", "p.id=e.form_id").Select("count(*)").Where("p.organization_id=? AND (NOT p.studio OR p.linked) AND p.status='published' AND NOT p.voided AND p.period_start<? AND p.period_end>?", f.OrganizationID, f.PeriodEnd, f.PeriodStart).And("(NOT ? OR p.auto_publisher='' OR p.period_start<>? OR p.period_end<>?)", f.Studio && f.Linked, f.PeriodStart, f.PeriodEnd).In("e.user_id", memberIDs).Get(&overlaps)
+		_, err = s.Table("monthly_entries").Alias("e").Join("INNER", "monthly_forms p", "p.id=e.form_id").Select("count(*)").Where("p.organization_id=? AND (NOT p.studio OR p.linked) AND p.status='published' AND NOT p.voided AND p.period_start<? AND p.period_end>?", f.OrganizationID, f.PeriodEnd, f.PeriodStart).And("(NOT ? OR NOT (p.studio AND p.linked))", f.Studio && f.Linked).In("e.user_id", memberIDs).Get(&overlaps)
 		if err != nil {
 			return err
 		}

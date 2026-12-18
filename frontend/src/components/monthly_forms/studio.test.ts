@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { collectionWindow, makeFormDraft } from "./formState";
+import { initializeCollection, collectionWindow, makeFormDraft } from "./formState";
 import {
   awaitingVotes,
   inboxStart,
@@ -305,4 +305,18 @@ it("uses only visible member names in route summaries", () => {
   expect(reviewerNames(org, ["a", "unknown"], "-")).toBe("Ann · -");
   expect(reviewerNames({ ...org, members: undefined }, ["a"], "-")).toBe("-");
   expect(reviewerNames(org, [], "-")).toBe("");
+});
+
+/** 用跨北京月界的时刻验证新表收集日期独立于手工周期，并覆盖闰年、原始选项和非法时钟。只更改本地草稿。 */
+it("initializes collection dates separately from allowance windows", () => {
+  const now = new Date("2028-01-31T16:00:01Z");
+  const initial = makeFormDraft(now, { title: "春季 Plan", company: "Shared", reimbursement: "Personal" });
+  const start = initial.period_start;
+  initializeCollection(initial, now);
+  expect(initial.opens_at).toBe("2028-02-01T00:00:01");
+  expect(initial.closes_at).toBe("2028-02-29T23:59");
+  expect(initial.period_start).toBe(start);
+  expect(initial.title).toBe("春季 Plan");
+  expect(initial.options.every((o) => o.amount_usd == null)).toBe(true);
+  expect(() => initializeCollection(initial, new Date(NaN))).toThrow(RangeError);
 });

@@ -3,6 +3,7 @@ import { followingMonth, overlapsWindow } from "../budget_cycles/ManualCycle";
 import {
   calendarRanges,
   selectWindow,
+  windowKey,
   latestTemplates,
   currentFlows,
   outcomeCounts,
@@ -35,6 +36,11 @@ it("选择指定期次时不隐式改选其他期次", () => {
   expect(selectWindow(periods, mar)).toBeUndefined();
   expect(selectWindow(periods, "2028-02-01T08:00:00+08:00")).toEqual({ next: feb, end: mar });
   expect(calendarRanges()).toEqual([]);
+  const nested = [...periods, { start: jan, end: mar }];
+  expect(selectWindow(nested, jan)).toBeUndefined();
+  expect(selectWindow(nested, windowKey(jan, mar))).toEqual({ next: jan, end: mar });
+  expect(selectWindow(nested, windowKey(jan, mar) + "|bad")).toBeUndefined();
+  expect(overlapsWindow({ manual_start: jan, manual_end: feb } as BudgetCycleInput, nested, periods[0])).toBe(true);
 });
 
 /** 验证周期新增时月末建议日期与交叉区间边界，模拟修改原起点。纯函数无持久化。 */
@@ -42,9 +48,9 @@ it("允许首尾相接，排除被修改的旧区间", () => {
   expect(followingMonth("2028-01-31T08:30:00")).toBe("2028-02-29T08:30:00");
   expect(followingMonth("")).toBe("");
   const input = { manual_start: jan, manual_end: feb } as BudgetCycleInput;
-  expect(overlapsWindow(input, periods, "")).toBe(true);
-  expect(overlapsWindow(input, periods, jan)).toBe(false);
-  expect(overlapsWindow(null, periods, "")).toBe(false);
+  expect(overlapsWindow(input, periods)).toBe(true);
+  expect(overlapsWindow(input, periods, periods[0])).toBe(false);
+  expect(overlapsWindow(null, periods)).toBe(false);
 });
 
 /** 组合模板只读快照，经多个草稿复用后互不覆盖，保留用户原文、零额度和北京时间。无数据库操作。 */

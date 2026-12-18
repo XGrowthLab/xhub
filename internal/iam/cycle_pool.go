@@ -36,6 +36,7 @@ type CyclePool struct {
 func readCyclePool(s *xorm.Session, org, team string, now time.Time) (CyclePool, error) {
 	p := CyclePool{Team: team}
 	var rows []struct {
+		Person  string
 		PID     string          `xorm:"'pid'"`
 		Options []MonthlyOption `xorm:"json"`
 		Choice  string
@@ -43,13 +44,14 @@ func readCyclePool(s *xorm.Session, org, team string, now time.Time) (CyclePool,
 		Begins  time.Time
 		Ends    time.Time
 	}
-	err := s.SQL(`SELECT p.id AS pid,f.options,a.option_id AS choice,p.base_budget+p.adjustment AS amount,p.start_at AS begins,p.end_at AS ends
+	err := s.SQL(`SELECT p.id AS pid,p.user_id AS person,f.options,a.option_id AS choice,p.base_budget+p.adjustment AS amount,p.start_at AS begins,p.end_at AS ends
  FROM budget_cycle_periods p JOIN monthly_awards a ON a.period_id=p.id AND a.user_id=p.user_id
  JOIN monthly_forms f ON f.id=a.form_id WHERE f.studio AND f.linked AND NOT f.voided AND a.applied_at IS NOT NULL
  AND p.status='active' AND p.organization_id=? AND p.team_id=? AND p.start_at<=? AND p.end_at>?`, org, team, now, now).Find(&rows)
 	if err != nil {
 		return p, err
 	}
+	people := map[string]bool{}
 	seen := map[string]bool{}
 	for _, r := range rows {
 		o := benefitOption(&MonthlyForm{Options: r.Options}, r.Choice)
@@ -62,9 +64,16 @@ func readCyclePool(s *xorm.Session, org, team string, now time.Time) (CyclePool,
 			continue
 		}
 		seen[r.PID] = true
-		p.Start = r.Begins
-		p.End = r.Ends
-		p.Count++
+		if p.Start.IsZero() || r.Begins.Before(p.Start) {
+			p.Start = r.Begins
+		}
+		if p.End.IsZero() || r.Ends.Before(p.End) {
+			p.End = r.Ends
+		}
+		if !people[r.Person] {
+			people[r.Person] = true
+			p.Count++
+		}
 		p.Assigned += r.Amount
 	}
 	p.Derived = p.Base
@@ -80,7 +89,7 @@ func readCyclePool(s *xorm.Session, org, team string, now time.Time) (CyclePool,
 	}
 	if p.Count == 0 {
 		var period BudgetCyclePeriod
-		ok, e := s.Where("organization_id=? AND start_at<=? AND end_at>?", org, now, now).Get(&period)
+		ok, e := s.Where("organization_id=? AND start_at<=? AND end_at>?", org, now, now).Asc("end_at", "start_at").Get(&period)
 		if e != nil {
 			return p, e
 		}
@@ -90,16 +99,19 @@ func readCyclePool(s *xorm.Session, org, team string, now time.Time) (CyclePool,
 	}
 	p.Active = !p.Start.IsZero()
 	if p.Active {
-		if _, err = s.SQL("SELECT coalesce(sum(cost),0) FROM usage_events WHERE team_id=? AND organization_id=? AND ts>=? AND ts<?", team, org, p.Start, p.End).Get(&p.Used); err != nil {
+		// 周期团队同时承担无个人归属的调用，按团队真实投影展示，累计团队只统计有效个人周期。
+		if isMonthlyTeam(p.Mode) && owner.BudgetPeriodStart != nil {
+			p.Used = owner.Spend
+		} else if _, err = s.SQL("SELECT coalesce(sum(consumed),0) FROM budget_cycle_periods WHERE team_id=? AND organization_id=? AND status='active' AND start_at<=? AND end_at>?", team, org, now, now).Get(&p.Used); err != nil {
 			return p, err
 		}
-		if _, err = s.SQL("SELECT coalesce(sum(base_budget+adjustment),0) FROM budget_cycle_periods WHERE team_id=? AND organization_id=? AND status='active' AND start_at=? AND end_at=?", team, org, p.Start, p.End).Get(&p.Assigned); err != nil {
+		if _, err = s.SQL("SELECT coalesce(sum(base_budget+adjustment),0) FROM budget_cycle_periods WHERE team_id=? AND organization_id=? AND status='active' AND start_at<=? AND end_at>?", team, org, now, now).Get(&p.Assigned); err != nil {
 			return p, err
 		}
 	}
 	p.Fingerprint = quotaFingerprint("pool", team, []any{p.Start, p.Version, owner.MaxBudget, p.Assigned, p.Derived})
 	var extras []CycleTicket
-	if err = s.Where("org=? AND team=? AND kind='department' AND state='applied' AND start_at=? AND end_at=?", org, team, p.Start, p.End).Find(&extras); err != nil {
+	if err = s.Where("org=? AND team=? AND kind='department' AND state='applied' AND start_at<=? AND end_at>?", org, team, now, now).Find(&extras); err != nil {
 		return p, err
 	}
 	for _, x := range extras {
@@ -169,6 +181,10 @@ func activeAward(s *xorm.Session, org, form, user string, now time.Time) (*Month
 	if t.ID != p.TeamID {
 		return nil, nil, nil, nil, monthlyError("monthly_cycle_member", "team")
 	}
+	// 改选只检查目标期承担的消费，其他周期的花费不能阻止本期合法降额。
+	if _, err = s.SQL("SELECT consumed FROM budget_cycle_periods WHERE id=?", p.ID).Get(&p.Spend); err != nil {
+		return nil, nil, nil, nil, err
+	}
 	return &f, &a, &p, u, nil
 }
 
@@ -211,7 +227,7 @@ func newCycleTicket(s *xorm.Session, a *monthlyAccess, in StudioCommand, now tim
 		b.Delta = in.Amount
 		b.Old = pool.Base + pool.Extra
 	case "change", "increase":
-		f, aw, p, u, err := activeAward(s, in.Org, in.Form, a.UserID, now)
+		f, aw, p, _, err := activeAward(s, in.Org, in.Form, a.UserID, now)
 		if err != nil {
 			return nil, err
 		}
@@ -241,7 +257,7 @@ func newCycleTicket(s *xorm.Session, a *monthlyAccess, in StudioCommand, now tim
 			}
 			b.Delta = *target.AmountUSD - *orig.AmountUSD
 			b.Target = in.Option
-			if u.Spend > b.Old+b.Delta+1e-9 {
+			if p.Spend > b.Old+b.Delta+1e-9 {
 				return nil, monthlyError("budget_cycle_allocation", "amount")
 			}
 		}
@@ -353,7 +369,7 @@ func applyTicket(s *xorm.Session, by Actor, t *CycleTicket, now time.Time) error
 		}
 		return nil
 	}
-	f, aw, p, user, err := activeAward(s, t.Org, t.FormID, t.Requester, now)
+	f, aw, p, _, err := activeAward(s, t.Org, t.FormID, t.Requester, now)
 	if err != nil {
 		return err
 	}
@@ -380,7 +396,7 @@ func applyTicket(s *xorm.Session, by Actor, t *CycleTicket, now time.Time) error
 	if pool.Mode != "cumulative" && orig.PoolUSD != nil && pool.Available+poolDelta+1e-9 < b.Accepted {
 		return monthlyError("budget_cycle_allocation", "pool")
 	}
-	if p.BaseBudget+p.Adjustment+b.Accepted+1e-9 < user.Spend {
+	if p.BaseBudget+p.Adjustment+b.Accepted+1e-9 < p.Spend {
 		return monthlyError("budget_cycle_allocation", "amount")
 	}
 	// 池增加时先扩大团队再调整个人，缩小时顺序相反；任何一步失败都由审批保存点回滚。

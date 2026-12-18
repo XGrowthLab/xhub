@@ -33,7 +33,7 @@ func saveBundle(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time.Ti
 		return "", err
 	}
 	if b.PlanID != "" {
-		p, err := policyForStart(s, a.OrganizationID, b.PeriodStart, now)
+		p, err := policyForStart(s, a.OrganizationID, b.PeriodStart, now, b.PeriodEnd)
 		if err != nil {
 			return "", err
 		}

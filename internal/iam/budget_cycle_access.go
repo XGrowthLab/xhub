@@ -23,7 +23,7 @@ func normalizeBudgetCycleInput(in BudgetCycleInput) (BudgetCycleInput, error) {
 	if err := validateBudgetCycleSchedule(in.Schedule); err != nil {
 		return in, err
 	}
-	if in.ManualStart != nil || in.ManualEnd != nil || in.AddWindow || in.ReplaceStart != nil {
+	if in.ManualStart != nil || in.ManualEnd != nil || in.AddWindow || in.ReplaceStart != nil || in.ReplaceEnd != nil {
 		if err := normalizeManualCycle(&in); err != nil {
 			return in, err
 		}
@@ -130,9 +130,9 @@ func budgetCycleReadPeriods(s *xorm.Session, by Actor, org string, now time.Time
 	}
 	rows := []BudgetCyclePeriod{}
 	query := s.Where("organization_id=?", org)
-	// 设置概览直接取每人最新一期，不把持续增长的历史账本全量加载后再丢弃。
+	// 设置概览取所有生效期及每人最新一期，不把持续增长的历史账本全量加载后再丢弃。
 	if latest {
-		query.And("id IN (SELECT DISTINCT ON (user_id) id FROM budget_cycle_periods WHERE organization_id=? ORDER BY user_id,start_at DESC)", org)
+		query.And("(start_at<=? AND end_at>? OR id IN (SELECT DISTINCT ON (user_id) id FROM budget_cycle_periods WHERE organization_id=? ORDER BY user_id,start_at DESC,end_at DESC))", now, now, org)
 	}
 	if !a.Admin {
 		if len(teams) == 0 {
@@ -189,8 +189,8 @@ func budgetCycleUsage(s *xorm.Session, rows []BudgetCyclePeriod) error {
 		PromptTokens     int64 `xorm:"prompt_tokens"`
 		CompletionTokens int64 `xorm:"completion_tokens"`
 	}
-	// 人工对账会更新usage_events.cost，直接聚合该最终事实，同时保留原TS的历史周期归属。
-	q := `SELECT p.id,coalesce(sum(u.cost),0) AS spend,count(u.id) AS requests,coalesce(sum(u.prompt_tokens),0) AS prompt_tokens,coalesce(sum(u.completion_tokens),0) AS completion_tokens FROM budget_cycle_periods p LEFT JOIN usage_events u ON u.organization_id=p.organization_id AND u.user_id=p.user_id AND u.ts>=p.start_at AND u.ts<p.end_at WHERE p.id IN (` + strings.TrimRight(strings.Repeat("?,", len(ids)), ",") + `) GROUP BY p.id`
+	// 费用分摊视图包含人工补记。不能只按时间区间关联，否则交叉时重复统计。
+	q := `SELECT p.id,coalesce(sum(u.cost),0) AS spend,coalesce(sum(u.requests),0) AS requests,coalesce(sum(u.prompt_tokens),0) AS prompt_tokens,coalesce(sum(u.completion_tokens),0) AS completion_tokens FROM budget_cycle_periods p LEFT JOIN budget_cycle_usage u ON u.period_id=p.id WHERE p.id IN (` + strings.TrimRight(strings.Repeat("?,", len(ids)), ",") + `) GROUP BY p.id`
 	args := make([]any, len(ids))
 	for i, id := range ids {
 		args[i] = id

@@ -54,7 +54,13 @@ func budgetCycleReleaseFlags(s *xorm.Session, by Actor, org string, rows []Budge
 			}
 		}
 	}
+	// 最新起点可能属于已经结束的短期。仍有生效或待处理长周期时，不提供退出托管操作，也不把历史短期标记为已停用。
 	seen = map[string]bool{}
+	for _, p := range rows {
+		if p.EndAt.After(now) {
+			seen[p.UserID] = true
+		}
+	}
 	for i := range rows {
 		p := &rows[i]
 		if seen[p.UserID] {

@@ -12,7 +12,7 @@ import (
 
 // checkLinkedPeriod 在发布时用服务器周期核对表单和真实受众；旧表仍检查固定名单，新表按发布快照登记，不修改配置。
 func checkLinkedPeriod(s *xorm.Session, f *MonthlyForm, members []MonthlyMember, now time.Time) error {
-	p, err := policyForStart(s, f.OrganizationID, f.PeriodStart, now)
+	p, err := policyForStart(s, f.OrganizationID, f.PeriodStart, now, f.PeriodEnd)
 	if err != nil {
 		return err
 	}

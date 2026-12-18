@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MonthlySelect } from "./MonthlyControls";
 import { wallISO } from "./zone";
-import { calendarRanges, selectWindow, useStudioText, box, column, hint, type Operations } from "./studio";
+import { calendarRanges, selectWindow, windowKey, useStudioText, box, column, hint, type Operations } from "./studio";
 import type { MonthlyForm } from "./types";
 
 import { draftRisks } from "./dispatchChecks";
@@ -84,8 +84,10 @@ export function Binding({
     [until, setUntil] = useState("");
   const [range, pick] = useState("");
   const periods = calendarRanges(workspace);
-  const active = periods.find((p) => Date.parse(p.start) === Date.parse(target.period_start));
-  const selected = selectWindow(periods, range || (target.linked ? active?.start ?? "" : ""));
+  const selected = selectWindow(
+    periods,
+    range || (target.linked ? windowKey(target.period_start, target.period_end) : ""),
+  );
   const data = { ...workspace, next: selected?.next, end: selected?.end };
   const plans = data.templates.filter((t) => t.kind === "plan");
   const plan = plans.find((t) => t.id === tpl);
@@ -116,14 +118,14 @@ export function Binding({
         {periods.length ? (
           <MonthlySelect
             aria-label={translate("periodRange")}
-            value={data.next ?? ""}
+            value={selected ? windowKey(selected.next, selected.end) : ""}
             onChange={(e) => pick(e.target.value)}
           >
             <option value="" disabled>
               {translate("chooseWindow")}
             </option>
             {periods.map((w) => (
-              <option key={w.start} value={w.start}>
+              <option key={windowKey(w.start, w.end)} value={windowKey(w.start, w.end)}>
                 {date(w.start)} — {date(w.end)}
               </option>
             ))}
@@ -153,6 +155,7 @@ export function Binding({
                   action: "bind",
                   form: target.id,
                   start: data.next,
+                  end: data.end,
                   template: assigned.id,
                   version: target.revision,
                   until: target.change_until || null,
@@ -208,6 +211,7 @@ export function Binding({
               action: target.linked ? "unbind" : "bind",
               form: target.id,
               start: target.linked ? undefined : data.next,
+              end: target.linked ? undefined : data.end,
               template: tpl,
               version: target.revision,
               until: until ? wallISO(until, "Asia/Shanghai") : null,

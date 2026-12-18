@@ -2,6 +2,7 @@
 export interface BudgetCycleInput {
   add_window?: boolean;
   replace_start?: string;
+  replace_end?: string;
   manual_start?: string;
   manual_end?: string;
   from_forms?: boolean;

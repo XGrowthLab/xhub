@@ -25,7 +25,7 @@ func configureDraft(s *xorm.Session, a *monthlyAccess, f *MonthlyForm, in Monthl
 		if f.Linked || !a.covers("cycle.confirm", f) {
 			return monthlyError("monthly_forbidden", "cycle.confirm")
 		}
-		p, err := policyForStart(s, f.OrganizationID, in.PeriodStart, now)
+		p, err := policyForStart(s, f.OrganizationID, in.PeriodStart, now, in.PeriodEnd)
 		if err != nil {
 			return err
 		}
@@ -36,7 +36,7 @@ func configureDraft(s *xorm.Session, a *monthlyAccess, f *MonthlyForm, in Monthl
 		if !end.Equal(in.PeriodEnd) {
 			return monthlyError("monthly_cycle_mismatch", "period_end")
 		}
-		_, err = templateCommand(s, a, StudioCommand{Action: "bind", Org: f.OrganizationID, Form: f.ID, Version: f.Revision, Template: in.PlanID, Start: &in.PeriodStart, Until: in.DraftUntil}, now)
+		_, err = templateCommand(s, a, StudioCommand{Action: "bind", Org: f.OrganizationID, Form: f.ID, Version: f.Revision, Template: in.PlanID, Start: &in.PeriodStart, End: &in.PeriodEnd, Until: in.DraftUntil}, now)
 		if err != nil {
 			return err
 		}

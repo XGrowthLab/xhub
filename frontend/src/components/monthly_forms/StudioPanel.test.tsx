@@ -495,8 +495,8 @@ it("recovers an inaccessible grant queue without accidentally issuing a request"
   expect(api.operate).not.toHaveBeenCalled();
 });
 
-/** 新组织用北京时间手动建期，重叠区间不能预览，变更结束时间废弃首次校验。保存请求需携带组织和版本且无人员。 */
-it("blocks overlapping windows and requires a fresh preview after an edit", async () => {
+/** 新组织用北京时间手动建期，重叠区间可预览并说明扣款顺序，变更结束时间废弃首次校验。保存请求需携带组织和版本且无人员。 */
+it("allows overlapping windows and requires a fresh preview after an edit", async () => {
   const a = "2030-01-31T16:00:00Z",
     b = "2030-02-28T16:00:00Z",
     c = "2030-03-31T16:00:00Z";
@@ -536,7 +536,7 @@ it("blocks overlapping windows and requires a fresh preview after an edit", asyn
   const preview = screen.getByRole("button", { name: translate("en", "budgetCycles.preview") });
   const save = screen.getByRole("button", { name: s("saveWindow") });
   fireEvent.change(from, { target: { value: "2030-02-28T23:59" } });
-  expect(preview).toBeDisabled();
+  expect(preview).toBeEnabled();
   expect(screen.getByText(s("overlapWindow"))).toBeVisible();
   fireEvent.change(from, { target: { value: "2030-03-01T00:00" } });
   fireEvent.click(preview);
@@ -733,6 +733,15 @@ const issuedForm: MonthlyForm = {
 };
 const current = { ...baseRow, state: "applied", own: { total: 500, spend: 450 } };
 
+/** 以多期汇总和一张本期方案验证合计可用及优先扣款金额分开显示且保留本表额度。测试容器自动清理。 */
+it("keeps stacked credit separate from the selected form", async () => {
+  const balance = { count: 2, available: 125, first_end: "2030-01-01T00:00:00Z", first_amount: 75 };
+  mountTask("mine", { rows: [current], balance }, "zh-CN", { form: issuedForm, user: "Ada" });
+  expect(await screen.findByText("2 个生效周期合计可用")).toBeVisible();
+  expect(screen.getByText(/优先扣除.*75/)).toBeVisible();
+  expect(screen.getByText(/125/)).toBeVisible();
+});
+
 /** 员工只能为本人已发放的方案申请改选。覆盖降额小于已结算、试算只读、人员缺失时仅显示人数，以及正式提交引用已查看的流程。 */
 it("separates personal preview from a change and blocks a limit below settled usage", async () => {
   api.preview.mockResolvedValue({
@@ -908,13 +917,13 @@ it("requires an explicit manual period before binding a plan with a Beijing chan
   const bind = await screen.findByRole("button", { name: s("bind") });
   fireEvent.change(screen.getByLabelText(s("plan")), { target: { value: "t" } });
   expect(bind).toBeDisabled();
-  fireEvent.change(screen.getByLabelText(s("periodRange")), { target: { value: b.start } });
+  fireEvent.change(screen.getByLabelText(s("periodRange")), { target: { value: b.start + "|" + b.end } });
   fireEvent.change(screen.getByLabelText(s("until")), { target: { value: "2030-02-20T18:00" } });
   expect(screen.getByText(/Receipt required/)).toBeInTheDocument();
   fireEvent.click(bind);
   await waitFor(() => expect(api.operate).toHaveBeenCalledTimes(1));
   const command = api.operate.mock.calls[0][1];
-  expect(command).toMatchObject({ action: "bind", form: "f1", start: b.start, template: "t", version: 4 });
+  expect(command).toMatchObject({ action: "bind", form: "f1", start: b.start, end: b.end, template: "t", version: 4 });
   expect(new Date(command.until).toISOString()).toBe("2030-02-20T10:00:00.000Z");
 });
 
@@ -1021,7 +1030,7 @@ it("moves a linked draft to the explicitly chosen window without publishing", as
       form: { ...issuedForm, status: "draft", permissions: ["cycle.confirm"], template_id: "tpl" },
     },
   );
-  fireEvent.change(await screen.findByLabelText(s("periodRange")), { target: { value: next.start } });
+  fireEvent.change(await screen.findByLabelText(s("periodRange")), { target: { value: next.start + "|" + next.end } });
   expect(api.operate).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: s("relinkDates") }));
   await waitFor(() =>

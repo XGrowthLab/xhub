@@ -112,7 +112,11 @@ func saveTeamPool(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time.
 		_, err = s.Exec(`UPDATE teams SET cycle_original=CASE WHEN cycle_mode IN ('fixed','plan') THEN cycle_original ELSE max_budget END,
  cycle_mode=?,cycle_fixed=?,cycle_version=cycle_version+1 WHERE id=?`, in.Kind, in.Amount, team.ID)
 		if err == nil && p.Active {
-			err = movePoolWindow(s, team.ID, p.Start, limit)
+			if in.Kind == "plan" {
+				err = movePlanPool(s, in.Org, team.ID, p.Start, limit)
+			} else {
+				err = movePoolWindow(s, team.ID, p.Start, limit)
+			}
 		}
 	}
 	if err != nil {
@@ -241,7 +245,7 @@ func raisePlanPools(s *xorm.Session, periods []BudgetCyclePeriod, awards map[str
 		}
 	}
 	for team, amount := range delta {
-		if _, err := s.Exec("UPDATE teams SET max_budget=max_budget+? WHERE id=? AND cycle_mode='plan' AND budget_period_start=?", amount, team, periods[0].StartAt); err != nil {
+		if _, err := s.Exec("UPDATE teams SET max_budget=max_budget+? WHERE id=? AND cycle_mode='plan' AND organization_id=?", amount, team, periods[0].OrganizationID); err != nil {
 			return err
 		}
 	}
