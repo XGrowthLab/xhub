@@ -243,12 +243,16 @@ it.each([true, false])("separates saved choices from grants for linked=%s", asyn
   const option = await screen.findByRole("radio", { name: "公司 Gateway" });
   expect(option).not.toBeChecked();
   expect(screen.getByText("暂未提交")).toBeVisible();
+  expect(screen.queryByText("按期自动发放")).not.toBeInTheDocument();
+  if (linked) expect(screen.getByText("旧方案 · 人工确认发放")).toBeVisible();
+  else expect(screen.queryByText(/人工确认发放/)).not.toBeInTheDocument();
   await userEvent.click(option);
   expect(screen.getByText("新选择尚未保存")).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "保存选择" }));
   expect(await screen.findByText(linked ? /当前额度未变/ : /这份问卷不影响额度/)).toBeVisible();
   expect(screen.getByRole("button", { name: "保存选择" })).toBeDisabled();
   await userEvent.click(screen.getByRole("button", { name: "English" }));
+  if (linked) expect(screen.getByText(/Existing plan · manual confirmation/)).toBeVisible();
   expect(await screen.findByText(linked ? /current limit is unchanged/ : /does not affect your limit/)).toBeVisible();
 });
 
@@ -340,11 +344,11 @@ it("creates a draft and publishes it only after explicit confirmation", async ()
     ),
   );
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-  await userEvent.click(await screen.findByRole("button", { name: "发布表单", exact: true }));
+  await userEvent.click(await screen.findByRole("button", { name: "核对并发布", exact: true }));
   expect(api.publish).not.toHaveBeenCalled();
   await userEvent.click(
-    within(screen.getByRole("dialog", { name: "发布本期表单？" })).getByRole("button", {
-      name: "发布表单",
+    within(screen.getByRole("dialog", { name: "核对发布内容" })).getByRole("button", {
+      name: "确认发布",
       exact: true,
     }),
   );
@@ -738,17 +742,17 @@ it("requires a fresh audience review after the draft revision has changed", asyn
       return { form: published };
     });
   show("zh-CN", false, "plans", "form_id=form-1");
-  await userEvent.click(await screen.findByRole("button", { name: "发布表单" }));
-  await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "发布表单" }));
+  await userEvent.click(await screen.findByRole("button", { name: "核对并发布" }));
+  await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "确认发布" }));
   expect(api.publish).toHaveBeenCalledWith("session", "form-1", 4);
   expect(await screen.findByRole("heading", { name: "方案修订后" })).toBeVisible();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(await screen.findByRole("alert")).toHaveTextContent("数据已被其他操作更新");
   expect(api.publish).toHaveBeenCalledTimes(1);
-  await userEvent.click(screen.getByRole("button", { name: "发布表单" }));
+  await userEvent.click(screen.getByRole("button", { name: "核对并发布" }));
   const fresh = screen.getByRole("dialog");
   expect(within(fresh).getByRole("heading", { name: "方案修订后" })).toBeVisible();
-  await userEvent.click(within(fresh).getByRole("button", { name: "发布表单" }));
+  await userEvent.click(within(fresh).getByRole("button", { name: "确认发布" }));
   await waitFor(() => expect(api.publish).toHaveBeenLastCalledWith("session", "form-1", 5));
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
@@ -767,12 +771,15 @@ it("blocks an empty audience and keeps automatic issue separate from approval", 
   api.forms.mockResolvedValue({ forms: [f] });
   api.detail.mockResolvedValue({ form: f, permissions: monthlyActions, my_entry: null });
   show("zh-CN", false, "plans", "form_id=form-1");
-  await userEvent.click(await screen.findByRole("button", { name: "发布表单" }));
+  await userEvent.click(await screen.findByRole("button", { name: "核对并发布" }));
   const review = screen.getByRole("dialog");
   expect(within(review).getByText(/周期开始时自动发放/)).toBeVisible();
+  expect(within(review).getByText("填报窗口（北京时间）")).toBeVisible();
+  expect(within(review).getByText("额度生效周期（北京时间）")).toBeVisible();
+  expect(within(review).getByText(/2020年1月1日 08:00 — 2099年1月1日 08:00/)).toBeVisible();
   expect(within(review).queryByText(/确认后生效/)).not.toBeInTheDocument();
   expect(within(review).getByRole("alert")).toHaveTextContent("名单中没有可参与的成员");
-  expect(within(review).getByRole("button", { name: "发布表单" })).toBeDisabled();
+  expect(within(review).getByRole("button", { name: "确认发布" })).toBeDisabled();
   expect(api.publish).not.toHaveBeenCalled();
 });
 
@@ -786,12 +793,12 @@ it("retains the preview across transient publication failures", async () => {
     .mockRejectedValueOnce(new ApiError("offline", 503, {}))
     .mockResolvedValueOnce({ form: { ...form, status: "published" } });
   show("zh-CN", false, "plans", "form_id=form-1");
-  await userEvent.click(await screen.findByRole("button", { name: "发布表单" }));
+  await userEvent.click(await screen.findByRole("button", { name: "核对并发布" }));
   const dialog = screen.getByRole("dialog");
-  await userEvent.click(within(dialog).getByRole("button", { name: "发布表单" }));
+  await userEvent.click(within(dialog).getByRole("button", { name: "确认发布" }));
   expect(await within(dialog).findByRole("alert")).toBeVisible();
   expect(api.publish).toHaveBeenCalledTimes(1);
-  await userEvent.click(within(dialog).getByRole("button", { name: "发布表单" }));
+  await userEvent.click(within(dialog).getByRole("button", { name: "确认发布" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   expect(api.publish).toHaveBeenCalledTimes(2);
 });
@@ -834,7 +841,7 @@ it("shows one pending shortcut and keeps individual submission states across lan
   expect(await screen.findByText(/23:58:37/)).toBeVisible();
   expect(screen.queryAllByRole("button", { name: /填写 · Task/ })).toHaveLength(1);
   await userEvent.click(screen.getByRole("button", { name: "填写 · Task 0" }));
-  expect(screen.getByRole("combobox", { name: "表单期次" })).toHaveValue("0");
+  expect(screen.getByRole("combobox", { name: "填报任务" })).toHaveValue("0");
   await userEvent.click(screen.getByText("English"));
   expect(screen.getByRole("option", { name: /Task 0.*To do/ })).toBeInTheDocument();
   expect(screen.getByRole("option", { name: /AI benefit.*Submitted/ })).toBeInTheDocument();
@@ -847,7 +854,7 @@ it("drops open publish confirmations when using browser history", async () => {
   api.forms.mockResolvedValue({ forms: [draft] });
   api.detail.mockResolvedValue({ form: draft, permissions: monthlyActions, my_entry: null });
   show("zh-CN", false, "plans", "form_id=form-1");
-  await userEvent.click(await screen.findByRole("button", { name: "发布表单" }));
+  await userEvent.click(await screen.findByRole("button", { name: "核对并发布" }));
   expect(screen.getByRole("dialog")).toBeVisible();
   fireEvent(window, new PopStateEvent("popstate"));
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();

@@ -13,13 +13,15 @@ import {
   DialogHeader,
   DialogDescription,
 } from "@/components/ui/dialog";
-import { formatMonthlyDate, monthlyFormState } from "./formState";
+import { useStudioText } from "./studio";
+import { monthlyFormState } from "./formState";
 import type { MonthlyForm, MonthlyOrganization } from "./types";
 import { MonthlyErrorNotice } from "./MonthlyControls";
 
-/** 核对发布前可见名单、自动发放时间、未填默认项和员工选项。仅从当前组织后台已授权的成员中交叉筛选，非管理员不会取得全量名单。 */
+/** 核对发布前可见名单、填报窗口、自动发放时间、未填默认项和员工选项。仅从当前组织后台已授权的成员中交叉筛选，非管理员不会取得全量名单。 */
 export function AudiencePreview({ form, organization }: { form: MonthlyForm; organization: MonthlyOrganization }) {
   const { t, locale } = useI18n();
+  const { date } = useStudioText();
   const money = new Intl.NumberFormat(locale, { style: "currency", currency: "USD" });
   const teams = new Set(form.team_ids),
     ids = new Set(form.user_ids);
@@ -62,42 +64,34 @@ export function AudiencePreview({ form, organization }: { form: MonthlyForm; org
           </div>
         ))}
       </div>
-      {form.studio && form.linked && (
-        <div className="rounded-lg bg-muted/50 p-3">
-          <b>{t("monthlyForms.studio.timeline")}</b>
-          <div>
-            {[form.period_start, form.period_end]
-              .map((v) =>
-                new Intl.DateTimeFormat(locale, {
-                  timeZone: "Asia/Shanghai",
-                  year: "numeric",
-                  month: "2-digit",
-                  day: "2-digit",
-                  hour: "2-digit",
-                  minute: "2-digit",
-                  second: new Date(v).getUTCSeconds() ? "2-digit" : undefined,
-                  hourCycle: "h23",
-                }).format(new Date(v)),
-              )
-              .join(" — ")}
-          </div>
-          <p
-            role={form.default_option_id ? "note" : "alert"}
-            className={form.default_option_id ? "mt-2 font-medium text-primary" : "mt-2 font-medium text-destructive"}
-          >
-            {form.default_option_id
-              ? t("monthlyForms.studio.publishAuto", {
-                  date: formatMonthlyDate(
-                    form.period_start,
-                    locale,
-                    "Asia/Shanghai",
-                    !!new Date(form.period_start).getUTCSeconds(),
-                  ),
-                  plan: form.options.find((o) => o.id === form.default_option_id)?.label ?? "",
-                })
-              : t("monthlyForms.studio.defaultRequired")}
-          </p>
+      <dl className="grid gap-3 rounded-lg bg-muted/50 p-3 tabular-nums">
+        <div>
+          <dt className="font-medium">{t("monthlyForms.studio.collectTime")}</dt>
+          <dd className="mt-0.5">
+            {date(form.opens_at)} — {date(form.closes_at)}
+          </dd>
         </div>
+        {form.linked && (
+          <div>
+            <dt className="font-medium">{t("monthlyForms.studio.planTime")}</dt>
+            <dd className="mt-0.5">
+              {date(form.period_start)} — {date(form.period_end)}
+            </dd>
+          </div>
+        )}
+      </dl>
+      {form.studio && form.linked && (
+        <p
+          role={form.default_option_id ? "note" : "alert"}
+          className={form.default_option_id ? "mt-2 font-medium text-primary" : "mt-2 font-medium text-destructive"}
+        >
+          {form.default_option_id
+            ? t("monthlyForms.studio.publishAuto", {
+                date: date(form.period_start),
+                plan: form.options.find((o) => o.id === form.default_option_id)?.label ?? "",
+              })
+            : t("monthlyForms.studio.defaultRequired")}
+        </p>
       )}
       {!!form.clashes?.length && (
         <div role="alert" className="space-y-1 rounded-lg bg-destructive/5 p-3 text-destructive">

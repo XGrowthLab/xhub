@@ -435,3 +435,26 @@ it("keeps a reloadable plan target and ignores completions after navigation", ()
   locateQuota("mine", "org", "B");
   expect(window.location.search).toBe("?organization_id=org&form_id=B");
 });
+
+/** 在同一个团队并列展示自动、人工确认和问卷，不把已作废方案列为待自动发放。用本地组件验证中英文，卸载时清除 DOM。 */
+it.each(["zh-CN", "en"] as const)("labels existing manual plans separately in the %s catalog", async (locale) => {
+  const forms = [
+    plan({ title: "Alpha" }),
+    plan({ id: "b", title: "Beta", automatic: false }),
+    plan({ id: "c", title: "Gamma", linked: false, automatic: false }),
+    plan({ id: "d", title: "Delta", voided: true }),
+  ];
+  render(
+    <I18nProvider initialLocale={locale}>
+      <PlanIndex forms={forms} org={org} now={when} open={vi.fn()} />
+    </I18nProvider>,
+  );
+  const automatic = locale === "en" ? /Automatic issuance/ : /自动发放时间/;
+  const legacy = locale === "en" ? /Manual confirmation/ : /旧方案需人工确认/;
+  expect(screen.getByRole("button", { name: /Alpha/ })).toHaveTextContent(automatic);
+  expect(screen.getByRole("button", { name: /Beta/ })).toHaveTextContent(legacy);
+  for (const label of [/Gamma/, /Delta/]) {
+    expect(screen.getByRole("button", { name: label })).not.toHaveTextContent(automatic);
+    expect(screen.getByRole("button", { name: label })).not.toHaveTextContent(legacy);
+  }
+});

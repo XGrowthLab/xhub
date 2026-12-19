@@ -526,9 +526,9 @@ async function run() {
   );
   assert.equal(edited.options.length, 3);
   assert.deepEqual(edited.user_ids.slice().sort(), [ids.dev, ids.late].sort());
-  await button(admin, "发布表单").click();
+  await button(admin, "核对并发布").click();
   await shot(admin, "02-audience");
-  await write(admin, button(admin.getByRole("dialog"), "发布表单"), "/publish");
+  await write(admin, button(admin.getByRole("dialog"), "确认发布"), "/publish");
   assert(
     (await view()).links.some(
       (l) =>
@@ -755,7 +755,7 @@ async function run() {
   // 截止后 HR 仅通过该表唯一的名单办理补录，再用旧预检回执确认，必须被拒绝。
   const staff = await pageAs("hr");
   await tab(staff, "信息收集");
-  await staff.getByRole("combobox", { name: /表单期次/ }).selectOption(dev);
+  await staff.getByRole("combobox", { name: /填报任务/ }).selectOption(dev);
   await button(staff, "补录").click();
   const correction = staff.getByRole("dialog");
   await correction.getByRole("combobox").selectOption("A");
@@ -955,7 +955,7 @@ async function prepareExperience({ dev, ops, make, plans, flow, single }) {
   const admin = await pageAs("admin");
   await tab(admin, "信息收集");
   await admin
-    .getByRole("combobox", { name: "表单期次" })
+    .getByRole("combobox", { name: "填报任务" })
     .selectOption(open.dev);
   await admin
     .getByText(/每月可报销 20 美元/)
@@ -965,7 +965,7 @@ async function prepareExperience({ dev, ops, make, plans, flow, single }) {
   await shot(admin, "10-options");
   const employee = await pageAs("ops");
   await employee
-    .getByRole("combobox", { name: "表单期次" })
+    .getByRole("combobox", { name: "填报任务" })
     .selectOption(open.ops);
   await employee
     .getByRole("heading", { name: "运营 · 下期 AI 方案", exact: true })
@@ -1215,7 +1215,7 @@ async function checkMonthlyMotion(p, sample) {
     window.monthlyMotionTest = { events, tracker };
   });
   await tab(p, "信息收集");
-  const pick = p.getByRole("combobox", { name: "表单期次" });
+  const pick = p.getByRole("combobox", { name: "填报任务" });
   await pick.selectOption(sample.open.ops);
   const summary = p.getByText(/^查看选项（/);
   await p.getByRole("row").filter({ hasText: "小周" }).waitFor();
@@ -1252,7 +1252,7 @@ async function checkMonthlyMotion(p, sample) {
     assert.equal(
       await pick.inputValue(),
       sample.open.dev,
-      "点选后表单期次没有更新",
+      "点选后填报任务没有更新",
     );
     await p.getByRole("row").filter({ hasText: "小陈" }).waitFor();
   }
@@ -1310,7 +1310,7 @@ async function checkMonthlyMotion(p, sample) {
 async function checkReviewUI(sample) {
   const p = await pageAs("admin");
   await checkMonthlyMotion(p, sample);
-  const pick = p.getByRole("combobox", { name: "表单期次" });
+  const pick = p.getByRole("combobox", { name: "填报任务" });
   const list = p.getByRole("region", { name: "员工填报情况" });
   const row = (who) => list.getByRole("row").filter({ hasText: who });
   for (let n = 0; n < 10; n++) {
@@ -1687,7 +1687,7 @@ async function verifyExperience() {
     );
     const text = (name) => p.getByText(name, { exact: true }).first();
     const pickForm = async (id) =>
-      p.getByRole("combobox", { name: "表单期次" }).selectOption(id);
+      p.getByRole("combobox", { name: "填报任务" }).selectOption(id);
     if (code === "admin") {
       await button(p, "创建角色").waitFor();
       await text("人事 · 研发收集").waitFor();
@@ -2074,8 +2074,8 @@ async function completeTaskChecks() {
       .form;
     assert.deepEqual(created.user_ids, [ids.dev]);
     assert.equal(Date.parse(created.period_start), Date.parse(second.start));
-    await button(page, "发布表单").click();
-    await write(page, button(d, "发布表单"), "/publish");
+    await button(page, "核对并发布").click();
+    await write(page, button(d, "确认发布"), "/publish");
     const selected = (await view("dev")).rows.find(
       (r) => r.form === created.id,
     );
@@ -2262,7 +2262,7 @@ async function completeTaskChecks() {
     reason: "测试独立问卷截止",
   });
   const manager = await pageAs("admin");
-  await manager.getByRole("combobox", { name: "表单期次" }).selectOption(id);
+  await manager.getByRole("combobox", { name: "填报任务" }).selectOption(id);
   const group = manager
     .getByText(/提交 研发团队 全部 1 人的归档审批/)
     .locator("..");
@@ -2445,10 +2445,10 @@ async function automaticIssueChecks() {
   );
   await admin.reload();
   await inspectPlan(admin, "研发本期");
-  await button(admin, "发布表单").click();
+  await button(admin, "核对并发布").click();
   const dialog = admin.getByRole("dialog");
   await dialog.getByText(/自动发放.*未填用.*A.*额度相加/).waitFor();
-  await write(admin, button(dialog, "发布表单"), "/publish");
+  await write(admin, button(dialog, "确认发布"), "/publish");
   ok("无发放权限不可发布额度表，管理员预览默认项后直接发布，无发放审批");
   const member = await pageAs("dev");
   await member.getByRole("radio", { name: /B ·/ }).check();
@@ -2493,7 +2493,7 @@ async function automaticIssueChecks() {
   const plus = await publish("研发补充", "dev", "dev", plans.dev);
   const bonus = await publish("短期叠加", "dev", "late", plans.dev, short);
   const person = await pageAs("ops", "monthly-forms", 398);
-  await person.getByRole("combobox", { name: "表单期次" }).selectOption(survey);
+  await person.getByRole("combobox", { name: "填报任务" }).selectOption(survey);
   await person.getByRole("radio", { name: /文档整理/ }).check();
   await write(person, button(person, "保存选择"), "/response");
   await person.getByText(/这份问卷不影响额度/).waitFor();
@@ -2618,7 +2618,7 @@ async function automaticIssueChecks() {
   );
   await member.reload();
   await member
-    .getByRole("combobox", { name: "表单期次" })
+    .getByRole("combobox", { name: "填报任务" })
     .selectOption(base.id);
   await member.getByText("申请改选或提高额度", { exact: true }).click();
   await member.getByRole("combobox", { name: /改为/ }).selectOption("C");
@@ -2779,7 +2779,7 @@ async function automaticIssueChecks() {
   });
   tokens.probe = issued.key || issued.token;
   const wallet = await pageAs("late");
-  await wallet.getByRole("combobox", { name: "表单期次" }).selectOption(bonus);
+  await wallet.getByRole("combobox", { name: "填报任务" }).selectOption(bonus);
   await wallet.getByText("2 个生效周期合计可用").waitFor();
   assert.equal((await view("late")).balance.available, 2000);
   await probe("Check overlapping allowances.");
@@ -2827,7 +2827,7 @@ async function automaticIssueChecks() {
   assert.equal((await view("late")).balance, undefined);
   await wallet.reload();
   await wallet
-    .getByRole("combobox", { name: "表单期次" })
+    .getByRole("combobox", { name: "填报任务" })
     .selectOption(base.id);
   await wallet.getByText("申请改选或提高额度", { exact: true }).waitFor();
   assert.equal(await wallet.getByText(/个生效周期合计可用/).count(), 0);
@@ -2928,9 +2928,19 @@ async function publishFromPlans(
   ).form;
   assert.equal(draft.status, "draft");
   const review = page.getByRole("dialog", {
-    name: "发布本期表单？",
+    name: "核对发布内容",
     exact: true,
   });
+  // 最后一步应让操作者分清何时填报、何时用额。独立问卷不得显示占位周期或自动发放承诺。
+  await review.getByText("填报窗口（北京时间）", { exact: true }).waitFor();
+  assert.equal(
+    await review.getByText("额度生效周期（北京时间）", { exact: true }).count(),
+    Number(!!plan),
+  );
+  assert.equal(
+    await review.getByText(/周期开始时自动发放/).count(),
+    Number(!!plan),
+  );
   await review.getByText("预计覆盖 1 人", { exact: true }).click();
   await review.getByText(accounts[person].email, { exact: true }).waitFor();
   const detail = (await api("admin", "/monthly-forms/" + draft.id)).form;
@@ -2946,12 +2956,16 @@ async function publishFromPlans(
     false,
   );
   if (createPeriod) await shot(page, "review-linked");
-  await write(page, button(review, "发布表单"), "/publish");
+  await write(page, button(review, "确认发布"), "/publish");
   await review.waitFor({ state: "hidden" });
   const live = (await api("admin", "/monthly-forms/" + draft.id)).form;
   assert.equal(live.status, "published");
   assert.equal(!!live.automatic, !!plan);
-  if (plan) assert.equal(Date.parse(live.period_start), start);
+  if (plan) {
+    assert.equal(Date.parse(live.period_start), start);
+    await page.getByText("按期自动发放", { exact: true }).waitFor();
+  }
+  assert.equal(await page.getByText(/旧方案 · 人工确认发放/).count(), 0);
   await button(page, "返回方案列表").click();
   await button(page, "新建方案").waitFor();
   return live.id;
@@ -3075,7 +3089,9 @@ async function taskEntryChecks() {
     ),
     new Set([primary, survey]),
   );
-  await dev.getByRole("combobox", { name: "表单期次" }).selectOption(primary);
+  await dev.getByRole("combobox", { name: "填报任务" }).selectOption(primary);
+  await dev.getByText("按期自动发放", { exact: true }).waitFor();
+  assert.equal(await dev.getByText(/旧方案 · 人工确认发放/).count(), 0);
   await dev.getByRole("radio", { name: /B ·/ }).check();
   await write(dev, button(dev, "保存选择"), "/response");
   await dev.getByText(/已保存选择.*自动发放/).waitFor();

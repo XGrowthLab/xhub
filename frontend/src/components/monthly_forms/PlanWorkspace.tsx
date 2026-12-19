@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, CalendarClock, ClipboardList, Wallet } from "lucide-react";
-import { usePlanTime } from "./usePlanTime";
+import { planDelivery, usePlanTime } from "./usePlanTime";
 import { useI18n } from "@/i18n";
 import { ApiError } from "@/lib/http/client";
 import { monthlyAPI } from "@/lib/http/monthlyForms";
@@ -24,7 +24,7 @@ import { PlanIndex, planAudience } from "./PlanIndex";
 import { DraftCapacity, PlanOptions } from "./TeamPlans";
 import { BundleShelf } from "./BundleShelf";
 import { AudiencePreview, LifecycleActions } from "./Lifecycle";
-import { monthlyFormState, formatMonthlyDate } from "./formState";
+import { monthlyFormState } from "./formState";
 import { canOpenPools, quotaHref } from "./quotaAccess";
 import { covers, useStudioText, type Template } from "./studio";
 import type { MonthlyForm, MonthlyOrganization } from "./types";
@@ -309,7 +309,7 @@ export function PlanWorkspace({
                         fail(null);
                       }}
                     >
-                      {t("monthlyForms.publish")}
+                      {s("reviewPublish")}
                     </Button>
                   )}
                 </div>
@@ -516,11 +516,10 @@ export function PlanWorkspace({
   );
 }
 
-/** 在同一行并列显示填写和用额的不同时间。仅收集的方案无额度日期，分钟内提前截止时显示秒数。 */
+/** 管理详情并列展示表单的填报时间和用额范围。沿用发布时的规则，不能把旧方案误标为自动发放；独立问卷无额度日期。 */
 function PlanDates({ form }: { form: MonthlyForm }) {
-  const { locale } = useI18n(),
-    { s, date } = useStudioText();
-  const seconds = Math.floor(Date.parse(form.opens_at) / 60000) === Math.floor(Date.parse(form.closes_at) / 60000);
+  const { s, date } = useStudioText();
+  const delivery = planDelivery(form);
   return (
     <dl className="grid gap-3 rounded-xl bg-muted/40 p-3 text-sm lg:grid-cols-2">
       <div>
@@ -529,14 +528,18 @@ function PlanDates({ form }: { form: MonthlyForm }) {
           {s("collectTime")}
         </dt>
         <dd className="mt-1.5 font-medium tabular-nums">
-          {formatMonthlyDate(form.opens_at, locale, "Asia/Shanghai", seconds)} —{" "}
-          {formatMonthlyDate(form.closes_at, locale, "Asia/Shanghai", seconds)}
+          {date(form.opens_at)} — {date(form.closes_at)}
         </dd>
       </div>
       <div>
-        <dt className="flex items-center gap-1.5 text-muted-foreground">
+        <dt className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
           <Wallet className="size-4" />
           {s(form.linked ? "planTime" : "standalone")}
+          {delivery && (
+            <span className="rounded-md bg-background px-2 py-0.5 text-xs font-semibold text-foreground">
+              {s(delivery)}
+            </span>
+          )}
         </dt>
         <dd className="mt-1.5 font-medium tabular-nums">
           {form.linked ? (

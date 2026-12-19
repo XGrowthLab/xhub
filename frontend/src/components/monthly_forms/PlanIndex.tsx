@@ -1,4 +1,5 @@
 "use client";
+import { planDelivery } from "./usePlanTime";
 import { useState } from "react";
 import { ArrowRight, CalendarDays, ClipboardList, Search, Layers3, Plus, FilePenLine, Wallet } from "lucide-react";
 import { useT } from "@/i18n";
@@ -175,6 +176,8 @@ export function PlanIndex({
             {visible.slice(0, limit).map((f) => {
               const state = monthlyFormState(f, now);
               const draft = state === "draft";
+              const mode = planDelivery(f);
+              const timeLabel = mode ? { manualMode: "manualLabel", autoMode: "autoLabel" }[mode] : "periodLabel";
               return (
                 <li key={f.id}>
                   <button
@@ -199,9 +202,7 @@ export function PlanIndex({
                     <div className="space-y-1.5 leading-5 tabular-nums">
                       <p className="text-muted-foreground">{s("closeLabel", { date: date(f.closes_at) })}</p>
                       <p className={f.linked ? "font-medium" : "text-muted-foreground"}>
-                        {f.linked
-                          ? s(f.automatic ? "autoLabel" : "periodLabel", { date: date(f.period_start) })
-                          : s("noGrant")}
+                        {f.linked ? s(timeLabel, { date: date(f.period_start) }) : s("noGrant")}
                       </p>
                     </div>
                     <span className="flex items-center gap-1.5 font-medium text-primary">

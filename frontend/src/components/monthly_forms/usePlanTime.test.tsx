@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
-import { nextPlanBoundary, submissionStatusKey, usePlanTime } from "./usePlanTime";
+import { planDelivery, nextPlanBoundary, submissionStatusKey, usePlanTime } from "./usePlanTime";
 import type { MonthlyForm } from "./types";
 
 const start = Date.parse("2027-01-15T12:28:00Z");
@@ -74,4 +74,16 @@ it("uses the query timestamp immediately and tracks boundaries and foreground ch
     unmount();
     vi.useRealTimers();
   }
+});
+
+/** 同一时间既有旧方案也有自动方案时，依据接口标记区分规则。无标记的草稿、纯问卷和作废项不能承诺发放。固定快照，无需清理。 */
+it("distinguishes previously published plans from automatic ones without inferring issuance from dates", () => {
+  const previous = { ...form, studio: true };
+  expect(planDelivery(previous)).toBe("manualMode");
+  expect(planDelivery({ ...previous, automatic: true })).toBe("autoMode");
+  expect(planDelivery({ ...previous, status: "draft" })).toBeUndefined();
+  expect(planDelivery({ ...previous, status: "draft", automatic: true })).toBe("autoMode");
+  expect(planDelivery({ ...previous, automatic: true, linked: false })).toBeUndefined();
+  expect(planDelivery({ ...previous, automatic: true, voided: true })).toBeUndefined();
+  expect(planDelivery(form)).toBeUndefined();
 });

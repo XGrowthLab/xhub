@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { CalendarDays, Clock3, CheckCircle2 } from "lucide-react";
 import { useI18n } from "@/i18n";
-import { submissionStatusKey } from "./usePlanTime";
+import { planDelivery, submissionStatusKey } from "./usePlanTime";
 import { useStudioText } from "./studio";
 import { monthlyAPI } from "@/lib/http/monthlyForms";
 import { Button } from "@/components/ui/button";
@@ -25,7 +25,8 @@ export default function MonthlyResponse({
   onRefresh: () => void;
 }) {
   const { t, locale } = useI18n();
-  const { date } = useStudioText();
+  const { s, date } = useStudioText();
+  const delivery = planDelivery(form);
   const money = new Intl.NumberFormat(locale, { style: "currency", currency: "USD" });
   const [choice, setChoice] = useState(
     entry?.option_id || (form.studio ? "" : entry?.effective_option_id || form.default_option_id),
@@ -43,7 +44,8 @@ export default function MonthlyResponse({
     ? t("monthlyForms.studio.awaitingDefault", { plan: fallback.label })
     : t("monthlyForms.studio.noDefaultYet");
   const stored = t(form.linked ? "monthlyForms.studio.recordedOnly" : "monthlyForms.studio.surveySaved");
-  const savedHint = form.automatic ? t("monthlyForms.studio.autoSaved", { date: date(form.period_start) }) : stored;
+  const savedHint =
+    delivery === "autoMode" ? t("monthlyForms.studio.autoSaved", { date: date(form.period_start) }) : stored;
   const changed = !!choice && choice !== entry?.option_id;
 
   useEffect(() => {
@@ -123,9 +125,14 @@ export default function MonthlyResponse({
       </div>
       <dl className="grid gap-4 rounded-xl bg-muted/40 p-4 text-sm sm:grid-cols-2">
         <div>
-          <dt className="flex items-center gap-1.5 text-muted-foreground">
+          <dt className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
             <CalendarDays className="size-4" aria-hidden />
             {t(form.studio && !form.linked ? "monthlyForms.opensAt" : "monthlyForms.period")}
+            {delivery && (
+              <span className="rounded-md bg-background px-2 py-0.5 text-xs font-semibold text-foreground">
+                {s(delivery)}
+              </span>
+            )}
           </dt>
           <dd className="mt-1 font-medium">
             {form.studio && !form.linked ? (

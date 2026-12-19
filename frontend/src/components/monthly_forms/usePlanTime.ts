@@ -45,3 +45,11 @@ export function submissionStatusKey(state: ReturnType<typeof monthlyFormState>, 
   const keys = { supplement: "supplemented", self: "mineDone", unfilled: "mineTodo" };
   return "monthlyForms.studio." + keys[source];
 }
+
+/** 读取方案的发放方式，供管理列表、详情和员工卡片说明规则。仅使用服务端发布标记，日期和已填状态都不能证明已发放。
+ * 旧工作区方案未记录自动发布人时仍需人工确认。问卷、作废记录及更早的非工作区表单不新增发放承诺。 */
+export function planDelivery(form: MonthlyForm) {
+  if (!form.studio || !form.linked || form.voided) return undefined;
+  if (form.automatic) return "autoMode";
+  return form.status === "published" ? "manualMode" : undefined;
+}
