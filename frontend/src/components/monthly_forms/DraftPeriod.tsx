@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MonthlySelect } from "./MonthlyControls";
 import { PlanOptions } from "./TeamPlans";
@@ -8,6 +9,8 @@ import type { MonthlyForm } from "./types";
 /** 组合方案及表单草稿共用的额度区。只允许选后台已保存的区间和选项，时间或授权异常在对应字段展示。 */
 export function DraftPeriod({
   newLink,
+  managePeriods,
+  manageOptions,
   ranges,
   period,
   periodKey,
@@ -27,6 +30,8 @@ export function DraftPeriod({
   draft,
 }: {
   newLink: boolean;
+  managePeriods?: () => void;
+  manageOptions?: () => void;
   ranges: ScheduleRange[];
   period?: { next: string; end: string };
   periodKey: string;
@@ -49,7 +54,14 @@ export function DraftPeriod({
   return (
     <div className="space-y-3 rounded-xl border p-4">
       <div className="space-y-1">
-        <h4 className="font-semibold">{s("periodRange")}</h4>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 className="font-semibold">{s("periodRange")}</h4>
+          {newLink && managePeriods && (
+            <Button size="sm" type="button" variant="outline" onClick={managePeriods}>
+              {s("managePeriods")}
+            </Button>
+          )}
+        </div>
         {newLink && ranges.length > 0 && (
           <MonthlySelect
             aria-label={s("periodRange")}
@@ -59,7 +71,7 @@ export function DraftPeriod({
             }}
           >
             <option value="" disabled>
-              {s(periodKey ? "expiredWindow" : "chooseWindow")}
+              {s("chooseWindow")}
             </option>
             {ranges.map((r) => (
               <option key={windowKey(r.start, r.end)} value={windowKey(r.start, r.end)}>
@@ -96,9 +108,16 @@ export function DraftPeriod({
               {s("scopeFirst")}
             </p>
           )}
-          <label className="grid gap-2 text-sm font-medium">
-            {s("optionSet")}
-            <MonthlySelect value={template} onChange={(e) => choosePlan(e.target.value)}>
+          <div className="grid gap-2 text-sm font-medium">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>{s("optionSet")}</span>
+              {manageOptions && (
+                <Button size="sm" type="button" variant="outline" onClick={manageOptions}>
+                  {s("editOptions")}
+                </Button>
+              )}
+            </div>
+            <MonthlySelect aria-label={s("optionSet")} value={template} onChange={(e) => choosePlan(e.target.value)}>
               <option value="">{s("choosePlan")}</option>
               {options.map((o) => (
                 <option key={o.id} value={o.id}>
@@ -106,7 +125,7 @@ export function DraftPeriod({
                 </option>
               ))}
             </MonthlySelect>
-          </label>
+          </div>
           {!options.length && <p className="text-sm text-muted-foreground">{s("planFirst")}</p>}
           <label className="grid gap-2 text-sm">
             {s("formUntil")}

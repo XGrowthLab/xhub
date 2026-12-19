@@ -1,4 +1,5 @@
 import { it, expect } from "vitest";
+import { translate } from "@/i18n/translate";
 import { followingMonth, overlapsWindow } from "../budget_cycles/ManualCycle";
 import {
   calendarRanges,
@@ -168,4 +169,12 @@ it("汇总表单并区分零额度、已达上限与无限额", () => {
   expect(capacityState({ ...p, available: -1 })).toBe("shortPool");
   expect(capacityState({ ...p, limit: null })).toBe("");
   expect(poolFormRows([])).toEqual([]);
+});
+
+/** 额度池超出上限时使用界面词条显示实际差额；与提交失败的错误码分开。中英文断言使用纯函数，无外部数据。 */
+it("translates a negative pool remainder in both languages", () => {
+  const key =
+    "monthlyForms.studio." + capacityState({ active: true, limit: 15, available: -5 } as Workspace["pools"][number]);
+  expect(translate("zh-CN", key, { n: "$5" })).toContain("超出团队上限 $5");
+  expect(translate("en", key, { n: "$5" })).toContain("Overallocated by $5");
 });

@@ -8,6 +8,8 @@ const LEGACY_PAGE_ROUTES: ReadonlyMap<string, string> = new Map(
     "price-data": "price-data",
     reconciliation: "reconciliation",
     "monthly-forms": "monthly-forms",
+    "quota-plans": "quota-plans",
+    "quota-requests": "quota-requests",
     "platform-permissions": "platform-permissions",
     "llm-playground": "playground",
     projects: "projects",

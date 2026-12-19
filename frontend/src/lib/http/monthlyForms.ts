@@ -6,6 +6,7 @@ import type {
   MonthlyForm,
   MonthlyOrganization,
   MonthlyRole,
+  QuotaScope,
 } from "@/components/monthly_forms/types";
 
 const client = createApiClient({ getBaseUrl: getRequestBaseUrl, getAuthHeaderName });
@@ -96,6 +97,12 @@ export const monthlyAPI = {
   /** 同一操作的网络重试保留回执。业务冲突须重新加载后再生成回执。 */
   operate: (accessToken: string, body: Record<string, unknown>) =>
     client.post<{ id: string; count: number }>("/cycle-studio", { accessToken, body }),
+  /** 控制台侧栏仅取当前会话可访问的组织及授权，不加载员工名册。错误由调用方按无管理入口处理。 */
+  navigation: (accessToken: string) =>
+    client.get<{ organizations: QuotaScope[] }>("/monthly-forms/context", {
+      accessToken,
+      query: { view: "navigation" },
+    }),
   context: (accessToken: string) =>
     client.get<{ organizations: MonthlyOrganization[] }>("/monthly-forms/context", { accessToken }),
   forms: (accessToken: string, organization_id: string, mine: boolean) =>

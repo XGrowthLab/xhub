@@ -1,3 +1,4 @@
+import { QuotaContextLinks } from "@/components/monthly_forms/QuotaContextLinks";
 import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
 import useCan from "@/app/(dashboard)/hooks/useCan";
 import { organizationKeys, useOrganizations } from "@/app/(dashboard)/hooks/organizations/useOrganizations";
@@ -990,6 +991,7 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
           <DirectoryPanel title={t("Budget Status")}>
             <p className="text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{"$" + formatNumberWithCommas(info.spend, 2)}</p>
             <p className="mt-1 text-sm text-muted-foreground">{t("Budget cap: {value0}", { value0: budgetLabel })}</p>
+              <QuotaContextLinks token={accessToken} org={info.organization_id} team={teamId} />
           </DirectoryPanel>
 
           <DirectoryPanel title={t("Models")}>

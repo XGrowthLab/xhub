@@ -1,3 +1,10 @@
+import {
+  canOpenPermissions,
+  canOpenPlans,
+  canOpenPools,
+  quotaHref,
+  useQuotaNavigation,
+} from "./monthly_forms/quotaAccess";
 import { useTeams } from "@/app/(dashboard)/hooks/teams/useTeams";
 import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
 import useIsOrgAdmin from "@/app/(dashboard)/hooks/useIsOrgAdmin";
@@ -24,6 +31,8 @@ import {
   Boxes,
   Building2,
   ClipboardList,
+  Inbox,
+  Layers3,
   ChevronRight,
   ExternalLink,
   Folder,
@@ -84,14 +93,7 @@ interface MenuItem {
 interface MenuGroup {
   groupLabel: string;
   items: MenuItem[];
-  /**
-   * When true the whole group is shown only to a platform administrator.
-   *
-   * It is a group-level switch rather than a role on each item because the
-   * group is a statement about who the pages are for: the deployment's own
-   * configuration, which no team scopes. Listing the same role on five items
-   * would say the same thing five times and let one of them drift.
-   */
+  /** 组内默认仅平台管理员可见。方案和授权两个入口需按后端下发的独立业务权限另行判断。 */
   requiresPlatformAdmin?: boolean;
 }
 
@@ -105,6 +107,13 @@ const menuGroups: MenuGroup[] = [
     groupLabel: "nav.groups.mine",
     items: [
       { key: "api-keys", page: "api-keys", label: "nav.apiKeys", icon: <KeyRound {...ICON} /> },
+      { key: "monthly-forms", page: "monthly-forms", label: "monthlyForms.mine", icon: <ClipboardList {...ICON} /> },
+      {
+        key: "quota-requests",
+        page: "quota-requests",
+        label: "monthlyForms.studio.requests",
+        icon: <Inbox {...ICON} />,
+      },
       {
         key: "my-models",
         page: "my-models",
@@ -145,7 +154,6 @@ const menuGroups: MenuGroup[] = [
     // administrator the team, and everyone else only what is theirs.
     groupLabel: "nav.groups.team",
     items: [
-      { key: "monthly-forms", page: "monthly-forms", label: "monthlyForms.title", icon: <ClipboardList {...ICON} /> },
       { key: "teams", page: "teams", label: "nav.teams", icon: <Users {...ICON} /> },
       { key: "projects", page: "projects", label: "nav.projects", icon: <Folder {...ICON} /> },
       { key: "organizations", page: "organizations", label: "nav.organizations", icon: <Building2 {...ICON} /> },
@@ -153,12 +161,22 @@ const menuGroups: MenuGroup[] = [
     ],
   },
   {
-    // Platform administration: the deployment's own configuration, which no
-    // team scopes. Hidden from everyone who is not a platform administrator,
-    // because the server refuses every one of these routes to anyone else.
+    // 组织经办人只显示有独立授权的两个入口，不继承此分组下的任何平台能力。
     groupLabel: "nav.groups.platform",
     requiresPlatformAdmin: true,
     items: [
+      {
+        key: "quota-plans",
+        page: "quota-plans",
+        label: "monthlyForms.studio.planLibrary",
+        icon: <Layers3 {...ICON} />,
+      },
+      {
+        key: "platform-permissions",
+        page: "platform-permissions",
+        label: "monthlyForms.studio.platform",
+        icon: <UserRoundCog {...ICON} />,
+      },
       {
         key: "models",
         page: "models",
@@ -170,12 +188,6 @@ const menuGroups: MenuGroup[] = [
       { key: "audit-logs", page: "audit-logs", label: "nav.auditLogs", icon: <ScrollText {...ICON} /> },
       { key: "reconciliation", page: "reconciliation", label: "reconciliation.title", icon: <Scale {...ICON} /> },
       { key: "price-data", page: "price-data", label: "nav.priceData", icon: <Tags {...ICON} /> },
-      {
-        key: "platform-permissions",
-        page: "platform-permissions",
-        label: "monthlyForms.studio.platform",
-        icon: <UserRoundCog {...ICON} />,
-      },
       { key: "guardrails", page: "guardrails", label: "nav.guardrails", icon: <Shield {...ICON} /> },
     ],
   },
@@ -295,23 +307,29 @@ const Sidebar_: React.FC<SidebarProps> = ({
   const showOrganizations = isPlatformAdmin || isOrgAdmin;
   const showTeams = isPlatformAdmin || isOrgAdmin || isTeamAdmin;
   const showUsers = showTeams;
+  const scopes = useQuotaNavigation(accessToken);
+  // 身份与业务授权由两次请求返回，身份未就绪时不能把有团队目录的管理员误显示为仅额度池用户。
+  const poolOnly = !!identity && !showTeams && scopes.some((o) => canOpenPools(o));
 
-  const filterItems = (items: MenuItem[]): MenuItem[] =>
+  /** 过滤每个导航项及子项。受保护分组默认拒绝，只有明确列出的可委派动作才可单项显示，防止顺带放开同组入口。 */
+  const filterItems = (items: MenuItem[], protectedGroup = false): MenuItem[] =>
     items
-      .map((item) => ({ ...item, children: item.children ? filterItems(item.children) : undefined }))
+      .map((item) => ({ ...item, children: item.children ? filterItems(item.children, protectedGroup) : undefined }))
       .filter((item) => {
         if (item.children && item.children.length === 0) return false;
+        if (item.key === "quota-plans") return scopes.some(canOpenPlans);
+        if (item.key === "platform-permissions") return scopes.some(canOpenPermissions);
+        if (protectedGroup && !isPlatformAdmin) return false;
         if (item.key === "projects" && (!enableProjectsUI || !isPlatformAdmin)) return false;
         if (item.key === "organizations") return showOrganizations;
-        if (item.key === "teams") return showTeams;
+        if (item.key === "teams") return showTeams || poolOnly;
         if (item.key === "users") return showUsers;
         if (item.key === "guardrails-monitor") return isPlatformAdmin;
         return true;
       });
 
   const visibleGroups = menuGroups
-    .filter((group) => !group.requiresPlatformAdmin || isPlatformAdmin)
-    .map((group) => ({ groupLabel: group.groupLabel, items: filterItems(group.items) }))
+    .map((group) => ({ groupLabel: group.groupLabel, items: filterItems(group.items, group.requiresPlatformAdmin) }))
     .filter((group) => group.items.length > 0);
 
   const toggleGroup = (key: string) => {
@@ -331,7 +349,9 @@ const Sidebar_: React.FC<SidebarProps> = ({
   const renderLeaf = (item: MenuItem, isChild: boolean) => {
     const active = selectedKey === item.key;
     const size = isChild ? "sub" : "default";
-    const label = itemLabel(item, t);
+    const poolLink = item.key === "teams" && poolOnly;
+    const resolvedItem = poolLink ? { ...item, label: "monthlyForms.studio.pools" } : item;
+    const label = itemLabel(resolvedItem, t);
 
     if (item.external_url) {
       return (
@@ -354,8 +374,8 @@ const Sidebar_: React.FC<SidebarProps> = ({
     return (
       <Link
         key={item.key}
-        href={uiHref(routeOf(item))}
-        title={collapsed ? labelText(item, t) : undefined}
+        href={poolLink ? quotaHref("pools") : uiHref(routeOf(item))}
+        title={collapsed ? labelText(resolvedItem, t) : undefined}
         data-active={active || undefined}
         aria-current={active ? "page" : undefined}
         className={cn(sidebarMenuButtonVariants({ isActive: active, size }))}

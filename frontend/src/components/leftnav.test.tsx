@@ -2,14 +2,18 @@ import { isValidElement } from "react";
 import { Scale, ScrollText } from "lucide-react";
 import { screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { renderWithProviders } from "../../tests/test-utils";
+import { renderWithProviders, testQueryClient } from "../../tests/test-utils";
 import Sidebar, { menuGroups, getBreadcrumb } from "./leftnav";
 import { t } from "@/i18n";
 import { setActiveLocale } from "@/i18n/runtime";
 
 // The sidebar reads what the gateway says the session may do, not a role label
 // in the token. Each test sets the identity it wants the menu to be built from.
+const quotaMenu = vi.hoisted(() => vi.fn().mockResolvedValue({ organizations: [] }));
+vi.mock("@/lib/http/monthlyForms", () => ({ monthlyAPI: { navigation: quotaMenu } }));
+
 const identity = vi.hoisted(() => ({
+  pending: false,
   current: {
     user_id: "test-user-id",
     user_role: "admin",
@@ -23,7 +27,7 @@ vi.mock("@/app/(dashboard)/hooks/sessionIdentity/useSessionIdentity", async (imp
   const actual = await importOriginal<typeof import("@/app/(dashboard)/hooks/sessionIdentity/useSessionIdentity")>();
   return {
     ...actual,
-    useSessionIdentity: () => ({ data: identity.current, isLoading: false }),
+    useSessionIdentity: () => ({ data: identity.pending ? undefined : identity.current, isLoading: identity.pending }),
   };
 });
 
@@ -156,18 +160,77 @@ describe("Sidebar (leftnav)", () => {
       capabilities: PLATFORM_ADMIN_CAPS,
       teams: [],
     };
+    testQueryClient.clear();
+    quotaMenu.mockReset().mockResolvedValue({ organizations: [] });
     navState.pathname = "/ui/api-keys";
     setActiveLocale("en");
   });
 
   describe("layering by identity", () => {
-    /** 普通组织成员应能发现月度填报入口；导航不假设管理员权限，实际操作由页面上下文授权；组件卸载即清理。 */
+    /** 普通组织成员应能发现本人填报和申请入口；导航不假设管理员权限，实际操作由页面上下文授权；组件卸载即清理。 */
     it("shows monthly forms to members without granting administration", () => {
       setIdentity(MEMBER_CAPS, [{ team_id: "t1", role: "member" }]);
       renderWithProviders(<Sidebar {...defaultProps} />);
-      expect(screen.getByRole("link", { name: "Monthly forms", exact: true })).toHaveAttribute("href", "/ui/monthly-forms");
+      expect(screen.getByRole("link", { name: "My submissions", exact: true })).toHaveAttribute(
+        "href",
+        "/ui/monthly-forms",
+      );
+      expect(screen.getByRole("link", { name: "Requests & approvals", exact: true })).toHaveAttribute(
+        "href",
+        "/ui/quota-requests",
+      );
+      expect(screen.queryByRole("link", { name: "Plan templates", exact: true })).not.toBeInTheDocument();
       expect(screen.queryByRole("link", { name: "Organizations", exact: true })).not.toBeInTheDocument();
     });
+    /** 只有导出、团队池和组织审批管理授权的普通用户能看到相应入口，不能借此看到平台其他菜单或团队目录。卸载后重置身份。 */
+    it("exposes only the delegated plan, access and pool entries", async () => {
+      setIdentity(MEMBER_CAPS);
+      quotaMenu.mockResolvedValueOnce({
+        organizations: [
+          {
+            id: "o",
+            permissions: ["entry.export", "pool.read", "workflow.manage"],
+            grants: [{ action: "workflow.manage", team_ids: [] }],
+          },
+        ],
+      });
+      renderWithProviders(<Sidebar {...defaultProps} />);
+      expect(await screen.findByRole("link", { name: "Plan templates" })).toHaveAttribute("href", "/ui/quota-plans");
+      expect(screen.getByRole("link", { name: "Team pools" })).toHaveAttribute("href", "/ui/teams?pool=*");
+      expect(screen.getByRole("link", { name: "Access & workflows" })).toHaveAttribute(
+        "href",
+        "/ui/platform-permissions",
+      );
+      for (const name of ["Teams", "Users", "Models + Endpoints", "Audit Logs"])
+        expect(screen.queryByRole("link", { name, exact: true })).not.toBeInTheDocument();
+      expect(quotaMenu).toHaveBeenCalledWith("test-access-token");
+    });
+
+    /** 模拟业务授权先于平台身份返回的首次加载。此时禁止短暂显示仅团队池的错误入口。恢复测试身份，无持久化写入。 */
+    it("does not replace Teams with a pool-only link while the directory role is loading", async () => {
+      identity.pending = true;
+      try {
+        quotaMenu.mockResolvedValueOnce({ organizations: [{ id: "o", permissions: ["form.read", "pool.read"] }] });
+        renderWithProviders(<Sidebar {...defaultProps} />);
+        expect(await screen.findByRole("link", { name: "Plan templates" })).toBeVisible();
+        expect(screen.queryByRole("link", { name: "Team pools" })).not.toBeInTheDocument();
+      } finally {
+        identity.pending = false;
+      }
+    });
+
+    /** 组织授权读取失败时只保留个人任务，不能根据令牌中的管理员标签补齐未知的授权。无持久化数据。 */
+    it("keeps personal tasks discoverable if role lookup fails", async () => {
+      setIdentity(MEMBER_CAPS);
+      quotaMenu.mockRejectedValueOnce(new Error("unavailable"));
+      renderWithProviders(<Sidebar {...defaultProps} />);
+      expect(await screen.findByRole("link", { name: "My submissions" })).toBeVisible();
+      expect(screen.getByRole("link", { name: "Requests & approvals" })).toBeVisible();
+      expect(screen.queryByRole("link", { name: "Plan templates" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Access & workflows" })).not.toBeInTheDocument();
+      expect(quotaMenu).toHaveBeenCalled();
+    });
+
     it("gives a platform administrator every group", () => {
       setIdentity(PLATFORM_ADMIN_CAPS);
       renderWithProviders(<Sidebar {...defaultProps} />);

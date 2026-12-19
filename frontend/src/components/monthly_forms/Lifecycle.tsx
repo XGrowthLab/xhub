@@ -32,7 +32,7 @@ export function AudiencePreview({ form, organization }: { form: MonthlyForm; org
         <div className="bg-muted/40 px-4 py-3">
           <div className="mb-1 text-xs font-medium text-muted-foreground">
             {t("monthlyForms.previewChoice")} · {!form.linked && t("monthlyForms.collectOnly")}
-            {form.linked && t(form.studio ? "monthlyForms.studio.bound" : "monthlyForms.linked")}
+            {form.linked && t(form.studio ? "monthlyForms.studio.autoBound" : "monthlyForms.linked")}
           </div>
           <h3 className="break-words font-medium">{form.title}</h3>
           {form.description && <p className="mt-1 break-words text-xs text-muted-foreground">{form.description}</p>}
@@ -75,6 +75,7 @@ export function AudiencePreview({ form, organization }: { form: MonthlyForm; org
                   day: "2-digit",
                   hour: "2-digit",
                   minute: "2-digit",
+                  second: new Date(v).getUTCSeconds() ? "2-digit" : undefined,
                   hourCycle: "h23",
                 }).format(new Date(v)),
               )
@@ -86,7 +87,12 @@ export function AudiencePreview({ form, organization }: { form: MonthlyForm; org
           >
             {form.default_option_id
               ? t("monthlyForms.studio.publishAuto", {
-                  date: formatMonthlyDate(form.period_start, locale, "Asia/Shanghai"),
+                  date: formatMonthlyDate(
+                    form.period_start,
+                    locale,
+                    "Asia/Shanghai",
+                    !!new Date(form.period_start).getUTCSeconds(),
+                  ),
                   plan: form.options.find((o) => o.id === form.default_option_id)?.label ?? "",
                 })
               : t("monthlyForms.studio.defaultRequired")}
@@ -102,6 +108,11 @@ export function AudiencePreview({ form, organization }: { form: MonthlyForm; org
             </p>
           ))}
         </div>
+      )}
+      {members?.length === 0 && (
+        <p role="alert" className="text-destructive">
+          {t("monthlyForms.studio.noRecipients")}
+        </p>
       )}
       {members ? (
         <details className="rounded-lg border">

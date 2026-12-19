@@ -5,6 +5,11 @@ import { legacyPageRedirectHref } from "./legacyPageRoutes";
 const redirect = (query: string) => legacyPageRedirectHref(new URLSearchParams(query));
 
 describe("legacyPageRedirectHref", () => {
+  /** 新任务的旧式书签按页名精确匹配，保留组织、方案和审批定位参数。纯函数不影响浏览器，无需清理。 */
+  it.each(["quota-plans","quota-requests"])("preserves scoped bookmarks for %s",page=>{
+    expect(redirect("page="+page+"&organization_id=o%2B1&form_id=f%2F2")).toBe("/ui/"+page+"?organization_id=o%2B1&form_id=f%2F2");
+    expect(redirect("page="+page+"-untrusted")).toBeNull();
+  });
   /** 权限书签仅匹配准确页名，保留编码后的组织参数，避免切换到默认组织。纯函数验证，无需清理。 */
   it("keeps the organization when opening the access management bookmark", () => {
     expect(redirect("page=platform-permissions&organization_id=org%2B1")).toBe(

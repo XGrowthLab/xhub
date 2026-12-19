@@ -1,3 +1,4 @@
+import { QuotaContextLinks } from "@/components/monthly_forms/QuotaContextLinks";
 import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
 import { useTeams } from "@/app/(dashboard)/hooks/teams/useTeams";
 import { organizationKeys, useOrganization } from "@/app/(dashboard)/hooks/organizations/useOrganizations";
@@ -24,7 +25,6 @@ import MemberTable, { type MemberTableColumn } from "../common_components/Member
 import UserSearchModal from "../common_components/user_search_modal";
 import { toast } from "@/lib/toast";
 import { Member, organizationMemberAddCall, organizationMemberDeleteCall } from "../networking";
-import OrganizationRoles from "@/components/monthly_forms/OrganizationRoles";
 import { OrgSettingsForm, organizationBudgetLabel } from "./org-settings/OrgSettingsForm";
 import { useT } from "@/i18n";
 
@@ -224,17 +224,7 @@ const OrganizationInfoView: React.FC<OrganizationInfoProps> = ({
           <TabsTrigger value="settings" className="flex-none px-3">
             {t("Settings")}
           </TabsTrigger>
-          {canEditOrg && accessToken && (
-            <TabsTrigger value="access" className="flex-none px-3">
-              {t("monthlyForms.orgAccess")}
-            </TabsTrigger>
-          )}
         </TabsList>
-        {canEditOrg && accessToken && (
-          <TabsContent value="access">
-            <OrganizationRoles key={organizationId} organizationId={organizationId} accessToken={accessToken} />
-          </TabsContent>
-        )}
 
         <TabsContent keepMounted={hasVisited("overview")} value="overview">
           <div className="grid min-w-0 items-start gap-4 lg:grid-cols-2">
@@ -243,6 +233,7 @@ const OrganizationInfoView: React.FC<OrganizationInfoProps> = ({
                 {"$" + formatNumberWithCommas(orgData.spend || 0, 4)}
               </p>
               <p className="mt-1 text-sm text-muted-foreground">{t("Budget cap: {value0}", { value0: budgetLabel })}</p>
+              <QuotaContextLinks token={accessToken} org={organizationId} />
               {budgetTable.budget_duration && (
                 <p className="mt-1 text-xs text-muted-foreground">
                   {t("Reset: {value0}", { value0: organizationBudgetLabel(budgetTable.budget_duration) })}

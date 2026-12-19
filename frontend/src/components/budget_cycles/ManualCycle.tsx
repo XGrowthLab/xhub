@@ -99,15 +99,17 @@ export function overlapsWindow(input: BudgetCycleInput | null, periods: Schedule
   );
 }
 
-/** 周期模板只编辑时间，视图和发放快照同时就绪后再允许预览。参数来自月度工作台，切换组织或版本时丢弃旧预览。 */
+/** 方案内的排期只编辑时间，视图和发放快照同时就绪后再允许预览。参数来自方案详情或编辑器，picking 表示保存后选用该周期，切换组织或版本时丢弃旧预览。 */
 export default function ManualCycle({
   org,
   accessToken,
   onCollect,
+  picking,
 }: {
   org: string;
   accessToken: string;
   onCollect: (start: string) => void;
+  picking?: boolean;
 }) {
   const t = useT(),
     client = useQueryClient();
@@ -153,6 +155,7 @@ export default function ManualCycle({
         space={space.data}
         accessToken={accessToken}
         org={org}
+        picking={picking}
         onCollect={onCollect}
         onStart={() => setSaved(false)}
         onSaved={commit}
@@ -161,7 +164,7 @@ export default function ManualCycle({
   );
 }
 
-/** 供周期模板页展示未来排期与编辑器。组织、令牌和两份快照由父组件提供，建方案、开始编辑和保存后分别通知父组件。
+/** 供方案管理展示未来排期与编辑器。可选择保存后直接带回方案。组织、令牌和两份快照由父组件提供，建方案、开始编辑和保存后分别通知父组件。
  * 已生效的区间仅用于建议新日期和判断重叠。编辑日期清空预览，校验失败保留输入，只有明确保存才写入排期。 */
 function CalendarEditor({
   org,
@@ -169,6 +172,7 @@ function CalendarEditor({
   view,
   space,
   onCollect,
+  picking,
   onSaved,
   onStart,
 }: {
@@ -177,6 +181,7 @@ function CalendarEditor({
   view: BudgetCycleView;
   space: Workspace;
   onCollect: (start: string) => void;
+  picking?: boolean;
   onSaved: (v: BudgetCycleView) => void;
   onStart: () => void;
 }) {
@@ -248,6 +253,9 @@ function CalendarEditor({
       if (save) {
         onSaved(await budgetCycleAPI.save(accessToken, org, command));
         setEditing(false);
+        // 在编制方案时把已保存的完整区间带回，不改变外层草稿的人员、开始填报时间或审批。
+        if (picking && command.manual_start && command.manual_end)
+          onCollect(windowKey(command.manual_start, command.manual_end));
       } else {
         previewed(await budgetCycleAPI.preview(accessToken, org, command));
       }
@@ -322,7 +330,7 @@ function CalendarEditor({
                   </Button>
                 )}
                 <Button variant="outline" size="sm" onClick={() => onCollect(windowKey(row.start, row.end))}>
-                  {s("composeForPeriod")}
+                  {s(picking ? "selectPeriod" : "composeForPeriod")}
                   <ArrowRight />
                 </Button>
               </div>

@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { MonthlySelect, MonthlyErrorNotice } from "@/components/monthly_forms/MonthlyControls";
 import MonthlyRoles from "@/components/monthly_forms/MonthlyRoles";
 import StudioPanel from "@/components/monthly_forms/StudioPanel";
+import { canOpenPermissions } from "@/components/monthly_forms/quotaAccess";
 import { useStudioText, covers } from "@/components/monthly_forms/studio";
 
 /** 平台综合权限页。使用组织授权实时限制可见范围，URL 只作初选。切换组织时卸载编辑器和选人上下文，禁止沿用上个组织的草稿。 */
@@ -30,11 +31,8 @@ export default function Permissions() {
     refetchInterval: 30000,
     retry: false,
   });
-  const orgs =
-    context.data?.organizations.filter(
-      (o) => o.can_manage_roles || covers(o, "workflow.manage") || o.permissions.includes("model.read"),
-    ) ?? [];
-  const org = orgs.find((o) => o.id === orgId) ?? orgs[0];
+  const orgs = context.isError ? [] : context.data?.organizations.filter(canOpenPermissions) ?? [];
+  const org = orgId ? orgs.find((o) => o.id === orgId) : orgs[0];
   const tabs = [
     ...(org?.can_manage_roles ? ["roles"] : []),
     ...(org && covers(org, "workflow.manage") ? ["flowLibrary"] : []),
@@ -82,7 +80,25 @@ export default function Permissions() {
       />
       <MonthlyErrorNotice error={context.error || forms.error} />
       {!org ? (
-        <p role="status">{s(context.isPending ? "loading" : "denied")}</p>
+        <div className="space-y-3">
+          <p role="status">{s(context.isPending ? "loading" : "denied")}</p>
+          {orgs.length > 0 && (
+            <Button
+              variant="outline"
+              onClick={() => {
+                setId("");
+                setTab("");
+              }}
+            >
+              {s("chooseScope")}
+            </Button>
+          )}
+          {context.isError && (
+            <Button variant="outline" onClick={() => context.refetch()}>
+              {s("refresh")}
+            </Button>
+          )}
+        </div>
       ) : (
         accessToken && (
           <>

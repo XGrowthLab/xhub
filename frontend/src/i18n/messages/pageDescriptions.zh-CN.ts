@@ -1,6 +1,8 @@
 export const pageDescriptionsZhCN = {
   reconciliation: "核对多个供应商的账单、用量和计费依据",
-  "monthly-forms": "按月收集员工选择，导出填报与用量报表",
+  "monthly-forms": "选择已分配的方案，查看个人额度并申请调整",
+  "quota-plans": "配置和发布方案，查看填报、自动发放和异常",
+  "quota-requests": "跟踪我的申请、处理待审批事项和查看抄送",
   "platform-permissions": "按组织管理角色、团队授权和审批流程",
   "model-providers": "管理供应商连接与账号凭据",
   "route-templates": "路由模板，包含系统默认。组织、团队和密钥各选一份。",

@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import { CalendarDays, Clock3, CheckCircle2 } from "lucide-react";
 import { useI18n } from "@/i18n";
+import { submissionStatusKey } from "./usePlanTime";
+import { useStudioText } from "./studio";
 import { monthlyAPI } from "@/lib/http/monthlyForms";
 import { Button } from "@/components/ui/button";
 import { MonthlyErrorNotice } from "./MonthlyControls";
@@ -23,6 +25,7 @@ export default function MonthlyResponse({
   onRefresh: () => void;
 }) {
   const { t, locale } = useI18n();
+  const { date } = useStudioText();
   const money = new Intl.NumberFormat(locale, { style: "currency", currency: "USD" });
   const [choice, setChoice] = useState(
     entry?.option_id || (form.studio ? "" : entry?.effective_option_id || form.default_option_id),
@@ -40,9 +43,7 @@ export default function MonthlyResponse({
     ? t("monthlyForms.studio.awaitingDefault", { plan: fallback.label })
     : t("monthlyForms.studio.noDefaultYet");
   const stored = t(form.linked ? "monthlyForms.studio.recordedOnly" : "monthlyForms.studio.surveySaved");
-  const savedHint = form.automatic
-    ? t("monthlyForms.studio.autoSaved", { date: formatMonthlyDate(form.period_start, locale, "Asia/Shanghai") })
-    : stored;
+  const savedHint = form.automatic ? t("monthlyForms.studio.autoSaved", { date: date(form.period_start) }) : stored;
   const changed = !!choice && choice !== entry?.option_id;
 
   useEffect(() => {
@@ -108,7 +109,7 @@ export default function MonthlyResponse({
               : "text-sm text-muted-foreground"
           }
         >
-          {t(`monthlyForms.status.${state}`)}
+          {t(submissionStatusKey(state, entry?.source))}
         </span>
       </div>
       <div>
@@ -128,11 +129,10 @@ export default function MonthlyResponse({
           </dt>
           <dd className="mt-1 font-medium">
             {form.studio && !form.linked ? (
-              formatMonthlyDate(form.opens_at, locale, "Asia/Shanghai")
+              date(form.opens_at)
             ) : (
               <>
-                {formatMonthlyDate(form.period_start, locale, "Asia/Shanghai")} —{" "}
-                {formatMonthlyDate(form.period_end, locale, "Asia/Shanghai")}
+                {date(form.period_start)} — {date(form.period_end)}
               </>
             )}
           </dd>
@@ -142,7 +142,7 @@ export default function MonthlyResponse({
             <Clock3 className="size-4" aria-hidden />
             {t("monthlyForms.deadline")}
           </dt>
-          <dd className="mt-1 font-medium">{formatMonthlyDate(form.closes_at, locale, "Asia/Shanghai")}</dd>
+          <dd className="mt-1 font-medium">{date(form.closes_at)}</dd>
         </div>
       </dl>
       <p className="text-xs text-muted-foreground">{t("monthlyForms.studio.zone")}</p>

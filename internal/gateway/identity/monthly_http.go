@@ -127,13 +127,24 @@ func monthlyOrganization(g Gate, w http.ResponseWriter, r *http.Request, p *auth
 }
 
 // MonthlyContext 返回当前用户可访问组织和按动作分开的权限；只读，不返回登录凭据或模型权限。
-// handler 将领域 grant 范围与按钮权限分别输出，前端不能把多个角色的动作和范围任意组合。
+// 传入网关、响应及 GET 请求；默认返回建表上下文，view=navigation 只给导航授权，未知或重复视图按参数错误拒绝。
+// 每项授权保留其团队范围，不能把不同动作任意组合。
 func MonthlyContext(g Gate, w http.ResponseWriter, r *http.Request) {
 	p, ok := monthlySession(g, w, r)
 	if !ok {
 		return
 	}
-	result, err := g.Identity().MonthlyContext(r.Context(), actorOf(p))
+	views := r.URL.Query()["view"]
+	if len(views) > 1 || (len(views) == 1 && views[0] != "navigation") {
+		monthlyFailure(w, r, &iam.MonthlyError{Code: "monthly_invalid", Field: "view"})
+		return
+	}
+	navigation := len(views) == 1
+	read := g.Identity().MonthlyContext
+	if navigation {
+		read = g.Identity().MonthlyNavigation
+	}
+	result, err := read(r.Context(), actorOf(p))
 	if err != nil {
 		monthlyFailure(w, r, err)
 		return
@@ -149,11 +160,15 @@ func MonthlyContext(g Gate, w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		sort.Strings(permissions)
-		members := org.Members
-		if members == nil {
-			members = []iam.MonthlyMember{}
+		row := map[string]any{"id": org.ID, "name": org.Name, "permissions": permissions, "grants": org.Permissions, "can_manage_roles": org.CanManageRoles}
+		if !navigation {
+			members := org.Members
+			if members == nil {
+				members = []iam.MonthlyMember{}
+			}
+			row["teams"], row["members"] = org.Teams, members
 		}
-		organizations = append(organizations, map[string]any{"id": org.ID, "name": org.Name, "permissions": permissions, "grants": org.Permissions, "teams": org.Teams, "members": members, "can_manage_roles": org.CanManageRoles})
+		organizations = append(organizations, row)
 	}
 	util.WriteJSON(w, http.StatusOK, map[string]any{"organizations": organizations})
 }

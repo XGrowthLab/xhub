@@ -9,6 +9,7 @@ import { wallISO } from "./zone";
 import { calendarRanges, selectWindow, windowKey, useStudioText, box, column, hint, type Operations } from "./studio";
 import type { MonthlyForm } from "./types";
 
+import { canOpenPools } from "./quotaAccess";
 import { draftRisks } from "./dispatchChecks";
 /** 以已发布表单或模板快照展示真实选项。金额缺失、金额为零、默认项各自独立，备注和报销要求保留原文。
  * 总览与关联草稿共用；不将报销上限并入网关额度，也不修改表单。
@@ -71,7 +72,45 @@ export function draftDatesChanged(form: MonthlyForm, next?: string, end?: string
   );
 }
 
-/** 只在信息收集的当前草稿绑定版本。使用组织周期边界，选人和表单归属不在此重复配置。 */
+/** 为草稿和发布复核显示团队容量不足的估算。使用当前授权数据、实际预览人员及选项，缺失数据不推断。
+ * 仅有相应团队权限且提供回调时展示核对入口。提醒不代替实际发放时的校验。 */
+export function DraftCapacity({
+  org,
+  form,
+  data,
+  options = form.options,
+  review,
+}: Pick<Operations, "org"> & {
+  form: MonthlyForm;
+  data: Pick<Operations["data"], "pools" | "pool_options">;
+  options?: MonthlyForm["options"];
+  review?: (team: string) => void;
+}) {
+  const { s: translate, money } = useStudioText();
+  const warnings = draftRisks(org, form, options, [...data.pools, ...(data.pool_options ?? [])]);
+  return (
+    <>
+      {warnings.map((item) => (
+        <div
+          key={item.id}
+          role="alert"
+          className="flex flex-wrap gap-3 items-center justify-between rounded-lg bg-amber-500/10 p-3 text-sm text-amber-900 dark:text-amber-200"
+        >
+          <span className="flex-1 min-w-48">
+            {translate("planCapacity", { team: item.name, n: item.count, choice: item.choice, gap: money(item.gap) })}
+          </span>
+          {review && canOpenPools(org, item.id) && (
+            <Button type="button" size="sm" variant="outline" onClick={() => review(item.id)}>
+              {translate("checkPool")}
+            </Button>
+          )}
+        </div>
+      ))}
+    </>
+  );
+}
+
+/** 在草稿详情调整已有的关联，保留原有的独立收集转额度方案流程；对已绑定的草稿不重复选人。 */
 export function Binding({
   org,
   data: workspace,
@@ -79,7 +118,7 @@ export function Binding({
   send,
   review,
 }: Operations & { form: MonthlyForm; review?: (team: string) => void }) {
-  const { s: translate, date, money } = useStudioText();
+  const { s: translate, date } = useStudioText();
   const [tpl, setTpl] = useState(""),
     [until, setUntil] = useState("");
   const [range, pick] = useState("");
@@ -91,10 +130,6 @@ export function Binding({
   const data = { ...workspace, next: selected?.next, end: selected?.end };
   const plans = data.templates.filter((t) => t.kind === "plan");
   const plan = plans.find((t) => t.id === tpl);
-  const warnings = draftRisks(org, target, target.linked ? target.options : plan?.spec.options ?? [], [
-    ...data.pools,
-    ...(data.pool_options ?? []),
-  ]);
   const changed = draftDatesChanged(target, data.next, data.end);
   const expiredLimit =
     changed &&
@@ -167,22 +202,9 @@ export function Binding({
           )}
         </div>
       )}
-      {warnings.map((item) => (
-        <div
-          key={item.id}
-          role="alert"
-          className="flex flex-wrap gap-3 items-center justify-between rounded-lg bg-amber-500/10 p-3 text-sm text-amber-900 dark:text-amber-200"
-        >
-          <span className="flex-1 min-w-48">
-            {translate("planCapacity", { team: item.name, n: item.count, choice: item.choice, gap: money(item.gap) })}
-          </span>
-          {review && (
-            <Button type="button" size="sm" variant="outline" onClick={() => review(item.id)}>
-              {translate("checkPool")}
-            </Button>
-          )}
-        </div>
-      ))}
+      {!target.linked && plan && (
+        <DraftCapacity org={org} form={target} data={workspace} review={review} options={plan.spec.options} />
+      )}
       <div className="grid items-end gap-3 sm:grid-cols-2">
         {!target.linked && (
           <>

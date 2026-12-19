@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { useStudioText, box, hint, type Operations } from "./studio";
 import type { MonthlyAction, MonthlyForm, MonthlyOrganization } from "./types";
 import { TemplateLibrary } from "./TemplateLibrary";
-import { Binding } from "./TeamPlans";
+import { Binding, DraftCapacity } from "./TeamPlans";
 import { IssueLog } from "./IssueLog";
 import { DispatchBoard } from "./DispatchBoard";
 import { MyPlan, Inbox } from "./StudioInbox";
@@ -16,10 +16,23 @@ import { LoaderCircle, CheckCircle2 } from "lucide-react";
 
 import { PoolDashboard } from "./PoolDashboard";
 
-/** 单组织工作区。表单、批次与审批共享同一份即时快照；刷新失败时收起写入口。回执与参数绑定，防止网络重试重复扣发。 */
+/** 按选定方案派生发放台账。只使用当前身份可见、属于该方案的响应行、回执与申请。
+ * 切换类型不能扩大到别的方案；历史的整表确认仍按后端快照判断是否允许。未指定方案时保留兼容读取。 */
+export function recordsForPlan(data: Operations["data"], form?: string) {
+  if (!form) return data;
+  return {
+    ...data,
+    rows: data.rows.filter((row) => row.form === form),
+    tickets: data.tickets.filter((ticket) => ticket.form === form),
+    history: data.history.filter((item) => item.form === form),
+  };
+}
+
+/** 单组织工作区。表单、批次与审批共享同一份即时快照；刷新失败时收起写入口。嵌入编辑器时可由 onPlanSaved 选用已保存的选项。回执与参数绑定，防止网络重试重复扣发。 */
 export default function StudioPanel({
   org,
   accessToken,
+  onPlanSaved,
   mode,
   form,
   forms = [],
@@ -33,6 +46,7 @@ export default function StudioPanel({
   user,
 }: {
   org: MonthlyOrganization;
+  onPlanSaved?: (id: string) => void;
   accessToken: string;
   mode: "mine" | "collection" | "grants" | "records" | "pools" | "plans" | "approvals" | "flow" | "catalog";
   form?: MonthlyForm;
@@ -97,6 +111,7 @@ export default function StudioPanel({
             String(q.queryKey[0]),
           ) || String(q.queryKey[0]).startsWith("budget-cycle"),
       });
+      if (body.action === "template" && body.kind === "plan" && result.id) onPlanSaved?.(result.id);
       return true;
     } catch (err) {
       setError(err);
@@ -121,7 +136,8 @@ export default function StudioPanel({
         {translate("loading")}
       </p>
     );
-  const data = { ...workspace.data, observedAt: workspace.dataUpdatedAt },
+  const full = { ...workspace.data, observedAt: workspace.dataUpdatedAt };
+  const data = mode === "records" ? recordsForPlan(full, focus?.form) : full,
     ops: Operations = { accessToken, org, forms, send, refresh, data, busy, error };
 
   return (
@@ -196,8 +212,18 @@ export default function StudioPanel({
       {mode === "grants" && <GrantWindow ops={ops} focus={focus} openLedger={openLedger} openPool={openPool} />}
       {mode === "collection" && form?.studio && (
         <>
-          {form.status === "draft" && form.permissions?.includes("cycle.confirm") && (
-            <Binding {...ops} form={form} review={reviewTeam} />
+          {form.status === "draft" && permissions.includes("cycle.confirm") && (
+            <>
+              {form.linked && <DraftCapacity org={org} form={form} data={data} review={reviewTeam} />}
+              <details className="rounded-xl border bg-card p-4 text-sm">
+                <summary className="cursor-pointer font-medium">
+                  {translate(form.linked ? "changeBinding" : "addBinding")}
+                </summary>
+                <div className="mt-3">
+                  <Binding {...ops} form={form} review={reviewTeam} />
+                </div>
+              </details>
+            </>
           )}
           {form.status === "published" && !form.voided && (
             <MonthlyEntries

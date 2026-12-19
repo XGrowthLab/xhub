@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"io"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -517,5 +518,48 @@ func TestMonthlyReviewUnanswered(t *testing.T) {
 	newRow := listField(f.h.ok("GET", path, f.admin, nil).json(), "rows")[0]
 	if newRow["state"] != "archived" || newRow["source"] != "supplement" {
 		t.Fatal("补录独立问卷不得触发审批")
+	}
+}
+
+// TestMonthlyNavigationScope 从真实组织和会话读取侧栏，核对授权下发、回收、名单隔离、参数错误和缓存策略。
+// 使用私有 schema 的财务员工和两组织管理员，与旧版完整上下文比较，结束时由回归夹具销毁全部记录。
+func TestMonthlyNavigationScope(t *testing.T) {
+	f := newMonthlyFixture(t)
+	h := f.h
+	const path = "/monthly-forms/context?view=navigation"
+	// 读取一个用户的侧栏，所有组织都只能返回授权字段，禁止附带候选人和团队目录。
+	read := func(session string) []map[string]any {
+		t.Helper()
+		r := h.ok(http.MethodGet, path, session, nil)
+		if r.headers.Get("Cache-Control") != "private, no-store" || strings.Contains(r.text(), `"members"`) || strings.Contains(r.text(), `"teams"`) {
+			t.Fatalf("导航请求不应返回名单或被共享缓存: %s", r.describe())
+		}
+		return listField(r.json(), "organizations")
+	}
+	if len(read(f.admin)) != 2 {
+		t.Fatal("管理员导航缺失组织")
+	}
+	if rows := read(f.finance.session); len(rows) != 1 || rows[0]["id"] != f.org || len(listField(rows[0], "grants")) != 0 {
+		t.Fatal("普通账号导航出现其他组织或额外授权")
+	}
+	role := h.ok(http.MethodPost, "/monthly-roles", f.admin, map[string]any{
+		"organization_id": f.org, "name": "Plan operators", "grants": []any{map[string]any{"action": "form.write", "team_ids": []string{f.team}}},
+	}).json()["role"].(map[string]any)
+	binding := "/monthly-roles/" + strField(role, "id") + "/members"
+	assigned := h.ok(http.MethodPut, binding, f.admin, map[string]any{"organization_id": f.org, "user_ids": []string{f.finance.id}, "revision": role["revision"]}).json()["role"].(map[string]any)
+	perms := listField(read(f.finance.session)[0], "grants")
+	if len(perms) != 1 || perms[0]["action"] != "form.write" || !reflect.DeepEqual(perms[0]["team_ids"], []any{f.team}) {
+		t.Fatalf("侧栏未保留团队授权边界: %+v", perms)
+	}
+	full := listField(h.ok(http.MethodGet, "/monthly-forms/context", f.finance.session, nil).json(), "organizations")[0]
+	if len(listField(full, "members")) == 0 || len(listField(full, "teams")) != 1 {
+		t.Fatal("旧版上下文仍应返回授权团队和建表名单")
+	}
+	h.ok(http.MethodPut, binding, f.admin, map[string]any{"organization_id": f.org, "user_ids": []string{}, "revision": assigned["revision"]})
+	if len(listField(read(f.finance.session)[0], "grants")) != 0 {
+		t.Fatal("收回成员后导航仍有权限")
+	}
+	for _, suffix := range []string{"bad", "&view=navigation"} {
+		monthlyAssertError(t, h.do(http.MethodGet, path+suffix, f.admin, nil), http.StatusBadRequest, "monthly_invalid")
 	}
 }

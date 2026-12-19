@@ -1,8 +1,8 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
-import { Plus, Trash2 } from "lucide-react";
+import { useRef, useState } from "react";
+import { DraftChoices } from "./DraftChoices";
 import { useT } from "@/i18n";
 import { monthlyAPI, formInput } from "@/lib/http/monthlyForms";
 import { Button } from "@/components/ui/button";
@@ -19,6 +19,7 @@ import {
 import FormCycleReuse from "@/components/budget_cycles/FormCycleReuse";
 import { MonthlySelect, MonthlyErrorNotice } from "./MonthlyControls";
 import { copyBundle, DraftFlows, PeoplePresets, draftApprovals } from "./DraftTemplates";
+import { PlanResources } from "./PlanResources";
 import { DraftPeriod } from "./DraftPeriod";
 import {
   currentFlows,
@@ -36,13 +37,19 @@ import {
   collectionWindow,
   formWriteScope,
   makeFormDraft,
-  nextOptionID,
   validateFormDraft,
   type FormDraft,
 } from "./formState";
 import type { MonthlyForm, MonthlyOrganization } from "./types";
 
-/** 月度草稿编辑对话框；接收当前组织、可选草稿、会话与完成/取消回调，返回完整单选题编辑器。
+/** 只列出各组的最新额度选项。复用旧方案或并发新增版本时保留原选择，不能悄悄改动已选金额。 */
+export function draftOptions(templates: Template[], selected: string) {
+  const latest = latestTemplates(templates, "plan");
+  const pinned = templates.find((item) => item.kind === "plan" && item.id === selected);
+  return pinned && !latest.some((item) => item.id === selected) ? [pinned, ...latest] : latest;
+}
+
+/** 方案编辑对话框。接收组织、草稿、模板、会话与完成/取消回调；direct 进入直发编辑，onReview 仅请求核对名单。
  * 保存前验证日期及选项，成功才调用 onSaved；用户输入保持原文，错误保留草稿，不改变预算。 */
 export default function MonthlyFormEditor({
   organization,
@@ -51,9 +58,13 @@ export default function MonthlyFormEditor({
   onSaved,
   onClose,
   blueprint,
+  direct = false,
+  onReview,
   initialStart = "",
   saveBlueprint,
 }: {
+  direct?: boolean;
+  onReview?: (form: MonthlyForm) => void;
   blueprint?: Template;
   initialStart?: string;
   saveBlueprint?: (item: Template | undefined, name: string, id: string) => Promise<void>;
@@ -72,7 +83,19 @@ export default function MonthlyFormEditor({
   const [bundleID, setBundle] = useState(blueprint?.id ?? "");
   const [individuals, chooseIndividuals] = useState(!!(form ?? preset)?.user_ids?.length);
   const { s } = useStudioText();
-  const [linked, linkPeriod] = useState(!!(form?.template_id || preset?.plan_id || initialStart));
+  const top = useRef<HTMLFieldSetElement>(null);
+  const windowFields = useRef<HTMLDivElement>(null);
+  const scheduleFields = useRef<HTMLDivElement>(null);
+  const peopleFields = useRef<HTMLFieldSetElement>(null);
+  const [resource, show] = useState<"periods" | "options">();
+  const [linked, linkPeriod] = useState(
+    !!(
+      form?.template_id ||
+      preset?.plan_id ||
+      initialStart ||
+      (direct && !form && !preset && organization.permissions.includes("cycle.confirm"))
+    ),
+  );
   const [until, setUntil] = useState(preset?.draft_until ? wallInput(preset.draft_until, "Asia/Shanghai") : "");
   const [approvals, setApprovals] = useState<Record<string, string>>(() =>
     Object.fromEntries(Object.entries(preset?.approvals ?? {}).map(([kind, r]) => [kind, r.template])),
@@ -84,7 +107,7 @@ export default function MonthlyFormEditor({
     enabled: form?.studio !== false,
     retry: false,
   });
-  const options = plans.data?.templates?.filter((item) => item.kind === "plan") ?? [];
+  const options = draftOptions(plans.data?.templates ?? [], template);
   const plan = options.find((item) => item.id === template);
   const teamsByID = new Map(organization.teams.map((team) => [team.id, team.name]));
   const [draft, setDraft] = useState(() => {
@@ -174,11 +197,13 @@ export default function MonthlyFormEditor({
   const [invalid, setInvalid] = useState("");
 
   /** 更新一项草稿字段；参数为字段名和值，不写后台或重置其他字段，供受控输入使用。 */
-  const change = <K extends keyof FormDraft>(key: K, value: FormDraft[K]) =>
+  const change = <K extends keyof FormDraft>(key: K, value: FormDraft[K]) => {
+    setInvalid("");
     setDraft((current) => ({ ...current, [key]: value }));
+  };
 
-  /** 提交合法草稿；无参数，返回保存 Promise。版本冲突或授权失败保留原输入，避免用户丢失编辑。 */
-  const save = async () => {
+  /** 提交合法草稿；review 表示保存后核对名单，返回保存 Promise。版本冲突或授权失败保留原输入，避免用户丢失编辑。 */
+  const save = async (review = false) => {
     if (planMissing || invalidLimit || tooLate) return;
     let data = form?.template_id ? draft : collectionWindow(draft);
     if (newLink && plan?.spec.options && period?.next && period.end) {
@@ -230,7 +255,9 @@ export default function MonthlyFormEditor({
         return;
       }
       const result = await monthlyAPI.saveForm(accessToken, payload);
-      onSaved(result.form);
+      // 预览也必须先保存，确认前不调用发布接口。只有服务端回传的草稿编号与版本可用于发布。
+      if (review && onReview) onReview(result.form);
+      else onSaved(result.form);
     } catch (failure) {
       setError(failure);
     } finally {
@@ -238,6 +265,47 @@ export default function MonthlyFormEditor({
     }
   };
 
+  const canReview =
+    !!onReview &&
+    !saveBlueprint &&
+    (selectedTeams.length
+      ? selectedTeams.every((id) => covers(organization, "form.publish", id))
+      : covers(organization, "form.publish")) &&
+    (!linked || canBind);
+  // 底栏只指出下一个未满足的要求，并能直接跳回对应区域。详细原因保留在原字段旁，授权和冲突仍以服务端为准。
+  const requirements = [
+    { missing: saveBlueprint && !name.trim(), key: "completeName", section: "title" },
+    { missing: draft.studio && plans.isError, key: "retryResources", section: "title" },
+    { missing: newLink && (!period?.next || !period.end), key: "completePeriod", section: "schedule" },
+    { missing: tooLate, key: "completeDeadline", section: "window" },
+    { missing: newLink && !plan?.spec.default, key: plan ? "completeDefault" : "completeOptions", section: "schedule" },
+    { missing: invalidLimit, key: "completeChangeDate", section: "schedule" },
+    {
+      missing: (specificTeams && !selectedTeams.length && direct) || (newLink && !canBind),
+      key: "completeTeam",
+      section: "people",
+    },
+    { missing: (draft.linked || draft.studio) && stale.length > 0, key: "completeStale", section: "people" },
+    { missing: missingPeople, key: "completeMembers", section: "people" },
+  ] as const;
+  const blocker = requirements.find((item) => item.missing);
+
+  /** 底栏点击时再从节点引用定位首个需补全的区域。等待下级弹层关闭后再处理，切换模式移除的区域跳过。 */
+  function revealRequirement() {
+    if (!blocker || resource) return;
+    const sections = { title: top, window: windowFields, schedule: scheduleFields, people: peopleFields };
+    sections[blocker.section].current?.scrollIntoView({ block: "start" });
+  }
+  /** 选中刚创建的日期或额度选项后关闭子窗口并清除上次校验提示，保留标题、受众和其他关联。 */
+  function applyResourceValue(kind: "periods" | "options", value: string) {
+    if (kind === "periods") choosePeriod(value);
+    else choosePlan(value);
+    show(undefined);
+    setInvalid("");
+  }
+  const draftTitle = direct && !form ? s("newBundle") : t(form ? "monthlyForms.editForm" : "monthlyForms.newForm");
+  const instructions = canReview ? s("draftSteps") : t("monthlyForms.manualHint");
+  const disabled = busy || !!blocker || !!resource || (!!draft.studio && plans.isLoading);
   return (
     <Dialog
       open
@@ -247,20 +315,10 @@ export default function MonthlyFormEditor({
     >
       <DialogContent className="monthly-surface max-h-[90vh] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
-          <DialogTitle>
-            {saveBlueprint
-              ? s(blueprint ? "reviseBundle" : "newBundle")
-              : t(form ? "monthlyForms.editForm" : "monthlyForms.newForm")}
-          </DialogTitle>
-          <DialogDescription>{saveBlueprint ? s("bundleInfo") : t("monthlyForms.manualHint")}</DialogDescription>
+          <DialogTitle>{saveBlueprint ? s(blueprint ? "reviseBundle" : "newReusable") : draftTitle}</DialogTitle>
+          <DialogDescription>{saveBlueprint ? s("bundleInfo") : instructions}</DialogDescription>
         </DialogHeader>
-        <MonthlyErrorNotice error={error} />
-        {invalid && (
-          <p role="alert" className="text-sm text-destructive">
-            {t(`monthlyForms.validation.${invalid}`)}
-          </p>
-        )}
-        <fieldset disabled={busy} className="space-y-5">
+        <fieldset ref={top} disabled={busy} className="min-w-0 space-y-5 scroll-mt-4">
           {saveBlueprint ? (
             <label className="grid gap-2 font-semibold text-sm">
               {s("bundleName")}
@@ -389,7 +447,7 @@ export default function MonthlyFormEditor({
               />
             </>
           )}
-          <div className="rounded-xl border bg-muted/20 p-4">
+          <div ref={windowFields} className="rounded-xl border bg-muted/20 p-4 scroll-mt-4">
             <div className="grid gap-4 sm:grid-cols-2">
               {(
                 [
@@ -419,186 +477,40 @@ export default function MonthlyFormEditor({
             </p>
           </div>
           {draft.studio && linked && (
-            <DraftPeriod
-              {...{
-                newLink,
-                ranges,
-                period,
-                periodKey,
-                choosePeriod: (value: string) => {
-                  choosePeriod(value);
-                  setInvalid("");
-                },
-                begins,
-                ends,
-                tooLate,
-                canBind,
-                template,
-                choosePlan,
-                options,
-                until,
-                setUntil,
-                invalidLimit,
-                form,
-                plan,
-                draft,
-              }}
-            />
+            <div ref={scheduleFields} className="scroll-mt-4">
+              <DraftPeriod
+                {...{
+                  newLink,
+                  ranges,
+                  period,
+                  periodKey,
+                  managePeriods: organization.can_manage_roles ? () => show("periods") : undefined,
+                  manageOptions: covers(organization, "cycle.confirm") ? () => show("options") : undefined,
+                  choosePeriod: (value: string) => {
+                    choosePeriod(value);
+                    setInvalid("");
+                  },
+                  begins,
+                  ends,
+                  tooLate,
+                  canBind,
+                  template,
+                  choosePlan,
+                  options,
+                  until,
+                  setUntil,
+                  invalidLimit,
+                  form,
+                  plan,
+                  draft,
+                }}
+              />
+            </div>
           )}
           {!(draft.studio && linked) && (
-            <fieldset className="space-y-3" disabled={!!form?.template_id}>
-              <legend className="mb-2 text-sm font-semibold">{t("monthlyForms.options")}</legend>
-              <p className="text-xs text-muted-foreground">
-                {t(draft.studio ? "monthlyForms.studio.optionTip" : "monthlyForms.amountHint")}
-              </p>
-              {draft.studio && (
-                <label className="flex items-center gap-2 text-sm">
-                  <input
-                    type="radio"
-                    checked={!draft.default_option_id}
-                    onChange={() => change("default_option_id", "")}
-                  />
-                  {t("monthlyForms.studio.noDefaultYet")}
-                </label>
-              )}
-              {draft.options.map((option, index) => (
-                <div key={option.id} className="rounded-xl border p-3">
-                  <div
-                    className={
-                      draft.studio
-                        ? "grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
-                        : "grid gap-3 sm:grid-cols-[minmax(0,1fr)_140px_140px_auto]"
-                    }
-                  >
-                    <label className="grid gap-2 text-sm">
-                      {t("monthlyForms.optionLabel", { index: index + 1 })}
-                      <Input
-                        value={option.label}
-                        maxLength={200}
-                        onChange={(event) =>
-                          change(
-                            "options",
-                            draft.options.map((item) =>
-                              item.id === option.id ? { ...item, label: event.target.value } : item,
-                            ),
-                          )
-                        }
-                      />
-                    </label>
-                    <label className="grid gap-2 text-sm">
-                      {draft.studio
-                        ? t("monthlyForms.studio.usd")
-                        : t("monthlyForms.optionAmount", { index: index + 1 })}
-                      <Input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={option.amount_usd ?? ""}
-                        onChange={(event) =>
-                          change(
-                            "options",
-                            draft.options.map((item) =>
-                              item.id === option.id
-                                ? { ...item, amount_usd: event.target.value === "" ? null : Number(event.target.value) }
-                                : item,
-                            ),
-                          )
-                        }
-                      />
-                    </label>
-                    {draft.studio ? (
-                      <>
-                        {(["note", "reimbursement_text"] as const).map((field) => (
-                          <label key={field} className="grid gap-2 text-sm">
-                            {t("monthlyForms.studio." + field)}
-                            <Input
-                              value={option[field] || ""}
-                              maxLength={field === "note" ? 500 : 300}
-                              onChange={(e) =>
-                                change(
-                                  "options",
-                                  draft.options.map((o) =>
-                                    o.id === option.id ? { ...o, [field]: e.target.value } : o,
-                                  ),
-                                )
-                              }
-                            />
-                          </label>
-                        ))}
-                      </>
-                    ) : (
-                      <label className="grid gap-2 text-sm">
-                        {t("monthlyForms.optionReimburse", { index: index + 1 })}
-                        <Input
-                          type="number"
-                          min="0"
-                          step="any"
-                          value={option.reimbursement_usd ?? ""}
-                          onChange={(event) =>
-                            change(
-                              "options",
-                              draft.options.map((item) =>
-                                item.id === option.id
-                                  ? {
-                                      ...item,
-                                      reimbursement_usd: event.target.value === "" ? null : Number(event.target.value),
-                                    }
-                                  : item,
-                              ),
-                            )
-                          }
-                        />
-                      </label>
-                    )}
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="self-end text-muted-foreground sm:col-start-3 sm:row-start-1 hover:text-destructive"
-                      disabled={draft.options.length <= 1}
-                      aria-label={t("monthlyForms.removeOption", { index: index + 1 })}
-                      onClick={() => {
-                        const remaining = draft.options.filter((item) => item.id !== option.id);
-                        setDraft((current) => ({
-                          ...current,
-                          options: remaining,
-                          default_option_id:
-                            current.default_option_id === option.id ? remaining[0].id : current.default_option_id,
-                        }));
-                      }}
-                    >
-                      <Trash2 aria-hidden className="size-4" />
-                    </Button>
-                  </div>
-                  <label className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
-                    <input
-                      type="radio"
-                      name="default-option"
-                      checked={draft.default_option_id === option.id}
-                      onChange={() => change("default_option_id", option.id)}
-                      className="accent-primary"
-                    />
-                    {t("monthlyForms.optionDefault", { index: index + 1 })}
-                  </label>
-                </div>
-              ))}
-              <Button
-                type="button"
-                variant="outline"
-                disabled={draft.options.length >= 20}
-                onClick={() =>
-                  change("options", [
-                    ...draft.options,
-                    { id: nextOptionID(draft.options), label: "", amount_usd: null },
-                  ])
-                }
-              >
-                <Plus className="size-4" aria-hidden />
-                {t("monthlyForms.addOption")}
-              </Button>
-            </fieldset>
+            <DraftChoices draft={draft} locked={!!form?.template_id} change={change} setDraft={setDraft} />
           )}
-          <fieldset className="space-y-3">
+          <fieldset ref={peopleFields} className="min-w-0 space-y-3 scroll-mt-4">
             <legend className="mb-2 text-sm font-semibold">{t("monthlyForms.teamScope")}</legend>
             {draft.studio && plans.data && (
               <PeoplePresets
@@ -784,25 +696,48 @@ export default function MonthlyFormEditor({
             </p>
           )}
         </fieldset>
-        <DialogFooter>
-          <Button variant="outline" disabled={busy} onClick={onClose}>
-            {t("monthlyForms.cancel")}
-          </Button>
-          <Button
-            disabled={
-              busy ||
-              (!!saveBlueprint && !name.trim()) ||
-              planMissing ||
-              invalidLimit ||
-              tooLate ||
-              missingPeople ||
-              ((draft.linked || draft.studio) && stale.length > 0)
-            }
-            onClick={save}
-          >
-            {saveBlueprint && !busy ? s("saveBundle") : t(busy ? "monthlyForms.pending" : "monthlyForms.saveDraft")}
-          </Button>
-        </DialogFooter>
+        <div className="sticky -bottom-6 z-sticky -mx-6 -mb-6 space-y-2 border-t bg-background px-4 py-3 sm:px-6">
+          <MonthlyErrorNotice error={error} />
+          {invalid && (
+            <p role="alert" className="text-sm text-destructive">
+              {t(`monthlyForms.validation.${invalid}`)}
+            </p>
+          )}
+          <DialogFooter className="flex-row flex-wrap items-center justify-end">
+            {blocker && !plans.isLoading && (
+              <button
+                type="button"
+                className="mr-auto py-1 text-left text-sm font-medium text-primary underline-offset-4 hover:underline max-sm:w-full"
+                onClick={revealRequirement}
+              >
+                <span aria-hidden>↑ </span>
+                {s(blocker.key)}
+              </button>
+            )}
+            <Button variant="ghost" disabled={busy} onClick={onClose}>
+              {t("monthlyForms.cancel")}
+            </Button>
+            <Button variant={canReview ? "outline" : "default"} disabled={disabled} onClick={() => save()}>
+              {saveBlueprint && !busy ? s("saveBundle") : t(busy ? "monthlyForms.pending" : "monthlyForms.saveDraft")}
+            </Button>
+            {canReview && (
+              <Button disabled={disabled} onClick={() => save(true)}>
+                {s("reviewPublish")}
+              </Button>
+            )}
+          </DialogFooter>
+        </div>
+        {resource && (
+          <PlanResources
+            org={organization}
+            token={accessToken}
+            resource={resource}
+            picking
+            close={() => show(undefined)}
+            select={(value) => applyResourceValue("periods", value)}
+            onPlan={(id) => applyResourceValue("options", id)}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );

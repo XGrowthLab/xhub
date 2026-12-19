@@ -3,13 +3,14 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { LineChart, CartesianGrid, ResponsiveContainer, XAxis, YAxis, Line, Tooltip } from "recharts";
 import { Settings2, RefreshCw } from "lucide-react";
+import { quotaHref } from "./quotaAccess";
 import { monthlyAPI } from "@/lib/http/monthlyForms";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MonthlyErrorNotice, MonthlySelect } from "./MonthlyControls";
 import { PoolCards } from "./StudioInbox";
-import { box, column, hint, useStudioText, type Operations, type Workspace } from "./studio";
+import { covers, box, column, hint, useStudioText, type Operations, type Workspace } from "./studio";
 
 type Pool = Workspace["pools"][number];
 export type PoolSample = {
@@ -299,7 +300,25 @@ export function PoolDashboard(ops: Operations & { initialTeam?: string }) {
     [edit, setEdit] = useState(false);
   const choices = [...ops.data.pools, ...(ops.data.pool_options ?? [])];
   const all = id === "*";
-  const p = choices.find((p) => p.team === id) ?? choices[0];
+  // 用户明确定位某团队时，不得用第一个可见团队代替已经撤权、失效或不存在的团队。
+  const p = id && !all ? choices.find((p) => p.team === id) : choices[0];
+  if (!p && id && !all)
+    return (
+      <div className={box}>
+        <p role="alert">{s("denied")}</p>
+        {!!choices.length && (
+          <Button
+            variant="outline"
+            onClick={() => {
+              setID("*");
+              setEdit(false);
+            }}
+          >
+            {s("everyTeam")}
+          </Button>
+        )}
+      </div>
+    );
   if (!p) return <p className={box}>{s("emptyPools")}</p>;
   const cumulative = p.mode === "cumulative";
   const metrics = [
@@ -311,7 +330,7 @@ export function PoolDashboard(ops: Operations & { initialTeam?: string }) {
   return (
     <section className={box}>
       <div className="flex flex-wrap justify-between items-center gap-3">
-        <h3 className="font-semibold text-base">{s("pools")}</h3>
+        <h2 className="font-semibold text-base">{s(all ? "poolOverview" : "poolBreakdown")}</h2>
         <div className="flex gap-2 flex-wrap">
           <MonthlySelect
             aria-label={s("team")}
@@ -367,7 +386,7 @@ export function PoolDashboard(ops: Operations & { initialTeam?: string }) {
               </button>
             ))}
           </div>
-          <PoolLedger key="ledger:all" pools={choices} />
+          <PoolLedger org={ops.org} key="ledger:all" pools={choices} />
         </>
       ) : (
         <>
@@ -423,10 +442,10 @@ export function PoolDashboard(ops: Operations & { initialTeam?: string }) {
               </DialogContent>
             </Dialog>
           )}
-          {p.mode !== "cumulative" && p.count > 0 && ops.org.permissions.includes("pool.request") && (
+          {p.mode !== "cumulative" && p.count > 0 && covers(ops.org, "pool.request", p.team) && (
             <p className={hint}>{s("poolRaiseRule")}</p>
           )}
-          <PoolLedger key={"ledger:" + p.team} pools={[p]} />
+          <PoolLedger org={ops.org} key={"ledger:" + p.team} pools={[p]} />
           <PoolTrend key={"trend:" + p.team} ops={ops} p={p} />
           <PoolCards key={"request:" + p.team} {...ops} data={{ ...ops.data, pools: [p] }} />
         </>
@@ -508,8 +527,9 @@ export function capacityState(pool: Pool) {
   return pool.available < 1e-9 ? "poolAtLimit" : "";
 }
 
-/** 按可见团队和表单列出来源、已下发与已结算。筛选只缩小明细范围，不能把不同团队的余额合并使用。 */
-function PoolLedger({ pools }: { pools: Pool[] }) {
+/** 按可见团队和表单列出来源、已下发与已结算。仅在当前组织对相应团队有方案查看权时提供详情链接。
+ * 筛选只缩小明细范围，不能把不同团队的余额合并使用。点击链接后服务端继续按具体方案复核。 */
+function PoolLedger({ pools, org }: { pools: Pool[]; org: Operations["org"] }) {
   const { s, date, money } = useStudioText();
   const [form, select] = useState("");
   const rows = poolFormRows(pools);
@@ -545,7 +565,16 @@ function PoolLedger({ pools }: { pools: Pool[] }) {
               <tr key={r.team + ":" + r.form} className="tabular-nums">
                 <td className="p-3">
                   <b>{r.name}</b>
-                  <div>{r.title}</div>
+                  <div>
+                    {r.form && (covers(org, "form.read", r.team) || covers(org, "cycle.confirm", r.team)) ? (
+                      <a href={quotaHref("plans", org.id, r.form)} className="font-medium text-primary hover:underline">
+                        {r.title}
+                        <span aria-hidden> ↗</span>
+                      </a>
+                    ) : (
+                      r.title
+                    )}
+                  </div>
                   <p className="text-xs text-muted-foreground">
                     {date(r.start)} — {date(r.end)}
                   </p>

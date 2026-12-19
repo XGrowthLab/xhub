@@ -9,7 +9,8 @@ import { MonthlySelect } from "./MonthlyControls";
 export function IssueLog({ data, org, initialForm }: Operations & { initialForm?: string }) {
   const { s: translate, date, money } = useStudioText();
   const [filter, select] = useState(""),
-    [form, choose] = useState(initialForm ?? "");
+    [choice, choose] = useState("");
+  const form = initialForm || choice;
   const lookup = new Map(data.rows.map((r) => [r.form + ":" + r.user, r]));
   const options = new Map(data.rows.filter((r) => r.confirm && r.linked).map((r) => [r.form, r.title]));
   const history = data.history
@@ -57,13 +58,14 @@ export function IssueLog({ data, org, initialForm }: Operations & { initialForm?
             choose("");
           }}
         >
-          {["", "forms", "change", "increase", "department"].map((k) => (
+          {["", "forms", "change", "increase"].map((k) => (
             <option key={k} value={k}>
               {translate(k || "everyRecord")}
             </option>
           ))}
+          {!initialForm && <option value="department">{translate("department")}</option>}
         </MonthlySelect>
-        {filter !== "department" && (
+        {!initialForm && filter !== "department" && (
           <MonthlySelect aria-label={translate("byForm")} value={form} onChange={(e) => choose(e.target.value)}>
             <option value="">{translate("everyForm")}</option>
             {Array.from(options).map(([key, name]) => (

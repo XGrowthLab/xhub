@@ -167,6 +167,18 @@ it("preserves a real access denial without falling back to the page", async () =
   expect(lastRequest().url).toContain("/gw/monthly-forms?");
 });
 
+/** 侧栏请求只取登录者的授权范围，不带员工或组织猜测值；拒绝后不得退回全量上下文。每次测试清理 fetch。 */
+it("fetches lightweight navigation without falling back to the full organization directory", async () => {
+  await monthlyAPI.navigation("private-session");
+  const link = new URL(lastRequest().url);
+  expect(link.pathname).toMatch(/\/monthly-forms\/context$/);
+  expect(link.search).toBe("?view=navigation");
+  expect(lastRequest().url).not.toContain("private-session");
+  request.mockResolvedValueOnce(new Response("forbidden", { status: 403 }));
+  await expect(monthlyAPI.navigation("private-session")).rejects.toMatchObject({ status: 403 });
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
 /** 验证只读接口保留组织和本人过滤，不把会话放入 URL；各接口返回 JSON 正常解析且不写数据。 */
 it("scopes all resource reads and never puts credentials in the URL", async () => {
   await monthlyAPI.context("private-session");

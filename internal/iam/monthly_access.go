@@ -178,6 +178,18 @@ func (db *DB) MonthlyPermission(ctx context.Context, by Actor, orgID, action, te
 // MonthlyContext 列出当前会话可达组织、动作范围和授权候选项；只向组织/平台管理员返回完整成员选择表。
 // 页面初始化调用，失败不返回部分组织数据；角色和旧平台权限互不转换，返回值不得当作长期授权缓存。
 func (db *DB) MonthlyContext(ctx context.Context, by Actor) (*MonthlyContext, error) {
+	return db.monthlyContext(ctx, by, false)
+}
+
+// MonthlyNavigation 为当前会话侧栏读取各组织的独立动作和授权范围，省略团队及成员候选表。
+// ctx、by 来自已认证的页面读取。无可达组织则返回空集合，停用和非会话身份拒绝；不产生授权或写入。
+func (db *DB) MonthlyNavigation(ctx context.Context, by Actor) (*MonthlyContext, error) {
+	return db.monthlyContext(ctx, by, true)
+}
+
+// monthlyContext 共用正常页面和导航的组织边界，navigationOnly 为真时不查候选名单。
+// 调用方传入请求上下文与操作者；只在全部组织读取成功时返回结果，避免部分失败导致导航与实际权限不一致。
+func (db *DB) monthlyContext(ctx context.Context, by Actor, navigationOnly bool) (*MonthlyContext, error) {
 	s := db.session(ctx)
 	defer s.Close()
 	if by.Kind != "session" || by.ID == "" {
@@ -208,6 +220,11 @@ func (db *DB) MonthlyContext(ctx context.Context, by Actor) (*MonthlyContext, er
 			return nil, err
 		}
 		c := MonthlyOrganizationContext{ID: org.ID, Name: org.Name, Permissions: a.Grants, CanManageRoles: a.Admin, Teams: []MonthlyTeam{}}
+		// 从其他控制台页面发现入口无需全公司通讯录，也不应触发人员选择器的一万人上限。
+		if navigationOnly {
+			out.Organizations = append(out.Organizations, c)
+			continue
+		}
 		var teams []Team
 		if err = s.Where("organization_id=? AND status=?", org.ID, StatusActive).Asc("name").Find(&teams); err != nil {
 			return nil, err

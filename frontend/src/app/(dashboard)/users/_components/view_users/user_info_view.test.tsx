@@ -1,10 +1,18 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render as mount, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { formatCellDate } from "@/components/shared/table_cells/date_cell";
 import { I18nProvider, setActiveLocale, translate } from "@/i18n";
 import UserInfoView from "./user_info_view";
 import { extractMcpEntitlement } from "@/components/mcp_server_management/mcpEntitlement";
+
+vi.mock("@/lib/http/monthlyForms", () => ({monthlyAPI:{navigation:async()=>({organizations:[]})}}));
+/** 给成员详情注入和目录一致的查询上下文。默认无方案权限，组件卸载后查询立即回收，不连接真实网关。 */
+function render(view: React.ReactElement){
+  const client=new QueryClient({defaultOptions:{queries:{retry:false,gcTime:0}}});
+  return mount(view,{wrapper:({children})=><QueryClientProvider client={client}>{children}</QueryClientProvider>});
+}
 
 const mockTeamMemberAddCall = vi.fn();
 const mockTeamMemberDeleteCall = vi.fn();

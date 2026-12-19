@@ -1,0 +1,553 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, CalendarClock, ClipboardList, Wallet } from "lucide-react";
+import { usePlanTime } from "./usePlanTime";
+import { useI18n } from "@/i18n";
+import { ApiError } from "@/lib/http/client";
+import { monthlyAPI } from "@/lib/http/monthlyForms";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { PlanResources } from "./PlanResources";
+import BudgetCyclesPanel from "@/components/budget_cycles/BudgetCyclesPanel";
+import { MonthlyErrorNotice } from "./MonthlyControls";
+import { MonthlyEmptyState } from "./MonthlyLayout";
+import { PlanIndex, planAudience } from "./PlanIndex";
+import { DraftCapacity, PlanOptions } from "./TeamPlans";
+import { BundleShelf } from "./BundleShelf";
+import { AudiencePreview, LifecycleActions } from "./Lifecycle";
+import { monthlyFormState, formatMonthlyDate } from "./formState";
+import { canOpenPools, quotaHref } from "./quotaAccess";
+import { covers, useStudioText, type Template } from "./studio";
+import type { MonthlyForm, MonthlyOrganization } from "./types";
+import MonthlyFormEditor from "./MonthlyFormEditor";
+import MonthlyEntries from "./MonthlyEntries";
+import BenefitPanel from "./BenefitPanel";
+import StudioPanel from "./StudioPanel";
+
+type Scope = { org: MonthlyOrganization; token: string; user?: string | null };
+type Editor = { draft?: MonthlyForm; template?: Template; store?: boolean; start?: string };
+
+/** 打开指定组织的周期明细。个人入口只显示本人的只读额度；组织明细按后台授权显示成员、调整和报表。关闭时清空账本选项。 */
+export function AllowanceLedger({ org, token, user, personal = false }: Scope & { personal?: boolean }) {
+  const { s } = useStudioText();
+  const [open, toggle] = useState(false);
+  return (
+    <>
+      <Button variant="outline" size="sm" onClick={() => toggle(true)}>
+        <Wallet />
+        {s(personal ? "myLedger" : "orgLedger")}
+      </Button>
+      <Dialog open={open} onOpenChange={toggle}>
+        <DialogContent className="max-h-[88dvh] overflow-y-auto sm:max-w-6xl">
+          <DialogHeader>
+            <DialogTitle>{s(personal ? "myLedger" : "orgLedger")}</DialogTitle>
+            <DialogDescription>{s(personal ? "ledgerHelp" : "orgLedgerHelp")}</DialogDescription>
+          </DialogHeader>
+          {open && (
+            <BudgetCyclesPanel
+              key={org.id}
+              organizationID={org.id}
+              currentUserID={user}
+              task="overview"
+              accessToken={token}
+              teamNames={org.teams}
+              personal={personal}
+              canExport={!personal && org.permissions.includes("usage.export")}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+/** 方案主页以现有草稿及发布快照为唯一操作对象。传入组织、会话及可选表单定位。只对当前组织服务端返回的表单发出详情请求。
+ * 经办人可直接创建并核对发布，也可复用旧模板；模板保存和发布各自有独立回执，均不直接写入额度。 */
+export function PlanWorkspace({
+  org,
+  token,
+  user,
+  initialForm,
+  locate,
+}: Scope & { initialForm: string; locate?: (org: string, form?: string) => void }) {
+  const { t } = useI18n(),
+    { s } = useStudioText(),
+    client = useQueryClient();
+  const [localPlan, setPlan] = useState(initialForm);
+  const selection = locate ? initialForm : localPlan;
+  const alive = useRef(true);
+  /** 支持控制台内分享当前单据，独立嵌入时保留本地选择。旧会话异步回执不能干扰新组织。 */
+  function select(id: string) {
+    if (!alive.current) return;
+    if (locate) locate(org.id, id);
+    else setPlan(id);
+  }
+  const [editor, edit] = useState<Editor>();
+  const [resource, show] = useState<"bundles" | "periods" | "options">();
+  const [notice, notify] = useState("");
+  const [review, preview] = useState<{ id: string; revision: number }>();
+  const [busy, setBusy] = useState(false);
+  const [error, fail] = useState<unknown>(null);
+  const [results, inspect] = useState<string>();
+  const listKey = ["monthly-forms", token, org.id, false];
+  const workKey = ["cycle-studio", token, org.id];
+  const list = useQuery({
+    queryKey: listKey,
+    queryFn: () => monthlyAPI.forms(token, org.id, false),
+    retry: false,
+    refetchInterval: 30000,
+  });
+  const forms = (list.data?.forms ?? []).filter(
+    (f) => f.organization_id === org.id && (!f.permissions || f.permissions.some((a) => a !== "workflow.manage")),
+  );
+  const selected = forms.find((f) => f.id === selection);
+  // 不同组织、授权变化或成员撤权不能共用之前的名单。详情以接口复核结果为准，刷新失败不保留可操作状态。
+  const detail = useQuery({
+    queryKey: ["monthly-detail", token, selection, "plans", org.id, selected?.revision, selected?.permissions],
+    queryFn: () => monthlyAPI.detail(token, selection),
+    enabled: !!selected && !list.isError,
+    retry: false,
+    refetchOnMount: "always",
+    gcTime: 0,
+  });
+  const form =
+    selected && !detail.isError && detail.data?.form.id === selected.id && detail.data.form.organization_id === org.id
+      ? detail.data.form
+      : undefined;
+  const actions = detail.data?.permissions ?? [];
+  const create = org.permissions.includes("form.write");
+  const canPlan = covers(org, "cycle.confirm");
+  const publishable =
+    form?.status === "draft" &&
+    actions.includes("form.publish") &&
+    (!form.linked || !form.studio || actions.includes("cycle.confirm"));
+  const issued = !!(
+    form?.studio &&
+    form.linked &&
+    form.status === "published" &&
+    !form.voided &&
+    actions.includes("cycle.confirm")
+  );
+  const now = usePlanTime(forms, Math.max(list.dataUpdatedAt, detail.dataUpdatedAt));
+  const state = form ? monthlyFormState(form, now) : undefined;
+  const frozen = !!form && (form.status === "published" || form.voided);
+  const closed = state === "closed";
+  useEffect(() => {
+    alive.current = true;
+    /** 浏览器前进或后退时丢弃原页面的临时弹窗与提示，避免用户返回列表时仍能操作上一份单据。 */
+    function dismissPrevious() {
+      edit(undefined);
+      preview(undefined);
+      show(undefined);
+      inspect(undefined);
+      notify("");
+      fail(null);
+    }
+    window.addEventListener("popstate", dismissPrevious);
+    return () => {
+      alive.current = false;
+      window.removeEventListener("popstate", dismissPrevious);
+    };
+  }, []);
+  /** 进入单个方案或返回列表，清空上一单据的弹窗。新旧修订不匹配时必须刷新，不能确认其他草稿。 */
+  function open(id: string) {
+    select(id);
+    notify("");
+    fail(null);
+    preview(undefined);
+    inspect(undefined);
+    edit(undefined);
+    show(undefined);
+  }
+  /** 更新草稿、作废和发布后刷新服务器权威列表、单项及工作区；不把列表摘要代替包含完整名单的详情。 */
+  async function refresh(id: string) {
+    await Promise.all([
+      client.invalidateQueries({ queryKey: listKey }),
+      client.invalidateQueries({ queryKey: ["monthly-detail", token, id] }),
+      client.invalidateQueries({ queryKey: workKey }),
+      client.invalidateQueries({ queryKey: ["monthly-entries", token, id] }),
+    ]);
+  }
+  /** 按保存回执定位草稿。需发布时只打开核对弹窗，必须由用户再确认；保存前的名单和修订号不可复用。 */
+  async function saved(draft: MonthlyForm, check = false) {
+    if (draft.organization_id !== org.id) return;
+    edit(undefined);
+    show(undefined);
+    fail(null);
+    await refresh(draft.id);
+    select(draft.id);
+    notify("savedDraft");
+    preview(check ? { id: draft.id, revision: draft.revision } : undefined);
+  }
+  /** 发布前将确认绑定到刚核对的版本，失败不关闭弹层，成功后从服务端重取名单及调度状态。 */
+  async function publish() {
+    if (!form || !publishable || busy || review?.id !== form.id || review.revision !== form.revision) return;
+    setBusy(true);
+    fail(null);
+    try {
+      await monthlyAPI.publish(token, form.id, form.revision);
+      preview(undefined);
+      notify("published");
+      await refresh(form.id);
+    } catch (failure) {
+      // 版本冲突或授权变化后必须重新取名单，旧的确认不可直接重放。网络错误仍允许在同一核对页重试。
+      if (failure instanceof ApiError && [403, 404, 409].includes(failure.status)) {
+        preview(undefined);
+        notify("");
+        fail(failure);
+        await refresh(form.id);
+      } else fail(failure);
+    } finally {
+      setBusy(false);
+    }
+  }
+  /** 打开编辑器前卸载模板列表，避免两个对话框抢占键盘焦点。 */
+  function compose(next: Editor) {
+    show(undefined);
+    notify("");
+    edit(next);
+    fail(null);
+  }
+  const confirmation =
+    publishable && form && review?.id === form.id && review.revision === form.revision && !detail.isFetching;
+  const checks = useQuery({
+    queryKey: workKey,
+    queryFn: () => monthlyAPI.studio(token, org.id),
+    enabled: !!confirmation && !!form?.linked,
+    retry: false,
+  });
+  if (list.isError)
+    return (
+      <>
+        <MonthlyErrorNotice error={list.error} />
+        <Button variant="outline" onClick={() => list.refetch()}>
+          {t("monthlyForms.retry")}
+        </Button>
+      </>
+    );
+  if (list.isPending) return <p role="status">{t("monthlyForms.loading")}</p>;
+  return (
+    <>
+      <div hidden={!!selection} className="space-y-4">
+        <PlanIndex
+          forms={forms}
+          org={org}
+          now={now}
+          open={open}
+          create={create ? () => compose({}) : undefined}
+          library={create ? () => show("bundles") : undefined}
+          schedule={org.can_manage_roles ? () => show("periods") : undefined}
+          options={canPlan ? () => show("options") : undefined}
+        />
+      </div>
+      {selection && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Button variant="ghost" size="sm" onClick={() => open("")}>
+            <ArrowLeft />
+            {s("backPlans")}
+          </Button>
+          {form && issued && (
+            <div className="flex flex-wrap gap-2">
+              <AllowanceLedger org={org} token={token} user={user} />
+              <Button variant="outline" size="sm" onClick={() => inspect("")}>
+                <ClipboardList />
+                {s("viewGrant")}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+      {selection && review === undefined && <MonthlyErrorNotice error={error} />}
+      {selection && notice && (
+        <p role="status" className="text-sm font-medium text-emerald-700 dark:text-emerald-300">
+          {t("monthlyForms." + notice)}
+        </p>
+      )}
+      {selection && !selected && !list.isFetching && (
+        <MonthlyEmptyState icon={ClipboardList} title={s("unavailablePlan")} />
+      )}
+      {selected && detail.isPending && <p role="status">{t("monthlyForms.loading")}</p>}
+      {detail.isError && (
+        <>
+          <MonthlyErrorNotice error={detail.error} />
+          <Button variant="outline" onClick={() => detail.refetch()}>
+            {t("monthlyForms.retry")}
+          </Button>
+        </>
+      )}
+      {form && (
+        <>
+          <section className="space-y-4 rounded-2xl border bg-card p-4 shadow-sm sm:p-5">
+            <header className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 space-y-1">
+                <h2 className="break-words text-lg font-semibold [overflow-wrap:anywhere]">{form.title}</h2>
+                <p className="text-sm text-muted-foreground">
+                  {planAudience(form, org, s)} · {t("monthlyForms.status." + state)}
+                </p>
+              </div>
+              {!frozen && (
+                <div className="flex flex-wrap gap-2">
+                  {actions.includes("form.write") && (!form.template_id || actions.includes("cycle.confirm")) && (
+                    <Button variant="outline" onClick={() => compose({ draft: form })}>
+                      {t("monthlyForms.editForm")}
+                    </Button>
+                  )}
+                  {publishable && (
+                    <Button
+                      disabled={detail.isFetching}
+                      onClick={() => {
+                        preview({ id: form.id, revision: form.revision });
+                        fail(null);
+                      }}
+                    >
+                      {t("monthlyForms.publish")}
+                    </Button>
+                  )}
+                </div>
+              )}
+            </header>
+            {form.description && (
+              <p className="whitespace-pre-wrap text-sm text-muted-foreground [overflow-wrap:anywhere]">
+                {form.description}
+              </p>
+            )}
+            {form.audience_limited && (
+              <p className="text-sm text-muted-foreground">{t("monthlyForms.audienceLimited")}</p>
+            )}
+            <PlanDates form={form} />
+            <PlanOptions options={form.options} defaultID={form.default_option_id} />
+            {form.status === "published" &&
+              actions.includes("form.publish") &&
+              (!form.linked || org.can_manage_roles) && (
+                <LifecycleActions
+                  key={form.id}
+                  form={form}
+                  now={now}
+                  accessToken={token}
+                  refresh={() => {
+                    notify("savedChange");
+                    void refresh(form.id);
+                  }}
+                />
+              )}
+          </section>
+          {review?.id === selection && !detail.isFetching && !confirmation && (
+            <p role="alert" className="text-sm text-destructive">
+              {s("refreshPreview")}
+            </p>
+          )}
+          {form.studio ? (
+            <StudioPanel
+              key={"roster-" + form.id}
+              mode="collection"
+              org={org}
+              permissions={actions}
+              closed={closed}
+              form={form}
+              accessToken={token}
+              reviewTeam={
+                canOpenPools(org)
+                  ? (team) => {
+                      if (canOpenPools(org, team)) window.location.assign(quotaHref("pools", org.id, team));
+                    }
+                  : undefined
+              }
+              go={issued && !form.automatic ? (team) => inspect(team) : undefined}
+            />
+          ) : (
+            form.status === "published" &&
+            !form.voided && (
+              <>
+                {form.linked && org.can_manage_roles && (
+                  <BenefitPanel key={"benefit-" + form.id} accessToken={token} form={form} />
+                )}
+                <MonthlyEntries key={"entries-" + form.id} form={form} permissions={actions} accessToken={token} />
+              </>
+            )
+          )}
+          {issued && results !== undefined && (
+            <Dialog
+              open
+              onOpenChange={(o) => {
+                if (!o) inspect(undefined);
+              }}
+            >
+              <DialogContent className="monthly-surface max-h-[90dvh] overflow-auto sm:max-w-5xl">
+                <DialogHeader>
+                  <DialogTitle>{form.title}</DialogTitle>
+                  <DialogDescription>{s("scopedResults")}</DialogDescription>
+                </DialogHeader>
+                <StudioPanel
+                  key={form.id}
+                  mode="records"
+                  org={org}
+                  forms={[form]}
+                  accessToken={token}
+                  focus={{ form: form.id, start: form.period_start, team: results }}
+                />
+              </DialogContent>
+            </Dialog>
+          )}
+          {confirmation && (
+            <Dialog
+              open
+              onOpenChange={(open) => {
+                if (!open && !busy) {
+                  preview(undefined);
+                  fail(null);
+                }
+              }}
+            >
+              <DialogContent className="monthly-surface max-h-[90dvh] overflow-auto sm:max-w-xl">
+                <DialogHeader>
+                  <DialogTitle>{t("monthlyForms.publishTitle")}</DialogTitle>
+                  <DialogDescription>{t("monthlyForms.publishHint")}</DialogDescription>
+                </DialogHeader>
+                <AudiencePreview organization={org} form={form} />
+                {form.linked &&
+                  (checks.isError ? (
+                    <>
+                      <MonthlyErrorNotice error={checks.error} />
+                      <Button variant="outline" onClick={() => checks.refetch()}>
+                        {t("monthlyForms.retry")}
+                      </Button>
+                    </>
+                  ) : (
+                    checks.data && <DraftCapacity form={form} org={org} data={checks.data} />
+                  ))}
+                <MonthlyErrorNotice error={error} />
+                <DialogFooter>
+                  <Button
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => {
+                      preview(undefined);
+                      fail(null);
+                    }}
+                  >
+                    {t("monthlyForms.cancel")}
+                  </Button>
+                  <Button
+                    disabled={
+                      busy ||
+                      !!(form.linked && (checks.isError || checks.isFetching || checks.isPending)) ||
+                      !!form.clashes?.length ||
+                      !!(form.studio && form.linked && !form.default_option_id) ||
+                      form.preview?.length === 0
+                    }
+                    onClick={publish}
+                  >
+                    {t(busy ? "monthlyForms.pending" : "monthlyForms.publish")}
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+          )}
+        </>
+      )}
+      {resource === "bundles" && create && (
+        <Dialog
+          open
+          onOpenChange={(o) => {
+            if (!o) show(undefined);
+          }}
+        >
+          <DialogContent className="monthly-surface max-h-[88dvh] overflow-auto sm:max-w-4xl">
+            <DialogHeader>
+              <DialogTitle>{s("reuse")}</DialogTitle>
+              <DialogDescription>{s("bundleInfo")}</DialogDescription>
+            </DialogHeader>
+            {notice === "studio.bundleSaved" && (
+              <p role="status" className="text-sm font-medium text-emerald-700 dark:text-emerald-300">
+                {s("bundleSaved")}
+              </p>
+            )}
+            <BundleShelf
+              org={org}
+              token={token}
+              compose={(template) => compose({ template, store: true })}
+              use={(template) => compose({ template })}
+            />
+          </DialogContent>
+        </Dialog>
+      )}
+      {resource && resource !== "bundles" && (
+        <PlanResources
+          org={org}
+          token={token}
+          resource={resource}
+          close={() => show(undefined)}
+          select={(start) => compose({ start })}
+        />
+      )}
+      {editor && create && (
+        <MonthlyFormEditor
+          organization={org}
+          accessToken={token}
+          form={editor.draft}
+          blueprint={editor.template}
+          initialStart={editor.start}
+          direct
+          onSaved={saved}
+          onReview={(draft) => saved(draft, true)}
+          onClose={() => edit(undefined)}
+          saveBlueprint={
+            editor.store
+              ? async () => {
+                  await client.invalidateQueries({ queryKey: workKey });
+                  edit(undefined);
+                  notify("studio.bundleSaved");
+                  show("bundles");
+                }
+              : undefined
+          }
+        />
+      )}
+    </>
+  );
+}
+
+/** 在同一行并列显示填写和用额的不同时间。仅收集的方案无额度日期，分钟内提前截止时显示秒数。 */
+function PlanDates({ form }: { form: MonthlyForm }) {
+  const { locale } = useI18n(),
+    { s, date } = useStudioText();
+  const seconds = Math.floor(Date.parse(form.opens_at) / 60000) === Math.floor(Date.parse(form.closes_at) / 60000);
+  return (
+    <dl className="grid gap-3 rounded-xl bg-muted/40 p-3 text-sm lg:grid-cols-2">
+      <div>
+        <dt className="flex items-center gap-1.5 text-muted-foreground">
+          <CalendarClock className="size-4" />
+          {s("collectTime")}
+        </dt>
+        <dd className="mt-1.5 font-medium tabular-nums">
+          {formatMonthlyDate(form.opens_at, locale, "Asia/Shanghai", seconds)} —{" "}
+          {formatMonthlyDate(form.closes_at, locale, "Asia/Shanghai", seconds)}
+        </dd>
+      </div>
+      <div>
+        <dt className="flex items-center gap-1.5 text-muted-foreground">
+          <Wallet className="size-4" />
+          {s(form.linked ? "planTime" : "standalone")}
+        </dt>
+        <dd className="mt-1.5 font-medium tabular-nums">
+          {form.linked ? (
+            <>
+              {date(form.period_start)} — {date(form.period_end)}
+            </>
+          ) : (
+            s("noGrant")
+          )}
+        </dd>
+      </div>
+    </dl>
+  );
+}

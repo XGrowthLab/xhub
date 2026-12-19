@@ -736,7 +736,7 @@ describe("TeamInfoView", () => {
       renderWithProviders(<TeamInfoView {...defaultProps} />);
       await user.click(await screen.findByRole("tab", { name: "Settings" }));
       await user.click(await screen.findByRole("button", { name: /edit settings/i }));
-      expect(await screen.findByText(/Manage this cap in Monthly forms/)).toBeVisible();
+      expect(await screen.findByText(/Manage this cap in the team pool under Teams/)).toBeVisible();
       expect(screen.getByDisplayValue(/^123(\.00)?$/)).toBeDisabled();
       await user.type(await screen.findByLabelText("Team Name"), " QA");
       await user.click(screen.getByRole("button", { name: /save changes/i }));

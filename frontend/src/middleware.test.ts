@@ -68,6 +68,12 @@ const retiredStandalone = [
 ];
 
 describe("dashboardAppPath", () => {
+  /** 使用真实路径解析器验证两条独立页面路由，未知子资源不应被 Next 吞掉。不发请求，无需清理。 */
+  it.each(["quota-plans","quota-requests"])("routes only the named task %s",page=>{
+    expect(dashboardAppPath("/ui/"+page+"/")).toBe("/"+page);
+    expect(dashboardAppPath("/"+page+"/other")).toBeNull();
+    expect(dashboardAppPath("/ui/"+page+"-extra")).toBeNull();
+  });
   /** 月度页面别名由 Next 渲染，资源详情和 /gw 请求仍进后台；前置真实路径解析器，无数据写入。 */
   it("routes monthly forms without swallowing resource APIs", () => {
     expect(dashboardAppPath("/ui/monthly-forms")).toBe("/monthly-forms");

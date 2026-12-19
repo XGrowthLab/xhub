@@ -28,6 +28,9 @@ export interface MonthlyOrganization {
   can_manage_roles: boolean;
 }
 
+/** 侧栏及目录权限响应。仅含标识、名称、授权动作与范围，成员和团队目录必须进入业务页再加载。 */
+export type QuotaScope = Omit<MonthlyOrganization, "teams" | "members">;
+
 export interface MonthlyOption {
   note?: string;
   reimbursement_text?: string;
@@ -39,6 +42,7 @@ export interface MonthlyOption {
 }
 
 export interface MonthlyForm {
+  my_entry?: MonthlyEntry | null;
   studio?: boolean;
   automatic?: boolean;
   preview?: { id: string; name: string; email: string; team_id?: string }[];

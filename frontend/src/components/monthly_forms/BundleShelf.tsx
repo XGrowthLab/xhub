@@ -9,7 +9,7 @@ import { MonthlyErrorNotice } from "./MonthlyControls";
 import { box, hint, useStudioText, latestTemplates, type Template } from "./studio";
 import type { MonthlyOrganization } from "./types";
 
-/** 方案库只读授权后的最新组合。操作分别打开模板编辑器和独立草稿，发布必须回信息收集核对名单，空列表可从头创建。 */
+/** 方案库只读授权后的最新组合。操作分别打开模板编辑器和独立草稿，使用时在当前方案核对名单，空列表可从头创建。 */
 export function BundleShelf({
   org,
   token,
@@ -39,7 +39,7 @@ export function BundleShelf({
       <header className="flex flex-wrap items-center gap-3">
         <h3 className="flex flex-1 items-center gap-2 min-w-36 text-base font-semibold">
           <Layers3 size={18} className="text-primary" />
-          {s("planLibrary")}
+          {s("savedTemplates")}
           <span className={hint}>{list.length}</span>
         </h3>
         {options && (
@@ -49,7 +49,7 @@ export function BundleShelf({
         )}
         <Button onClick={() => compose()}>
           <Plus />
-          {s("newBundle")}
+          {s("newReusable")}
         </Button>
       </header>
       {query.isLoading && (

@@ -4,6 +4,9 @@ const fs = require("node:fs"),
   { randomUUID, randomBytes } = require("node:crypto");
 // 新发放规则固定使用独立的临时库和本地模型。历史快照走查不能混用写入模式。
 const automatic = process.env.STUDIO_AUTOMATIC === "yes";
+// 仓库自带的 e2e/fake_upstream.py 与早期本机替身响应不同，按启动参数严格校验，不能仅凭 HTTP 200 判定计费成功。
+const expectedLocalReply =
+  process.env.STUDIO_UPSTREAM === "repository" ? "e2e-ok" : "Local reply";
 if (automatic)
   assert(
     !process.env.STUDIO_ACTIONS &&
@@ -146,7 +149,9 @@ async function pageAs(user, path = "monthly-forms", width = 1440) {
   await page.waitForURL((u) => !u.pathname.includes("login"));
   await page.goto(url + "/ui/" + path);
   if (path === "monthly-forms")
-    await page.getByRole("tab", { name: "我的填报" }).waitFor();
+    await page
+      .getByRole("heading", { name: "我的填报", exact: true })
+      .waitFor();
   return page;
 }
 /** 定位中文按钮，避免标题或其他区域的重名误触。 */
@@ -156,6 +161,30 @@ function button(p, name) {
 /** 按可访问名称切换页签，未授权页面没有对应页签。 */
 async function tab(p, name) {
   await p.getByRole("tab", { name, exact: true }).click();
+}
+/** 从当前页面点开个人或授权角色的侧栏入口。接收登录页和中英文名称，限定导航避免误点同名操作；路由切换后验证新页面标题。 */
+async function quotaNavigation(page, name) {
+  const nav = page
+    .getByRole("navigation")
+    .getByRole("link", { name, exact: true });
+  await nav.click();
+  await page.getByRole("heading", { name, exact: true }).first().waitFor();
+}
+/** 用管理员视角进入方案列表中的周期管理。仅检查界面，不自行写入周期，关闭后仍在方案页。 */
+async function periodDialog(page, en = false) {
+  const title = en ? "Plan templates" : "方案模板";
+  if (new URL(page.url()).pathname !== "/ui/quota-plans")
+    await quotaNavigation(page, title);
+  await button(page, en ? "Manage periods" : "管理周期").click();
+  return page.getByRole("dialog");
+}
+/** 进入列表中标题匹配的唯一方案。等待标题完成后可核对名单、发布或查发放记录，真实数据随验收库回收。 */
+async function inspectPlan(page, title, en = false) {
+  if (new URL(page.url()).pathname !== "/ui/quota-plans")
+    await quotaNavigation(page, en ? "Plan templates" : "方案模板");
+  if (!new URL(page.url()).searchParams.has("form_id"))
+    await page.getByRole("button", { name: new RegExp(title) }).click();
+  await page.getByRole("heading", { name: title, exact: true }).waitFor();
 }
 /** 等待真实写请求并断言状态码；返回服务端响应供后续确认。 */
 async function write(page, control, tail) {
@@ -2342,7 +2371,7 @@ async function automaticIssueChecks() {
     .slice(0, 19)
     .replace(/:00$/, "");
   const calendars = await pageAs("admin");
-  await tab(calendars, "周期模板");
+  await periodDialog(calendars);
   await button(calendars, "新建周期").click();
   const begins = calendars.getByLabel("生效时间", { exact: true });
   const ends = calendars.getByLabel("结束时间", { exact: true });
@@ -2363,7 +2392,7 @@ async function automaticIssueChecks() {
   assert.equal(windows.length, 2);
   const short = windows.find((w) => Date.parse(w.end) === shortEnd);
   assert.equal(Date.parse(short.start), shortStart);
-  await button(calendars, "用此周期建方案").last().click();
+  await button(calendars, "用此周期新建方案").last().click();
   const choice = calendars
     .getByRole("dialog")
     .getByRole("combobox", { name: "额度周期（北京时间）" });
@@ -2372,7 +2401,7 @@ async function automaticIssueChecks() {
   await calendars.keyboard.press("Escape");
   await calendars.reload();
   await button(calendars, "English").click();
-  await tab(calendars, "Cycle schedule");
+  await periodDialog(calendars, true);
   await button(calendars, "Create cycle").click();
   await calendars.getByLabel("Starts at", { exact: true }).fill(beginValue);
   await calendars.getByLabel("Ends at", { exact: true }).fill(endValue);
@@ -2415,7 +2444,7 @@ async function automaticIssueChecks() {
     true,
   );
   await admin.reload();
-  await tab(admin, "信息收集");
+  await inspectPlan(admin, "研发本期");
   await button(admin, "发布表单").click();
   const dialog = admin.getByRole("dialog");
   await dialog.getByText(/自动发放.*未填用.*A.*额度相加/).waitFor();
@@ -2427,7 +2456,11 @@ async function automaticIssueChecks() {
   await member.getByText(/已保存选择.*自动发放/).waitFor();
   await member.reload();
   await member.getByText(/已选择 · B/).waitFor();
-  assert.equal(await member.getByRole("tab", { name: "发放记录" }).count(), 0);
+  assert.equal(
+    await member.getByRole("link", { name: "方案模板", exact: true }).count(),
+    0,
+  );
+  assert.equal(await button(member, "查看发放记录").count(), 0);
   // publish 以同一时间段和独立名单发布另一份计划或问卷，返回表单编号，验收库整体销毁。
   async function publish(title, team, user, plan, window) {
     const f = (
@@ -2491,7 +2524,8 @@ async function automaticIssueChecks() {
     true,
   );
   await admin.reload();
-  await tab(admin, "发放记录");
+  await inspectPlan(admin, "研发本期");
+  await button(admin, "查看发放记录").click();
   await admin
     .getByText(/自动发放，未填用默认项/)
     .first()
@@ -2572,8 +2606,11 @@ async function automaticIssueChecks() {
     .first()
     .waitFor({ state: "attached" });
   await shot(admin, "auto-results");
+  await admin.keyboard.press("Escape");
   await button(admin, "English").click();
-  await tab(admin, "Issuance records");
+  if ((await button(admin, "Back to plans").count()) === 0)
+    await inspectPlan(admin, "研发本期", true);
+  await button(admin, "View grant history").click();
   await admin.getByRole("combobox", { name: "Record type" }).waitFor();
   await shot(admin, "auto-results-en");
   ok(
@@ -2597,7 +2634,7 @@ async function automaticIssueChecks() {
   );
   assert.equal(await total("dev"), 1500);
   const lead = await pageAs("lead");
-  await tab(lead, "申请与审批");
+  await quotaNavigation(lead, "申请与审批");
   await lead
     .getByLabel("操作说明（必填）")
     .filter({ visible: true })
@@ -2605,7 +2642,7 @@ async function automaticIssueChecks() {
   await write(lead, button(lead, "批准"), "/cycle-studio");
   assert.equal(await total("dev"), 1500);
   const final = await pageAs("final");
-  await tab(final, "申请与审批");
+  await quotaNavigation(final, "申请与审批");
   await final
     .getByLabel("操作说明（必填）")
     .filter({ visible: true })
@@ -2653,7 +2690,8 @@ async function automaticIssueChecks() {
   const old = (await view("lead")).pools.find(
     (p) => p.team === teams.dev,
   ).extra;
-  await tab(lead, "部门额度池");
+  await quotaNavigation(lead, "团队额度池");
+  await lead.getByRole("button", { name: /研发团队/ }).click();
   await lead.getByText("团队提额", { exact: true }).click();
   await lead.getByRole("spinbutton", { name: /申请增加金额/ }).fill("1");
   await lead
@@ -2700,7 +2738,7 @@ async function automaticIssueChecks() {
       who === "ops",
     );
     if (who === "ops") assert.equal(res, 403);
-    else assert.equal(res.choices[0].message.content, "Local reply");
+    else assert.equal(res.choices[0].message.content, expectedLocalReply);
   }
   ok("真实密钥请求，非零额度可调用本地模型替身，零额度网关拒绝");
   // waitLedger 以真实时间轮询两份个人台账，校验发放、计费和到期，无管理写入；超时时只报告状态与金额。
@@ -2728,7 +2766,7 @@ async function automaticIssueChecks() {
       messages: [{ role: "user", content: prompt }],
       max_tokens: 16,
     });
-    assert.equal(answer.choices[0].message.content, "Local reply");
+    assert.equal(answer.choices[0].message.content, expectedLocalReply);
   }
   await sleep(Math.max(0, shortStart - Date.now() + 300));
   await waitLedger(
@@ -2760,17 +2798,20 @@ async function automaticIssueChecks() {
   );
   // 两段额度确实同时生效后，重新打开管理员日历，避免对未加载或尚未生效的旧页面作否定断言。
   const schedule = await pageAs("admin");
-  await tab(schedule, "周期模板");
+  await periodDialog(schedule);
   await schedule.getByText(/尚未安排下一期/).waitFor();
   assert.equal(await schedule.getByText("本期", { exact: true }).count(), 0);
   assert(await button(schedule, "新建周期").isEnabled());
+  await schedule.keyboard.press("Escape");
   await button(schedule, "English").click();
-  await tab(schedule, "Cycle schedule");
+  await periodDialog(schedule, true);
   await schedule.getByText(/No upcoming cycle/).waitFor();
   assert.equal(await schedule.getByText("Current", { exact: true }).count(), 0);
   assert(await button(schedule, "Create cycle").isEnabled());
   await shot(schedule, "calendar-active-en");
-  ok("双周期同时有效时，中英文周期模板页均不列本期，保留新建入口和未来排期空态");
+  ok(
+    "双周期同时有效时，中英文周期模板页均不列本期，保留新建入口和未来排期空态",
+  );
   await sleep(Math.max(0, shortEnd - Date.now() + 300));
   await probe("Check the surviving allowance after expiry.");
   const expired = await waitLedger(
@@ -2797,11 +2838,466 @@ async function automaticIssueChecks() {
   );
 }
 
+/** 将绝对毫秒转成北京时间的编辑控件值。浏览器时区故意不同，不使用本机时区，秒位为零时遵守 datetime-local 规范。 */
+function editorDate(ms) {
+  return new Date(ms + 28800000).toISOString().slice(0, 19).replace(/:00$/, "");
+}
+/** 从方案新建窗口填写标题、人员、日期和选项。首份额度方案在同一草稿里新增周期，下一份复用。先查真实发布前状态，确认后返回表单编号。
+ * 本函数仅供空白验收库使用；预览与发布之间检查草稿不可见及授权边界，测试结束随整个临时库销毁。 */
+async function publishFromPlans(
+  page,
+  { title, team, person, flow, plan, start, end, createPeriod = false },
+) {
+  const editor = page.getByRole("dialog", { name: "新建方案", exact: true });
+  await button(page, "新建方案").click();
+  await editor.getByLabel("问题标题", { exact: true }).fill(title);
+  if (!plan)
+    await editor.getByRole("radio", { name: "仅收集", exact: true }).check();
+  await editor
+    .getByLabel("截止时间", { exact: true })
+    .fill(editorDate(start - 7000));
+  if (plan) {
+    if (createPeriod) {
+      assert(await button(editor, "核对并发布").isDisabled());
+      await button(editor, "管理周期").click();
+      const nested = page.getByRole("dialog", {
+        name: "管理周期",
+        exact: true,
+      });
+      await button(nested, "新建周期").click();
+      await nested
+        .getByLabel("生效时间", { exact: true })
+        .fill(editorDate(start));
+      await nested
+        .getByLabel("结束时间", { exact: true })
+        .fill(editorDate(end));
+      await write(page, button(nested, "预览周期"), "/budget-cycles/preview");
+      await write(page, button(nested, "保存周期"), "/budget-cycles");
+      await editor.getByLabel("问题标题", { exact: true }).waitFor();
+      assert.equal(
+        await editor.getByLabel("问题标题", { exact: true }).inputValue(),
+        title,
+      );
+    }
+    const periods = editor.getByRole("combobox", {
+      name: "额度周期（北京时间）",
+      exact: true,
+    });
+    if (!createPeriod) await periods.selectOption({ index: 1 });
+    await periods.waitFor();
+    await periods.getByRole("option").nth(1).waitFor({ state: "attached" });
+    for (let n = 0; n < 40 && !(await periods.inputValue()).includes("|"); n++)
+      await sleep(100);
+    assert.deepEqual((await periods.inputValue()).split("|").map(Date.parse), [
+      start,
+      end,
+    ]);
+    await editor
+      .getByRole("combobox", { name: "额度选项库", exact: true })
+      .selectOption(plan);
+  } else {
+    await editor.getByLabel("选项 1", { exact: true }).fill("文本整理");
+    await editor.getByLabel("选项 2", { exact: true }).fill("代码检查");
+  }
+  await editor.getByRole("radio", { name: "指定团队", exact: true }).check();
+  await editor
+    .getByRole("checkbox", {
+      name: team === "dev" ? "研发团队" : "运营团队",
+      exact: true,
+    })
+    .check();
+  await editor.getByRole("radio", { name: "指定成员", exact: true }).check();
+  await editor
+    .getByRole("checkbox", { name: new RegExp(person + "@v2") })
+    .check();
+  if (flow)
+    await editor
+      .getByRole("combobox", { name: "方案改选", exact: true })
+      .selectOption(flow);
+  if (!plan)
+    assert.equal(
+      await editor
+        .getByRole("combobox", { name: "方案改选", exact: true })
+        .count(),
+      0,
+    );
+  await button(editor, "核对并发布").scrollIntoViewIfNeeded();
+  if (createPeriod) await shot(page, "editor-linked");
+  const draft = (
+    await write(page, button(editor, "核对并发布"), "/monthly-forms")
+  ).form;
+  assert.equal(draft.status, "draft");
+  const review = page.getByRole("dialog", {
+    name: "发布本期表单？",
+    exact: true,
+  });
+  await review.getByText("预计覆盖 1 人", { exact: true }).click();
+  await review.getByText(accounts[person].email, { exact: true }).waitFor();
+  const detail = (await api("admin", "/monthly-forms/" + draft.id)).form;
+  assert.equal(detail.status, "draft");
+  assert.deepEqual(detail.team_ids, [teams[team]]);
+  assert.deepEqual(detail.user_ids, [ids[person]]);
+  assert.equal(detail.title, title);
+  assert.equal(!!detail.linked, !!plan);
+  assert.equal(
+    (
+      await api(person, "/monthly-forms?mine=true&organization_id=" + org)
+    ).forms.some((f) => f.id === draft.id),
+    false,
+  );
+  if (createPeriod) await shot(page, "review-linked");
+  await write(page, button(review, "发布表单"), "/publish");
+  await review.waitFor({ state: "hidden" });
+  const live = (await api("admin", "/monthly-forms/" + draft.id)).form;
+  assert.equal(live.status, "published");
+  assert.equal(!!live.automatic, !!plan);
+  if (plan) assert.equal(Date.parse(live.period_start), start);
+  await button(page, "返回方案列表").click();
+  await button(page, "新建方案").waitFor();
+  return live.id;
+}
+
+/** 在本机空白组织的方案窗口创建一组可复用的额度选项，并检查返回原稿、自动选中和取消未发布。
+ * 参数为管理员浏览器，保存的模板只在本次隔离数据库有效，结束后随测试库清理。 */
+async function createOptionsInsidePlan(page) {
+  await button(page, "新建方案").click();
+  const editor = page.getByRole("dialog", { name: "新建方案", exact: true });
+  await editor.getByLabel("问题标题", { exact: true }).fill("临时核对选项");
+  await button(editor, "管理选项").click();
+  const library = page.getByRole("dialog", { name: "额度选项库", exact: true });
+  await button(library, "新建额度选项组").click();
+  const save = button(library, "保存模板");
+  assert(await save.isDisabled());
+  await library
+    .getByRole("textbox", { name: "模板名称", exact: true })
+    .fill("设计团队额度");
+  for (const [index, name] of ["绘图辅助", "仅报销"].entries()) {
+    await library
+      .getByRole("textbox", { name: "方案名称 " + (index + 1), exact: true })
+      .fill(name);
+    await library
+      .getByRole("spinbutton", { name: "网关额度（美元）", exact: true })
+      .nth(index)
+      .fill(index === 0 ? "90" : "0");
+  }
+  const created = await write(page, save, "/cycle-studio");
+  assert(created.id);
+  await library.waitFor({ state: "hidden" });
+  const options = editor.getByRole("combobox", {
+    name: "额度选项库",
+    exact: true,
+  });
+  await options
+    .getByRole("option", { name: /设计团队额度/ })
+    .waitFor({ state: "attached" });
+  assert.equal(await options.inputValue(), created.id);
+  assert.equal(
+    await editor.getByLabel("问题标题", { exact: true }).inputValue(),
+    "临时核对选项",
+  );
+  await button(editor, "取消").click();
+  await editor.waitFor({ state: "hidden" });
+  assert.equal(
+    (await api("admin", "/monthly-forms?organization_id=" + org)).forms.length,
+    0,
+  );
+  ok(
+    "新建方案时增加额度选项，空值拦截，保存后自动选中并保留标题。取消草稿只保留选项，无误发布",
+  );
+}
+
+/** 在隔离验收组织中核对员工、经办人、组织、团队与项目的实际跳转及结果。必须由空白测试库驱动，真实登录、授权和到期发放，无外部调用。
+ * 候选身份与发放均由 seed 和后台路由产生；退出浏览器及临时库销毁分别由外层及本机验收脚本负责。 */
+async function taskEntryChecks() {
+  const { plans, flow } = await seed();
+  const page = await pageAs("admin");
+  assert.equal(
+    await page.getByRole("link", { name: "月度填报", exact: true }).count(),
+    0,
+  );
+  await quotaNavigation(page, "方案模板");
+  await button(page, "新建方案").waitFor();
+  await shot(page, "plan-empty");
+  await createOptionsInsidePlan(page);
+  const start = Math.ceil((Date.now() + 65000) / 1000) * 1000,
+    end = start + 86400000;
+  const primary = await publishFromPlans(page, {
+    title: "研发工具额度",
+    team: "dev",
+    person: "dev",
+    plan: plans.dev,
+    flow,
+    createPeriod: true,
+    start,
+    end,
+  });
+  const secondary = await publishFromPlans(page, {
+    title: "运营工具额度",
+    team: "ops",
+    person: "ops",
+    plan: plans.ops,
+    start,
+    end,
+  });
+  const survey = await publishFromPlans(page, {
+    title: "团队工具意向",
+    team: "dev",
+    person: "dev",
+    start,
+    end,
+  });
+  for (const name of ["研发工具额度", "运营工具额度", "团队工具意向"]) {
+    const card = page.getByRole("button", { name: new RegExp(name) });
+    await card.getByText("填写中", { exact: true }).waitFor({ timeout: 4000 });
+  }
+  await shot(page, "plan-index");
+  const state = await view();
+  assert.equal(state.windows.length, 1);
+  assert(
+    state.links.some(
+      (rule) =>
+        rule.scope === "form:" + primary &&
+        rule.trigger === "change" &&
+        rule.template === flow,
+    ),
+  );
+  assert.equal(state.history.length, 0);
+  ok(
+    "从侧栏新建方案，内建周期并复用，两个团队和独立问卷均按实际名单预览后发布，改选流程归属正确",
+  );
+  const dev = await pageAs("dev"),
+    ops = await pageAs("ops", "monthly-forms", 390);
+  assert.deepEqual(
+    new Set(
+      (
+        await api("dev", "/monthly-forms?mine=true&organization_id=" + org)
+      ).forms.map((f) => f.id),
+    ),
+    new Set([primary, survey]),
+  );
+  await dev.getByRole("combobox", { name: "表单期次" }).selectOption(primary);
+  await dev.getByRole("radio", { name: /B ·/ }).check();
+  await write(dev, button(dev, "保存选择"), "/response");
+  await dev.getByText(/已保存选择.*自动发放/).waitFor();
+  assert.equal(new URL(dev.url()).searchParams.get("form_id"), primary);
+  await dev.reload();
+  await dev.getByText(/已选择 · B/).waitFor();
+  await dev
+    .getByRole("region", { name: "研发工具额度" })
+    .getByText("已填写", { exact: true })
+    .waitFor();
+  await shot(dev, "employee-choice");
+  const scopes = (await api("dev", "/monthly-forms/context?view=navigation"))
+    .organizations;
+  assert(scopes.some((scope) => scope.id === org));
+  assert(scopes.every((scope) => !("members" in scope) && !("teams" in scope)));
+  await button(dev, "我的额度明细").click();
+  const ledger = dev.getByRole("dialog", { name: "我的额度明细", exact: true });
+  await ledger.waitFor();
+  await ledger.getByText(/加载中/).waitFor({ state: "hidden" });
+  assert.equal(await button(ledger, "导出周期报表").count(), 0);
+  assert.equal(await ledger.getByText(accounts.ops.email).count(), 0);
+  await dev.keyboard.press("Escape");
+  await ledger.waitFor({ state: "hidden" });
+  await dev
+    .getByRole("option", { name: /研发工具额度.*已填写/ })
+    .waitFor({ state: "attached" });
+  await dev
+    .getByRole("option", { name: /团队工具意向.*待我填写/ })
+    .waitFor({ state: "attached" });
+  await button(dev, "填写 · 团队工具意向").click();
+  await dev.getByRole("radio", { name: /代码检查/ }).waitFor();
+  assert.equal(new URL(dev.url()).searchParams.get("form_id"), survey);
+  await dev.getByRole("radio", { name: /代码检查/ }).check();
+  await write(dev, button(dev, "保存选择"), "/response");
+  await dev.getByText(/这份问卷不影响额度/).waitFor();
+  await ops.getByRole("radio", { name: /B ·/ }).waitFor();
+  assert.equal(await ops.getByRole("radio", { name: /A ·/ }).count(), 0);
+  await shot(ops, "employee-mobile");
+  await api("dev", "/monthly-forms/" + secondary, undefined, "GET", true);
+  for (const denied of [
+    "quota-plans",
+    "teams?pool=" + teams.dev,
+    "platform-permissions",
+  ]) {
+    await dev.goto(url + "/ui/" + denied);
+    await dev
+      .getByText("你没有当前组织的管理权限。", { exact: true })
+      .waitFor();
+    assert.equal(
+      await dev.getByRole("button", { name: "新建方案" }).count(),
+      0,
+    );
+  }
+  ok(
+    "员工端仅见自己的方案，运营端没有研发选项。选择已保存，问卷只记录答复，员工直达管理页和跨团队接口均拒绝",
+  );
+  const hr = await pageAs("hr");
+  await quotaNavigation(hr, "方案模板");
+  await hr.getByRole("button", { name: /研发工具额度/ }).waitFor();
+  assert.equal(
+    await hr.getByRole("button", { name: /运营工具额度/ }).count(),
+    0,
+  );
+  await inspectPlan(hr, "研发工具额度");
+  await hr.getByText("员工填报情况", { exact: true }).waitFor();
+  assert.equal(await button(hr, "查看发放记录").count(), 0);
+  assert.equal(await button(hr, "导出选择表（.xlsx）").count(), 0);
+  await shot(hr, "hr-entry");
+  const finance = await pageAs("finance");
+  await inspectPlan(finance, "研发工具额度");
+  const download = finance.waitForEvent("download");
+  await button(finance, "导出选择表（.xlsx）").click();
+  assert((await download).suggestedFilename().endsWith(".xlsx"));
+  assert.equal(await button(finance, "补录").count(), 0);
+  assert.equal(await finance.getByText(accounts.dev.email).count(), 0);
+  await shot(finance, "finance-entry");
+  const lead = await pageAs("lead");
+  await lead.goto(
+    url + "/ui/teams?pool=" + teams.ops + "&organization_id=" + org,
+  );
+  await lead.getByText("你没有当前组织的管理权限。", { exact: true }).waitFor();
+  assert.equal(await lead.getByText("研发团队", { exact: true }).count(), 0);
+  await button(lead, "全部团队").click();
+  await lead.getByRole("button", { name: /研发团队/ }).waitFor();
+  assert.equal(await lead.getByRole("button", { name: /运营团队/ }).count(), 0);
+  ok(
+    "人事受研发团队限制，财务按授权下载实际工作簿，负责人无权链接不回退其他团队，也不能查看运营团队池",
+  );
+  const project = (
+    await api("admin", "/project/new", {
+      project_alias: "自动化工具项目",
+      team_id: teams.dev,
+      max_budget: 120,
+    })
+  ).project_id;
+  assert(project);
+  await page.goto(url + "/ui/organizations?org=" + org);
+  const orgPlans = page
+    .getByRole("link", { name: "方案模板", exact: true })
+    .filter({ visible: true });
+  await page.locator("a[href*='quota-plans?organization_id=']").waitFor();
+  assert.equal(await orgPlans.count(), 2);
+  assert.equal(
+    await orgPlans.last().getAttribute("href"),
+    "/ui/quota-plans?organization_id=" + org,
+  );
+  const accessLink = page
+    .getByRole("link", { name: "权限与审批", exact: true })
+    .filter({ visible: true })
+    .last();
+  assert.equal(
+    await accessLink.getAttribute("href"),
+    "/ui/platform-permissions?organization_id=" + org,
+  );
+  await shot(page, "organization-plan");
+  await accessLink.click();
+  await button(page, "角色与授权").waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("organization_id"), org);
+  await page.goBack();
+  await orgPlans.last().waitFor();
+
+  await orgPlans.last().click();
+  await inspectPlan(page, "研发工具额度");
+  assert.equal(new URL(page.url()).searchParams.get("form_id"), primary);
+  await page.reload();
+  await page
+    .getByRole("heading", { name: "研发工具额度", exact: true })
+    .waitFor();
+  await page.goBack();
+  await button(page, "新建方案").waitFor();
+  await page.goto(url + "/ui/teams?team=" + teams.dev);
+  const pool = page
+    .getByRole("main")
+    .getByRole("link", { name: "团队额度池", exact: true });
+  await page
+    .getByRole("navigation")
+    .getByRole("link", { name: "团队", exact: true })
+    .waitFor();
+  await pool.waitFor();
+  assert.equal(
+    await pool.getAttribute("href"),
+    "/ui/teams?organization_id=" + org + "&pool=" + teams.dev,
+  );
+  await shot(page, "team-overview");
+  await pool.click();
+  await page.getByRole("combobox", { name: "团队", exact: true }).waitFor();
+  await page.goto(url + "/ui/projects?project=" + project);
+  const projectPool = page.getByRole("link", {
+    name: "查看所属团队额度池",
+    exact: true,
+  });
+  await projectPool.waitFor();
+  assert.equal(
+    await projectPool.getAttribute("href"),
+    "/ui/teams?organization_id=" + org + "&pool=" + teams.dev,
+  );
+  await shot(page, "project-plan");
+  await projectPool.click();
+  await page.getByRole("combobox", { name: "团队", exact: true }).waitFor();
+  await page.goto(url + "/ui/api-keys");
+  await page.getByText("额度与限流说明", { exact: true }).first().click();
+  await page.getByRole("link", { name: /^查看我的方案与额度/ }).click();
+  await page.getByRole("heading", { name: "我的填报", exact: true }).waitFor();
+  ok(
+    "组织概览可到当前组织的方案，团队及项目可打开所属团队池，虚拟密钥的说明引导本人进入填报",
+  );
+  await sleep(Math.max(0, start - Date.now() + 600));
+  for (let n = 0; n < 30 && (await view()).history.length < 2; n++)
+    await sleep(500);
+  const posted = await view();
+  assert.deepEqual(
+    posted.history.map((r) => [r.form, r.amount, r.state]).sort(),
+    [
+      [primary, 500, "applied"],
+      [secondary, 0, "applied"],
+    ].sort(),
+  );
+  await page.goto(url + "/ui/users?user=" + ids.dev);
+  await button(page, "查看成员方案").click();
+  const dialog = page.getByRole("dialog").last();
+  await dialog.getByText("研发工具额度", { exact: true }).waitFor();
+  assert.equal(
+    await dialog.getByText("运营工具额度", { exact: true }).count(),
+    0,
+  );
+  assert.equal(
+    await dialog.getByText("团队工具意向", { exact: true }).count(),
+    0,
+  );
+  await shot(page, "member-plan");
+  await dialog.getByRole("link", { name: "查看详情" }).click();
+  await page
+    .getByRole("heading", { name: "研发工具额度", exact: true })
+    .waitFor();
+  await button(page, "查看发放记录").click();
+  const records = page.getByRole("dialog").last();
+  await records.getByText(/已生效 1 人/).waitFor();
+  assert.equal(await records.getByText(/运营工具额度/).count(), 0);
+  const kinds = records.getByRole("combobox", { name: "记录类型" });
+  await kinds.selectOption("increase");
+  await kinds.selectOption("");
+  await records.getByText(/已生效 1 人/).waitFor();
+  assert.equal(await records.getByText(/运营工具额度/).count(), 0);
+  await shot(page, "plan-history");
+  await page.keyboard.press("Escape");
+  await page.goto(
+    url + "/ui/teams?organization_id=" + org + "&pool=" + teams.dev,
+  );
+  await page.getByRole("link", { name: "研发工具额度", exact: true }).waitFor();
+  await shot(page, "pool-results");
+  ok(
+    "实际等到生效，研发按 B 发 500，运营按未填默认项发 0，问卷无发放，成员、团队和发放记录均能追溯对应的方案",
+  );
+}
+
 /** 启动浏览器，失败时只在本机记录脱敏路径和测试页面；finally 始终退出浏览器。 */
 (async () => {
   browser = await chromium.launch({ headless: true });
   try {
-    if (automatic) await automaticIssueChecks();
+    if (automatic && process.env.STUDIO_ENTRYPOINTS === "yes")
+      await taskEntryChecks();
+    else if (automatic) await automaticIssueChecks();
     else if (process.env.STUDIO_ACTIONS) await completeTaskChecks();
     else if (process.env.STUDIO_VERIFY === "yes") await verifyExperience();
     else await run();

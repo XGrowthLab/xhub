@@ -234,7 +234,7 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="flex items-center gap-2 text-base font-semibold">
           {plan ? <Layers size={19} className="text-primary" /> : <Route size={19} className="text-primary" />}
-          {translate(plan ? "planLibrary" : "flowStepOne")}
+          {translate(plan ? "savedOptions" : "flowStepOne")}
           <span className="text-xs text-muted-foreground">{list.length}</span>
         </h3>
         <Button variant="outline" onClick={() => begin()}>

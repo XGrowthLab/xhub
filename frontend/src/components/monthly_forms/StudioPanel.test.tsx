@@ -967,9 +967,11 @@ it("requires an explicit manual period before binding a plan with a Beijing chan
     },
     "en",
     {
+      permissions: ["cycle.confirm"],
       form: { ...issuedForm, status: "draft", linked: false, permissions: ["cycle.confirm"] },
     },
   );
+  fireEvent.click(await screen.findByText(s("addBinding")));
   const bind = await screen.findByRole("button", { name: s("bind") });
   fireEvent.change(screen.getByLabelText(s("plan")), { target: { value: "t" } });
   expect(bind).toBeDisabled();
@@ -1083,9 +1085,11 @@ it("moves a linked draft to the explicitly chosen window without publishing", as
     },
     "en",
     {
+      permissions: ["cycle.confirm"],
       form: { ...issuedForm, status: "draft", permissions: ["cycle.confirm"], template_id: "tpl" },
     },
   );
+  fireEvent.click(await screen.findByText(s("changeBinding")));
   fireEvent.change(await screen.findByLabelText(s("periodRange")), { target: { value: next.start + "|" + next.end } });
   expect(api.operate).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: s("relinkDates") }));

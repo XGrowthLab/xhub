@@ -1,3 +1,4 @@
+import { QuotaContextLinks } from "@/components/monthly_forms/QuotaContextLinks";
 import { isValidRateAllocation } from "./create_user_payload";
 import { DirectoryFormSection } from "@/components/shared/DirectoryFormSection";
 import { QuotaGuide } from "./shared/QuotaGuide";
@@ -553,7 +554,9 @@ const Teams: React.FC<TeamProps> = ({ accessToken, userID, userRole, premiumUser
                 </UIButton>
               ) : undefined
             }
-            tabs={({ leadingControls }) => (
+            utilities={<QuotaContextLinks token={accessToken} />}
+            tabs={({ leadingControls, utilities }) => (
+              <div className="flex flex-wrap items-center justify-between gap-3">
               <TabsList
                 variant="line"
                 className="gap-0 p-0 [&>[data-slot=tabs-trigger]+[data-slot=tabs-trigger]]:ml-[22px]"
@@ -569,6 +572,8 @@ const Teams: React.FC<TeamProps> = ({ accessToken, userID, userRole, premiumUser
                   </TabsTrigger>
                 ))}
               </TabsList>
+              {utilities}
+              </div>
             )}
           />
           <QuotaGuide scope="team" />
