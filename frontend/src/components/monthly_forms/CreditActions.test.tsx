@@ -190,13 +190,18 @@ it("limits the personal card to own balances and supports refresh without a requ
   expect(ops.refresh).toHaveBeenCalledOnce();
 });
 
-/** 员工填入超额时不查询审批人。真实限额过期导致提交被拒时，保留输入，改小后只带核验过的审批模板。预览模拟由公共钩子清理。 */
+/** 核对中英文团队剩余可分配额度与申请上限一致。员工填入超额时不查询审批人。真实限额过期导致提交被拒时，保留输入，改小后只带核验过的审批模板。预览模拟由公共钩子清理。 */
 it.each(["zh-CN", "en"] as const)("keeps holds private and submits a valid request in %s", async (locale) => {
   const ops = fixture();
   const close = vi.fn();
   vi.mocked(ops.send).mockResolvedValueOnce(false);
   api.preview.mockResolvedValue(route);
   const t = show(<RaiseRequest ops={ops} close={close} />, locale);
+  const limit = locale === "zh-CN" ? "团队剩余可分配额度" : "Team credits left to allocate";
+  expect(screen.getByText(limit)).toBeVisible();
+  expect(screen.getByText("$20")).toBeVisible();
+  expect(screen.getByText(t("reviewAt"))).toBeVisible();
+  expect(screen.getByRole("spinbutton")).toHaveAttribute("max", "20");
   const submit = screen.getByRole("button", { name: t("submit") });
   const input = screen.getByRole("spinbutton");
   fireEvent.change(input, { target: { value: "21" } });
@@ -232,6 +237,8 @@ it("blocks empty balances and respects redacted reviewers", async () => {
       <ReviewPath route={{ ...route, path: [{ ...route.path[0], approver_names: [] }] }} />
     </>,
   );
+  expect(screen.getByText(t("requestable"))).toBeVisible();
+  expect(screen.getByText("$0")).toBeVisible();
   expect(screen.getByText(t("noAvailable"))).toBeInTheDocument();
   expect(screen.queryByText("Alex")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: t("submit") })).toBeDisabled();
@@ -245,6 +252,7 @@ it("denies submission without a valid organization review route", async () => {
     new ApiError("unavailable", 400, { error: { code: "quota_approval_no_approver", param: "reviewers" } }),
   );
   const t = show(<RaiseRequest ops={ops} close={vi.fn()} teams={ops.data.pools} initial="ops" />);
+  expect(screen.queryByText(t("requestable"))).not.toBeInTheDocument();
   fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "50" } });
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "test" } });
   expect(await screen.findByRole("alert")).toHaveTextContent("审批人");

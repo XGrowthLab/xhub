@@ -51,7 +51,7 @@ export const credits = {
   issued: "Allocated",
   spent: "Actual cost",
   remaining: "Available credits",
-  requestable: "Available to request",
+  requestable: "Team credits left to allocate",
   noAvailable: "No team credits available",
   maxRequest: "You can request up to {amount}. Enter a smaller amount.",
   tooMuch: "Exceeds the available balance of {amount}",

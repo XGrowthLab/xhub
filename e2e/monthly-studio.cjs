@@ -173,6 +173,25 @@ async function pageAs(user, path = "monthly-forms", width = 1440) {
 function button(p, name) {
   return p.getByRole("button", { name, exact: true });
 }
+/** 在员工页面切换本人任务。传入浏览器页面和接口返回的表单编号，等待地址定位后结束。
+ * 任务多时走完整列表，少量任务按按钮的业务值消除同名歧义。找不到目标就报出编号，不代填或改写答卷。 */
+async function chooseSubmission(page, id) {
+  const nav = page.getByRole("navigation", { name: "填报任务", exact: true });
+  await nav.waitFor();
+  const all = nav.getByRole("combobox", { name: "填报任务", exact: true });
+  if (await all.count()) {
+    await all.selectOption(id);
+  } else {
+    const buttons = nav.getByRole("button");
+    const index = await buttons.evaluateAll(
+      (items, formID) => items.findIndex((item) => item.value === formID),
+      id,
+    );
+    assert(index >= 0, "本人任务中缺少表单 " + id);
+    await buttons.nth(index).click();
+  }
+  await page.waitForURL((u) => u.searchParams.get("form_id") === id);
+}
 /** 按可访问名称切换页签，未授权页面没有对应页签。 */
 async function tab(p, name) {
   await p.getByRole("tab", { name, exact: true }).click();
@@ -982,9 +1001,7 @@ async function prepareExperience({ dev, ops, make, plans, flow, single }) {
   assert.equal(await admin.getByRole("tab", { name: "团队方案" }).count(), 0);
   await shot(admin, "10-options");
   const employee = await pageAs("ops");
-  await employee
-    .getByRole("combobox", { name: "填报任务" })
-    .selectOption(open.ops);
+  await chooseSubmission(employee, open.ops);
   await employee
     .getByRole("heading", { name: "运营 · 下期 AI 方案", exact: true })
     .waitFor();
@@ -1767,7 +1784,7 @@ async function verifyExperience() {
       assert(!(await p.locator("main").first().innerText()).includes("在途"));
       await shot(p, "13-waiting");
     } else if (["dev", "ops"].includes(code)) {
-      await pickForm(sample.open[code]);
+      await chooseSubmission(p, sample.open[code]);
       await p.getByRole("radio", { name: /B ·/ }).waitFor();
       assert.equal(await p.getByRole("radio").count(), code === "dev" ? 3 : 2);
       await p
@@ -1775,7 +1792,7 @@ async function verifyExperience() {
         .first()
         .waitFor();
       await shot(p, "11-ready-" + code);
-      await pickForm(sample.open.survey);
+      await chooseSubmission(p, sample.open.survey);
       await text("只记录选择，不发放额度。").waitFor();
       await shot(p, "14-survey-" + code);
     } else if (code === "lead" || code === "budget") {
@@ -2225,7 +2242,7 @@ async function completeTaskChecks() {
       1,
     );
     const employee = await pageAs("late");
-    await button(employee, "本期方案与申请").click();
+    await chooseSubmission(employee, sample.dev);
     await employee.getByText("已生效", { exact: true }).first().waitFor();
     await shot(employee, "39-issued");
     ok("专员补发、小陈本人查看、后台实发一次且未填不按零元记账");
@@ -2236,7 +2253,7 @@ async function completeTaskChecks() {
   const before = await periods(),
     history = (await view()).history;
   const participant = await pageAs("dev", "monthly-forms", 390);
-  await button(participant, "填写「AI 工具意向 · 仅收集」").click();
+  await chooseSubmission(participant, id);
   await participant.getByRole("radio", { name: "代码助手" }).check();
   await write(participant, button(participant, "保存选择"), "/response");
   await participant.getByText(/选择已保存。这份问卷不影响额度/).waitFor();
@@ -2489,7 +2506,7 @@ async function automaticIssueChecks() {
   const plus = await publish("研发补充", "dev", "dev", plans.dev);
   const bonus = await publish("短期叠加", "dev", "late", plans.dev, short);
   const person = await pageAs("ops", "monthly-forms", 398);
-  await person.getByRole("combobox", { name: "填报任务" }).selectOption(survey);
+  await chooseSubmission(person, survey);
   await person.getByRole("radio", { name: /文档整理/ }).check();
   await write(person, button(person, "保存选择"), "/response");
   await person.getByText(/这份问卷不影响额度/).waitFor();
@@ -2617,9 +2634,7 @@ async function automaticIssueChecks() {
     "跨真实时间边界，三人五条回执，员工选择 500 加 0 加 1000，未填按 1000 或 0，问卷零发放",
   );
   await member.reload();
-  await member
-    .getByRole("combobox", { name: "填报任务" })
-    .selectOption(base.id);
+  await chooseSubmission(member, base.id);
   await member.getByText("申请改选或提高额度", { exact: true }).click();
   await member.getByRole("combobox", { name: /改为/ }).selectOption("C");
   await member.getByLabel("操作说明（必填）").fill("调整为仅报销");
@@ -2787,7 +2802,7 @@ async function automaticIssueChecks() {
   });
   tokens.probe = issued.key || issued.token;
   const wallet = await pageAs("late");
-  await wallet.getByRole("combobox", { name: "填报任务" }).selectOption(bonus);
+  await chooseSubmission(wallet, bonus);
   await wallet.getByText("2 个生效周期合计可用").waitFor();
   assert.equal((await view("late")).balance.available, 2000);
   await probe("Check overlapping allowances.");
@@ -2834,9 +2849,7 @@ async function automaticIssueChecks() {
   assert.equal(expired.normal.total_budget, 1000);
   assert.equal((await view("late")).balance, undefined);
   await wallet.reload();
-  await wallet
-    .getByRole("combobox", { name: "填报任务" })
-    .selectOption(base.id);
+  await chooseSubmission(wallet, base.id);
   await wallet.getByText("申请改选或提高额度", { exact: true }).waitFor();
   assert.equal(await wallet.getByText(/个生效周期合计可用/).count(), 0);
   await shot(wallet, "overlap-expired");
@@ -3050,7 +3063,7 @@ async function createOptionsInsidePlan(page) {
   );
 }
 
-/** 在隔离验收组织中核对员工、经办人、组织、团队与项目的实际跳转及结果。必须由空白测试库驱动，真实登录、授权和到期发放，无外部调用。
+/** 在隔离验收组织中核对员工任务切换、经办人、组织、团队与项目的实际跳转及结果。必须由空白测试库驱动，真实登录、授权和到期发放，无外部调用。
  * 候选身份与发放均由 seed 和后台路由产生；退出浏览器及临时库销毁分别由外层及本机验收脚本负责。 */
 async function taskEntryChecks() {
   const { plans, flow } = await seed();
@@ -3119,7 +3132,7 @@ async function taskEntryChecks() {
     ),
     new Set([primary, survey]),
   );
-  await dev.getByRole("combobox", { name: "填报任务" }).selectOption(primary);
+  await chooseSubmission(dev, primary);
   await dev.getByText("按期自动发放", { exact: true }).waitFor();
   assert.equal(await dev.getByText(/旧方案 · 人工确认发放/).count(), 0);
   await dev.getByRole("radio", { name: /B ·/ }).check();
@@ -3149,15 +3162,35 @@ async function taskEntryChecks() {
   assert.equal(await ledger.getByText(accounts.ops.email).count(), 0);
   await dev.keyboard.press("Escape");
   await ledger.waitFor({ state: "hidden" });
-  await dev
-    .getByRole("option", { name: /研发工具额度.*已填写/ })
-    .waitFor({ state: "attached" });
-  await dev
-    .getByRole("option", { name: /团队工具意向.*待我填写/ })
-    .waitFor({ state: "attached" });
-  await button(dev, "填写「团队工具意向」").click();
+  // 老组织仍保留个人额度明细。两项任务共用一个切换区，不再有第二组跳转按钮。
+  const tasks = dev.getByRole("navigation", { name: "填报任务", exact: true });
+  assert.equal(await tasks.getByRole("button").count(), 2);
+  assert.equal(await tasks.getByRole("combobox").count(), 0);
+  const answered = tasks.getByRole("button", { name: /研发工具额度.*已填写/ });
+  assert.equal(await answered.getAttribute("aria-current"), "page");
+  const pending = tasks.getByRole("button", { name: /团队工具意向.*待我填写/ });
+  await pending.waitFor();
+  const desktop = dev.viewportSize();
+  await dev.setViewportSize({ width: 375, height: 850 });
+  await shot(dev, "tasks-phone");
+  await button(dev, "English").click();
+  const englishTasks = dev.getByRole("navigation", { name: "Submission task" });
+  await englishTasks
+    .getByRole("button", { name: /研发工具额度.*Submitted/ })
+    .waitFor();
+  await englishTasks
+    .getByRole("button", { name: /团队工具意向.*To do/ })
+    .waitFor();
+  await shot(dev, "tasks-phone-en");
+  await button(dev, "中文").click();
+  await dev.setViewportSize(desktop);
+  await pending.press("Enter");
   await dev.getByRole("radio", { name: /代码检查/ }).waitFor();
   assert.equal(new URL(dev.url()).searchParams.get("form_id"), survey);
+  assert.equal(await pending.getAttribute("aria-current"), "page");
+  ok(
+    "本人任务切换支持中英文、手机宽度和键盘操作，保留答卷、访问地址与旧版额度明细",
+  );
   await dev.getByRole("radio", { name: /代码检查/ }).check();
   await write(dev, button(dev, "保存选择"), "/response");
   await dev.getByText(/这份问卷不影响额度/).waitFor();
@@ -3561,7 +3594,7 @@ async function studioUXChecks() {
     (await api("admin", entries)).entries.find((e) => e.user_id === ids[who]);
   assert.equal((await entry("dev")).source, "supplement");
   const dev = await pageAs("dev");
-  await dev.getByRole("combobox", { name: "填报任务" }).selectOption(form);
+  await chooseSubmission(dev, form);
   await dev.getByRole("radio", { name: /A ·/ }).check();
   await write(dev, button(dev, "保存选择"), "/response");
   assert.equal((await entry("dev")).source, "self");
@@ -3579,7 +3612,7 @@ async function studioUXChecks() {
   const newcomer = await pageAs("before", "monthly-forms", 390);
   await newcomer.getByRole("radio", { name: /B ·/ }).check();
   assert.equal(
-    await newcomer.getByRole("combobox", { name: "填报任务" }).count(),
+    await newcomer.getByRole("navigation", { name: "填报任务" }).count(),
     0,
     "只有一个方案时不应重复显示任务选择框",
   );

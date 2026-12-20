@@ -9,10 +9,10 @@ import { Button } from "@/components/ui/button";
 import QuotaApprovalsPanel from "@/components/quota_approvals/QuotaApprovalsPanel";
 import { quotaDeepLink } from "@/components/quota_approvals/state";
 import { MonthlyErrorNotice, MonthlySelect } from "./MonthlyControls";
-import { planTitleText } from "./PlanPresentation";
+import { SubmissionTasks } from "./SubmissionTasks";
 import { MonthlyEmptyState } from "./MonthlyLayout";
 import { MyFormPermissions } from "./OrganizationRoles";
-import { usePlanTime, submissionStatusKey } from "./usePlanTime";
+import { usePlanTime } from "./usePlanTime";
 import { monthlyFormState } from "./formState";
 import StudioPanel from "./StudioPanel";
 import MonthlyResponse from "./MonthlyResponse";
@@ -85,20 +85,10 @@ function MySubmissions({
     void client.invalidateQueries({ queryKey: ["cycle-studio", token, org.id] });
   }, [refetch, token, org.id, client]);
   const form = detail.data?.form;
-  // 同时开放多个方案时，最多给出一条待办捷径。已保存的当前选择保持在原位，员工可用下拉框复查其他任务。
+  // 将最近的其他待填任务和当期额度入口放进同一排，避免另列一组重复的跳转按钮。
   const pending = tasks.open.find((item) => item.id !== selected?.id && item.my_entry?.source === "unfilled");
   const showPicker = forms.length > 1 || (forms.length === 1 && !selected);
   const showLedger = !org.monthly_credits && form?.linked && !detail.isPending && selected?.id === form.id;
-  /** 为本人任务切换器生成本地化选项，传入员工可见表单，返回名称、月份与实际进度。
-   * 仅开窗时区分本人、代改和未填，关闭后显示时间状态。历史题目只在与用途完全重复时去掉末尾标签。 */
-  function taskLabel(item: MonthlyForm) {
-    const state = monthlyFormState(item, now);
-    const source = (form?.id === item.id ? detail.data?.my_entry : item.my_entry)?.source;
-    const title = item.studio
-      ? planTitleText(item.title, t(item.linked ? "monthlyForms.studio.creditPlan" : "monthlyForms.studio.surveyOnly"))
-      : item.title;
-    return t("monthlyForms.taskOption", { title, month: item.month, status: t(submissionStatusKey(state, source)) });
-  }
   if (list.isError || detail.isError)
     return (
       <>
@@ -117,43 +107,22 @@ function MySubmissions({
   return (
     <>
       {(showPicker || showLedger) && (
-        <div className="flex flex-wrap items-end gap-3">
+        <div className="flex min-w-0 flex-col items-stretch gap-3 lg:flex-row lg:items-center">
           {showPicker && (
-            <label className="mr-auto grid w-full max-w-xl min-w-0 gap-1.5 text-sm font-medium md:flex-1">
-              {t("monthlyForms.selectForm")}
-              <MonthlySelect value={selected?.id ?? ""} onChange={(e) => choose(e.target.value)}>
-                {!selected && (
-                  <option value="" disabled>
-                    {t("monthlyForms.studio.unavailablePlan")}
-                  </option>
-                )}
-                {forms.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {taskLabel(item)}
-                  </option>
-                ))}
-              </MonthlySelect>
-            </label>
+            <SubmissionTasks
+              forms={forms}
+              selected={selected}
+              pending={pending}
+              period={tasks.period}
+              entry={detail.data?.my_entry}
+              now={now}
+              choose={choose}
+            />
           )}
-          {showLedger && <AllowanceLedger org={org} token={token} user={user} personal />}
-        </div>
-      )}
-      {(pending || (tasks.period && tasks.open.length > 0)) && (
-        <div className="flex flex-wrap gap-2">
-          {tasks.period && selected?.id !== tasks.period.id && (
-            <Button size="sm" variant="outline" onClick={() => choose(tasks.period!.id)}>
-              {t("monthlyForms.studio.currentAction")}
-            </Button>
-          )}
-          {pending && (
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-auto max-w-full whitespace-normal text-left [overflow-wrap:anywhere]"
-              onClick={() => choose(pending.id)}
-            >
-              {t("monthlyForms.studio.openAction", { title: pending.title })}
-            </Button>
+          {showLedger && (
+            <div className="shrink-0">
+              <AllowanceLedger org={org} token={token} user={user} personal />
+            </div>
           )}
         </div>
       )}

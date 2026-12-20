@@ -51,7 +51,7 @@ export const credits = {
   issued: "已分配",
   spent: "实际消费",
   remaining: "可用额度",
-  requestable: "当前可申请",
+  requestable: "团队剩余可分配额度",
   noAvailable: "团队暂无可分配额度",
   maxRequest: "当前最多可申请 {amount}，请修改金额",
   tooMuch: "超过可分配余额 {amount}",

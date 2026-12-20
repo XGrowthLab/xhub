@@ -104,7 +104,8 @@ function ActionDialog({
   );
 }
 
-/** 提额仅需金额和用途。teams 缺省时从本人成员归属申请，不能选择其他团队。
+/** 提额对话框接收操作上下文、关闭回调及可选的团队范围和初始团队，返回金额与用途表单。
+ * 个人申请只展示所属团队扣除预留后的剩余可分配额度。团队向组织申请没有这个限额。
  * 合法金额触发只读审批预览，提交时带回流程标识以验证规则未变。授权或余额变化在同一表单提示，保留原因。 */
 export function RaiseRequest({ ops, close, teams, initial }: { teams?: Target[]; initial?: string } & ActionProps) {
   const { s, money, date } = useStudioText(),
@@ -156,17 +157,20 @@ export function RaiseRequest({ ops, close, teams, initial }: { teams?: Target[];
       ) : (
         <strong>{teams?.[0]?.name ?? wallet.team_name}</strong>
       )}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-primary/5 px-4 py-3 text-sm">
+      <dl className="flex flex-wrap items-end justify-between gap-x-5 gap-y-3 rounded-xl bg-primary/5 px-4 py-3 text-sm">
         {limit != null && (
-          <span>
-            {s("credits.requestable")}{" "}
-            <strong className="ml-2 text-lg tabular-nums text-primary">{money(limit)}</strong>
-          </span>
+          <div className="min-w-0 space-y-1">
+            <dt className="text-muted-foreground">{s("credits.requestable")}</dt>
+            <dd className="text-lg font-semibold leading-6 tabular-nums text-primary [overflow-wrap:anywhere]">
+              {money(limit)}
+            </dd>
+          </div>
         )}
-        <span>
-          {s("credits.reviewAt")} <b className="ml-1">{date(wallet.ends)}</b>
-        </span>
-      </div>
+        <div className="min-w-0 space-y-1">
+          <dt className="text-muted-foreground">{s("credits.reviewAt")}</dt>
+          <dd className="font-semibold leading-6 tabular-nums">{date(wallet.ends)}</dd>
+        </div>
+      </dl>
       <label className={column}>
         {s("credits.amount")}
         <Input

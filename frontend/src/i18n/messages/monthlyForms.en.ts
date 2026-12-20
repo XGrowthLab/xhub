@@ -76,7 +76,8 @@ export const monthlyFormsEn = {
   closeEarlyHelp: "Submissions stop immediately. Existing choices stay and missing responses use the default.",
   voidFormHelp: "Stop collection and cancel pending delivery. Responses, audit records and past charges stay intact.",
   setDefaultOnce: "Set default option",
-  setDefaultOnceHelp: "Used at closing for members who did not respond. Existing answers stay unchanged. This default can only be set once.",
+  setDefaultOnceHelp:
+    "Used at closing for members who did not respond. Existing answers stay unchanged. This default can only be set once.",
   opReason: "Reason for this action",
   memberScope: "Limit to selected members",
   memberAll: "Leave all unchecked to include every member of the selected teams.",
@@ -96,13 +97,12 @@ export const monthlyFormsEn = {
   retry: "Try again",
   empty: "No forms are available yet.",
   emptyMine: "There are no published forms assigned to you.",
-  taskOption: "{title} ({month}, {status})",
-  selectForm: "Submission task",
   newForm: "Create form",
   editForm: "Edit draft",
   publish: "Confirm publication",
   publishTitle: "Review before publishing",
-  publishHint: "The question, options and dates are fixed after publication. Employees may change their choice before closing.",
+  publishHint:
+    "The question, options and dates are fixed after publication. Employees may change their choice before closing.",
   manualHint: "Save a draft and check the audience before publishing.",
   status: {
     voided: "Voided",
@@ -207,7 +207,8 @@ export const monthlyFormsEn = {
     templateTask: "Set dates for one cycle. Multiple forms can share those dates.",
     grantTask: "Select a form and review amounts. Filters do not change the scope of the first issue.",
     poolSettingsHelp: "Select a limit source. Previous spending is retained.",
-    fullTeamGrant: "New members are included. After closing, they get the full default allowance until the original end date.",
+    fullTeamGrant:
+      "New members are included. After closing, they get the full default allowance until the original end date.",
     fullTeamSurvey: "Members who join before closing can also respond.",
     poolTask: "Check available team funds, spending and grants by plan.",
     calendarOnly: "Issue at the start. Credit forms in the same period add up.",
@@ -312,8 +313,6 @@ export const monthlyFormsEn = {
     periodTask: "Define the period and publish a linked form for automatic issue.",
     balanceTask: "Check your allowance and status by period.",
     employeeTask: "Respond to open forms or request changes and increases from your current plan.",
-    currentAction: "Current plan & requests",
-    openAction: "Respond to “{title}”",
     youSelected: "Selected · {plan}",
     onBehalf: "Changed to “{plan}” by an admin",
     recordedOnly:
@@ -761,10 +760,14 @@ export const monthlyFormsEn = {
     credit_insufficient: "The amount exceeds the available balance. Enter a smaller amount.",
     credit_change_short: "This switch would exceed the team balance. Contact your team lead.",
     credit_personal_used: "The new option cannot cover settled and in-flight charges for this grant.",
-    quota_approval_expired: "The request period has ended. This increase cannot be applied to the next period; submit a new request.",
-    quota_approval_stale: "The allowance, membership or authorization changed after submission. Withdraw and submit a new request using the current information.",
-    quota_approval_pending: "An unresolved quota request already exists for this period. Complete or withdraw it first.",
-    quota_approval_not_pending: "This request is no longer pending and cannot accept this action. Refresh its progress.",
+    quota_approval_expired:
+      "The request period has ended. This increase cannot be applied to the next period; submit a new request.",
+    quota_approval_stale:
+      "The allowance, membership or authorization changed after submission. Withdraw and submit a new request using the current information.",
+    quota_approval_pending:
+      "An unresolved quota request already exists for this period. Complete or withdraw it first.",
+    quota_approval_not_pending:
+      "This request is no longer pending and cannot accept this action. Refresh its progress.",
     staleCheck: "This batch changed or the check expired. Refresh the list and run preflight again.",
     workflowChanged: "The approval link changed. Preview the route again.",
     workflowMissing:
@@ -786,7 +789,8 @@ export const monthlyFormsEn = {
     not_found: "This form or role is unavailable to your account.",
     conflict: "This record changed after you opened it. Refresh before saving again.",
     closed: "The submission window has closed. Your previous choice was kept.",
-    supplement_closed: "The plan has not opened, was voided or has taken effect. Request a plan change for active allowances.",
+    supplement_closed:
+      "The plan has not opened, was voided or has taken effect. Request a plan change for active allowances.",
     not_open: "The submission window has not opened yet.",
     published: "A published form cannot be edited.",
     form_limit: "This organization has reached its form limit. Contact an administrator.",

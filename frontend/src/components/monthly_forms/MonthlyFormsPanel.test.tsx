@@ -6,6 +6,7 @@ import { I18nProvider, useI18n } from "@/i18n";
 import { ApiError } from "@/lib/http/client";
 import MonthlyRoles from "./MonthlyRoles";
 import MonthlyFormsPanel, { employeeTasks } from "./MonthlyFormsPanel";
+import { visibleTasks } from "./SubmissionTasks";
 import { availableScopes, type QuotaArea } from "./quotaAccess";
 import { PlanOptions } from "./TeamPlans";
 import { monthlyActions, type MonthlyDetail, type MonthlyForm, type MonthlyOrganization } from "./types";
@@ -58,6 +59,25 @@ function fixtureForm(patch: Partial<MonthlyForm> = {}): MonthlyForm {
     status: "published",
     revision: 2,
     ...patch,
+  };
+}
+
+/** 为本人任务列表和详情提供一致的初始未填答卷。无需参数，每次返回独立对象，不请求接口或写入缓存。 */
+function fixtureEntry(): NonNullable<MonthlyDetail["my_entry"]> {
+  return {
+    form_id: "form-1",
+    user_id: "member-1",
+    name: "Employee One",
+    email: "one@example.com",
+    team_id: "team-a",
+    team_name: "Research",
+    option_id: "",
+    effective_option_id: "company",
+    source: "unfilled",
+    revision: 0,
+    updated_at: null,
+    can_submit: true,
+    can_supplement: false,
   };
 }
 
@@ -128,21 +148,7 @@ beforeEach(() => {
   api.forms.mockResolvedValue({ forms: [fixtureForm()] });
   api.detail.mockResolvedValue({
     form: fixtureForm(),
-    my_entry: {
-      form_id: "form-1",
-      user_id: "member-1",
-      name: "Employee One",
-      email: "one@example.com",
-      team_id: "team-a",
-      team_name: "Research",
-      option_id: "",
-      effective_option_id: "company",
-      source: "unfilled",
-      revision: 0,
-      updated_at: null,
-      can_submit: true,
-      can_supplement: false,
-    },
+    my_entry: fixtureEntry(),
     permissions: [],
   } satisfies MonthlyDetail);
   api.respond.mockResolvedValue({ entry: {} });
@@ -154,11 +160,12 @@ afterEach(() => {
   clients.splice(0).forEach((client) => client.clear());
 });
 
-/** 验证中英文单一任务直接填报，不重复显示下拉框；保留员工原题和说明。模拟员工权限，公共钩子卸载并清除缓存，真实接口由 E2E 覆盖。 */
+/** 验证中英文单一任务直接填报，不重复显示任务导航或下拉框；保留员工原题和说明。模拟员工权限，公共钩子卸载并清除缓存，真实接口由 E2E 覆盖。 */
 it.each(["zh-CN", "en"] as const)("submits a real choice without translating custom content in %s", async (locale) => {
   show(locale);
   expect(await screen.findByRole("heading", { name: locale === "en" ? "My submissions" : "我的填报" })).toBeVisible();
   expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+  expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
   await userEvent.click(await screen.findByRole("radio", { name: "报销 Reimbursement", exact: true }));
   expect(
     screen.queryByRole("combobox", { name: locale === "en" ? "Submission task" : "填报任务" }),
@@ -815,17 +822,66 @@ it("retains the preview across transient publication failures", async () => {
 /** 模拟失效书签下只剩一份有权任务，禁止自动替换或请求越权详情；员工主动切换后才读取。缓存由公共钩子清理。 */
 it("requires an explicit choice when a single available plan does not match the bookmark", async () => {
   show("zh-CN", false, "mine", "form_id=absent");
-  const selector = await screen.findByRole("combobox", { name: "填报任务" });
-  expect(selector).toHaveValue("");
+  const selector = await screen.findByRole("navigation", { name: "填报任务" });
+  const available = within(selector).getByRole("button", { name: /AI benefit/ });
+  expect(available).not.toHaveAttribute("aria-current");
   expect(api.detail).not.toHaveBeenCalled();
-  await userEvent.selectOptions(selector, "form-1");
+  await userEvent.click(available);
   expect(await screen.findByRole("radio", { name: "报销 Reimbursement" })).toBeVisible();
-  expect(screen.queryByRole("combobox", { name: "填报任务" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("navigation", { name: "填报任务" })).not.toBeInTheDocument();
   expect(api.detail).toHaveBeenCalledWith("session", "form-1");
 });
 
-/** 同一员工有多个开窗任务时标出真实进度、待办捷径和秒级截止时间。切语言仍保留标题，未填默认不计作已交，缓存由公共清理销毁。 */
-it("shows one pending shortcut and keeps individual submission states across languages", async () => {
+/** 校验本人列表中优先显示当前、待填和生效方案。伪造范围外书签或重复目标时按有权列表补足，不更改原数组，无持久数据。 */
+it("keeps current, pending and active shortcuts in list order without introducing unknown tasks", () => {
+  const forms = ["a", "b", "c", "d", "e"].map((id) => fixtureForm({ id }));
+  const [first, second, third, fourth, last] = forms;
+  const now = Date.parse("2026-12-20");
+  const selected = { forms, now, selected: last, pending: third, period: fourth };
+  const badLink = { forms, now, selected: fixtureForm({ id: "absent" }), pending: last, period: last };
+  expect(visibleTasks(selected)).toEqual([third, fourth, last]);
+  expect(visibleTasks(badLink)).toEqual([first, second, last]);
+  expect(visibleTasks({ forms: [], now, selected: first })).toEqual([]);
+  expect(forms.map((f) => f.id)).toEqual(["a", "b", "c", "d", "e"]);
+});
+
+/** 同一人有两份任务。校验键盘可在任务间切换、抹去重复用途标签、未提交不触发写入，详情覆盖滞后的列表进度。公共钩子销毁缓存。 */
+it("switches the two tasks with the keyboard and uses fresh detail progress without posting a choice", async () => {
+  const open = fixtureForm({ studio: true, linked: true });
+  const survey = fixtureForm({ studio: true, id: "survey", title: "AI 工具意向 · 仅收集" });
+  const user = userEvent.setup();
+  const entry = fixtureEntry();
+  api.forms.mockResolvedValue({
+    forms: [
+      { ...open, my_entry: entry },
+      { ...survey, my_entry: { ...entry, form_id: "survey" } },
+    ],
+  });
+  api.detail.mockImplementation(async (_, id) => ({
+    form: id === open.id ? open : survey,
+    permissions: [],
+    my_entry: {
+      ...entry,
+      form_id: id,
+      source: id === open.id ? "self" : "unfilled",
+      option_id: id === open.id ? "company" : "",
+    },
+  }));
+  show();
+  const region = within(await screen.findByRole("navigation", { name: "填报任务" }));
+  expect(region.queryByRole("combobox")).not.toBeInTheDocument();
+  expect(await region.findByRole("button", { name: /AI benefit.*已填写/ })).toHaveAttribute("aria-current", "page");
+  const task = region.getByRole("button", { name: /AI 工具意向.*待我填写/ });
+  expect(task).not.toHaveTextContent("· 仅收集");
+  task.focus();
+  await user.keyboard("{Enter}");
+  expect(await screen.findByRole("heading", { name: survey.title })).toBeVisible();
+  expect(task).toHaveAttribute("aria-current", "page");
+  expect(api.respond).not.toHaveBeenCalled();
+});
+
+/** 超过三份任务时保留全部列表。检查秒级截止、可见待办和中英文进度，未填默认不计作已交，公共钩子清理查询缓存。 */
+it("keeps all tasks accessible beyond three and localizes the status without changing titles", async () => {
   const entry: NonNullable<MonthlyDetail["my_entry"]> = {
     form_id: "form-1",
     user_id: "u",
@@ -860,10 +916,17 @@ it("shows one pending shortcut and keeps individual submission states across lan
   expect(screen.getAllByRole("option", { name: /待我填写/ })).toHaveLength(2);
   expect(screen.getByRole("option", { name: "Task 2（2099-01，已代改）" })).toBeInTheDocument();
   expect(await screen.findByText(/23:58:37/)).toBeVisible();
-  expect(screen.queryAllByRole("button", { name: /填写「Task/ })).toHaveLength(1);
-  await userEvent.click(screen.getByRole("button", { name: "填写「Task 0」" }));
-  expect(screen.getByRole("combobox", { name: "填报任务" })).toHaveValue("0");
+  const tasks = within(screen.getByRole("navigation", { name: "填报任务" }));
+  expect(tasks.getAllByRole("button")).toHaveLength(3);
+  const selector = tasks.getByRole("combobox", { name: "填报任务" });
+  expect(selector).toHaveDisplayValue("全部任务（4）");
+  await userEvent.click(tasks.getByRole("button", { name: /Task 0.*待我填写/ }));
+  expect(tasks.getByRole("button", { name: /Task 0.*待我填写/ })).toHaveAttribute("aria-current", "page");
+  await userEvent.selectOptions(selector, "2");
+  expect(tasks.getByRole("button", { name: /Task 2.*已代改/ })).toHaveAttribute("aria-current", "page");
+  expect(api.respond).not.toHaveBeenCalled();
   await userEvent.click(screen.getByText("English"));
+  expect(tasks.getByRole("combobox", { name: "Submission task" })).toHaveDisplayValue("All tasks (4)");
   expect(screen.getByRole("option", { name: /Task 0.*To do/ })).toBeInTheDocument();
   expect(screen.getByRole("option", { name: /Task 2 · 仅收集/ })).toBeInTheDocument();
   expect(screen.getByRole("option", { name: /AI benefit.*Submitted/ })).toBeInTheDocument();
