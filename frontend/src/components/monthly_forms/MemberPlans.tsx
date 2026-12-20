@@ -12,7 +12,7 @@ import { grantSource, Status, issueReason } from "./DispatchBoard";
 
 type Membership = { team_id: string; organization_id?: string | null };
 
-/** 成员详情仅列当前用户、当前团队并有该团队发放权限的记录。只读抄送、本人视角或仅有核对权都不能用于列出他人额度。 */
+/** 成员详情仅列当前用户、当前团队并有该团队发放权限的记录。本人视角或仅有核对权都不能用于列出他人额度。 */
 export function memberPlanRows(rows: Dispatch[], user: string, teams: string[]) {
   const ids = new Set(teams);
   return rows

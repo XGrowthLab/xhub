@@ -1,4 +1,5 @@
 "use client";
+import { ChoiceName, displayChoices } from "./PlanPresentation";
 import { useState } from "react";
 import { useI18n } from "@/i18n";
 
@@ -17,18 +18,24 @@ import { draftRisks } from "./dispatchChecks";
 export function PlanOptions({ options, defaultID }: { options: MonthlyForm["options"]; defaultID?: string }) {
   const { s: translate, money } = useStudioText();
   const { t } = useI18n();
+  const labels = displayChoices(options);
   const showAmounts = options.some((o) => o.amount_usd != null);
+  // 简短问卷保持紧凑。若有金额或说明，整组选项采用相同宽度，便于比较。
+  const hasDetails = options.some((o) => {
+    const hasReimbursement = o.reimbursement_text || o.reimbursement_usd != null;
+    return o.note || hasReimbursement || o.pool_usd != null;
+  });
   return (
-    <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-2">
-      {options.map((o) => (
+    <ul className="flex flex-wrap gap-3">
+      {options.map((o, index) => (
         <li
           key={o.id}
-          className="grid grid-cols-[minmax(0,1fr)_auto] content-start items-start gap-x-3 gap-y-1.5 rounded-xl border bg-background/60 p-3 text-sm"
+          className={`grid min-w-0 max-w-full grid-cols-[minmax(0,1fr)_auto] content-start items-start gap-x-3 gap-y-1.5 rounded-xl border bg-background p-3 text-sm ${showAmounts || hasDetails ? "w-full sm:w-[min(100%,20rem)]" : "w-fit"}`}
         >
           <div className="flex flex-wrap items-center gap-1.5 break-words [overflow-wrap:anywhere]">
-            <span className="font-medium">{o.label}</span>
+            <ChoiceName choice={labels[index]} />
             {o.id === defaultID && (
-              <span className="rounded-md bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">
+              <span className="rounded-md bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">
                 {translate("def")}
               </span>
             )}
@@ -56,7 +63,7 @@ export function PlanOptions({ options, defaultID }: { options: MonthlyForm["opti
           )}
         </li>
       ))}
-      {!defaultID && <li className="col-span-full py-1 text-xs text-muted-foreground">{translate("noDef")}</li>}
+      {!defaultID && <li className="w-full text-xs text-muted-foreground">{translate("noDef")}</li>}
     </ul>
   );
 }

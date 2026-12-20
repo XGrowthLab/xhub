@@ -124,7 +124,8 @@ export default function MonthlyEntries({
   };
 
   const legacyHint = form.linked ? "verifyAgain" : "correctArchive";
-  const correctionHint = form.automatic ? "autoCorrection" : legacyHint;
+  const closedHint = form.automatic ? "autoCorrection" : legacyHint;
+  const correctionHint = closed ? closedHint : "whileOpen";
   const correcting = ops && editing && editing.source !== "unfilled";
   const unchanged = !!correcting && option === editing?.option_id;
   return (

@@ -1,7 +1,18 @@
 "use client";
 import { planDelivery } from "./usePlanTime";
+import { PlanAudience, PlanHeading } from "./PlanPresentation";
 import { useState } from "react";
-import { ArrowRight, CalendarDays, ClipboardList, Search, Layers3, Plus, FilePenLine, Wallet } from "lucide-react";
+import {
+  ArrowRight,
+  CalendarDays,
+  ClipboardList,
+  Search,
+  Layers3,
+  Plus,
+  FilePenLine,
+  UsersRound,
+  ListChecks,
+} from "lucide-react";
 import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,24 +21,6 @@ import { useStudioText } from "./studio";
 import { MonthlyEmptyState } from "./MonthlyLayout";
 import { MonthlySelect } from "./MonthlyControls";
 import type { MonthlyForm, MonthlyOrganization } from "./types";
-
-/** 将方案的团队范围翻译为已授权名称。局部授权和指定名单不得被误标为全员，单期展示人数以发布快照为准。 */
-export function planAudience(f: MonthlyForm, org: MonthlyOrganization, s: ReturnType<typeof useStudioText>["s"]) {
-  const ids = f.team_ids ?? [];
-  const names = ids.map((id) => org.teams.find((x) => x.id === id)?.name).filter(Boolean);
-  if (f.audience_limited || names.length !== ids.length) return names.join(" · ") || s("visibleScope");
-  if (names.length)
-    return f.user_ids?.length ? s("teamSubset", { team: names.join(" · "), n: f.user_ids.length }) : names.join(" · ");
-  return f.user_ids?.length ? s("bundlePeople", { n: f.user_ids.length }) : s("everyTeam");
-}
-
-const statusColor = {
-  open: "bg-emerald-500/10 text-emerald-800 dark:text-emerald-300",
-  draft: "bg-amber-500/10 text-amber-800 dark:text-amber-300",
-  scheduled: "bg-primary/10 text-primary",
-  closed: "bg-muted text-muted-foreground",
-  voided: "bg-muted text-muted-foreground",
-};
 
 /** 管理列表优先呈现正在经办的草稿、开放和待开放的方案，其次是截止和作废项。仅按授权选择过滤，不读取员工名单。 */
 export function visiblePlans(
@@ -65,6 +58,7 @@ export function PlanIndex({
   open,
   create,
   library,
+  people,
   schedule,
   options,
 }: {
@@ -74,6 +68,7 @@ export function PlanIndex({
   open: (id: string) => void;
   create?: () => void;
   library?: () => void;
+  people?: () => void;
   schedule?: () => void;
   options?: () => void;
 }) {
@@ -101,6 +96,12 @@ export function PlanIndex({
           )}
         </div>
         <div className="flex flex-wrap gap-2">
+          {people && (
+            <Button variant="outline" onClick={people}>
+              <UsersRound />
+              {s("managePeople")}
+            </Button>
+          )}
           {schedule && (
             <Button variant="outline" onClick={schedule}>
               <CalendarDays />
@@ -109,7 +110,7 @@ export function PlanIndex({
           )}
           {options && (
             <Button variant="outline" onClick={options}>
-              <Wallet />
+              <ListChecks />
               {s("optionSet")}
             </Button>
           )}
@@ -138,12 +139,12 @@ export function PlanIndex({
             ))}
           </MonthlySelect>
           <div className="relative w-full sm:w-72">
-            <Search aria-hidden className="absolute left-3 top-3 size-4 text-muted-foreground" />
+            <Search aria-hidden className="absolute left-3 top-2.5 size-4 text-muted-foreground" />
             <Input
               type="search"
               aria-label={s("planSearch")}
               placeholder={s("planSearch")}
-              className="h-10 pl-9"
+              className="h-9 pl-9"
               value={term}
               onChange={(e) => {
                 find(e.target.value);
@@ -154,6 +155,7 @@ export function PlanIndex({
         </div>
         {!visible.length ? (
           <MonthlyEmptyState
+            embedded
             icon={ClipboardList}
             title={s(forms.length ? "bundleNone" : "noPlans")}
             description={create && !forms.length ? s("startPlan") : undefined}
@@ -176,38 +178,37 @@ export function PlanIndex({
             {visible.slice(0, limit).map((f) => {
               const state = monthlyFormState(f, now);
               const draft = state === "draft";
+              const viewLabel = state === "open" || state === "closed" ? "viewResponses" : "openResults";
               const mode = planDelivery(f);
-              const timeLabel = mode ? { manualMode: "manualLabel", autoMode: "autoLabel" }[mode] : "periodLabel";
+              const timeLabel = mode ?? "planTime";
               return (
                 <li key={f.id}>
                   <button
                     type="button"
                     onClick={() => open(f.id)}
-                    className="group grid w-full min-w-0 items-center gap-3 px-4 py-4 text-left text-sm transition-colors hover:bg-muted/40 focus-visible:outline-primary focus-visible:-outline-offset-2 sm:px-5 sm:py-5 lg:grid-cols-[minmax(0,1fr)_minmax(15rem,0.92fr)_auto]"
+                    className="group grid w-full min-w-0 items-center gap-5 px-4 py-4 text-left text-sm transition-colors hover:bg-muted/40 focus-visible:outline-primary focus-visible:-outline-offset-2 sm:px-5 sm:py-5 lg:grid-cols-[minmax(0,1fr)_minmax(15rem,0.78fr)_auto]"
                   >
-                    <div className="min-w-0 space-y-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className={"shrink-0 rounded-md px-2 py-1 text-xs font-medium " + statusColor[state]}>
-                          {t("monthlyForms.status." + state)}
-                        </span>
-                        <strong className="text-base font-semibold [overflow-wrap:anywhere]">{f.title}</strong>
-                      </div>
-                      <span className="block break-words text-muted-foreground">
-                        {planAudience(f, org, s)}
-                        {!draft && !f.user_ids?.length && !f.audience_limited && f.participant_count != null && (
-                          <> · {s("issuedPeople", { n: f.participant_count })}</>
-                        )}
+                    <span className="min-w-0 space-y-3">
+                      <span className="block text-base">
+                        <PlanHeading title={f.title} linked={!!f.linked} state={state} />
                       </span>
-                    </div>
-                    <div className="space-y-1.5 leading-5 tabular-nums">
-                      <p className="text-muted-foreground">{s("closeLabel", { date: date(f.closes_at) })}</p>
-                      <p className={f.linked ? "font-medium" : "text-muted-foreground"}>
-                        {f.linked ? s(timeLabel, { date: date(f.period_start) }) : s("noGrant")}
-                      </p>
-                    </div>
-                    <span className="flex items-center gap-1.5 font-medium text-primary">
+                      <PlanAudience form={f} org={org} />
+                    </span>
+                    <span className="grid gap-1.5 tabular-nums">
+                      <span className="flex flex-wrap items-baseline gap-x-2">
+                        <span className="text-muted-foreground">{s("respondBy")}</span>
+                        <strong className="font-semibold">{date(f.closes_at)}</strong>
+                      </span>
+                      {f.linked && (
+                        <span className="flex flex-wrap items-baseline gap-x-2">
+                          <span className="text-muted-foreground">{s(timeLabel)}</span>
+                          <span className="font-medium">{date(f.period_start)}</span>
+                        </span>
+                      )}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 font-medium text-sky-800 dark:text-sky-300">
                       {draft && <FilePenLine className="size-4" />}
-                      {s(draft ? "continuePlan" : "openResults")}
+                      {s(draft ? "continuePlan" : viewLabel)}
                       <ArrowRight className="size-4 motion-safe:transition-transform motion-safe:group-hover:translate-x-0.5" />
                     </span>
                   </button>

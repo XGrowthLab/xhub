@@ -22,30 +22,31 @@ func normalizeManualCycle(in *BudgetCycleInput) error {
 	return nil
 }
 
-// manualCyclePreview 在保存及只读预览的同一事务中检查一次性窗口。正在使用的额度不能截短，已发布日期锁定，未发布草稿改期后须重新绑定。
+// manualCyclePreview 在保存及只读预览的同一事务中检查一次性窗口。仅旧续期策略首次接管时核对已发布承诺，模板的日常修改不反向改动方案。
 func manualCyclePreview(s *xorm.Session, org string, old BudgetCyclePolicy, in BudgetCycleInput, out *BudgetCyclePreview, now time.Time) (*BudgetCyclePreview, error) {
 	start, end := out.EffectiveAt, out.NextEnd
 	if !start.After(now) {
 		return nil, monthlyError("monthly_invalid", "period_start")
 	}
-	// 周期仅提供时间，允许跨越正在使用或将生效的其他周期。只检查本次要修改的已发布窗口。
-	windows, err := upcomingWindows(s, org, old, now)
+	// 管理页可编辑已使用的模板，只校验旧记录仍在和目标日期有效。
+	windows, err := readCycleWindows(s, org, old, now, true, in.ReplaceStart != nil)
 	if err != nil {
 		return nil, err
 	}
-	replaced, err := validateWindowEdit(windows, in)
+	_, err = validateWindowEdit(windows, in)
 	if err != nil {
 		return nil, err
+	}
+	if old.ManualEnd != nil {
+		out.CanApply = true
+		return out, nil
 	}
 	var published []MonthlyForm
 	if err = s.Where("organization_id=? AND linked AND NOT voided AND status='published' AND period_start>?", org, now).Asc("id").Find(&published); err != nil {
 		return nil, err
 	}
 	for _, f := range published {
-		// 已发布只锁对应期次。旧自动续期首次转手动仍须原样承接已发布承诺。
-		if old.ManualEnd != nil && (!f.PeriodStart.Equal(replaced) || in.ReplaceEnd != nil && !f.PeriodEnd.Equal(*in.ReplaceEnd)) {
-			continue
-		}
+		// 旧自动续期首次转手动仍须原样承接已发布承诺。
 		out.Published = append(out.Published, f.Title)
 		if !f.Studio || !f.PeriodStart.Equal(start) || !f.PeriodEnd.Equal(end) {
 			out.Issues = append(out.Issues, BudgetCycleIssue{Code: "monthly_cycle_mismatch"})

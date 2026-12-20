@@ -285,7 +285,7 @@ it("locks an expired form instead of trusting a stale submission capability", as
     permissions: [],
   }));
   show();
-  expect(await screen.findByText("表单已截止。如需更正，请联系有补录权限的人员。")).toBeVisible();
+  expect(await screen.findByText("填报已截止。如需调整，请联系方案管理员。")).toBeVisible();
   expect(screen.getByRole("radio", { name: "公司 Gateway", exact: true })).toBeDisabled();
   expect(screen.queryByRole("button", { name: "保存选择" })).not.toBeInTheDocument();
   expect(api.respond).not.toHaveBeenCalled();
@@ -379,13 +379,13 @@ it("requires a reason before recording a correction", async () => {
   });
   api.supplement.mockResolvedValue({ entry: {} });
   show("zh-CN", false, "plans", "form_id=form-1");
-  await userEvent.click(await screen.findByRole("button", { name: "补录", exact: true }));
-  const dialog = screen.getByRole("dialog", { name: "为 Employee One 补录" });
-  await userEvent.click(within(dialog).getByRole("button", { name: "保存补录" }));
+  await userEvent.click(await screen.findByRole("button", { name: "代改选项", exact: true }));
+  const dialog = screen.getByRole("dialog", { name: "为 Employee One 代改选项" });
+  await userEvent.click(within(dialog).getByRole("button", { name: "保存代改" }));
   expect(api.supplement).not.toHaveBeenCalled();
   await userEvent.selectOptions(within(dialog).getByLabelText("最终选择"), "reimburse");
-  await userEvent.type(within(dialog).getByLabelText("补录原因"), "HR confirmed / 已确认");
-  await userEvent.click(within(dialog).getByRole("button", { name: "保存补录" }));
+  await userEvent.type(within(dialog).getByLabelText("代改原因"), "HR confirmed / 已确认");
+  await userEvent.click(within(dialog).getByRole("button", { name: "保存代改" }));
   await waitFor(() =>
     expect(api.supplement).toHaveBeenCalledWith("session", "form-1", "member-1", {
       option_id: "reimburse",
@@ -837,7 +837,7 @@ it("shows one pending shortcut and keeps individual submission states across lan
   show();
   expect(await screen.findByRole("option", { name: /AI benefit.*已填写/ })).toBeInTheDocument();
   expect(screen.getAllByRole("option", { name: /待我填写/ })).toHaveLength(2);
-  expect(screen.getByRole("option", { name: /Task 2.*已补录/ })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: /Task 2.*已代改/ })).toBeInTheDocument();
   expect(await screen.findByText(/23:58:37/)).toBeVisible();
   expect(screen.queryAllByRole("button", { name: /填写 · Task/ })).toHaveLength(1);
   await userEvent.click(screen.getByRole("button", { name: "填写 · Task 0" }));
@@ -861,8 +861,8 @@ it("drops open publish confirmations when using browser history", async () => {
   expect(api.publish).not.toHaveBeenCalled();
 });
 
-/** 验证仅收集草稿的默认项能清空，删除后至少保留一个可用选项。通过编辑弹窗操作，取消时不写库，测试缓存自行清理。 */
-it("keeps the last survey choice and permits an explicit no-default state", async () => {
+/** 验证仅收集草稿的默认项不能清空，删除后至少保留一个可用选项。通过编辑弹窗操作，取消时不写库，测试缓存自行清理。 */
+it("keeps the last survey choice as the required default", async () => {
   const draft = fixtureForm({ status: "draft", studio: true, linked: false, default_option_id: "company" });
   api.context.mockResolvedValue({ organizations: [fixtureOrganization(true)] });
   api.forms.mockResolvedValue({ forms: [draft] });
@@ -874,8 +874,7 @@ it("keeps the last survey choice and permits an explicit no-default state", asyn
   await userEvent.click(remove);
   expect(dialog.getByRole("button", { name: "Remove option 1" })).toBeDisabled();
   expect(dialog.getByRole("radio", { name: "Use option 1 as default" })).toBeChecked();
-  await userEvent.click(dialog.getByRole("radio", { name: /no default/i }));
-  expect(dialog.getByRole("radio", { name: "Use option 1 as default" })).not.toBeChecked();
+  expect(dialog.queryByRole("radio", { name: /no default/i })).not.toBeInTheDocument();
   await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
   expect(api.saveForm).not.toHaveBeenCalled();
 });

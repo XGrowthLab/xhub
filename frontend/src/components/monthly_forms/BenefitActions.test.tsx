@@ -308,3 +308,32 @@ it("links only known budget owners and preserves the review tab", () => {
   expect(screen.queryByRole("link", { name: /Missing/ })).not.toBeInTheDocument();
   expect(screen.getByRole("alert")).toHaveTextContent(/affected limit/);
 });
+
+/** 模拟缺默认项的历史纯问卷，验证显式授权、确认和提交字段。组件卸载由 afterEach 统一清理，不写业务库。 */
+it("offers a one-time fallback on an editable open survey with no default", async () => {
+  const survey = { ...form, studio: true, linked: false, default_option_id: "" };
+  const input = { accessToken: "session", now: Date.parse("2098-12-02"), refresh: props.refresh };
+  show(
+    <>
+      <LifecycleActions form={survey} {...input} />
+      <LifecycleActions form={{ ...survey, linked: true }} canEdit {...input} />
+      <LifecycleActions form={{ ...survey, default_option_id: "a" }} canEdit {...input} />
+      <LifecycleActions form={survey} canEdit {...input} />
+    </>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Set default option" }));
+  const d = within(await screen.findByRole("dialog"));
+  const save = d.getByRole("button", { name: "Set default option" });
+  fireEvent.change(d.getByRole("textbox"), { target: { value: "Survey fallback" } });
+  expect(save).toBeDisabled();
+  fireEvent.click(d.getByRole("radio", { name: "Hybrid" }));
+  fireEvent.click(save);
+  await waitFor(() => expect(props.refresh).toHaveBeenCalledOnce());
+  const repair = {
+    action: "set_default",
+    revision: 3,
+    reason: "Survey fallback",
+    default_option_id: "b",
+  };
+  expect(api.lifecycle).toHaveBeenCalledWith("session", "form", repair);
+});

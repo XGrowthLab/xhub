@@ -133,7 +133,14 @@ func TestBudgetCycleStudioDispatch(t *testing.T) {
 	}
 	grant(f.finance.id, "Reviewer one", "quota.review")
 	grant(f.peer.id, "Reviewer two", "quota.review")
-	flow := run(f.admin, "template", map[string]any{"kind": "flow", "name": "Dual", "spec": map[string]any{"steps": []any{map[string]any{"name": "Dual review", "mode": "all", "reviewers": []string{f.finance.id, f.peer.id}, "cc": []string{f.silent.id}, "notify": "submit"}}}})
+	flow := run(f.admin, "template", map[string]any{"kind": "flow", "name": "Dual", "spec": map[string]any{"steps": []any{map[string]any{"name": "Dual review", "mode": "all", "reviewers": []string{f.finance.id, f.peer.id}}}}})
+	// 新接口拒绝废弃字段；模拟老模板保留字段时，审批节点仍正常执行，但曾被抄送者不能查看或表决。
+	if r := h.do("POST", "/cycle-studio", f.admin, cmd("template", map[string]any{"kind": "flow", "name": "Bad", "spec": map[string]any{"steps": []any{map[string]any{"name": "A", "mode": "single", "reviewers": []string{f.finance.id}, "cc": []string{f.silent.id}}}}})); r.status != 400 {
+		t.Fatalf("仍接受抄送字段 %s", r.describe())
+	}
+	if _, err := h.db.Engine.Exec("UPDATE cycle_templates SET spec=jsonb_set(jsonb_set(spec,'{steps,0,cc}',jsonb_build_array(?::text)),'{steps,0,notify}','\"submit\"') WHERE id=?", f.silent.id, flow); err != nil {
+		t.Fatal(err)
+	}
 	// 旧模板的高门槛和仅报销条件不允许跳过新单的审批，降额也必须通过两位审批人。
 	if _, err := h.db.Engine.Exec("UPDATE cycle_templates SET spec=jsonb_set(jsonb_set(spec,'{steps,0,threshold}','99999'),'{steps,0,reimbursement}','true') WHERE id=?", flow); err != nil {
 		t.Fatal(err)
@@ -143,7 +150,7 @@ func TestBudgetCycleStudioDispatch(t *testing.T) {
 		t.Fatal("已结算 510 美元仍能申请降到 500 美元")
 	}
 	ticket := run(f.worker.session, "submit", map[string]any{"kind": "change", "form": id, "option": "B", "reason": "change"})
-	if list := get(f.silent.session, "tickets"); len(list) != 1 || list[0]["can_vote"] == true {
+	if list := get(f.silent.session, "tickets"); len(list) != 0 {
 		t.Fatalf("抄送可见范围异常 %v", list)
 	}
 	if h.do("POST", "/cycle-studio", f.silent.session, cmd("approve", map[string]any{"id": ticket, "version": 1, "reason": "not allowed"})).status < 400 {
@@ -248,6 +255,15 @@ func TestBudgetCycleStudioDispatch(t *testing.T) {
 		t.Fatalf("未授权员工不得重试失败单 %s", reply.describe())
 	}
 	grant(f.worker.id, "Department requests", "pool.request")
+	// 单独授予申请权限只应增加团队选择项；历史、用量、上限明细仍需查看权限。下文验证实际提额不受影响。
+	requestView := h.ok("GET", "/cycle-studio?organization_id="+f.org, f.worker.session, nil).json()
+	targets := listField(requestView, "pool_requests")
+	if len(targets) != 1 || len(targets[0]) != 3 || targets[0]["team"] != f.team || targets[0]["request_block"] != "" || len(listField(requestView, "pools")) != 0 || requestView["pool_options"] != nil {
+		t.Fatalf("只有团队提额权限的员工不应收到额度明细，提额范围为 %#v", targets)
+	}
+	if r := h.do("POST", "/cycle-studio", f.worker.session, cmd("pool_history", map[string]any{"team": f.team, "version": 30})); r.status != 403 {
+		t.Fatalf("仅有申请权时应拒绝查看团队额度趋势 %s", r.describe())
+	}
 	deptFlow := run(f.admin, "template", map[string]any{"kind": "flow", "name": "Department funding", "spec": map[string]any{"steps": []any{map[string]any{"name": "Review increase", "mode": "single", "reviewers": []string{f.finance.id}}}}})
 	run(f.admin, "link", map[string]any{"kind": "department", "template": deptFlow})
 	if reply := h.do("POST", "/cycle-studio", f.worker.session, cmd("submit", map[string]any{"team": f.peerTeam, "kind": "department", "amount": 500, "reason": "other team"})); reply.status != 403 {

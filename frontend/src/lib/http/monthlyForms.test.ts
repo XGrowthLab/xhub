@@ -96,6 +96,14 @@ it("sends revisions and organization scope on explicit mutations", async () => {
     url: "https://example.test/gw/monthly-forms/f%2Fa/publish",
     body: { revision: 3 },
   });
+  const fallback = {
+    action: "set_default",
+    revision: 4,
+    reason: "Default for missing responses",
+    default_option_id: "a",
+  };
+  await monthlyAPI.lifecycle("session", "f/a", fallback);
+  expect(lastRequest()).toMatchObject({ url: "https://example.test/gw/monthly-forms/f%2Fa/lifecycle", body: fallback });
   await monthlyAPI.respond("session", "f/a", "a", 2);
   expect(lastRequest()).toMatchObject({ body: { option_id: "a", revision: 2 } });
   await monthlyAPI.supplement("session", "f/a", "u/a", { option_id: "a", revision: 5, reason: "HR confirmed" });

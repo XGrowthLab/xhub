@@ -1,4 +1,5 @@
 "use client";
+import { ChoiceName, displayChoices } from "./PlanPresentation";
 import { useState } from "react";
 import { ArrowRight, Download, RefreshCw, Search } from "lucide-react";
 import { useI18n } from "@/i18n";
@@ -126,6 +127,13 @@ export default function CollectionRoster({
       [p.name, p.teamName, p.entry?.email].some((v) => v?.toLowerCase().includes(queryText)),
   );
   const pending = responsesBySource(inScope, "unanswered").length;
+  // 一次遍历完成各选项计数。截止前未填写者不能提前计入默认项，已审批改选则以实际选项为准。
+  const counts = new Map<string, number>();
+  for (const person of inScope) {
+    if (!person.actual && person.source === "unfilled" && !closed) continue;
+    const id = person.actual || person.choice;
+    if (id) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
   // 以答卷来源区分员工填写、授权补录与未填。默认项不会改变填写状态，额度改选另在行内展示。
   const filters = [
     ["allEntries", inScope.length],
@@ -149,7 +157,7 @@ export default function CollectionRoster({
   );
   const subset = filtered && !full;
   const limit = subset && (!visible.length || visible.length > 1000);
-  const mayEdit = closed && permissions.includes("entry.supplement") && people.some((p) => p.entry?.can_supplement);
+  const mayEdit = permissions.includes("entry.supplement") && people.some((p) => p.entry?.can_supplement);
   const columns = [
     "person",
     closed && form.linked ? "resolvedPlan" : "answers",
@@ -157,6 +165,7 @@ export default function CollectionRoster({
     ...(closed && form.linked ? ["state"] : []),
     ...(mayEdit ? ["entryActions"] : []),
   ];
+  const labels = displayChoices(form.options);
   const plans = new Map(form.options.map((o) => [o.id, o]));
   const progress = inScope.length ? Math.round(100 * (1 - pending / inScope.length)) : 0;
   /** 名单范围改变即丢弃跨范围选择、说明和全量导出开关。 */
@@ -178,7 +187,7 @@ export default function CollectionRoster({
     <section aria-label={t("monthlyForms.entries")} className={box + " @container/roster"}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="text-base font-semibold">{readable ? t("monthlyForms.entries") : translate("exportFull")}</h3>
-        <div className="flex flex-wrap items-center gap-2 @max-md/roster:w-full @max-md/roster:[&>button]:flex-1">
+        <div className="flex flex-wrap items-center gap-2 [&>button]:h-9 @max-md/roster:w-full @max-md/roster:[&>button]:flex-1">
           {readable && (
             <Button
               variant="outline"
@@ -249,15 +258,10 @@ export default function CollectionRoster({
               </div>
             </div>
             <div className="flex flex-wrap items-center justify-around gap-x-6 gap-y-3">
-              {form.options.map((o) => (
-                <div key={o.id} className="flex min-w-0 items-baseline gap-2">
-                  <span className="break-words text-muted-foreground">{o.label}</span>
-                  <strong className="tabular-nums">
-                    {
-                      inScope.filter((p) => (p.actual || p.source !== "unfilled") && (p.actual || p.choice) === o.id)
-                        .length
-                    }
-                  </strong>
+              {form.options.map((o, index) => (
+                <div key={o.id} className="flex min-w-0 items-center gap-2">
+                  <ChoiceName choice={labels[index]} />
+                  <strong className="tabular-nums">{counts.get(o.id) ?? 0}</strong>
                 </div>
               ))}
             </div>
@@ -274,7 +278,7 @@ export default function CollectionRoster({
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex flex-wrap gap-0.5 rounded-lg bg-muted/60 p-1">
               {filters
-                .filter(([key]) => key !== "supplement" || closed)
+                .filter(([key, count]) => key !== "supplement" || count > 0 || mayEdit)
                 .map(([key, n]) => (
                   <button
                     key={key}
@@ -316,10 +320,10 @@ export default function CollectionRoster({
               </MonthlySelect>
             )}
             <div className="relative min-w-44 flex-1">
-              <Search className="absolute left-3 top-3 size-4 text-muted-foreground" />
+              <Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" />
               <Input
                 type="search"
-                className="h-10 pl-9"
+                className="h-9 pl-9"
                 value={query}
                 aria-label={translate("entrySearch")}
                 placeholder={translate("entrySearch")}
@@ -468,7 +472,7 @@ export default function CollectionRoster({
                           <td className="p-3">
                             {e?.can_supplement && !p.actual && (
                               <Button size="sm" variant="outline" onClick={() => edit(e)}>
-                                {blank ? t("monthlyForms.supplement") : translate("editEntry")}
+                                {translate("editEntry")}
                               </Button>
                             )}
                           </td>

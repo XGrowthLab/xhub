@@ -726,8 +726,8 @@ describe("TeamInfoView", () => {
   });
 
   describe("settings and editing", () => {
-    /** 托管上限仅由部门池编辑。给管理员返回已有方案，验证编辑团队时上限禁用且改名请求不回传历史限额。替身和 DOM 由测试框架回收。 */
-    it.each(["fixed", "plan"])("preserves the %s policy during a team rename", async (cycle_mode) => {
+    /** 托管上限仅由部门池编辑。给管理员返回已有方案，验证编辑团队时上限只读且改名请求不回传历史限额。替身和 DOM 由测试框架回收。 */
+    it.each(["fixed", "plan","cumulative"])("preserves the %s policy during a team rename", async (cycle_mode) => {
       const user = userEvent.setup({ delay: null });
       vi.mocked(networking.teamInfoCall).mockResolvedValue(createMockTeamData({ cycle_mode, max_budget: 123 }));
       vi.mocked(networking.teamUpdateCall).mockResolvedValue({ data: {}, team_id: "123" } as Awaited<
@@ -736,8 +736,9 @@ describe("TeamInfoView", () => {
       renderWithProviders(<TeamInfoView {...defaultProps} />);
       await user.click(await screen.findByRole("tab", { name: "Settings" }));
       await user.click(await screen.findByRole("button", { name: /edit settings/i }));
-      expect(await screen.findByText(/Manage this cap in the team pool under Teams/)).toBeVisible();
-      expect(screen.getByDisplayValue(/^123(\.00)?$/)).toBeDisabled();
+      expect(await screen.findByText(/Current team limit \$123/)).toBeVisible();
+      expect(screen.getByText(/Limit source/)).toBeVisible();
+      expect(screen.queryByRole("spinbutton",{name:"Max Budget (USD)"})).not.toBeInTheDocument();
       await user.type(await screen.findByLabelText("Team Name"), " QA");
       await user.click(screen.getByRole("button", { name: /save changes/i }));
       await waitFor(() => expect(networking.teamUpdateCall).toHaveBeenCalledOnce());

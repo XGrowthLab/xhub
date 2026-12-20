@@ -1,5 +1,4 @@
 "use client";
-import { wallInput } from "./zone";
 import { useState } from "react";
 import { UsersRound, BookmarkPlus, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -213,7 +212,7 @@ export function DraftFlows({
   );
 }
 
-/** 将可复用方案拷贝为编辑器输入。只复制问题、选项、人员和填报时间，排期和审批引用另行校验，绝不复制表单 ID 或员工答卷。 */
+/** 将可复用方案拷贝为编辑器输入。只复制问题、选项和人员。收集期与生效期属于本次发布，排期和审批引用另行校验，绝不复制表单 ID 或员工答卷。 */
 export function copyBundle(preset: NonNullable<Template["spec"]["bundle"]>) {
   return {
     title: preset.title,
@@ -222,7 +221,5 @@ export function copyBundle(preset: NonNullable<Template["spec"]["bundle"]>) {
     user_ids: [...(preset.user_ids ?? [])],
     options: preset.options.map((o) => ({ ...o })),
     default_option_id: preset.default_option_id,
-    opens_at: wallInput(preset.opens_at, "Asia/Shanghai"),
-    closes_at: wallInput(preset.closes_at, "Asia/Shanghai"),
   };
 }

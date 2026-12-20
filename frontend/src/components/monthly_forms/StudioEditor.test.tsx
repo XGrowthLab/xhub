@@ -129,9 +129,12 @@ it("copies a bundle into a different window, normalizes the approval and submits
   await screen.findByLabelText(label("useBundle"));
   select("useBundle", "preset");
   expect(screen.getByLabelText(label("change"))).toHaveValue("review-next");
-  expect(screen.getByLabelText(label("periodRange"))).toHaveValue(windowA.start + "|" + windowA.end);
+  expect(screen.getByLabelText(label("periodRange"))).toHaveValue("");
   const save = screen.getByRole("button", { name: translate("en", "monthlyForms.saveDraft") });
   select("periodRange", windowB.start + "|" + windowB.end);
+  expect(screen.getByLabelText(label("formUntil"))).toHaveValue("");
+  expect(save).toBeEnabled();
+  select("formUntil", "2090-02-15T17:30");
   expect(screen.getByText(label("invalidUntil"))).toBeInTheDocument();
   expect(save).toBeDisabled();
   select("formUntil", "2090-03-17T17:30");
@@ -212,6 +215,7 @@ it.each(["Spring", "New round"])("saves a reusable bundle independently as %s", 
   const saveBlueprint = vi.fn().mockResolvedValue(undefined);
   const saved = editor({ blueprint: bundle, saveBlueprint });
   await screen.findByLabelText(label("change"));
+  expect(screen.queryByLabelText(label("periodRange"))).not.toBeInTheDocument();
   select("bundleName", name);
   fireEvent.click(screen.getByRole("button", { name: label("saveBundle") }));
   const same = name === bundle.name;
@@ -276,7 +280,7 @@ it("recovers the bundle list, filters it and returns from an unsaved collection 
   fireEvent.click(await screen.findByRole("button", { name: label("reuse") }));
   fireEvent.click(await screen.findByRole("button", { name: label("refresh") }));
   const query = await screen.findByLabelText(label("findBundle"));
-  expect(screen.getByText(label("expiredWindow"))).toBeInTheDocument();
+  expect(screen.queryByText(label("expiredWindow"))).not.toBeInTheDocument();
   expect(screen.getByText(/Internal only/)).toBeInTheDocument();
   fireEvent.change(query, { target: { value: "No match" } });
   expect(screen.getByText(label("bundleNone"))).toBeInTheDocument();
@@ -318,6 +322,12 @@ it("updates the library in place and opens the separate option template editor",
   fireEvent.click(screen.getByRole("button", { name: label("optionSet") }));
   const modal = await screen.findByRole("dialog");
   expect(await within(modal).findByRole("button", { name: label("newplan") })).toBeEnabled();
+  // 个人额度与团队计入使用独立列，零金额和默认标记必须可读。
+  expect(within(modal).getByRole("columnheader", { name: label("optionPersonal") })).toBeVisible();
+  expect(within(modal).getByRole("columnheader", { name: label("optionTeam") })).toBeVisible();
+  const selected = within(modal).getByRole("row", { name: /Offline/ });
+  expect(within(selected).getAllByRole("cell", { name: "$0" })).toHaveLength(2);
+  expect(within(selected).getByText(label("def"))).toBeVisible();
 });
 
 /** 无权组织不能由地址栏参数指定。管理者切换到只读团队时必须卸载角色及流程编辑器，不能请求其角色或表单数据。 */
@@ -388,7 +398,7 @@ it("guides direct setup in the order needed and only asks for review after savin
   expect(save).toBeDisabled();
   select("periodRange", windowA.start + "|" + windowA.end);
   expect(screen.getByRole("button", { name: label("completeOptions") })).toBeVisible();
-  select("optionSet", "gateway");
+  select("chooseOptions", "gateway");
   expect(screen.getByRole("button", { name: label("completeTeam") })).toBeVisible();
   fireEvent.click(screen.getByLabelText(translate("en", "monthlyForms.specificTeams")));
   fireEvent.click(screen.getByRole("checkbox", { name: "Engineering" }));

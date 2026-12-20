@@ -23,11 +23,10 @@ export function DraftChoices({ draft, locked, change, setDraft }: Props) {
       <p className="text-xs text-muted-foreground">
         {t(draft.studio ? "monthlyForms.studio.optionTip" : "monthlyForms.amountHint")}
       </p>
-      {draft.studio && (
-        <label className="flex items-center gap-2 text-sm">
-          <input type="radio" checked={!draft.default_option_id} onChange={() => change("default_option_id", "")} />
-          {t("monthlyForms.studio.noDefaultYet")}
-        </label>
+      {draft.studio && !draft.default_option_id && (
+        <p role="alert" className="text-sm text-destructive">
+          {t("monthlyForms.studio.defaultRequired")}
+        </p>
       )}
       {draft.options.map((option, index) => (
         <div key={option.id} className="rounded-xl border p-3">

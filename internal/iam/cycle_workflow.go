@@ -7,14 +7,12 @@ import (
 	"xorm.io/xorm"
 )
 
-// StudioStep 为可复用节点，使用时解析负责人，提交后冻结人员、投票条件和抄送时机。
+// StudioStep 为可复用节点，使用时解析负责人，提交后冻结审批人员和通过方式。旧快照中的抄送字段不再参与解析或授权。
 type StudioStep struct {
 	Name      string   `json:"name"`
 	Mode      string   `json:"mode"`
 	Reviewers []string `json:"reviewers"`
 	Lead      bool     `json:"lead"`
-	CC        []string `json:"cc"`
-	Notify    string   `json:"notify"`
 }
 
 // ReviewerChange 表示同一审批节点内一个待审席位的一对一改派；不允许多个席位合并为一票。
@@ -85,7 +83,6 @@ type CycleTicket struct {
 	Payload    TicketBody        `xorm:"json" json:"payload"`
 	CanVote    bool              `xorm:"-" json:"can_vote"`
 	CanManage  bool              `xorm:"-" json:"can_manage"`
-	Copied     bool              `xorm:"-" json:"copied"`
 	Mine       bool              `xorm:"-" json:"mine"`
 }
 
@@ -98,13 +95,10 @@ func validStudioSteps(steps []StudioStep) error {
 		return monthlyError("monthly_invalid", "steps")
 	}
 	for _, step := range steps {
-		if !quotaText(step.Name, 80, true) || !slices.Contains([]string{"single", "all", "any"}, step.Mode) || !slices.Contains([]string{"", "enter", "submit", "finish"}, step.Notify) {
+		if !quotaText(step.Name, 80, true) || !slices.Contains([]string{"single", "all", "any"}, step.Mode) {
 			return monthlyError("monthly_invalid", "steps")
 		}
 		if _, err := monthlyIDs(step.Reviewers, 20, "reviewers"); err != nil {
-			return err
-		}
-		if _, err := monthlyIDs(step.CC, 30, "cc"); err != nil {
 			return err
 		}
 		n := len(step.Reviewers)
@@ -139,7 +133,7 @@ func resolveFlow(s *xorm.Session, org, kind, form, team string) (CycleTemplate, 
 	return t, nil
 }
 
-// resolveSteps 为新申请冻结模板的全部节点，逐一核实该团队审批人与抄送人。旧金额和报销条件不再参与选择。
+// resolveSteps 为新申请冻结模板的全部节点，逐一核实该团队审批人。旧金额和报销条件不再参与选择。
 // 无流程、自审或人数不符返回业务错误，调用方回滚本次提交。已在审的单据沿用原快照。
 func resolveSteps(s *xorm.Session, t *CycleTicket, flow CycleTemplate) error {
 	b := &t.Payload
@@ -171,11 +165,6 @@ func resolveSteps(s *xorm.Session, t *CycleTicket, flow CycleTemplate) error {
 			}
 			if _, err := quotaReviewUser(s, t.Org, id, t.Team); err != nil {
 				return monthlyError("quota_approval_no_approver", "reviewers")
-			}
-		}
-		for _, id := range step.CC {
-			if _, err := monthlyAccessFor(s, Actor{ID: id, Kind: "session"}, t.Org); err != nil {
-				return monthlyError("monthly_invalid", "cc")
 			}
 		}
 		b.Steps = append(b.Steps, step)
@@ -256,7 +245,8 @@ func ticketVoter(s *xorm.Session, a *monthlyAccess, t *CycleTicket, now time.Tim
 	return "", "", nil
 }
 
-// ticketVisible 根据节点到达时间计算站内抄送。只被抄送的人只读摘要，不获得理由、人员、补录或导出权。
+// ticketVisible 依据当前团队权限、已到达的审批节点和申请人身份计算单据可见性。传入单据副本及业务时间，
+// 返回是否可见和代理资格查询错误。只修改本次响应，历史抄送配置不再产生任何读取资格。
 func ticketVisible(s *xorm.Session, a *monthlyAccess, t *CycleTicket, now time.Time) (bool, error) {
 	b := &t.Payload
 	if !now.Before(t.EndAt) && (t.State == "pending" || t.State == "failed") {
@@ -269,9 +259,6 @@ func ticketVisible(s *xorm.Session, a *monthlyAccess, t *CycleTicket, now time.T
 		if i <= b.Index && slices.Contains(node.Reviewers, a.UserID) && a.allows("quota.review", t.Team) {
 			reviewer = true
 		}
-		if slices.Contains(node.CC, a.UserID) && (node.Notify == "submit" || (node.Notify == "finish" && t.State != "pending" && t.State != "failed") || ((node.Notify == "enter" || node.Notify == "") && i <= b.Index)) {
-			t.Copied = true
-		}
 	}
 	id, _, err := ticketVoter(s, a, t, now)
 	if err != nil {
@@ -280,22 +267,6 @@ func ticketVisible(s *xorm.Session, a *monthlyAccess, t *CycleTicket, now time.T
 	t.CanVote = id != ""
 	if t.CanManage || t.Mine || reviewer || t.CanVote {
 		b.Rows = nil
-		return true, nil
-	}
-	if t.Copied {
-		b.Votes = nil
-		b.Steps = nil
-		b.Reason = ""
-		b.Digest = ""
-		b.Rows = nil
-		b.Title = ""
-		b.Size = 0
-		b.Original = ""
-		b.Target = ""
-		b.Delta = 0
-		b.Old = 0
-		b.Accepted = 0
-		b.Failure = ""
 		return true, nil
 	}
 	return false, nil
@@ -356,7 +327,7 @@ func ticketView(s *xorm.Session, a *monthlyAccess, now time.Time, v *CycleStudio
 		k := [2]string{d.FormID, d.UserID}
 		history[k] = append(history[k], d)
 	}
-	// 变更详情只对可见完整单据返回两个涉审选项，抄送摘要不读取原方案或报销信息。
+	// 变更详情只读取具备审批、管理或本人权限的单据涉及的选项与报销信息。
 	choices := map[string]MonthlyForm{}
 	for _, t := range tickets {
 		frozen := t
@@ -395,11 +366,9 @@ func ticketView(s *xorm.Session, a *monthlyAccess, now time.Time, v *CycleStudio
 		}
 		t.People = map[string]string{}
 		for _, node := range t.Payload.Steps {
-			for _, ids := range [][]string{node.Reviewers, node.CC} {
-				for _, id := range ids {
-					if names[id] != "" {
-						t.People[id] = names[id]
-					}
+			for _, id := range node.Reviewers {
+				if names[id] != "" {
+					t.People[id] = names[id]
 				}
 			}
 		}
@@ -419,18 +388,21 @@ func ticketView(s *xorm.Session, a *monthlyAccess, now time.Time, v *CycleStudio
 		if err != nil {
 			return err
 		}
-		// 仅有提额申请权的员工不可通过汇总反查表单或用量明细。
-		if a.allows("pool.read", team.ID) {
-			pool.Sources, err = poolSources(s, a.OrganizationID, team.ID, now)
-			if err != nil {
-				return err
-			}
+		pool.Name = team.Name
+		// 提额申请权只开放团队选择和发起操作，不能通过快照或趋势接口绕过团队额度查看权。
+		if !a.allows("pool.read", team.ID) {
+			v.PoolRequests = append(v.PoolRequests, requestTarget(pool))
+			continue
+		}
+		pool.Sources, err = poolSources(s, a.OrganizationID, team.ID, now)
+		if err != nil {
+			return err
 		}
 		pool.Manage = a.Admin
-		pool.Name = team.Name
 		if pool.Count > 0 || isMonthlyTeam(pool.Mode) {
 			v.Pools = append(v.Pools, pool)
-		} else if a.Admin || len(pool.Sources) > 0 {
+		} else {
+			// 通过上方团队授权的主管也能看到暂不能提额的团队，不能借此获取未授权的方案或员工。
 			v.PoolOptions = append(v.PoolOptions, pool)
 		}
 	}

@@ -195,7 +195,7 @@ func (db *DB) ConfigureDirectory(ctx context.Context, by Actor, id string, enabl
 		if fallback != "" {
 			c.DefaultTeamID = &fallback
 		}
-		if err := reconcileDirectory(ctx, s, c, ""); err != nil {
+		if err := db.reconcileDirectory(ctx, s, c, ""); err != nil {
 			return err
 		}
 		return writeAudit(s, by, Audit{Action: "directory.configure", ObjectType: "directory_connection", ObjectID: id})
@@ -274,7 +274,7 @@ func (db *DB) provisionDirectoryUser(ctx context.Context, connectionID, external
 			d.Active = active
 			u.Email, u.Name, u.Status = normEmail(email), name, status
 		}
-		if err := reconcileDirectory(ctx, s, c, ""); err != nil {
+		if err := db.reconcileDirectory(ctx, s, c, ""); err != nil {
 			return err
 		}
 		return writeAudit(s, Actor{Kind: "system"}, Audit{Action: "directory.user.sync", ObjectType: "user", ObjectID: u.ID, Detail: map[string]any{"object_name": u.Name}})
@@ -352,7 +352,7 @@ func (db *DB) replaceDirectoryGroup(ctx context.Context, connectionID, externalI
 				return err
 			}
 		}
-		if err := reconcileDirectory(ctx, s, c, ""); err != nil {
+		if err := db.reconcileDirectory(ctx, s, c, ""); err != nil {
 			return err
 		}
 		if _, err := s.Exec("UPDATE directory_connections SET revision = revision + 1 WHERE id = ?", connectionID); err != nil {
@@ -399,7 +399,7 @@ func (db *DB) SetDirectoryMapping(ctx context.Context, by Actor, m DirectoryMapp
 		if _, err := s.Exec("UPDATE directory_connections SET revision = revision + 1 WHERE id = ?", c.ID); err != nil {
 			return err
 		}
-		if err := reconcileDirectory(ctx, s, c, ""); err != nil {
+		if err := db.reconcileDirectory(ctx, s, c, ""); err != nil {
 			return err
 		}
 		return writeAudit(s, by, Audit{Action: "directory.mapping.set", ObjectType: "directory_mapping", ObjectID: m.ID})
@@ -437,7 +437,7 @@ func (db *DB) OverrideDirectoryTeam(ctx context.Context, by Actor, userID, mode,
 		if _, err := s.Exec("UPDATE directory_users SET mode = ?, manual_team_id = ? WHERE id = ?", mode, value, d.ID); err != nil {
 			return err
 		}
-		if err := reconcileDirectory(ctx, s, c, d.UserID); err != nil {
+		if err := db.reconcileDirectory(ctx, s, c, d.UserID); err != nil {
 			return err
 		}
 		return writeAudit(s, by, Audit{Action: "directory.assignment.override", ObjectType: "user", ObjectID: userID})
@@ -461,7 +461,8 @@ func directoryTeam(s *xorm.Session, orgID, teamID string) error {
 
 // reconcileDirectory 在管理写事务中按完整已知组关系计算有效团队并维护既有额度与最后管理员约束。
 // 参数 c 为连接，forceUserID 仅强制重算指定用户，避免一次人工操作迁移其他用户；失败回滚。
-func reconcileDirectory(ctx context.Context, s *xorm.Session, c DirectoryConnection, forceUserID string) error {
+// 入组时同步追加符合范围的整团队方案，已到期的不追加，名单或额度登记异常时一并回滚。
+func (db *DB) reconcileDirectory(ctx context.Context, s *xorm.Session, c DirectoryConnection, forceUserID string) error {
 	var users []DirectoryUser
 	if err := s.Where("connection_id = ?", c.ID).Find(&users); err != nil {
 		return err
@@ -517,6 +518,9 @@ func reconcileDirectory(ctx context.Context, s *xorm.Session, c DirectoryConnect
 				}
 			}
 			if err := validateQuota(s, "user", d.UserID); err != nil {
+				return err
+			}
+			if err := db.enrollTeamMember(s, next.TeamID, d.UserID); err != nil {
 				return err
 			}
 			if err := writeAudit(s, Actor{Kind: "system"}, Audit{Action: "directory.team.assign", ObjectType: "user", ObjectID: d.UserID, TeamID: next.TeamID, Detail: map[string]any{"previous_team_id": old, "reason": next.Reason}}); err != nil {

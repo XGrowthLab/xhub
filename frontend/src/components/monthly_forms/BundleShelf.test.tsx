@@ -54,7 +54,7 @@ it("允许首尾相接，排除被修改的旧区间", () => {
   expect(overlapsWindow(null, periods)).toBe(false);
 });
 
-/** 组合模板只读快照，经多个草稿复用后互不覆盖，保留用户原文、零额度和北京时间。无数据库操作。 */
+/** 组合模板只读快照，经多个草稿复用后互不覆盖，保留用户原文和零额度，不复制旧日期。无数据库操作。 */
 it("方案转换生成独立的表单选项和名单", () => {
   const b: Bundle = {
     title: "研发 Plan",
@@ -74,7 +74,9 @@ it("方案转换生成独立的表单选项和名单", () => {
   expect(b.user_ids).toEqual(["a"]);
   expect(b.options[0].label).toBe("Choice C");
   expect(copyBundle({ ...b, user_ids: undefined }).user_ids).toEqual([]);
-  expect(draft.opens_at).toContain("08:00");
+  expect(draft).not.toHaveProperty("opens_at");
+  expect(draft).not.toHaveProperty("closes_at");
+  expect(draft).not.toHaveProperty("period_start");
   expect(draft.options[0].amount_usd).toEqual(0);
 });
 
@@ -137,6 +139,11 @@ it("部门上限不混入其他期次或待确认成员", () => {
     sources: [row, { ...row, ...periods[1] }, { ...row, count: 0, pending: 1 }, { ...row, amount: undefined }],
   } as Workspace["pools"][number];
   expect(formContributions(pool)).toEqual([row]);
+  const overlapping = { ...row, start: jan, end: mar, active: true };
+  expect(formContributions({ ...pool, sources: [overlapping, { ...row, active: false }, row] })).toEqual([
+    overlapping,
+    row,
+  ]);
   expect(formContributions({ ...pool, sources: undefined })).toEqual([]);
 });
 

@@ -179,7 +179,7 @@ describe("Sidebar (leftnav)", () => {
         "href",
         "/ui/quota-requests",
       );
-      expect(screen.queryByRole("link", { name: "Plan templates", exact: true })).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Plan management", exact: true })).not.toBeInTheDocument();
       expect(screen.queryByRole("link", { name: "Organizations", exact: true })).not.toBeInTheDocument();
     });
     /** 只有导出、团队池和组织审批管理授权的普通用户能看到相应入口，不能借此看到平台其他菜单或团队目录。卸载后重置身份。 */
@@ -195,7 +195,7 @@ describe("Sidebar (leftnav)", () => {
         ],
       });
       renderWithProviders(<Sidebar {...defaultProps} />);
-      expect(await screen.findByRole("link", { name: "Plan templates" })).toHaveAttribute("href", "/ui/quota-plans");
+      expect(await screen.findByRole("link", { name: "Plan management" })).toHaveAttribute("href", "/ui/quota-plans");
       expect(screen.getByRole("link", { name: "Team pools" })).toHaveAttribute("href", "/ui/teams?pool=*");
       expect(screen.getByRole("link", { name: "Access & workflows" })).toHaveAttribute(
         "href",
@@ -212,7 +212,7 @@ describe("Sidebar (leftnav)", () => {
       try {
         quotaMenu.mockResolvedValueOnce({ organizations: [{ id: "o", permissions: ["form.read", "pool.read"] }] });
         renderWithProviders(<Sidebar {...defaultProps} />);
-        expect(await screen.findByRole("link", { name: "Plan templates" })).toBeVisible();
+        expect(await screen.findByRole("link", { name: "Plan management" })).toBeVisible();
         expect(screen.queryByRole("link", { name: "Team pools" })).not.toBeInTheDocument();
       } finally {
         identity.pending = false;
@@ -226,7 +226,7 @@ describe("Sidebar (leftnav)", () => {
       renderWithProviders(<Sidebar {...defaultProps} />);
       expect(await screen.findByRole("link", { name: "My submissions" })).toBeVisible();
       expect(screen.getByRole("link", { name: "Requests & approvals" })).toBeVisible();
-      expect(screen.queryByRole("link", { name: "Plan templates" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Plan management" })).not.toBeInTheDocument();
       expect(screen.queryByRole("link", { name: "Access & workflows" })).not.toBeInTheDocument();
       expect(quotaMenu).toHaveBeenCalled();
     });

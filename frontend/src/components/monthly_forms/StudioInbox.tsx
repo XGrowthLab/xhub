@@ -3,7 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { monthlyAPI } from "@/lib/http/monthlyForms";
 import { MonthlyErrorNotice } from "./MonthlyControls";
 import { useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { MonthlyEmptyState } from "./MonthlyLayout";
+import { ChevronDown, Inbox as InboxIcon, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MonthlySelect } from "./MonthlyControls";
@@ -241,14 +242,6 @@ export function MyPlan({
                                 ? step.approver_names.join(" · ")
                                 : translate("reviewerCount", { n: step.reviewers })}
                             </div>
-                            {!!step.cc_names?.length && (
-                              <p className="text-sm text-muted-foreground">
-                                {translate("copyLine", {
-                                  time: translate("at_" + (step.notify || "enter")),
-                                  names: step.cc_names.join(" · "),
-                                })}
-                              </p>
-                            )}
                           </li>
                         ))}
                       </ol>
@@ -280,56 +273,8 @@ export function MyPlan({
     </section>
   );
 }
-/** 只汇总启用了部门计入规则的已生效额度；申请数额由申请人填写，提交不直接增加上限。 */
-export function PoolCards({ org, data, send }: Operations) {
-  const { s: translate } = useStudioText();
-  if (!data.pools.length) return null;
-  /** 校验表单后发送当期部门增量。仅在服务确认后清空输入，以便失败时更正。 */
-  async function request(e: React.FormEvent<HTMLFormElement>, team: string) {
-    e.preventDefault();
-    const node = e.currentTarget,
-      fields = new FormData(node);
-    if (
-      await send({
-        action: "submit",
-        kind: "department",
-        team,
-        reason: fields.get("reason"),
-        amount: Number(fields.get("amount")),
-      })
-    )
-      node.reset();
-  }
-  return (
-    <>
-      {data.pools.map(
-        (p) =>
-          p.count > 0 &&
-          p.mode !== "cumulative" &&
-          covers(org, "pool.request", p.team) && (
-            <section key={p.team} className="border-t pt-4">
-              <details>
-                <summary className="cursor-pointer font-medium text-primary">{translate("department")}</summary>
-                <form className="mt-3 grid gap-3" onSubmit={(e) => request(e, p.team)}>
-                  <label className={column}>
-                    {translate("delta")}
-                    <Input name="amount" required type="number" min="0.0001" step="any" />
-                  </label>
-                  <label className={column}>
-                    {translate("reason")}
-                    <Input name="reason" required maxLength={1000} />
-                  </label>
-                  <Button type="submit">{translate("submit")}</Button>
-                </form>
-              </details>
-            </section>
-          ),
-      )}
-    </>
-  );
-}
 /** 以单据快照和工作区权限渲染审批卡。首个待审项展开，操作以服务端 can_vote 等逐项控制。
- * 仅抄送时不展示被裁剪的金额和理由。首次同意可批准部分增量，投票带版本，历史信息按需读取。
+ * 已办记录保留当时的实际节点及经办人。首次同意可批准部分增量，投票带版本，历史信息按需读取。
  */
 function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operations; expanded: boolean }) {
   const [reason, setReason] = useState(""),
@@ -347,7 +292,6 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
     .map((id) => t.people?.[id] || reviewerNames(ops.org, [id], translate("hiddenReviewer")))
     .join("、");
   const editable = canChooseIncrease(t);
-  const copiedOnly = t.copied && !b.steps?.length;
   const approvalCount = b.votes?.filter((v) => v.action === "approve" && v.step === b.index).length ?? 0;
   const showAmounts = !!b.steps?.length && t.kind !== "archive" && t.kind !== "batch";
   const canAssign = t.can_manage && pending && !t.mine && node;
@@ -378,7 +322,6 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
             {b.applicant} · {translate(t.kind)}
           </span>
           <Status state={t.state === "approved" ? "decisionPassed" : t.state} />
-          {t.copied && <span className="text-xs text-muted-foreground">{translate("cc")}</span>}
           <span className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">{date(t.created_at)}</span>
         </div>
         {pending && node && (
@@ -403,7 +346,6 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
             {money(b.old + proposed)}
           </p>
         )}
-        {copiedOnly && <p className="mt-2 text-sm text-muted-foreground">{translate("copyOnly")}</p>}
       </summary>
       <div className="space-y-2 px-4 pb-4">
         {b.steps && (
@@ -511,7 +453,7 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
             )}
           </>
         )}
-        {locked && !copiedOnly && (
+        {locked && (
           <p role="alert" className="rounded-lg bg-destructive/5 p-3 text-destructive">
             {translate("executionError")} {b.failure}
           </p>
@@ -641,16 +583,6 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
                     {step.name}
                   </strong>{" "}
                   <span className="ml-2 rounded-md bg-muted px-2 py-1 text-sm">{translate(step.mode)}</span>
-                  {step.cc?.length > 0 && (
-                    <p className={hint}>
-                      {translate("copyLine", {
-                        time: translate("at_" + (step.notify || "enter")),
-                        names: step.cc
-                          .map((id) => t.people?.[id] || reviewerNames(ops.org, [id], translate("hiddenReviewer")))
-                          .join(" · "),
-                      })}
-                    </p>
-                  )}
                   {b.votes
                     ?.filter((v) => v.step === i)
                     .map((v, index) => (
@@ -676,29 +608,30 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
     </details>
   );
 }
-/** 汇总我的申请、待审批与只读抄送。每次切换只过滤后端明确返回的单据。 */
+/** 汇总我的申请和待审批单据。每次切换只过滤后端明确返回的单据。 */
 export function Inbox(ops: Operations) {
   const { s: translate } = useStudioText(),
     [choice, setTab] = useState("");
   const tickets = ops.data.tickets;
   const tab = choice || inboxStart(tickets, ops.org.permissions.includes("quota.review"));
   const voteCount = tickets.filter((t) => t.can_vote).length;
-  const list = tickets.filter(
-    (t) =>
-      tab === "total" || (tab === "vote" && t.can_vote) || (tab === "mine" && t.mine) || (tab === "cc" && t.copied),
-  );
+  const list = tickets.filter((t) => {
+    if (tab === "vote") return t.can_vote;
+    if (tab === "mine") return t.mine;
+    return tab === "total";
+  });
   const firstVote = list.find((item) => item.can_vote);
   return (
     <section className={box}>
       <div className="flex flex-wrap items-center gap-2">
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-xl border bg-muted/50 w-full sm:w-auto">
-          {["vote", "mine", "cc", "total"].map((k) => (
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl border bg-muted/50 w-full sm:w-auto">
+          {["vote", "mine", "total"].map((k) => (
             <Button
               size="sm"
               key={k}
               aria-pressed={k === tab}
               variant="ghost"
-              className="h-9 min-w-24 px-3 text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm"
+              className="h-auto min-h-9 min-w-0 flex-wrap gap-1 whitespace-normal px-1 sm:min-w-24 sm:px-3 text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm"
               onClick={() => setTab(k)}
             >
               {translate(k)}
@@ -710,7 +643,8 @@ export function Inbox(ops: Operations) {
             </Button>
           ))}
         </div>
-        <Button size="sm" className="ml-auto" variant="outline" onClick={ops.refresh}>
+        <Button className="ml-auto" variant="outline" onClick={ops.refresh}>
+          <RefreshCw aria-hidden />
           {translate("refresh")}
         </Button>
       </div>
@@ -731,9 +665,11 @@ export function Inbox(ops: Operations) {
           />
         ))
       ) : (
-        <p className="rounded-xl bg-muted/40 p-6 text-center text-muted-foreground">
-          {translate(tab === "vote" ? "noPendingVotes" : "emptyInbox")}
-        </p>
+        <MonthlyEmptyState
+          embedded
+          icon={InboxIcon}
+          title={translate(tab === "vote" ? "noPendingVotes" : "emptyInbox")}
+        />
       )}
     </section>
   );

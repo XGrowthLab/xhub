@@ -80,7 +80,9 @@ it.each(["en", "zh-CN"] as const)("explains the correction window in %s", (local
       <MonthlyErrorNotice error={err} />
     </I18nProvider>,
   );
-  expect(screen.getByRole("alert")).toHaveTextContent(locale === "en" ? /Wait for collection to close/ : /填报截止后/);
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    locale === "en" ? /Request a plan change/ : /生效后的改选需提交申请/,
+  );
 });
 
 /** 验证无有效负责人、本人审批以及无适用节点分别给出可操作提示，原始错误不透出。由 afterEach 清理渲染。 */

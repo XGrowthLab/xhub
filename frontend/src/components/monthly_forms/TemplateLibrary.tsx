@@ -1,4 +1,6 @@
 "use client";
+import { PresetRemoval } from "./PresetRemoval";
+import { ChoiceName, displayChoices } from "./PlanPresentation";
 import { useState } from "react";
 import { Layers, Route, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -26,8 +28,6 @@ function blankStep(): Step {
     mode: "single",
     lead: false,
     reviewers: [],
-    cc: [],
-    notify: "",
   };
 }
 /** 生成独立选项对象，未决定的池规则保持关闭，不能以 0 冒充未配置。 */
@@ -87,7 +87,7 @@ function People({
     </div>
   );
 }
-/** 编辑节点名称、审批人、抄送与通过方式，保存动作只创建新版本，不影响已提交单据。 */
+/** 编辑节点名称、审批人与通过方式，保存动作只创建新版本，不影响已提交单据。 */
 function StepEditor({
   step,
   org,
@@ -123,27 +123,13 @@ function StepEditor({
           />{" "}
           {translate("lead")}
         </label>
-        <label className={column}>
-          {translate("notify")}
-          <MonthlySelect
-            value={step.notify || ""}
-            onChange={(e) => onEdit({ notify: e.target.value, ...(!e.target.value ? { cc: [] } : {}) })}
-          >
-            <option value="">{translate("noCopy")}</option>
-            {["submit", "enter", "finish"].map((id) => (
-              <option key={id} value={id}>
-                {translate("at_" + id)}
-              </option>
-            ))}
-          </MonthlySelect>
-        </label>
       </div>
       {step.lead && (
         <p className="rounded-lg bg-amber-500/10 text-amber-900 dark:text-amber-200 text-sm p-3">
           {translate(step.mode === "single" ? "leadSingle" : "leadMany")}
         </p>
       )}
-      <div className={"grid gap-3 " + (!step.lead && step.notify ? "md:grid-cols-2" : "")}>
+      <div className="grid gap-3">
         {!step.lead && (
           <People
             label={translate("reviewers")}
@@ -151,14 +137,6 @@ function StepEditor({
             ids={step.reviewers ?? []}
             select={(reviewers) => onEdit({ reviewers })}
           />
-        )}
-        {step.notify && (
-          <div className="space-y-2">
-            <People label={translate("cc")} org={org} ids={step.cc ?? []} select={(cc) => onEdit({ cc })} />
-            {!step.cc?.length && (
-              <p className="text-xs text-amber-800 dark:text-amber-300">{translate("chooseCopy")}</p>
-            )}
-          </div>
         )}
       </div>
     </>
@@ -177,9 +155,56 @@ export function libraryPage(list: Template[], term: string, page: number) {
   return { items: matches.slice(current * 4, current * 4 + 4), count, current };
 }
 
-/** 编辑可复制方案或审批模板。模板只保存字段和配置，需通过关联面板显式采用版本。 */
+/** 管理选项时并排核对个人额度与该选项计入团队的金额。spec 是当前组的只读快照。
+ * 未设置团队计入时隐藏整列；金额缺失时不伪装为零，默认项使用单独标签。 */
+function OptionAmounts({ spec }: { spec: Template["spec"] }) {
+  const { s, money } = useStudioText();
+  const options = spec.options ?? [];
+  const codes = displayChoices(options);
+  const team = options.some((o) => o.pool_usd != null);
+  if (!options.length) return null;
+  return (
+    <table className="w-full table-fixed mt-2 text-sm text-right tabular-nums">
+      <thead className="text-muted-foreground text-xs">
+        <tr>
+          <th scope="col" className="py-2 text-left w-[46%] font-medium">
+            {s("choiceHeading")}
+          </th>
+          <th scope="col" className="pl-1 font-medium">
+            {s("optionPersonal")}
+          </th>
+          {team && (
+            <th scope="col" className="pl-1 font-medium">
+              {s("optionTeam")}
+            </th>
+          )}
+        </tr>
+      </thead>
+      <tbody>
+        {options.map((o, i) => (
+          <tr key={o.id} className="border-t border-border/60 [overflow-wrap:anywhere]">
+            <th scope="row" className="py-2 text-left">
+              <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                <ChoiceName choice={codes[i]} />
+                {o.id === spec.default && (
+                  <span className="rounded-md px-1.5 py-0.5 bg-emerald-500/10 text-xs font-medium text-emerald-800 dark:text-emerald-300">
+                    {s("def")}
+                  </span>
+                )}
+              </span>
+            </th>
+            <td className="pl-1 font-semibold">{o.amount_usd == null ? "—" : money(o.amount_usd)}</td>
+            {team && <td className="pl-1">{o.pool_usd == null ? "—" : money(o.pool_usd)}</td>}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+/** 通过当前组织和已授权名单编辑选项或审批流程，提交失败保留输入。变更不改动既有方案和已提交的申请。 */
 export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan" | "flow" } & Operations) {
-  const { s: translate, money } = useStudioText(),
+  const { s: translate } = useStudioText(),
     plan = kind === "plan";
   const list = latestTemplates(data.templates, kind);
   const [term, search] = useState(""),
@@ -200,7 +225,15 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
     const spec = plan
       ? { options: options.map((o) => ({ ...o, pool_usd: pool ? o.pool_usd : null })), default: def }
       : { steps };
-    if (await send({ action: "template", kind, version, name, spec })) edit(false);
+    const command = {
+      action: "template",
+      kind,
+      version,
+      name: name.trim(),
+      spec,
+      ...(plan && base ? { id: base.id, version: base.version } : {}),
+    };
+    if (await send(command)) edit(false);
   }
   /** 复用现有模板或表单时复制字段，防止修改缓存快照。 */
   function begin(t?: Template, source?: MonthlyForm) {
@@ -210,8 +243,6 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
     setSteps(
       t?.spec.steps?.map((step) => ({
         ...step,
-        notify: step.cc?.length ? step.notify || "enter" : "",
-        cc: step.cc ?? [],
       })) ?? [blankStep()],
     );
     const choices = t?.spec.options ?? source?.options ?? [blankOption("A"), blankOption("B")];
@@ -225,9 +256,7 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
       options.some((o) => !o.label.trim() || o.amount_usd == null || (pool && o.pool_usd == null))
     : steps.some(
         (st) =>
-          !st.name.trim() ||
-          (!!st.notify && !st.cc?.length) ||
-          (!st.lead && (st.mode === "single" ? st.reviewers.length !== 1 : st.reviewers.length < 2)),
+          !st.name.trim() || (!st.lead && (st.mode === "single" ? st.reviewers.length !== 1 : st.reviewers.length < 2)),
       );
   return (
     <section className={box}>
@@ -237,12 +266,14 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
           {translate(plan ? "savedOptions" : "flowStepOne")}
           <span className="text-xs text-muted-foreground">{list.length}</span>
         </h3>
-        <Button variant="outline" onClick={() => begin()}>
-          <Plus size={16} />
-          {translate("new" + kind)}
-        </Button>
+        {!editing && (
+          <Button variant={plan ? "default" : "outline"} size="sm" onClick={() => begin()}>
+            <Plus size={16} />
+            {translate("new" + kind)}
+          </Button>
+        )}
       </div>
-      <p className={hint}>{translate(kind + "Tip")}</p>
+      {!plan && <p className={hint}>{translate("flowTip")}</p>}
       {plan && drafts.length > 0 && (
         <label className={column}>
           {translate("import")}
@@ -308,25 +339,22 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
             {slice.items.map((t) => (
               <div key={t.id} className="min-w-0 rounded-xl border bg-muted/15 p-3">
                 <div className="flex items-center gap-2">
-                  <b className="min-w-0 flex-1 break-words">
-                    {plan ? translate("versionLabel", { name: t.name, version: t.version }) : t.name}
-                  </b>
-                  <Button size="sm" variant="ghost" onClick={() => begin(t)}>
-                    {translate(plan ? "copy" : "editFlow")}
+                  <b className="min-w-0 flex-1 break-words">{t.name}</b>
+                  <Button size="sm" variant={plan ? "outline" : "ghost"} onClick={() => begin(t)}>
+                    {translate(plan ? "editPreset" : "editFlow")}
                   </Button>
+                  {plan && (
+                    <PresetRemoval
+                      name={t.name}
+                      remove={() => {
+                        const deletion = { action: "remove_template", kind: "plan", id: t.id, version: t.version };
+                        void send(deletion);
+                      }}
+                    />
+                  )}
                 </div>
                 {plan ? (
-                  t.spec.options?.map((o) => (
-                    <p key={o.id} className="flex flex-wrap justify-between gap-1 py-1 text-muted-foreground">
-                      <span>
-                        {o.label} {o.id === t.spec.default && translate("def")}
-                      </span>
-                      <span className="font-medium tabular-nums text-foreground">
-                        {money(o.amount_usd ?? 0)}{" "}
-                        {o.pool_usd != null && " · " + translate("pool") + " " + money(o.pool_usd)}
-                      </span>
-                    </p>
-                  ))
+                  <OptionAmounts spec={t.spec} />
                 ) : (
                   <p className={hint}>
                     {t.spec.steps?.map((node) => node.name + " · " + translate(node.mode)).join(" → ")}
@@ -340,10 +368,10 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
       {editing && (
         <form className="space-y-4 rounded-xl border border-primary/30 p-4" onSubmit={saveTemplate}>
           <label className={column}>
-            {translate("name")}
+            {translate(plan ? "optionName" : "name")}
             <Input required autoFocus value={name} maxLength={80} onChange={(e) => rename(e.target.value)} />
           </label>
-          {base && version >= 0 && (
+          {base && !plan && version >= 0 && (
             <p role="status" className="inline-flex rounded-lg bg-primary/5 text-primary px-3 py-2 text-sm">
               {translate(name.trim() === base.name ? "reviseVersion" : "copyVersion", { n: version + 1 })}
             </p>
@@ -473,7 +501,7 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
               {translate("cancel")}
             </Button>
             <Button type="submit" disabled={invalid || version < 0 || !name.trim()}>
-              {translate("saveConfig")}
+              {translate(plan ? "saveOptions" : "saveConfig")}
             </Button>
           </div>
         </form>
@@ -512,22 +540,9 @@ function FlowPreview({ org, steps: visible }: { org: Operations["org"]; steps: S
                 </p>
               )}
             </div>
-            {step.cc?.length ? (
-              <div className="grid gap-1 rounded-lg bg-teal-50 text-teal-900 dark:bg-teal-950/40 dark:text-teal-200 p-3">
-                <span className="text-xs">
-                  {translate("copyWhen", { time: translate("at_" + (step.notify || "enter")) })}
-                </span>
-                <span className="font-medium">{reviewerNames(org, step.cc, translate("hiddenReviewer"))}</span>
-              </div>
-            ) : (
-              <p className="text-xs text-muted-foreground">{translate(step.notify ? "copyPending" : "noCopy")}</p>
-            )}
           </li>
         ))}
       </ol>
-      {visible.some((step) => step.cc?.length > 0) && (
-        <p className="text-xs text-muted-foreground">{translate("ccNoVote")}</p>
-      )}
       <p className={visible.length ? hint : "text-sm font-medium text-amber-800 dark:text-amber-300"}>
         {translate(visible.length ? "flowMemo" : "noRoute")}
       </p>

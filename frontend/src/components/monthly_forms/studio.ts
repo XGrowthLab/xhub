@@ -6,8 +6,6 @@ export type Step = {
   mode: string;
   lead: boolean;
   reviewers: string[];
-  cc: string[];
-  notify: string;
 };
 /** 保存方案只存配置，不携带员工答卷、已生效金额及审批单。复用后向草稿接口重新验证权限。 */
 export type Bundle = Pick<
@@ -87,7 +85,6 @@ export type Ticket = {
   created_at: string;
   end: string;
   mine: boolean;
-  copied: boolean;
   can_vote: boolean;
   can_manage: boolean;
   payload: {
@@ -119,6 +116,7 @@ export type Ticket = {
 export type Workspace = {
   balance?: { count: number; available: number; first_end?: string; first_amount: number };
   resources?: { team: string; name: string; models: string[] }[];
+  presets?: ScheduleRange[];
   windows?: ScheduleRange[];
   next?: string;
   end?: string;
@@ -137,9 +135,12 @@ export type Workspace = {
     detail: string;
     reason: string;
   }[];
+  // 单独有提额权的团队不会出现在额度快照中，申请入口只需要名称和不可申请的原因。
+  pool_requests?: { team: string; name: string; request_block: string }[];
   pool_options?: Workspace["pools"];
   pools: {
     sources?: Array<{
+      active?: boolean;
       form: string;
       title: string;
       start: string;
@@ -183,8 +184,6 @@ export type RouteInfo = {
     mode: string;
     reviewers: number;
     approver_names?: string[];
-    cc_names?: string[];
-    notify?: string;
   }[];
 };
 export type Operations = {
@@ -209,17 +208,16 @@ export function reviewAmount(ticket: Ticket, part: string) {
   return Number.isFinite(value) && value > 0 && value <= ticket.payload.delta ? value : null;
 }
 
-/** 根据有权查看的成员表显示审批人和抄送人。未返回的成员只显示调用方提供的占位名，不用节点名或用户编号代替。 */
+/** 根据有权查看的成员表显示审批人。未返回的成员只显示调用方提供的占位名，不用节点名或用户编号代替。 */
 export function reviewerNames(org: MonthlyOrganization, ids: string[], fallback: string) {
   const people = new Map(org.members?.map((m) => [m.id, m.name]));
   return ids.map((id) => people.get(id) || fallback).join(" · ");
 }
 
-/** 从服务端可见单据中选入口。待投票优先，申请和抄送只在自己的范围内排队，空收件箱保留角色入口。 */
+/** 从服务端可见单据中选入口。待投票优先，本人未办结的申请其次，空收件箱保留角色入口。 */
 export function inboxStart(tickets: Ticket[], reviewer: boolean) {
   if (tickets.some((t) => t.can_vote)) return "vote";
   if (tickets.some((t) => t.mine && (t.state === "pending" || t.state === "failed"))) return "mine";
-  if (tickets.length && tickets.every((t) => t.copied && !t.payload.steps?.length)) return "cc";
   if (!tickets.length && reviewer) return "vote";
   return tickets.length && tickets.every((t) => t.mine) ? "mine" : "total";
 }

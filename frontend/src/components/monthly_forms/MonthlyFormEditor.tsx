@@ -1,4 +1,5 @@
 "use client";
+import { AudiencePicker, audienceSelection } from "./AudiencePicker";
 
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
@@ -25,7 +26,6 @@ import {
   currentFlows,
   calendarRanges,
   latestTemplates,
-  windowKey,
   selectWindow,
   type Template,
   useStudioText,
@@ -78,8 +78,8 @@ export default function MonthlyFormEditor({
   const scope = formWriteScope(organization);
   const preset = blueprint?.spec.bundle;
   const [name, rename] = useState(blueprint?.name ?? "");
-  const presetKey = preset?.plan_id ? windowKey(preset.period_start, preset.period_end) : "";
-  const [periodKey, choosePeriod] = useState(initialStart || presetKey);
+  // 复用时必须主动确认本次时间。只有从日期选择器直接带入的起止可以预选。
+  const [periodKey, choosePeriod] = useState(initialStart || "");
   const [bundleID, setBundle] = useState(blueprint?.id ?? "");
   const [individuals, chooseIndividuals] = useState(!!(form ?? preset)?.user_ids?.length);
   const { s } = useStudioText();
@@ -96,7 +96,7 @@ export default function MonthlyFormEditor({
       (direct && !form && !preset && organization.permissions.includes("cycle.confirm"))
     ),
   );
-  const [until, setUntil] = useState(preset?.draft_until ? wallInput(preset.draft_until, "Asia/Shanghai") : "");
+  const [until, setUntil] = useState("");
   const [approvals, setApprovals] = useState<Record<string, string>>(() =>
     Object.fromEntries(Object.entries(preset?.approvals ?? {}).map(([kind, r]) => [kind, r.template])),
   );
@@ -108,8 +108,20 @@ export default function MonthlyFormEditor({
     retry: false,
   });
   const options = draftOptions(plans.data?.templates ?? [], template);
+  const origin = plans.data?.templates.find((t) => t.kind === "bundle" && t.id === bundleID);
+  const saved = origin?.spec.bundle;
+  // 原选项组被删除后，复用已保存组合仍可带入它自己的选项快照；不将其放回管理列表。
+  if (saved?.plan_id && template === saved.plan_id && !options.some((item) => item.id === template)) {
+    const snapshot: Template = {
+      id: template,
+      name: s("savedChoices"),
+      version: 0,
+      kind: "plan",
+      spec: { options: saved.options, default: saved.default_option_id },
+    };
+    options.push(snapshot);
+  }
   const plan = options.find((item) => item.id === template);
-  const teamsByID = new Map(organization.teams.map((team) => [team.id, team.name]));
   const [draft, setDraft] = useState(() => {
     const initial = makeFormDraft(
       new Date(),
@@ -126,29 +138,18 @@ export default function MonthlyFormEditor({
     return initial;
   });
   const [specificTeams, setSpecificTeams] = useState(Boolean((form ?? preset)?.team_ids?.length) || !scope.all);
-  const participants = (organization.members ?? []).filter(
-    (person) => !specificTeams || draft.team_ids.includes(person.team_id ?? ""),
-  );
   const [search, setSearch] = useState("");
-  const inTeam = new Set(participants.map((m) => m.id));
-  const stale = draft.user_ids?.filter((id) => !inTeam.has(id)) ?? [];
-  const selectedPeople = new Set(draft.user_ids ?? []);
-  const recipients = individuals ? participants.filter((p) => selectedPeople.has(p.id)) : participants;
-  const missingPeople = individuals && !recipients.length;
-  const matches = participants.filter((p) =>
-    [p.name, p.email, p.id, teamsByID.get(p.team_id ?? "")].some((x) =>
-      x?.toLowerCase().includes(search.trim().toLowerCase()),
-    ),
-  );
+  const audience = audienceSelection(organization, draft, { specificTeams, individuals, search });
+  const { recipients, missingPeople, stale } = audience;
   const selectedTeams = specificTeams ? draft.team_ids : [];
   const canBind = selectedTeams.length
     ? selectedTeams.every((id) => covers(organization, "cycle.confirm", id))
     : covers(organization, "cycle.confirm");
   const ranges = calendarRanges(plans.data);
-  const period = selectWindow(ranges, periodKey);
+  const period = saveBlueprint || (bundleID && !periodKey) ? undefined : selectWindow(ranges, periodKey);
   const activeFlows = currentFlows(approvals, plans.data?.templates ?? []);
   const bundles = latestTemplates(plans.data?.templates ?? [], "bundle");
-  /** 套用完整方案并清除前一份草稿的所有关联。过期时间保持原样供用户显式修改，不自动换到新周期。 */
+  /** 套用完整方案并清除前一份草稿的所有关联。仅复制人员、选项和审批。本次起止需重新选择。 */
   function applyBundle(id: string) {
     const b = bundles.find((t) => t.id === id)?.spec.bundle;
     if (!b) return;
@@ -158,8 +159,8 @@ export default function MonthlyFormEditor({
     chooseIndividuals(!!b.user_ids?.length);
     linkPeriod(!!b.plan_id);
     choosePlan(b.plan_id ?? "");
-    choosePeriod(b.plan_id ? windowKey(b.period_start, b.period_end) : "");
-    setUntil(b.draft_until ? wallInput(b.draft_until, "Asia/Shanghai") : "");
+    choosePeriod("");
+    setUntil("");
     setApprovals(Object.fromEntries(Object.entries(b.approvals ?? {}).map(([kind, r]) => [kind, r.template])));
     setInvalid("");
     setError(null);
@@ -167,7 +168,10 @@ export default function MonthlyFormEditor({
   }
 
   const newLink = linked && !form?.template_id;
-  const planMissing = newLink && (!canBind || !plan?.spec.default || !period?.next || !period?.end);
+  const readyPeriod = period?.next && period.end ? period : undefined;
+  const incompleteWindow = !saveBlueprint && newLink && !readyPeriod;
+  const invalidPlan = !canBind || !plan?.spec.default;
+  const planMissing = incompleteWindow || (newLink && invalidPlan);
   const limitTime = until ? wallISO(until, "Asia/Shanghai") : undefined;
   const invalidLimit =
     newLink &&
@@ -206,15 +210,18 @@ export default function MonthlyFormEditor({
   const save = async (review = false) => {
     if (planMissing || invalidLimit || tooLate) return;
     let data = form?.template_id ? draft : collectionWindow(draft);
-    if (newLink && plan?.spec.options && period?.next && period.end) {
-      const start = wallInput(period.next, draft.timezone);
+    if (saveBlueprint && newLink && plan?.spec.options) {
+      // 模板只需选项和范围，使用独立收集的兼容归档窗口，实际时间由下次发布选择。
+      data = { ...data, options: plan.spec.options, default_option_id: plan.spec.default ?? "" };
+    } else if (newLink && plan?.spec.options && readyPeriod) {
+      const start = wallInput(readyPeriod.next, draft.timezone);
       data = {
         ...data,
         options: plan.spec.options,
         default_option_id: plan.spec.default ?? "",
         month: start.slice(0, 7),
         period_start: start,
-        period_end: wallInput(period.end, draft.timezone),
+        period_end: wallInput(readyPeriod.end, draft.timezone),
       };
     }
     const problem =
@@ -229,7 +236,13 @@ export default function MonthlyFormEditor({
     try {
       const payload = {
         ...data,
-        ...(newLink ? { plan_id: plan?.id, draft_until: limitTime || undefined } : {}),
+        ...(newLink
+          ? {
+              plan_id: plan?.id,
+              bundle_id: saved?.plan_id === plan?.id ? origin?.id : undefined,
+              draft_until: limitTime || undefined,
+            }
+          : {}),
         approvals: draftApprovals(linked, form?.id ?? "", plans.data, activeFlows),
         ...(form?.template_id ? { linked: false } : {}),
         organization_id: organization.id,
@@ -276,7 +289,11 @@ export default function MonthlyFormEditor({
   const requirements = [
     { missing: saveBlueprint && !name.trim(), key: "completeName", section: "title" },
     { missing: draft.studio && plans.isError, key: "retryResources", section: "title" },
-    { missing: newLink && (!period?.next || !period.end), key: "completePeriod", section: "schedule" },
+    {
+      missing: incompleteWindow,
+      key: "completePeriod",
+      section: "schedule",
+    },
     { missing: tooLate, key: "completeDeadline", section: "window" },
     { missing: newLink && !plan?.spec.default, key: plan ? "completeDefault" : "completeOptions", section: "schedule" },
     { missing: invalidLimit, key: "completeChangeDate", section: "schedule" },
@@ -447,38 +464,41 @@ export default function MonthlyFormEditor({
               />
             </>
           )}
-          <div ref={windowFields} className="rounded-xl border bg-muted/20 p-4 scroll-mt-4">
-            <div className="grid gap-4 sm:grid-cols-2">
-              {(
-                [
-                  ["opens_at", "opensAt"],
-                  ["closes_at", "closesAt"],
-                  ["period_start", "periodStart"],
-                  ["period_end", "periodEnd"],
-                ] as const
-              )
-                .filter(([key]) => !draft.studio || !key.startsWith("period_"))
-                .map(([field, label]) => (
-                  <label key={field} className="grid gap-2 text-sm font-medium">
-                    {t(`monthlyForms.${label}`)}
-                    <Input
-                      type="datetime-local"
-                      step="1"
-                      value={draft[field]}
-                      onChange={(event) => change(field, event.target.value)}
-                    />
-                  </label>
-                ))}
+          {!saveBlueprint && (
+            <div ref={windowFields} className="rounded-xl border bg-muted/20 p-4 scroll-mt-4">
+              <div className="grid gap-4 sm:grid-cols-2">
+                {(
+                  [
+                    ["opens_at", "opensAt"],
+                    ["closes_at", "closesAt"],
+                    ["period_start", "periodStart"],
+                    ["period_end", "periodEnd"],
+                  ] as const
+                )
+                  .filter(([key]) => !draft.studio || !key.startsWith("period_"))
+                  .map(([field, label]) => (
+                    <label key={field} className="grid gap-2 text-sm font-medium">
+                      {t(`monthlyForms.${label}`)}
+                      <Input
+                        type="datetime-local"
+                        step="1"
+                        value={draft[field]}
+                        onChange={(event) => change(field, event.target.value)}
+                      />
+                    </label>
+                  ))}
+              </div>
+              <p className="mt-3 text-xs leading-5 text-muted-foreground">
+                {draft.studio
+                  ? t("monthlyForms.studio.beijing")
+                  : t("monthlyForms.utcHint", { timezone: draft.timezone })}
+              </p>
             </div>
-            <p className="mt-3 text-xs leading-5 text-muted-foreground">
-              {draft.studio
-                ? t("monthlyForms.studio.beijing")
-                : t("monthlyForms.utcHint", { timezone: draft.timezone })}
-            </p>
-          </div>
+          )}
           {draft.studio && linked && (
             <div ref={scheduleFields} className="scroll-mt-4">
               <DraftPeriod
+                reusable={!!saveBlueprint}
                 {...{
                   newLink,
                   ranges,
@@ -517,7 +537,7 @@ export default function MonthlyFormEditor({
                 list={plans.data.templates.filter((t) => t.kind === "audience")}
                 scope={{ team_ids: selectedTeams, user_ids: individuals ? draft.user_ids ?? [] : [] }}
                 count={recipients.length}
-                invalid={missingPeople || !!stale.length || (specificTeams && !selectedTeams.length)}
+                invalid={audience.invalid}
                 reload={plans.refetch}
                 accessToken={accessToken}
                 org={organization.id}
@@ -525,161 +545,15 @@ export default function MonthlyFormEditor({
                 onApply={applyAudience}
               />
             )}
-            {!scope.all && <p className="text-xs text-muted-foreground">{t("monthlyForms.writeScopeHint")}</p>}
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                type="radio"
-                name="team-scope"
-                checked={!specificTeams}
-                disabled={!scope.all}
-                onChange={() => setSpecificTeams(false)}
-                className="accent-primary"
-              />
-              {t("monthlyForms.allTeams")}
-            </label>
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                type="radio"
-                name="team-scope"
-                checked={specificTeams}
-                onChange={() => setSpecificTeams(true)}
-                className="accent-primary"
-              />
-              {t("monthlyForms.specificTeams")}
-            </label>
-            {specificTeams && (
-              <div className="grid max-h-40 gap-2 overflow-y-auto rounded-lg border p-3 sm:grid-cols-2">
-                {scope.teams.map((team) => (
-                  <label key={team.id} className="flex items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      className="accent-primary"
-                      checked={draft.team_ids.includes(team.id)}
-                      onChange={(event) =>
-                        change(
-                          "team_ids",
-                          event.target.checked
-                            ? [...draft.team_ids, team.id]
-                            : draft.team_ids.filter((id) => id !== team.id),
-                        )
-                      }
-                    />
-                    {team.name}
-                  </label>
-                ))}
-              </div>
-            )}
+            <AudiencePicker
+              selection={audience}
+              allowIndividuals={!!(draft.studio || draft.linked)}
+              setSpecificTeams={setSpecificTeams}
+              chooseIndividuals={chooseIndividuals}
+              change={change}
+              setSearch={setSearch}
+            />
           </fieldset>
-          {(draft.linked || draft.studio) && stale.length > 0 && (
-            <div
-              role="alert"
-              className="rounded-lg border border-amber-400/40 bg-amber-50/60 p-3 text-sm dark:bg-amber-950/30"
-            >
-              {t("monthlyForms.studio.stalePicks", { count: stale.length })}
-              <Button
-                variant="outline"
-                type="button"
-                className="ml-2"
-                onClick={() =>
-                  change(
-                    "user_ids",
-                    (draft.user_ids ?? []).filter((id) => inTeam.has(id)),
-                  )
-                }
-              >
-                {t("monthlyForms.studio.clearStale")}
-              </Button>
-            </div>
-          )}
-          {(draft.linked || draft.studio) && participants.length > 0 && (
-            <details className="rounded-lg border p-3 text-sm" open>
-              <summary className="cursor-pointer font-medium">
-                {t("monthlyForms.memberScope")} ·{" "}
-                {t("monthlyForms.studio.teamsCount", {
-                  teams: new Set(recipients.map((p) => p.team_id)).size,
-                  n: recipients.length,
-                })}
-              </summary>
-              <div className="my-3 flex flex-wrap gap-4">
-                <label className="flex items-center gap-1.5">
-                  <input
-                    type="radio"
-                    name="people-mode"
-                    checked={!individuals}
-                    onChange={() => {
-                      chooseIndividuals(false);
-                      change("user_ids", []);
-                    }}
-                  />
-                  {t("monthlyForms.studio.scopeEveryone")}
-                </label>
-                <label className="flex items-center gap-1.5">
-                  <input
-                    type="radio"
-                    name="people-mode"
-                    checked={individuals}
-                    onChange={() => chooseIndividuals(true)}
-                  />
-                  {t("monthlyForms.studio.scopePeople")}
-                </label>
-              </div>
-              {individuals && (
-                <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                  <span>{t("monthlyForms.studio.pickCount", { n: recipients.length, matches: matches.length })}</span>
-                  {recipients.slice(0, 5).map((m) => (
-                    <span className="rounded-md bg-muted px-2 py-1" key={m.id}>
-                      {m.name} · {teamsByID.get(m.team_id ?? "")}
-                    </span>
-                  ))}
-                </div>
-              )}
-              {missingPeople && (
-                <p role="alert" className="mb-2 text-sm text-amber-700 dark:text-amber-400">
-                  {t("monthlyForms.studio.scopeRequired")}
-                </p>
-              )}
-              <Input
-                aria-label={t("monthlyForms.studio.teamAndEmail")}
-                placeholder={t("monthlyForms.studio.teamAndEmail")}
-                type="search"
-                className="mb-3"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-              {matches.length === 0 && (
-                <p role="status" className="text-xs text-muted-foreground">
-                  {t("monthlyForms.studio.noMatch")}
-                </p>
-              )}
-              <div className="grid max-h-40 gap-2 overflow-auto sm:grid-cols-2">
-                {matches.map((person) => (
-                  <label className="flex min-w-0 items-start gap-2" key={person.id}>
-                    <input
-                      className="mt-1 accent-primary"
-                      type="checkbox"
-                      checked={draft.user_ids?.includes(person.id) ?? false}
-                      onChange={(e) => {
-                        chooseIndividuals(true);
-                        change(
-                          "user_ids",
-                          e.target.checked
-                            ? [...(draft.user_ids ?? []), person.id]
-                            : (draft.user_ids ?? []).filter((id) => id !== person.id),
-                        );
-                      }}
-                    />
-                    <div className="min-w-0 break-words">
-                      <span className="font-medium">{person.name}</span>{" "}
-                      <span className="inline-block rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-                        {teamsByID.get(person.team_id ?? "") || t("budgetCycles.unknownTeam")}
-                      </span>
-                      <div className="break-all text-xs text-muted-foreground">{person.email}</div>
-                    </div>
-                  </label>
-                ))}
-              </div>
-            </details>
-          )}
           {draft.studio && plans.data && organization.permissions.includes("workflow.manage") && (
             <DraftFlows
               data={plans.data}

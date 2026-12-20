@@ -1,5 +1,6 @@
 "use client";
 import { ArrowUpRight, Layers3, ShieldCheck, Wallet } from "lucide-react";
+import { useStudioText } from "./studio";
 import { useT } from "@/i18n";
 import {
   canOpenPermissions,
@@ -58,5 +59,29 @@ export function QuotaContextLinks({ token, org, team, fromProject }: Context) {
         <p className="text-xs leading-5 text-muted-foreground">{t("monthlyForms.studio.independentBudget")}</p>
       )}
     </div>
+  );
+}
+
+/** 组织内的团队编辑器只读展示当前实际预算和已选来源。输入团队、上限及访问令牌，
+ * 返回只读文本及按团队授权的额度池链接；不由前端重新计算未生效方案，也不回传预算。 */
+export function TeamLimitSummary({
+  token,
+  org,
+  team,
+  mode,
+  limit,
+}: Context & { mode?: string; limit?: number | null }) {
+  const { s, money } = useStudioText();
+  const source = mode || (limit != null ? "cumulative" : "unset");
+  return (
+    <section className="rounded-lg bg-muted/35 p-3 text-sm">
+      <strong className="tabular-nums">
+        {s("currentTeamLimit", { n: limit == null ? s("noCeiling") : money(limit) })}
+      </strong>
+      <p className="mt-1 text-muted-foreground">
+        {source === "unset" ? s("monthlyManaged") : s("ceilingFrom", { mode: s("mode_" + source) })}
+      </p>
+      <QuotaContextLinks token={token} org={org} team={team} />
+    </section>
   );
 }

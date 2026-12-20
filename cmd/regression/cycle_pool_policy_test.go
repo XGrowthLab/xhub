@@ -91,6 +91,23 @@ func TestBudgetCycleStudioPoolPolicy(t *testing.T) {
 	if p := pool(); p["team_spent"] != 7.125 || p["limit"] != float64(1200) {
 		t.Fatalf("回退累计上限丢失费用 %#v", p)
 	}
+	// 迁移到累计模式后仍由同一个管理入口写入，确保原团队编辑接口不能绕过额度池的授权、版本和审计。
+	deny(f.admin, "/team/update", map[string]any{"team_id": f.team, "max_budget": 1234})
+	limit := body("lifetime-change", "cumulative", 0)
+	limit["cumulative_limit"] = 1350
+	h.ok("POST", "/cycle-studio", f.admin, limit)
+	if p := pool(); p["limit"] != float64(1350) || p["team_spent"] != 7.125 {
+		t.Fatalf("累计上限修改丢失历史费用 %#v", p)
+	}
+	clear := body("lifetime-remove", "cumulative", 0)
+	clear["clear_limit"] = true
+	clear["cumulative_limit"] = 0
+	deny(f.admin, "/cycle-studio", clear)
+	delete(clear, "cumulative_limit")
+	h.ok("POST", "/cycle-studio", f.admin, clear)
+	if p := pool(); p["limit"] != nil || p["team_spent"] != 7.125 {
+		t.Fatalf("取消累计上限未保留原消费 %#v", p)
+	}
 }
 
 // TestBudgetCycleStudioCalendarOnly 在真实路由发布仅按表选人的方案，验证停用预览、延后停用、当期按默认发放和下期停止；harness 回收所有记录。

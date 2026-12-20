@@ -16,13 +16,16 @@ export function MonthlySelect({ className, children, ...props }: ComponentProps<
       <select
         {...props}
         className={cn(
-          "h-10 w-full appearance-none rounded-lg border border-input bg-background py-2 pl-3 pr-9 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
+          "h-9 w-full max-w-full appearance-none rounded-md border border-input bg-background py-1.5 pl-3 pr-9 text-sm font-medium text-foreground shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
           className,
         )}
       >
         {children}
       </select>
-      <ChevronDown className="pointer-events-none absolute right-3 top-3 size-4 text-muted-foreground" aria-hidden />
+      <ChevronDown
+        className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground"
+        aria-hidden
+      />
     </div>
   );
 }

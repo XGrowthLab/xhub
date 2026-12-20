@@ -176,6 +176,7 @@ type UserInput struct {
 // 返回 *User（*User）：新建的平台账户。成员关系在同一事务里写入。失败时为 nil；error（error）：密码、唯一约束或事务失败。nil 表示账户和成员都已写入。
 // 调用：gateway/identity/handlers.go
 // 测试：activity_http_test.go、authz_test.go、dial_log_test.go
+// 入组时同步追加符合范围的整团队方案，已到期的不追加，名单或额度登记异常时一并回滚。
 func (db *DB) CreateUser(ctx context.Context, by Actor, in UserInput) (*User, error) {
 	if err := ValidateRates(in.RPMLimit, in.TPMLimit); err != nil {
 		return nil, err
@@ -234,6 +235,9 @@ func (db *DB) CreateUser(ctx context.Context, by Actor, in UserInput) (*User, er
 			}
 		}
 		if err := validateQuota(s, "user", u.ID); err != nil {
+			return err
+		}
+		if err := db.enrollTeamMember(s, in.TeamID, u.ID); err != nil {
 			return err
 		}
 		out = &u

@@ -2,7 +2,7 @@ package regression
 
 import "testing"
 
-// TestBudgetCycleStudioManualForms 通过真实 HTTP 和隔离数据库验证人员模板授权与幂等、建表事务、发布锁、未填按默认发放和非整月关账。harness 自动清理。
+// TestBudgetCycleStudioManualForms 通过真实 HTTP 和隔离数据库验证人员模板授权与幂等、建表事务、日期独立、未填按默认发放和非整月关账。harness 自动清理。
 func TestBudgetCycleStudioManualForms(t *testing.T) {
 	f := newCycleFixture(t)
 	h := f.h
@@ -50,17 +50,32 @@ func TestBudgetCycleStudioManualForms(t *testing.T) {
 	h.ok("POST", "/monthly-forms/"+id+"/publish", f.admin, map[string]any{"revision": 2})
 	input["revision"] = 1
 	input["manual_end"] = "2027-02-20T00:00:00Z"
-	if p := h.ok("POST", "/budget-cycles/preview", f.admin, input).json(); p["can_apply"] != false {
-		t.Fatal("已发布表可随意改期")
+	if p := h.ok("POST", "/budget-cycles/preview", f.admin, input).json(); p["can_apply"] != true || p["published"] != nil {
+		t.Fatalf("已发布的方案不应锁定日期模板 %#v", p)
 	}
-	if r := h.do("PUT", "/budget-cycles", f.admin, input); r.status < 400 || r.status >= 500 {
-		t.Fatalf("未拦截改期 %s", r.describe())
+	changed := h.ok("PUT", "/budget-cycles", f.admin, input).json()["policy"].(map[string]any)
+	remove := map[string]any{"organization_id": f.org, "action": "remove_window", "receipt": "remove-date-01", "version": changed["revision"], "start": input["manual_start"], "end": input["manual_end"]}
+	if r := h.do("POST", "/cycle-studio", f.worker.session, remove); r.status != 403 {
+		t.Fatalf("普通账号删除了日期模板 %s", r.describe())
+	}
+	h.ok("POST", "/cycle-studio", f.admin, remove)
+	h.ok("POST", "/cycle-studio", f.admin, remove)
+	remove["receipt"] = "remove-date-02"
+	if r := h.do("POST", "/cycle-studio", f.admin, remove); r.status != 409 {
+		t.Fatalf("旧版本删除未被拦截 %s", r.describe())
+	}
+	studio := h.ok("GET", "/cycle-studio?organization_id="+f.org, f.admin, nil).json()
+	if studio["windows"] != nil || studio["presets"] != nil {
+		t.Fatal("修改后删除仍显示旧模板")
+	}
+	if r := h.do("POST", "/monthly-forms", f.admin, b); r.status != 400 {
+		t.Fatalf("新方案仍能套用被删除的日期模板 %s", r.describe())
 	}
 	f.setTime("2027-02-15T00:01:00Z")
 	if err := h.db.ReconcileManagedBudgetCycles(t.Context(), f.now()); err != nil {
 		t.Fatal(err)
 	}
-	if p := f.period(f.worker.id, "2027-02-15T00:00:00Z"); p["status"] != "active" || p["base_budget"] != float64(100) {
+	if p := f.period(f.worker.id, "2027-02-15T00:00:00Z"); p["status"] != "active" || p["base_budget"] != float64(100) || !sameCycleInstant(strField(p, "end_at"), "2027-02-19T04:18:00Z") {
 		t.Fatalf("未按默认选项自动发放 %#v", p)
 	}
 	f.setTime("2027-02-19T04:18:01Z")

@@ -40,7 +40,6 @@ export function IssueLog({ data, org, initialForm }: Operations & { initialForm?
   }
   const changes = data.tickets.filter(
     (t) =>
-      !t.copied &&
       t.state === "applied" &&
       !!t.payload.steps?.length &&
       ["change", "department", "increase"].includes(t.kind) &&

@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/i18n";
 import { translate, type Locale } from "@/i18n/translate";
-import StudioPanel from "./StudioPanel";
+import StudioPanel, { operationNotice } from "./StudioPanel";
 import type { Dispatch, Ticket, Workspace } from "./studio";
 import ManualCycle from "../budget_cycles/ManualCycle";
 import type { MonthlyForm, MonthlyOrganization } from "./types";
@@ -33,6 +33,7 @@ const org: MonthlyOrganization = {
   id: "org",
   name: "Example",
   permissions: ["cycle.confirm", "entry.read", "quota.review", "workflow.manage", "pool.read"],
+  grants: [{ action: "pool.read", team_ids: [] }],
   can_manage_roles: true,
   teams: [
     { id: "dev", name: "Engineering" },
@@ -74,7 +75,6 @@ const ticket: Ticket = {
   start,
   end,
   mine: false,
-  copied: false,
   can_vote: true,
   can_manage: false,
   requester: "Ada",
@@ -94,8 +94,6 @@ const ticket: Ticket = {
         mode: "single",
         lead: false,
         reviewers: ["Lee"],
-        cc: ["Jo"],
-        notify: "enter",
       },
     ],
   },
@@ -219,16 +217,10 @@ it("does not allow a partial view to issue a whole form", async () => {
   expect(api.operate).not.toHaveBeenCalled();
 });
 
-/** 提额待审项必须填写原因且金额不超过申请，部分批准带上实际金额和版本。对同一收件箱切到抄送后不再允许表决。 */
-it("limits the first approval to the requested increase and keeps copied summaries read-only", async () => {
-  const copied = {
-    ...ticket,
-    id: "cc",
-    copied: true,
-    can_vote: false,
-    payload: { ...ticket.payload, steps: undefined },
-  };
-  const s = mountTask("approvals", { tickets: [ticket, copied] }, "zh-CN");
+/** 提额待审项必须填写原因且金额不超过申请，部分批准带上实际金额和版本。收件箱不提供抄送入口。 */
+it("limits the first approval to the requested increase and omits the retired copy inbox", async () => {
+  const s = mountTask("approvals", { tickets: [ticket] }, "zh-CN");
+  expect(screen.queryByRole("button", { name: "抄送" })).not.toBeInTheDocument();
   const approve = await screen.findByRole("button", { name: s("approve") });
   expect(approve).toBeDisabled();
   fireEvent.change(screen.getByLabelText(s("reason")), { target: { value: "Partial approval 原因" } });
@@ -249,14 +241,9 @@ it("limits the first approval to the requested increase and keeps copied summari
       }),
     ),
   );
-  const cc = screen.getByRole("button", { name: s("cc") });
-  await waitFor(() => expect(cc).toBeEnabled());
-  fireEvent.click(cc);
-  expect(screen.queryByRole("button", { name: s("approve") })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: s("reject") })).not.toBeInTheDocument();
 });
 
-/** 发放记录含失败、补发和个人提额。检查按类型和表单筛选不修改历史、不把抄送当成新的提额。 */
+/** 发放记录含失败、补发和个人提额。检查按类型和表单筛选不修改历史、不重复计算提额。 */
 it("keeps reissues and approved increases traceable without double counting", async () => {
   const entry = {
     batch: "failed-1",
@@ -288,8 +275,8 @@ it("keeps reissues and approved increases traceable without double counting", as
   expect(api.operate).not.toHaveBeenCalled();
 });
 
-/** 一个审批人不能完成会签。补全第二人和办结抄送后，验证模板提交的三类数据各自独立，不产生审批实例。 */
-it("requires a second signer and an explicit recipient before saving a countersignature", async () => {
+/** 一个审批人不能完成会签。补全第二人后，验证仅提交审批人及表决方式，不产生审批实例。 */
+it("requires a second signer and saves only the voters", async () => {
   const s = mountTask("flow", {});
   fireEvent.click(await screen.findByRole("button", { name: s("newflow") }));
   const save = screen.getByRole("button", { name: s("saveConfig") });
@@ -300,10 +287,6 @@ it("requires a second signer and an explicit recipient before saving a countersi
   fireEvent.click(group.getByRole("checkbox", { name: /Lee/ }));
   expect(save).toBeDisabled();
   fireEvent.click(group.getByRole("checkbox", { name: /Jo/ }));
-  expect(save).toBeEnabled();
-  fireEvent.change(screen.getByLabelText(s("notify")), { target: { value: "finish" } });
-  expect(save).toBeDisabled();
-  fireEvent.click(within(screen.getByRole("group", { name: s("cc") })).getByRole("checkbox", { name: /Ada/ }));
   expect(save).toBeEnabled();
   fireEvent.click(save);
   await waitFor(() =>
@@ -320,8 +303,6 @@ it("requires a second signer and an explicit recipient before saving a countersi
               name: "Finance review",
               mode: "all",
               reviewers: ["Lee", "Jo"],
-              cc: ["Ada"],
-              notify: "finish",
             }),
           ],
         },
@@ -531,10 +512,10 @@ it.each(["zh-CN", "en"] as const)("shows only scheduled rows while retaining ove
     </QueryClientProvider>,
   );
   const s = (key: string) => translate(locale, "monthlyForms.studio." + key);
-  expect(await screen.findByText(baseRow.title)).toBeVisible();
+  expect(await screen.findAllByRole("button", { name: s("manualEdit") })).toHaveLength(2);
+  expect(screen.queryByText(baseRow.title)).not.toBeInTheDocument();
   expect(screen.queryByText(s("nowPeriod"))).not.toBeInTheDocument();
-  expect(screen.getAllByRole("button", { name: s("composeForPeriod") })).toHaveLength(2);
-  expect(screen.getByRole("button", { name: s("manualEdit") })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: s("composeForPeriod") })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: s("manualCreate") }));
   const from = screen.getByLabelText(s("manualFrom"));
   const to = screen.getByLabelText(s("manualTo"));
@@ -547,7 +528,8 @@ it.each(["zh-CN", "en"] as const)("shows only scheduled rows while retaining ove
   expect(screen.getByRole("button", { name: translate(locale, "budgetCycles.preview") })).toBeDisabled();
   fireEvent.click(screen.getByRole("button", { name: translate(locale, "monthlyForms.cancel") }));
   expect(screen.queryByText(s("nowPeriod"))).not.toBeInTheDocument();
-  expect(screen.getByText(baseRow.title)).toBeVisible();
+  expect(screen.queryByText(baseRow.title)).not.toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: s("manualEdit") })).toHaveLength(2);
   expect(cycle.save).not.toHaveBeenCalled();
 });
 
@@ -689,7 +671,7 @@ it("links the latest matching approval flow without carrying the previous form t
 it("keeps zero gateway amounts, pool contributions and expense descriptions distinct in a plan", async () => {
   const s = mountTask("plans", {}, "zh-CN");
   fireEvent.click(await screen.findByRole("button", { name: s("newplan") }));
-  fireEvent.change(screen.getByLabelText(s("name")), { target: { value: "Operations" } });
+  fireEvent.change(screen.getByLabelText(s("optionName")), { target: { value: "Operations" } });
   fireEvent.change(screen.getByLabelText(s("label") + " 1"), { target: { value: "Gateway" } });
   fireEvent.change(screen.getByLabelText(s("label") + " 2"), { target: { value: "Receipt only" } });
   const amounts = screen.getAllByLabelText(s("usd"));
@@ -697,7 +679,7 @@ it("keeps zero gateway amounts, pool contributions and expense descriptions dist
   fireEvent.change(amounts[1], { target: { value: "0" } });
   fireEvent.change(screen.getAllByLabelText(s("reimbursement_text"))[1], { target: { value: "Receipt required" } });
   fireEvent.click(screen.getAllByLabelText(s("def"))[1]);
-  const save = screen.getByRole("button", { name: s("saveConfig") });
+  const save = screen.getByRole("button", { name: s("saveOptions") });
   expect(save).toBeEnabled();
   fireEvent.click(screen.getByLabelText(s("poolOpt")));
   expect(save).toBeDisabled();
@@ -805,7 +787,7 @@ it("separates personal preview from a change and blocks a limit below settled us
     flow_name: "Manager review",
     path: [
       { name: "Budget", mode: "all", reviewers: 2, approver_names: ["Sensitive name"] },
-      { name: "Check", mode: "single", reviewers: 1, approver_names: ["Lee"], cc_names: ["Jo"], notify: "finish" },
+      { name: "Check", mode: "single", reviewers: 1, approver_names: ["Lee"] },
     ],
   });
   const s = mountTask("mine", { rows: [current] }, "en", { form: issuedForm, user: "Ada" });
@@ -824,7 +806,6 @@ it("separates personal preview from a change and blocks a limit below settled us
   expect(screen.getByText("Engineering use")).toBeInTheDocument();
   fireEvent.click(preview);
   await screen.findByText("Manager review");
-  expect(screen.getByText(/Jo/)).toBeInTheDocument();
   expect(screen.queryByText(/Sensitive name/)).not.toBeInTheDocument();
   expect(api.preview).toHaveBeenCalledWith(
     "sample",
@@ -1241,4 +1222,72 @@ it("shows survey responses without archive approvals or credit controls", async 
   expect(screen.queryByRole("button", { name: s("archive") })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: s("preflight") })).not.toBeInTheDocument();
   expect(api.operate).not.toHaveBeenCalled();
+});
+
+/** 验证成功回执准确指出操作对象，缺失类型及个人审批不误报为团队上限已变动。纯函数无需清理。 */
+it("separates request receipts from completed configuration changes", () => {
+  expect(operationNotice({ action: "template", kind: "audience" })).toBe("audienceSaved");
+  expect(operationNotice({ action: "template", kind: "plan" })).toBe("groupSaved");
+  expect(operationNotice({ action: "template", kind: "flow" })).toBe("flowSaved");
+  expect(operationNotice({ action: "remove_template" })).toBe("presetDeleted");
+  expect(operationNotice({ action: "submit", kind: "department" })).toBe("teamSubmitted");
+  expect(operationNotice({ action: "pool_policy" })).toBe("ceilingSaved");
+  expect(operationNotice({ action: "submit", kind: "increase" })).toBe("saved");
+  expect(operationNotice({})).toBe("saved");
+});
+
+/** 只有团队申请权时，检查可发起和暂停两种入口，禁止看到金额或请求趋势。只替换网络响应，统一卸载工作区。 */
+it("offers increases without querying team balances or trends", async () => {
+  const s = mountTask(
+    "pools",
+    {
+      pool_requests: [
+        { team: "dev", name: "Engineering", request_block: "" },
+        { team: "ops", name: "Operations", request_block: "inactive" },
+      ],
+    },
+    "en",
+    {
+      org: { ...org, permissions: ["pool.request"], grants: [{ action: "pool.request", team_ids: [] }] },
+    },
+  );
+  const choose = await screen.findByRole("combobox", { name: s("team") });
+  expect(screen.getByText(s("requestOnly"))).toBeVisible();
+  const request = screen.getByRole("button", { name: s("requestTeam") });
+  expect(request).toBeEnabled();
+  expect(screen.queryByText(s("trend_available"))).not.toBeInTheDocument();
+  fireEvent.change(choose, { target: { value: "ops" } });
+  // 切换团队会卸载旧对话框，以免误用上一团队的金额或备注。重新查找当前按钮。
+  expect(screen.getByRole("button", { name: s("requestTeam") })).toBeDisabled();
+  expect(screen.getByText(s("raiseNoPlan"))).toBeVisible();
+  expect(api.poolHistory).not.toHaveBeenCalled();
+});
+
+/** 空周期内只有固定配置，未生效不得标作可分配金额。空历史不显示趋势图，测试结束后清理查询。 */
+it("keeps a future ceiling distinct from spendable balance", async () => {
+  api.poolHistory.mockResolvedValue({ trend: [] });
+  const s = mountTask(
+    "pools",
+    {
+      pools: [
+        {
+          team: "dev",
+          name: "Engineering",
+          mode: "fixed",
+          active: false,
+          count: 0,
+          assigned: 0,
+          available: 300,
+          fixed: 300,
+          base: 300,
+          extra: 0,
+          end,
+        },
+      ],
+    },
+    "zh-CN",
+  );
+  expect(await screen.findByText(s("fixedPending", { n: "$300" }))).toBeVisible();
+  expect(screen.queryByText(s("trend_available"))).not.toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByText(s("poolTrend"))).not.toBeInTheDocument());
 });

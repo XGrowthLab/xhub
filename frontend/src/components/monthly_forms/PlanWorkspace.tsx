@@ -20,7 +20,8 @@ import { PlanResources } from "./PlanResources";
 import BudgetCyclesPanel from "@/components/budget_cycles/BudgetCyclesPanel";
 import { MonthlyErrorNotice } from "./MonthlyControls";
 import { MonthlyEmptyState } from "./MonthlyLayout";
-import { PlanIndex, planAudience } from "./PlanIndex";
+import { PlanIndex } from "./PlanIndex";
+import { PlanAudience, PlanHeading } from "./PlanPresentation";
 import { DraftCapacity, PlanOptions } from "./TeamPlans";
 import { BundleShelf } from "./BundleShelf";
 import { AudiencePreview, LifecycleActions } from "./Lifecycle";
@@ -42,7 +43,7 @@ export function AllowanceLedger({ org, token, user, personal = false }: Scope & 
   const [open, toggle] = useState(false);
   return (
     <>
-      <Button variant="outline" size="sm" onClick={() => toggle(true)}>
+      <Button variant="outline" onClick={() => toggle(true)}>
         <Wallet />
         {s(personal ? "myLedger" : "orgLedger")}
       </Button>
@@ -92,7 +93,7 @@ export function PlanWorkspace({
     else setPlan(id);
   }
   const [editor, edit] = useState<Editor>();
-  const [resource, show] = useState<"bundles" | "periods" | "options">();
+  const [resource, show] = useState<"bundles" | "people" | "periods" | "options">();
   const [notice, notify] = useState("");
   const [review, preview] = useState<{ id: string; revision: number }>();
   const [busy, setBusy] = useState(false);
@@ -245,20 +246,21 @@ export function PlanWorkspace({
           open={open}
           create={create ? () => compose({}) : undefined}
           library={create ? () => show("bundles") : undefined}
+          people={create ? () => show("people") : undefined}
           schedule={org.can_manage_roles ? () => show("periods") : undefined}
           options={canPlan ? () => show("options") : undefined}
         />
       </div>
       {selection && (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Button variant="ghost" size="sm" onClick={() => open("")}>
+          <Button variant="outline" onClick={() => open("")}>
             <ArrowLeft />
             {s("backPlans")}
           </Button>
           {form && issued && (
             <div className="flex flex-wrap gap-2">
               <AllowanceLedger org={org} token={token} user={user} />
-              <Button variant="outline" size="sm" onClick={() => inspect("")}>
+              <Button variant="outline" onClick={() => inspect("")}>
                 <ClipboardList />
                 {s("viewGrant")}
               </Button>
@@ -288,11 +290,11 @@ export function PlanWorkspace({
         <>
           <section className="space-y-4 rounded-2xl border bg-card p-4 shadow-sm sm:p-5">
             <header className="flex flex-wrap items-start justify-between gap-3">
-              <div className="min-w-0 space-y-1">
-                <h2 className="break-words text-lg font-semibold [overflow-wrap:anywhere]">{form.title}</h2>
-                <p className="text-sm text-muted-foreground">
-                  {planAudience(form, org, s)} · {t("monthlyForms.status." + state)}
-                </p>
+              <div className="min-w-0 space-y-3">
+                <h2 className="text-lg" aria-label={form.title}>
+                  <PlanHeading title={form.title} linked={!!form.linked} state={state} />
+                </h2>
+                <PlanAudience form={form} org={org} />
               </div>
               {!frozen && (
                 <div className="flex flex-wrap gap-2">
@@ -320,15 +322,13 @@ export function PlanWorkspace({
                 {form.description}
               </p>
             )}
-            {form.audience_limited && (
-              <p className="text-sm text-muted-foreground">{t("monthlyForms.audienceLimited")}</p>
-            )}
             <PlanDates form={form} />
             <PlanOptions options={form.options} defaultID={form.default_option_id} />
             {form.status === "published" &&
               actions.includes("form.publish") &&
               (!form.linked || org.can_manage_roles) && (
                 <LifecycleActions
+                  canEdit={actions.includes("form.write")}
                   key={form.id}
                   form={form}
                   now={now}
@@ -441,7 +441,7 @@ export function PlanWorkspace({
                       busy ||
                       !!(form.linked && (checks.isError || checks.isFetching || checks.isPending)) ||
                       !!form.clashes?.length ||
-                      !!(form.studio && form.linked && !form.default_option_id) ||
+                      !!(form.studio && !form.default_option_id) ||
                       form.preview?.length === 0
                     }
                     onClick={publish}
@@ -516,41 +516,43 @@ export function PlanWorkspace({
   );
 }
 
-/** 管理详情并列展示表单的填报时间和用额范围。沿用发布时的规则，不能把旧方案误标为自动发放；独立问卷无额度日期。 */
+/** 方案详情按 form 快照分列开放、截止和可选的用额时间，返回北京时间。
+ * 旧发放模式仍明确展示，纯问卷不重复解释用途，也不显示占位用额日期。 */
 function PlanDates({ form }: { form: MonthlyForm }) {
   const { s, date } = useStudioText();
   const delivery = planDelivery(form);
   return (
-    <dl className="grid gap-3 rounded-xl bg-muted/40 p-3 text-sm lg:grid-cols-2">
-      <div>
-        <dt className="flex items-center gap-1.5 text-muted-foreground">
-          <CalendarClock className="size-4" />
-          {s("collectTime")}
-        </dt>
-        <dd className="mt-1.5 font-medium tabular-nums">
-          {date(form.opens_at)} — {date(form.closes_at)}
-        </dd>
-      </div>
-      <div>
-        <dt className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
-          <Wallet className="size-4" />
-          {s(form.linked ? "planTime" : "standalone")}
-          {delivery && (
-            <span className="rounded-md bg-background px-2 py-0.5 text-xs font-semibold text-foreground">
-              {s(delivery)}
-            </span>
-          )}
-        </dt>
-        <dd className="mt-1.5 font-medium tabular-nums">
-          {form.linked ? (
-            <>
-              {date(form.period_start)} — {date(form.period_end)}
-            </>
-          ) : (
-            s("noGrant")
-          )}
-        </dd>
-      </div>
+    <dl className="flex flex-wrap gap-x-10 gap-y-3 rounded-xl bg-muted/40 px-4 py-3 text-sm">
+      {(
+        [
+          ["openFrom", form.opens_at],
+          ["respondBy", form.closes_at],
+        ] as const
+      ).map(([label, time]) => (
+        <div key={label}>
+          <dt className="flex items-center gap-1.5 text-muted-foreground">
+            <CalendarClock className="size-4" aria-hidden />
+            {s(label)}
+          </dt>
+          <dd className="mt-1.5 font-semibold tabular-nums">{date(time)}</dd>
+        </div>
+      ))}
+      {form.linked && (
+        <div>
+          <dt className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
+            <Wallet className="size-4" aria-hidden />
+            {s("planTime")}
+            {delivery && (
+              <span className="rounded-md bg-background px-2 py-0.5 text-xs font-semibold text-foreground">
+                {s(delivery)}
+              </span>
+            )}
+          </dt>
+          <dd className="mt-1.5 font-semibold tabular-nums">
+            {date(form.period_start)} — {date(form.period_end)}
+          </dd>
+        </div>
+      )}
     </dl>
   );
 }

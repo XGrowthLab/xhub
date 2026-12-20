@@ -5,13 +5,18 @@ import (
 	"time"
 )
 
-// TestMonthlyReviewWindow 模拟真实截止点、独立业务时钟和旧表，验证收集期不可代填、过期不开放，纯内存无需清理。
+// TestMonthlyReviewWindow 模拟真实截止点、独立业务时钟和旧表，验证开放前禁止代改、开放后允许、额度生效后禁止，纯内存无需清理。
 func TestMonthlyReviewWindow(t *testing.T) {
 	now := time.Now()
-	f := MonthlyForm{Studio: true, Status: "published", ClosesAt: now, PeriodEnd: now.Add(time.Hour), Linked: true}
-	if supplementWindow(&f, now.Add(-time.Second), now) || !supplementWindow(&f, now, now) || supplementWindow(&f, now, f.PeriodEnd) {
+	f := MonthlyForm{Studio: true, Status: "published", OpensAt: now.Add(-time.Hour), ClosesAt: now, PeriodEnd: now.Add(time.Hour), Linked: true}
+	if supplementWindow(&f, f.OpensAt.Add(-time.Second), now) || !supplementWindow(&f, f.OpensAt, now) || !supplementWindow(&f, now.Add(-time.Second), now) || !supplementWindow(&f, now, now) || supplementWindow(&f, now, f.PeriodEnd) {
 		t.Fatal("补录截止或期末边界错误")
 	}
+	f.AutoPublisher, f.PeriodStart = "publisher", now.Add(time.Minute)
+	if supplementWindow(&f, now, f.PeriodStart) || !supplementWindow(&f, now, f.PeriodStart.Add(-time.Second)) {
+		t.Fatal("生效时刻必须转入改选审批")
+	}
+	f.AutoPublisher = ""
 	f.Linked = false
 	if !supplementWindow(&f, now, f.PeriodEnd) {
 		t.Fatal("独立问卷无额度期末")
@@ -52,5 +57,20 @@ func TestStudioBatchExecution(t *testing.T) {
 	ticket.Payload.Rows = nil
 	if batchOutcomeFor(ticket, rows, h) != nil {
 		t.Fatal("无行摘要不应暴露执行状态")
+	}
+}
+
+// TestMonthlyEntryTeamAccess 输入一组分开授权的查看与导出权限，校验草稿无逐行控制、固定名单不可越权，空范围不扩权。无持久化。
+func TestMonthlyEntryTeamAccess(t *testing.T) {
+	a := monthlyAccess{Grants: []MonthlyGrant{{Action: "entry.read", TeamIDs: []string{"a"}}, {Action: "entry.export", TeamIDs: []string{"b"}}}}
+	f := MonthlyForm{Status: "draft", Studio: true}
+	if len(a.formPermissions(&f)) != 0 {
+		t.Fatal("草稿误向答卷读取者开放")
+	}
+	f.Status = "published"
+	possible := a.formPermissions(&f)
+	got := a.restrictEntryTeams(possible, []string{"a"})
+	if len(got) != 1 || got[0] != "entry.read" || len(a.restrictEntryTeams(possible, nil)) != 0 || len(possible) != 2 {
+		t.Fatalf("跨动作或空团队错误授权：%v", got)
 	}
 }

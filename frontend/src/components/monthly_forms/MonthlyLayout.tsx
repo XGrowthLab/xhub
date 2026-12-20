@@ -53,24 +53,31 @@ export function MonthlyNavigation({
 }
 
 /** 统一月度填报、收集、审批、授权和额度的空结果。接收装饰图标、已翻译的标题、说明和可选操作，
- * 返回响应式空态；调用方须先排除加载与请求失败，只有获得相应权限时才传入操作。 */
+ * 返回响应式空态。嵌在已有面板内时传入 embedded 共用边框与阴影；调用方先排除加载、失败及无权限操作。 */
 export function MonthlyEmptyState({
   icon: Icon,
+  embedded = false,
   title,
   description,
   action,
 }: {
   icon: LucideIcon;
+  embedded?: boolean;
   title: string;
   description?: string;
   action?: ReactNode;
 }) {
   return (
-    <div className="flex min-w-0 flex-col items-center rounded-xl border bg-card px-5 py-9 text-center sm:py-12">
+    <div
+      className={cn(
+        "flex min-w-0 flex-col items-center px-5 py-9 text-center sm:py-12",
+        !embedded && "rounded-2xl border bg-card shadow-sm",
+      )}
+    >
       <div className="mb-4 grid size-12 place-items-center rounded-2xl bg-sky-50 text-sky-700 ring-1 ring-inset ring-sky-100 dark:bg-sky-400/10 dark:text-sky-300 dark:ring-sky-300/15">
         <Icon aria-hidden className="size-6" strokeWidth={1.7} />
       </div>
-      <p className="text-base font-semibold tracking-tight text-foreground">{title}</p>
+      <p className="text-sm font-medium leading-6 text-muted-foreground">{title}</p>
       {description && <p className="mt-1.5 max-w-md text-sm leading-6 text-muted-foreground">{description}</p>}
       {action && <div className="mt-5">{action}</div>}
     </div>

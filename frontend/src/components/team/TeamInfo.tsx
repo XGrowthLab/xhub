@@ -1,4 +1,4 @@
-import { QuotaContextLinks } from "@/components/monthly_forms/QuotaContextLinks";
+import { QuotaContextLinks, TeamLimitSummary } from "@/components/monthly_forms/QuotaContextLinks";
 import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
 import useCan from "@/app/(dashboard)/hooks/useCan";
 import { organizationKeys, useOrganizations } from "@/app/(dashboard)/hooks/organizations/useOrganizations";
@@ -788,8 +788,10 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
     setMemberToDelete(null);
   };
 
-  // 月度托管团队的上限由部门池统一更新，编辑名称、模型或速率时也不能带回旧上限。
-  const monthlyBudget = ["plan", "fixed"].includes(teamData?.team_info?.cycle_mode ?? "");
+  // 组织团队共用额度池管理上限。无所属组织的独立团队没有额度池，保留原预算设置入口。
+  const poolTeam = teamData?.team_info;
+  const monthlyBudget = Boolean(poolTeam?.organization_id || poolTeam?.cycle_mode);
+  /** 编辑团队时接收已校验的目录字段并提交允许修改的属性。托管上限不随普通编辑回写，失败时保留表单。 */
   const handleTeamUpdate = async (values: any) => {
     try {
       if (!accessToken) return;
@@ -802,7 +804,7 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
         return v;
       };
 
-      // 组织管理员分配团队额度；平台管理员另可修改模型与状态，团队管理员编辑资料和成员额度。
+      // 平台管理员可修改模型与状态，团队管理员编辑资料和成员额度，组织团队上限由额度池统一写入。
       const updateData: Record<string, unknown> = {
         team_id: teamId,
         team_alias: values.team_alias,
@@ -899,11 +901,10 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
               <DirectoryFormSection section="limits">
                 <QuotaGuide scope="team" />
 
-                {monthlyBudget && (
-                  <p role="note" className="text-sm text-primary">
-                    {t("monthlyForms.studio.monthlyManaged")}
-                  </p>
-                )}
+                {monthlyBudget && poolTeam ? (
+                  <TeamLimitSummary token={accessToken} org={poolTeam.organization_id} team={teamId}
+                    mode={poolTeam.cycle_mode} limit={poolTeam.max_budget} />
+                ) : (
                 <FormField control={form.control} name="max_budget" label={t("Max Budget (USD)")}>
                   {({ ref, value, ...field }) => (
                     <NumericalInput
@@ -912,10 +913,11 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
                       value={value ?? ""}
                       step={0.01}
                       precision={2}
-                      disabled={monthlyBudget || !(is_proxy_admin || is_org_admin || isOrgAdminForTeam)}
+                      disabled={!(is_proxy_admin || is_org_admin || isOrgAdminForTeam)}
                     />
                   )}
                 </FormField>
+                )}
 
                 <div className="grid gap-4 sm:grid-cols-2">
                   {(["rpm_limit", "tpm_limit"] as const).map((name) => (

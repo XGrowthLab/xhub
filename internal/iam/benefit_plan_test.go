@@ -127,3 +127,22 @@ func TestBenefitUpgradeLegacy(t *testing.T) {
 	_, err = f.db.MonthlyBenefits(ctx, f.admin, form.ID)
 	monthlyAssertError(t, err, "monthly_not_open", "form_id")
 }
+
+// TestMonthlyDefaultWindow 验证只有未截止、未作废、未绑定额度且没有默认项的已发布工作台问卷能补设一次。
+// 使用内存快照检查截止边界、重复设置及额度方案，测试后无需清理。
+func TestMonthlyDefaultWindow(t *testing.T) {
+	now := time.Now()
+	f := MonthlyForm{Status: "published", Studio: true, ClosesAt: now.Add(time.Hour)}
+	if !lifecycleAllowed(&f, "set_default", now) || lifecycleAllowed(&f, "set_default", f.ClosesAt) {
+		t.Fatal("未按截止边界判断旧问卷默认项")
+	}
+	for _, modify := range []func(*MonthlyForm){
+		func(x *MonthlyForm) { x.Linked = true }, func(x *MonthlyForm) { x.Studio = false }, func(x *MonthlyForm) { x.Status = "draft" }, func(x *MonthlyForm) { x.Voided = true }, func(x *MonthlyForm) { x.DefaultOptionID = "a" },
+	} {
+		copy := f
+		modify(&copy)
+		if lifecycleAllowed(&copy, "set_default", now) {
+			t.Fatal("不应允许重设默认项")
+		}
+	}
+}

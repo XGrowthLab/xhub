@@ -70,7 +70,7 @@ func (db *DB) createMonthlySnapshot(ctx context.Context, by Actor, formID, kind 
 		if f.Voided || f.Status != "published" {
 			return monthlyError("monthly_not_open", "status")
 		}
-		entries, err := monthlyEntriesFor(s, f, a, action, false)
+		entries, err := monthlyEntriesFor(s, f, a, action, false, db.BudgetCycleNow())
 		if err != nil {
 			return err
 		}

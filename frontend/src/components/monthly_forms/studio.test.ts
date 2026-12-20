@@ -25,16 +25,16 @@ import type { Operations } from "./studio";
 import type { MonthlyOrganization } from "./types";
 
 describe("cycle studio", () => {
-  /** 验证收件箱的首屏选择只依据后台授权的单据，自己的申请、抄送均不能伪装成待审批。数据全部为内存快照。 */
-  it("prioritizes actual votes then active requests and distinguishes read-only copies", () => {
+  /** 验证收件箱的首屏选择只依据后台授权的单据，自己的申请和已处理记录不能伪装成待审批。数据全部为内存快照。 */
+  it("prioritizes actual votes then active requests and keeps completed reviews separate", () => {
     const own = { state: "pending", mine: true, payload: {} } as Ticket;
-    const copy = { copied: true, payload: {} } as Ticket;
+    const past = { state: "applied", payload: {} } as Ticket;
     expect(inboxStart([], false)).toBe("total");
     expect(inboxStart([], true)).toBe("vote");
-    expect(inboxStart([copy], false)).toBe("cc");
-    expect(inboxStart([copy, own], true)).toBe("mine");
-    expect(inboxStart([copy, own, { ...copy, can_vote: true }], true)).toBe("vote");
-    expect(inboxStart([{ ...copy, copied: false }], true)).toBe("total");
+    expect(inboxStart([past], false)).toBe("total");
+    expect(inboxStart([past, own], true)).toBe("mine");
+    expect(inboxStart([past, own, { ...past, can_vote: true }], true)).toBe("vote");
+    expect(inboxStart([past], true)).toBe("total");
   });
   /** 构造会签代投和或签拒绝，验证按授权主体扣减已表决人员，改派、前一节点不影响当前待处理人。无需数据库清理。 */
   it("does not ask a principal who voted by proxy or declined to act twice", () => {
@@ -71,7 +71,7 @@ describe("cycle studio", () => {
     expect(issueReason("cycle_waiting")).toBe("why_cycle_waiting");
     expect(issueReason("raw log")).toBe("why_failure");
   });
-  /** 第一票同意前方可选择提额金额。只读抄送人、改选审批和后续会签人均不可改额，不写后台。 */
+  /** 第一票同意前方可选择提额金额。未获投票权的人、改选审批和后续会签人均不可改额，不写后台。 */
   it("locks partial increases on the first approval", () => {
     const draft = { kind: "increase", can_vote: true, payload: {} } as Ticket;
     expect(canChooseIncrease(draft)).toBe(true);
@@ -85,18 +85,16 @@ describe("cycle studio", () => {
     ).toBe(false);
   });
   /** 比较审批路径的增删、顺序与人员变化。输入固定配置，切换预览不修改原审批快照。 */
-  it("flags reviewer, name, CC and step changes", () => {
+  it("flags reviewer, name and step changes", () => {
     const first = {
       mode: "all",
       name: "First",
       reviewers: ["1", "2"],
-      cc: [],
-      notify: "enter",
       lead: false,
     };
     expect(changedSteps([first], [{ ...first }])).toEqual([]);
     expect(changedSteps([first, first], [first])).toEqual([1]);
-    expect(changedSteps([first], [{ ...first, cc: ["2"] }, first])).toEqual([0, 1]);
+    expect(changedSteps([first], [{ ...first, reviewers: ["2"] }, first])).toEqual([0, 1]);
     expect(
       changedSteps(
         [first, first],

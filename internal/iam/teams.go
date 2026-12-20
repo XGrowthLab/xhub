@@ -271,6 +271,7 @@ type TeamInput struct {
 // 返回 *Team（*Team）：新写入的团队行。失败时为 nil；error（error）：失败原因。nil 表示这一步成功。
 // 调用：gateway/identity/handlers.go
 // 测试：activity_http_test.go、authz_test.go、permission_test.go
+// 入组时同步追加符合范围的整团队方案，已到期的不追加，名单或额度登记异常时一并回滚。
 func (db *DB) CreateTeam(ctx context.Context, by Actor, in TeamInput) (*Team, error) {
 
 	var out *Team
@@ -307,6 +308,9 @@ func (db *DB) CreateTeam(ctx context.Context, by Actor, in TeamInput) (*Team, er
 			}
 		}
 		if err := validateQuota(s, "team", t.ID); err != nil {
+			return err
+		}
+		if err := db.enrollTeamMember(s, t.ID, in.AdminUserID); err != nil {
 			return err
 		}
 		out = &t
@@ -474,8 +478,9 @@ func (db *DB) AdminUpdateTeam(ctx context.Context, by Actor, id string, status *
 			if err != nil {
 				return err
 			}
-			// 周期模式仅能在部门池内改上限。允许其他团队设置回传未改变的预算。
-			if isMonthlyTeam(current.CycleMode) && (*maxBudget == nil || current.MaxBudget == nil || **maxBudget != *current.MaxBudget) {
+			// 已经托管的三种上限都只能在额度池变更。未迁移的外部接口保持兼容，旧客户端回传相同值也允许保存。
+			changed := (*maxBudget == nil) != (current.MaxBudget == nil) || (*maxBudget != nil && current.MaxBudget != nil && **maxBudget != *current.MaxBudget)
+			if current.CycleMode != "" && changed {
 				return ErrInvalid
 			}
 			patch.MaxBudget, cols = *maxBudget, append(cols, "max_budget")
@@ -895,6 +900,7 @@ func (db *DB) ListMembers(ctx context.Context, teamID string) ([]Member, error) 
 // 返回 *Member（*Member）：新写入的成员关系。失败时为 nil；error（error）：失败原因。nil 表示这一步成功。
 // 调用：gateway/identity/members.go
 // 测试：authz_test.go、permission_test.go
+// 入组时同步追加符合范围的整团队方案，已到期的不追加，名单或额度登记异常时一并回滚。
 func (db *DB) AddMember(ctx context.Context, by Actor, teamID, email, role string) (*Member, error) {
 	if role == "" {
 		role = TeamMember
@@ -921,6 +927,9 @@ func (db *DB) AddMember(ctx context.Context, by Actor, teamID, email, role strin
 			return err
 		}
 		if err := validateQuota(s, "user", u.ID); err != nil {
+			return err
+		}
+		if err := db.enrollTeamMember(s, teamID, u.ID); err != nil {
 			return err
 		}
 		out = Member{UserID: u.ID, Email: u.Email, Name: u.Name, Role: role, Status: u.Status, MaxBudget: u.MaxBudget, Spend: u.Spend, RPMLimit: u.RPMLimit, TPMLimit: u.TPMLimit}

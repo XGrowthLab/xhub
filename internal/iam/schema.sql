@@ -461,6 +461,8 @@ ALTER TABLE monthly_entries ADD COLUMN IF NOT EXISTS verified boolean NOT NULL D
 CREATE TABLE IF NOT EXISTS cycle_templates (
  id text PRIMARY KEY, org text NOT NULL REFERENCES organizations(id) ON DELETE CASCADE, kind text NOT NULL, name text NOT NULL,
  version bigint NOT NULL, spec jsonb NOT NULL, UNIQUE(org,kind,name,version));
+-- 仅管理页和新选择忽略已删除的选项与名单。保留原版本供独立方案、已保存的组合和审计读取。
+ALTER TABLE cycle_templates ADD COLUMN IF NOT EXISTS archived boolean NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS cycle_links (
  org text NOT NULL REFERENCES organizations(id) ON DELETE CASCADE, trigger_name text NOT NULL,
  scope text NOT NULL, template_id text NOT NULL REFERENCES cycle_templates(id) ON DELETE CASCADE, PRIMARY KEY(org,trigger_name,scope));

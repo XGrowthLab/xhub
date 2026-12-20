@@ -82,7 +82,7 @@ func (db *DB) DeleteDirectoryGroup(ctx context.Context, connectionID, id string)
 		if _, err := s.ID(id).Delete(&DirectoryGroup{}); err != nil {
 			return err
 		}
-		if err := reconcileDirectory(ctx, s, c, ""); err != nil {
+		if err := db.reconcileDirectory(ctx, s, c, ""); err != nil {
 			return err
 		}
 		if _, err := s.Exec("UPDATE directory_connections SET revision=revision+1 WHERE id=?", connectionID); err != nil {

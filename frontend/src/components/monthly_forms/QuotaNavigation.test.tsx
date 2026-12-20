@@ -14,7 +14,8 @@ import { canOpenPlans, canOpenPools, canOpenPermissions, quotaHref, availableSco
 import { MemberPlans, memberScopes, memberPlanRows } from "./MemberPlans";
 import { recordsForPlan } from "./StudioPanel";
 import { IssueLog } from "./IssueLog";
-import { PlanIndex, planAudience, visiblePlans } from "./PlanIndex";
+import { PlanIndex, visiblePlans } from "./PlanIndex";
+import { planAudience } from "./PlanPresentation";
 import { PlanResources } from "./PlanResources";
 import { draftOptions } from "./MonthlyFormEditor";
 import type { Dispatch, Template, Operations, Ticket } from "./studio";
@@ -119,7 +120,6 @@ function receipt(form: string): Ticket {
     created_at: start,
     end,
     mine: false,
-    copied: false,
     can_vote: false,
     can_manage: false,
     payload: { template_name: "flow", version: 2, index: 0, applicant: "u", old: 0, delta: 1, accepted: 1 },
@@ -228,13 +228,13 @@ it("rechecks the parent team link after identity changes and hides it on failure
     "href",
     "/ui/teams?organization_id=org&pool=d",
   );
-  expect(screen.queryByText("Plan templates")).not.toBeInTheDocument();
+  expect(screen.queryByText("Plan management")).not.toBeInTheDocument();
   api.navigation.mockRejectedValueOnce(new Error("unavailable"));
   change(<QuotaContextLinks token="two" org="org" team="d" fromProject />);
   await waitFor(() => expect(api.navigation).toHaveBeenCalledWith("two"));
   expect(screen.queryAllByRole("link")).toHaveLength(0);
   change(<QuotaContextLinks token="three" org="org" />);
-  expect(await screen.findByRole("link", { name: "Plan templates" })).toHaveAttribute(
+  expect(await screen.findByRole("link", { name: "Plan management" })).toHaveAttribute(
     "href",
     "/ui/quota-plans?organization_id=org",
   );
@@ -302,12 +302,18 @@ it("orders actionable plans and limits labels to the visible audience", () => {
   expect(visiblePlans(all, org, when, { term: "开", filter: "open" })).toEqual([open]);
   expect(visiblePlans(all, org, when, { term: " alpha ", filter: "closed" })).toEqual([closed]);
   expect(visiblePlans(all, org, when, { term: "missing", filter: "" })).toEqual([]);
-  const translate = (key: string, vars?: Record<string, number | string>) =>
-    [key, vars?.team, vars?.n].filter(Boolean).join("-");
-  expect(planAudience(draft, org, translate)).toBe("teamSubset-开发-2");
-  expect(planAudience(plan({ team_ids: ["secret"], audience_limited: true }), org, translate)).toBe("visibleScope");
-  expect(planAudience(plan({ team_ids: [] }), org, translate)).toBe("everyTeam");
-  expect(planAudience(plan({ team_ids: [], user_ids: ["me"] }), org, translate)).toBe("bundlePeople-1");
+  expect(planAudience(draft, org)).toEqual({ teams: ["开发"], label: "bundlePeople", count: 2 });
+  expect(planAudience(plan({ team_ids: ["secret"], audience_limited: true }), org)).toEqual({
+    teams: [],
+    label: "visibleScope",
+    count: undefined,
+  });
+  expect(planAudience(plan({ team_ids: [], participant_count: undefined }), org).label).toBe("everyTeam");
+  expect(planAudience(plan({ team_ids: [], user_ids: ["me"] }), org)).toEqual({
+    teams: [],
+    label: "bundlePeople",
+    count: 1,
+  });
   expect(all[0]).toBe(closed);
 });
 
@@ -449,8 +455,8 @@ it.each(["zh-CN", "en"] as const)("labels existing manual plans separately in th
       <PlanIndex forms={forms} org={org} now={when} open={vi.fn()} />
     </I18nProvider>,
   );
-  const automatic = locale === "en" ? /Automatic issuance/ : /自动发放时间/;
-  const legacy = locale === "en" ? /Manual confirmation/ : /旧方案需人工确认/;
+  const automatic = locale === "en" ? /Automatic issuance/ : /按期自动发放/;
+  const legacy = locale === "en" ? /manual confirmation/ : /人工确认发放/;
   expect(screen.getByRole("button", { name: /Alpha/ })).toHaveTextContent(automatic);
   expect(screen.getByRole("button", { name: /Beta/ })).toHaveTextContent(legacy);
   for (const label of [/Gamma/, /Delta/]) {

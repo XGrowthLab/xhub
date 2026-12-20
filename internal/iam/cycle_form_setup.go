@@ -36,7 +36,7 @@ func configureDraft(s *xorm.Session, a *monthlyAccess, f *MonthlyForm, in Monthl
 		if !end.Equal(in.PeriodEnd) {
 			return monthlyError("monthly_cycle_mismatch", "period_end")
 		}
-		_, err = templateCommand(s, a, StudioCommand{Action: "bind", Org: f.OrganizationID, Form: f.ID, Version: f.Revision, Template: in.PlanID, Start: &in.PeriodStart, End: &in.PeriodEnd, Until: in.DraftUntil}, now)
+		_, err = templateCommand(s, a, StudioCommand{Action: "bind", Org: f.OrganizationID, Form: f.ID, Version: f.Revision, Template: in.PlanID, Previous: in.BundleID, Start: &in.PeriodStart, End: &in.PeriodEnd, Until: in.DraftUntil}, now)
 		if err != nil {
 			return err
 		}
@@ -112,10 +112,10 @@ func saveAudience(s *xorm.Session, a *monthlyAccess, in StudioCommand) (string, 
 	if err != nil {
 		return "", err
 	}
-	if last.Version != in.Version {
+	if !presetVersionMatches(last, in.Version) {
 		return "", monthlyError("monthly_conflict", "version")
 	}
-	if ok {
+	if ok && !last.Archived {
 		if _, err = audienceScope(a, last.Spec); err != nil {
 			return "", err
 		}
@@ -170,15 +170,13 @@ func filterAudiences(s *xorm.Session, a *monthlyAccess, v *CycleStudioView) erro
 	return nil
 }
 
-// workflowNames 仅查询当前组织、已可见完整流程节点中的姓名。抄送摘要在上游已移除节点，禁止返回通讯录、邮箱或其他流程参与者。
+// workflowNames 仅查询当前组织、已可见完整流程节点中的姓名。传入工作区可见单据，返回审批人姓名表或查询错误。不返回其他成员和邮箱。
 func workflowNames(s *xorm.Session, org string, tickets []CycleTicket) (map[string]string, error) {
 	ids := map[string]bool{}
 	for _, t := range tickets {
 		for _, step := range t.Payload.Steps {
-			for _, list := range [][]string{step.Reviewers, step.CC} {
-				for _, id := range list {
-					ids[id] = true
-				}
+			for _, id := range step.Reviewers {
+				ids[id] = true
 			}
 		}
 	}

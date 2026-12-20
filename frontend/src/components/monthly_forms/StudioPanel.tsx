@@ -14,6 +14,7 @@ import { DispatchBoard } from "./DispatchBoard";
 import { MyPlan, Inbox } from "./StudioInbox";
 import { LoaderCircle, CheckCircle2 } from "lucide-react";
 
+import { PeopleLibrary } from "./PeopleLibrary";
 import { PoolDashboard } from "./PoolDashboard";
 
 /** 按选定方案派生发放台账。只使用当前身份可见、属于该方案的响应行、回执与申请。
@@ -26,6 +27,20 @@ export function recordsForPlan(data: Operations["data"], form?: string) {
     tickets: data.tickets.filter((ticket) => ticket.form === form),
     history: data.history.filter((item) => item.form === form),
   };
+}
+
+/** 将工作区已确认的请求映射到明确的操作反馈。body 为提交时的字段，不回显备注和人员。
+ * 其他操作保留通用提示，预检与批量确认由调用处另行处理。 */
+export function operationNotice(body: Record<string, unknown>) {
+  if (body.action === "remove_template") return "presetDeleted";
+  if (body.action === "pool_policy") return "ceilingSaved";
+  if (body.action === "submit" && body.kind === "department") return "teamSubmitted";
+  if (body.action === "template") {
+    if (body.kind === "audience") return "audienceSaved";
+    if (body.kind === "plan") return "groupSaved";
+    if (body.kind === "flow") return "flowSaved";
+  }
+  return "saved";
 }
 
 /** 单组织工作区。表单、批次与审批共享同一份即时快照；刷新失败时收起写入口。嵌入编辑器时可由 onPlanSaved 选用已保存的选项。回执与参数绑定，防止网络重试重复扣发。 */
@@ -48,7 +63,7 @@ export default function StudioPanel({
   org: MonthlyOrganization;
   onPlanSaved?: (id: string) => void;
   accessToken: string;
-  mode: "mine" | "collection" | "grants" | "records" | "pools" | "plans" | "approvals" | "flow" | "catalog";
+  mode: "mine" | "collection" | "grants" | "records" | "pools" | "plans" | "people" | "approvals" | "flow" | "catalog";
   form?: MonthlyForm;
   forms?: MonthlyForm[];
   user?: string;
@@ -103,7 +118,7 @@ export default function StudioPanel({
       receipt.current.body = "";
       const message = result.count
         ? translate("batchDone", { n: result.count, id: result.id.slice(0, 8) })
-        : translate("saved");
+        : translate(operationNotice(body));
       setDone(body.action === "preflight" ? "" : message);
       await cache.invalidateQueries({
         predicate: (q) =>
@@ -170,6 +185,7 @@ export default function StudioPanel({
         </section>
       )}
       {mode === "flow" && <TemplateLibrary {...ops} kind="flow" />}
+      {mode === "people" && <PeopleLibrary {...ops} />}
       {mode === "plans" && <TemplateLibrary {...ops} kind="plan" />}
       {mode === "pools" && <PoolDashboard {...ops} initialTeam={focus?.team} />}
       {mode === "records" && (

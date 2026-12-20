@@ -50,13 +50,25 @@ func movePoolWindow(s *xorm.Session, id string, start time.Time, limit float64) 
 	return nil
 }
 
+// validCeilingInput 供额度池写事务校验管理员提交的来源和互斥金额，保持累计上限为空、为零与沿用原值的差别。
+// 不访问数据库，返回 false 时外层直接拒绝请求，避免固定金额靠已批增量抵消负数。
+func validCeilingInput(in StudioCommand) bool {
+	if in.Kind == "cumulative" {
+		return in.Amount == 0 && (in.CumulativeLimit == nil || (!in.ClearLimit && budgetCycleAmount(*in.CumulativeLimit)))
+	}
+	if in.CumulativeLimit != nil || in.ClearLimit {
+		return false
+	}
+	return in.Kind == "fixed" && budgetCycleAmount(in.Amount) || in.Kind == "plan" && in.Amount == 0
+}
+
 // saveTeamPool 在工作区写事务内切换一个团队的上限来源，使用从读取快照生成的指纹防止覆盖其他管理员或新发放。
-// 恢复累计模式沿用原上限和全部累计消费；固定值及方案汇总只接管当前期，未来按组织日历刷新，绝不提高组织上限。
+// 恢复累计模式默认沿用原上限，管理员可指定新上限，保留全部累计消费。固定值及方案汇总只接管当前期，未来按组织日历刷新，绝不提高组织上限。
 func saveTeamPool(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time.Time) error {
 	if !a.Admin || !a.allows("pool.read", in.Team) {
 		return monthlyError("monthly_forbidden", "pool")
 	}
-	if (!isMonthlyTeam(in.Kind) && in.Kind != "cumulative") || !quotaText(in.Reason, 1000, true) || in.Team == "" || in.Kind != "fixed" && in.Amount != 0 {
+	if !validCeilingInput(in) || !quotaText(in.Reason, 1000, true) || in.Team == "" {
 		return monthlyError("monthly_invalid", "pool")
 	}
 	var team Team
@@ -78,18 +90,17 @@ func saveTeamPool(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time.
 		return err
 	}
 	if in.Kind == "cumulative" {
-		if isMonthlyTeam(team.CycleMode) {
-			_, err = s.Exec("UPDATE teams SET cycle_mode='cumulative',max_budget=cycle_original,cycle_original=NULL,cycle_fixed=0,spend=spend+cycle_carried,cycle_carried=0,budget_period_start=NULL,cycle_version=cycle_version+1 WHERE id=?", team.ID)
-		} else {
-			_, err = s.Exec("UPDATE teams SET cycle_mode='cumulative',cycle_version=cycle_version+1 WHERE id=?", team.ID)
+		ceiling := p.Original
+		if in.ClearLimit {
+			ceiling = nil
+		} else if in.CumulativeLimit != nil {
+			ceiling = in.CumulativeLimit
 		}
+		// 在同一锁内恢复历史消费并安装唯一上限，任一预算树校验失败会整笔回滚。
+		_, err = s.Exec(`UPDATE teams SET cycle_mode='cumulative',max_budget=?,cycle_original=NULL,cycle_fixed=0,
+            spend=spend+cycle_carried,cycle_carried=0,budget_period_start=NULL,cycle_version=cycle_version+1 WHERE id=?`, ceiling, team.ID)
 	} else {
-		var policy BudgetCyclePolicy
-		if ok, e := s.ID(in.Org).Get(&policy); e != nil {
-			return e
-		} else if !ok || !policy.Enabled {
-			return monthlyError("budget_cycle_not_ready", "period")
-		}
+		// 首次建方案前允许先保存基础设置。没有生效周期时仅保存来源，绝不提前安装可用余额。
 		limit := p.Derived + p.Extra
 		if in.Kind == "fixed" {
 			limit = in.Amount + p.Extra
@@ -300,7 +311,7 @@ func (db *DB) poolHistory(ctx context.Context, by Actor, in StudioCommand) (Stud
 	if err != nil {
 		return out, err
 	}
-	if !a.allows("pool.read", in.Team) && !a.allows("pool.request", in.Team) {
+	if !a.allows("pool.read", in.Team) {
 		return out, monthlyError("monthly_forbidden", "pool")
 	}
 	now := db.BudgetCycleNow()

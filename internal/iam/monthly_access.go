@@ -125,11 +125,15 @@ func formAction(action string) bool {
 	return strings.HasPrefix(action, "form.") || strings.HasPrefix(action, "entry.") || action == "usage.export" || action == "cycle.confirm" || action == "workflow.manage"
 }
 
-// formPermissions 返回该表单可执行的动作；管理写入要求全部范围，逐行操作允许局部范围并在查询时收窄。
+// formPermissions 根据当前身份和表单返回可能的动作列表；管理写入要求全范围，逐行动作不能借草稿查看未发布名单。
+// 发布后的指定人员表还须按实际答卷分组校验，避免未限定团队的个人名单被误作面向所有团队。
 func (a *monthlyAccess) formPermissions(f *MonthlyForm) []string {
 	out := []string{}
 	for _, action := range monthlyActions {
 		if !formAction(action) {
+			continue
+		}
+		if f.Status == "draft" && (strings.HasPrefix(action, "entry.") || action == "usage.export") && !a.Admin {
 			continue
 		}
 		if action == "form.publish" && f.Status == "draft" && f.Studio && f.Linked && !a.covers("cycle.confirm", f) {
@@ -292,6 +296,25 @@ func validateMonthlyTeams(s *xorm.Session, orgID string, ids []string) error {
 	return nil
 }
 
+// restrictEntryTeams 按已发布固定名单中实际存在的团队收窄查看与逐行动作。输入为表单快照、初步权限和名单的团队集合，
+// 返回新切片，不更改原授权。整团队方案即使尚未有新成员也保持原范围，普通员工本人答卷由读取入口单独授权。
+func (a *monthlyAccess) restrictEntryTeams(permissions, teams []string) []string {
+	out := make([]string, 0, len(permissions))
+	for _, action := range permissions {
+		if (action != "form.read" && !strings.HasPrefix(action, "entry.") && action != "usage.export") || a.allows(action, "") {
+			out = append(out, action)
+			continue
+		}
+		for _, team := range teams {
+			if a.allows(action, team) {
+				out = append(out, action)
+				break
+			}
+		}
+	}
+	return out
+}
+
 // monthlyReadForm 从当前会话读取表单和实时授权；不存在或不可达时不泄漏其组织信息。
 func monthlyReadForm(s *xorm.Session, by Actor, id string) (*MonthlyForm, *monthlyAccess, error) {
 	var f MonthlyForm
@@ -308,13 +331,21 @@ func monthlyReadForm(s *xorm.Session, by Actor, id string) (*MonthlyForm, *month
 	}
 	f.State = monthlyFormState(&f, time.Now())
 	f.Permissions = a.formPermissions(&f)
+	// 指定人员的方案允许不选团队，或团队筛选包含最终未勾选的团队，故不能只凭表单上的团队过滤器授权。
+	if f.Status == "published" && len(f.UserIDs) > 0 && !a.Admin && len(f.Permissions) > 0 {
+		var teams []string
+		if err := s.SQL("SELECT DISTINCT team_id FROM monthly_entries WHERE form_id=?", f.ID).Find(&teams); err != nil {
+			return nil, nil, err
+		}
+		f.Permissions = a.restrictEntryTeams(f.Permissions, teams)
+	}
 	var own MonthlyEntry
 	ok, err = s.Where("form_id=? AND user_id=?", f.ID, by.ID).Get(&own)
 	if err != nil {
 		return nil, nil, err
 	}
 	if ok {
-		monthlyDecorateEntry(&f, a, &own)
+		monthlyDecorateEntry(&f, a, &own, time.Now())
 		f.MyEntry = &own
 	}
 	if f.MyEntry == nil && len(f.Permissions) == 0 {
@@ -403,19 +434,19 @@ func monthlyVisibleForm(s *xorm.Session, f *MonthlyForm, a *monthlyAccess) error
 	return nil
 }
 
-// supplementWindow 使用真实填报截止和额度业务时钟判断当前能否办理补录。
+// supplementWindow 用填报开放时刻与额度业务时钟判断能否代改。收集期间代改不剥夺员工继续提交的权利。
 // 名单和写接口共用，已执行、权限和修订号另行校验，独立问卷不受虚拟的统计期末限制。
 func supplementWindow(f *MonthlyForm, now, cycleNow time.Time) bool {
 	if f.AutoPublisher != "" && !cycleNow.Before(f.PeriodStart) {
 		// 周期开始后只能申请改选，重试窗口内也不能通过补录绕开审批。
 		return false
 	}
-	return f.Status == "published" && !f.Voided && (!f.Studio || (!now.Before(f.ClosesAt) && (!f.Linked || cycleNow.Before(f.PeriodEnd))))
+	return f.Status == "published" && !f.Voided && (!f.Studio || (!now.Before(f.OpensAt) && (!f.Linked || cycleNow.Before(f.PeriodEnd))))
 }
 
-// monthlyDecorateEntry 填充答卷的有效选项和当前操作按钮；权限标志每次读取重新计算，不持久化。
-func monthlyDecorateEntry(f *MonthlyForm, a *monthlyAccess, e *MonthlyEntry) {
+// monthlyDecorateEntry 根据当前身份和额度时钟设置有效选项及可操作标记。调用方传入的行仅作返回，不持久化。
+func monthlyDecorateEntry(f *MonthlyForm, a *monthlyAccess, e *MonthlyEntry, cycleNow time.Time) {
 	monthlyEffectiveEntry(f, e)
 	e.CanSubmit = e.UserID == a.UserID && monthlyFormState(f, time.Now()) == "open"
-	e.CanSupplement = supplementWindow(f, time.Now(), time.Now()) && a.allows("entry.supplement", e.TeamID)
+	e.CanSupplement = supplementWindow(f, time.Now(), cycleNow) && a.allows("entry.supplement", e.TeamID)
 }

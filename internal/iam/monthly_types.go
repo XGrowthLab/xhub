@@ -33,6 +33,7 @@ type MonthlyGrant struct {
 
 // MonthlyFormInput 是新建或修改草稿的完整输入；所有时间为绝对时刻，Timezone 用于解释展示月份。
 type MonthlyFormInput struct {
+	BundleID        string                   `json:"bundle_id,omitempty"` // 仅复用时传入，验证选项快照来源，不在已发布表单建立依赖。
 	PlanID          string                   `json:"plan_id,omitempty"`
 	DraftUntil      *time.Time               `json:"draft_until,omitempty"`
 	Approvals       map[string]DraftApproval `json:"approvals,omitempty"`

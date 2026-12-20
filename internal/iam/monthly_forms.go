@@ -216,7 +216,8 @@ func (db *DB) UpdateDraftMonthlyForm(ctx context.Context, by Actor, id string, i
 	return db.GetMonthlyForm(ctx, by, id)
 }
 
-// PublishMonthlyForm 将草稿冻结并原子写入完整参与者快照；支持已截止历史期用于有审计的补录。
+// PublishMonthlyForm 按发布时快照写入首批名单，选整团队的方案允许后续入组时追加成员。
+// 以当前操作者、草稿 ID 和已读版本在同一事务内验证默认项，未填者不写入虚构答卷。
 // revision 必须等于当前草稿版本；参与者超限、范围失效或审计失败均保持草稿，无半份名单。
 func (db *DB) PublishMonthlyForm(ctx context.Context, by Actor, id string, revision int64) (*MonthlyForm, error) {
 	err := db.tx(ctx, func(s *xorm.Session) error {
@@ -229,6 +230,9 @@ func (db *DB) PublishMonthlyForm(ctx context.Context, by Actor, id string, revis
 		}
 		if f.Status != "draft" || f.Revision != revision {
 			return monthlyError("monthly_conflict", "revision")
+		}
+		if f.Studio && !slices.ContainsFunc(f.Options, func(o MonthlyOption) bool { return o.ID == f.DefaultOptionID && o.ID != "" }) {
+			return monthlyError("monthly_invalid", "default_option_id")
 		}
 		if err = validateMonthlyAudience(s, f); err != nil {
 			return err
@@ -304,9 +308,9 @@ func (db *DB) PublishMonthlyForm(ctx context.Context, by Actor, id string, revis
 	return db.GetMonthlyForm(ctx, by, id)
 }
 
-// monthlyEntriesFor 查询单个动作允许的参与者范围；selfFallback 仅用于普通查看，导出禁止自动增加本人例外。
+// monthlyEntriesFor 按传入额度时钟计算操作边界并查询单个动作允许的参与者范围；selfFallback 仅用于普通查看，导出禁止自动增加本人例外。
 // 返回完整允许范围，最多一万人，空范围返回空数组而不是全组织；身份和部门使用发布时快照。
-func monthlyEntriesFor(s *xorm.Session, f *MonthlyForm, a *monthlyAccess, action string, selfFallback bool) ([]MonthlyEntry, error) {
+func monthlyEntriesFor(s *xorm.Session, f *MonthlyForm, a *monthlyAccess, action string, selfFallback bool, cycleNow time.Time) ([]MonthlyEntry, error) {
 	all, ids := a.scope(action)
 	rows := []MonthlyEntry{}
 	if !all && len(ids) == 0 && !selfFallback {
@@ -342,7 +346,7 @@ func monthlyEntriesFor(s *xorm.Session, f *MonthlyForm, a *monthlyAccess, action
 		}
 	}
 	for i := range rows {
-		monthlyDecorateEntry(f, a, &rows[i])
+		monthlyDecorateEntry(f, a, &rows[i], cycleNow)
 		if plan, ok := applied[rows[i].UserID]; ok {
 			rows[i].AppliedOptionID = plan
 			rows[i].CanSupplement = false
@@ -368,7 +372,7 @@ func (db *DB) ListMonthlyEntries(ctx context.Context, by Actor, id string) ([]Mo
 	if err != nil {
 		return nil, err
 	}
-	return monthlyEntriesFor(s, f, a, "entry.read", true)
+	return monthlyEntriesFor(s, f, a, "entry.read", true, db.BudgetCycleNow())
 }
 
 // SubmitMonthlyEntry 保存本人选择；服务端会话决定 userID，输入不能替他人作答，截止点及版本均在锁内检查。
@@ -377,7 +381,7 @@ func (db *DB) SubmitMonthlyEntry(ctx context.Context, by Actor, id, optionID str
 	return db.saveMonthlyEntry(ctx, by, id, by.ID, optionID, "", revision, false)
 }
 
-// SupplementMonthlyEntry 为授权范围内成员补录；reason 必填且保留前后状态，截止后仍允许补录。
+// SupplementMonthlyEntry 为授权团队成员代改选项；传入表单、成员、选项、原因与修订号，收集期间和截止后未生效时均可办理。
 // 不要求员工本人在线，返回更新后的答卷；操作权限独立于查看、导出及旧预算权限。
 func (db *DB) SupplementMonthlyEntry(ctx context.Context, by Actor, id, userID, optionID, reason string, revision int64) (*MonthlyEntry, error) {
 	return db.saveMonthlyEntry(ctx, by, id, userID, optionID, reason, revision, true)
@@ -408,7 +412,7 @@ func (db *DB) saveMonthlyEntry(ctx context.Context, by Actor, id, userID, option
 			if !a.allows("entry.supplement", e.TeamID) {
 				return monthlyError("monthly_forbidden", "entry.supplement")
 			}
-			// V2 在截止前由员工自行提交，历史表单保留原有代填能力。
+			// 从开放时刻起可以代改。员工仍可凭新版本自行重填；额度生效后统一走审批。
 			if !supplementWindow(f, time.Now(), db.BudgetCycleNow()) {
 				return monthlyError("monthly_supplement_closed", "closes_at")
 			}
@@ -470,7 +474,7 @@ func (db *DB) saveMonthlyEntry(ctx context.Context, by Actor, id, userID, option
 		if err = writeAudit(s, by, Audit{Action: "monthly.entry." + source, ObjectType: "monthly_entry", ObjectID: id + ":" + userID, TeamID: e.TeamID, Detail: map[string]any{"organization_id": f.OrganizationID, "form_id": id, "user_id": userID, "before": before, "after": e, "reason": reason}}); err != nil {
 			return err
 		}
-		monthlyDecorateEntry(f, a, &e)
+		monthlyDecorateEntry(f, a, &e, db.BudgetCycleNow())
 		out = e
 		return nil
 	})

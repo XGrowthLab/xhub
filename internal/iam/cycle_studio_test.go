@@ -60,16 +60,21 @@ func TestStudioValidations(t *testing.T) {
 	if err := validStudioSpec(plan, now); err != nil {
 		t.Fatal(err)
 	}
+	plan.Spec.Default = ""
+	if validStudioSpec(plan, now) == nil {
+		t.Fatal("选项组缺少默认项仍能保存")
+	}
+	plan.Spec.Default = "c"
 	plan.Spec.Options[0].PoolUSD = &zero
 	if validStudioSpec(plan, now) == nil {
 		t.Fatal("部门池未逐项配置时不应生效")
 	}
-	for _, s := range []StudioStep{{Mode: "single", Name: "one"}, {Mode: "all", Name: "two", Reviewers: []string{"a", "a"}}, {Mode: "any", Name: "x", Reviewers: []string{"one"}}, {Name: "one", Mode: "single", Lead: true, Reviewers: []string{"a"}}, {Name: "x", Mode: "single", Lead: true, Notify: "invalid"}} {
+	for _, s := range []StudioStep{{Mode: "single", Name: "one"}, {Mode: "all", Name: "two", Reviewers: []string{"a", "a"}}, {Mode: "any", Name: "x", Reviewers: []string{"one"}}, {Name: "one", Mode: "single", Lead: true, Reviewers: []string{"a"}}, {Name: "x", Mode: "invalid", Lead: true}} {
 		if validStudioSteps([]StudioStep{s}) == nil {
 			t.Fatalf("错误节点通过 %v", s)
 		}
 	}
-	if validStudioSteps([]StudioStep{{Name: "one", Mode: "single", Lead: true, Notify: "finish"}}) != nil {
+	if validStudioSteps([]StudioStep{{Name: "one", Mode: "single", Lead: true}}) != nil {
 		t.Fatal("有效节点被拒")
 	}
 	yesterday := time.Now().Add(-time.Hour)

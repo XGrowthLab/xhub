@@ -63,6 +63,9 @@ CREATE TABLE IF NOT EXISTS budget_cycle_windows (
  revision BIGINT NOT NULL CHECK(revision>0), PRIMARY KEY (organization_id,start_at,end_at)
 );
 
+-- 日期模板和执行区间分开保存可见性。升级时原手工日期继续可用，已复制的发放凭据不随模板删除。
+ALTER TABLE budget_cycle_windows ADD COLUMN IF NOT EXISTS is_preset boolean NOT NULL DEFAULT true;
+
 -- 相同起点可以有不同结束时间，旧手工凭据和新自动权益使用独立台账。仅首次迁移替换原来的两项唯一约束。
 DO $$ BEGIN
  IF EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='budget_cycle_windows'::regclass AND contype='p' AND cardinality(conkey)=2) THEN

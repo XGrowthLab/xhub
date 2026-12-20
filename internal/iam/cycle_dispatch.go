@@ -120,7 +120,7 @@ func dispatchView(s *xorm.Session, a *monthlyAccess, policy *BudgetCyclePolicy, 
 	if err != nil {
 		return err
 	}
-	windows, err := upcomingWindows(s, a.OrganizationID, *policy, now)
+	windows, err := readCycleWindows(s, a.OrganizationID, *policy, now, false, false)
 	if err != nil {
 		return err
 	}
@@ -233,7 +233,7 @@ func dispatchView(s *xorm.Session, a *monthlyAccess, policy *BudgetCyclePolicy, 
 				row.State = "archived"
 			case f.Linked && !now.Before(f.PeriodEnd):
 				row.State = "expired"
-			// 只有关联发放且找不到目标方案时才需要阻断。独立问卷可明确保留未答后核对归档。
+			// 兼容历史无默认项的数据，问卷按原回答归档，不虚构提交或发放。
 			case f.Linked && e.Source == "unfilled" && f.DefaultOptionID == "":
 				row.State = "blocked"
 				row.Detail = "empty"

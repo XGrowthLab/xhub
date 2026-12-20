@@ -126,8 +126,8 @@ export function validateFormDraft(draft: FormDraft): string {
     return "options";
   if (
     new Set(draft.options.map((option) => option.id)).size !== draft.options.length ||
-    (!(draft.studio && !draft.default_option_id) &&
-      !draft.options.some((option) => option.id === draft.default_option_id))
+    !draft.default_option_id ||
+    !draft.options.some((option) => option.id === draft.default_option_id)
   )
     return "default";
   return "";
@@ -168,7 +168,8 @@ export function formatMonthlyDate(value: string | null, locale: string, timezone
 export function initializeCollection(initial: FormDraft, now: Date) {
   initial.studio = true;
   initial.options = initial.options.map((o) => ({ ...o, amount_usd: null }));
-  initial.default_option_id = "";
+  // 新问卷可在编辑时更换默认项，不能在无有效选项时伪造一个。已有方案按保存的快照读取。
+  initial.default_option_id = initial.options[0]?.id ?? "";
   initial.timezone = "Asia/Shanghai";
   initial.opens_at = wallInput(now.toISOString(), initial.timezone);
   const next = new Date(initial.opens_at.slice(0, 10) + "T00:00:00Z");

@@ -1,7 +1,7 @@
 "use client";
 import { useStudioText, hint, type Template, type Step, type Operations } from "./studio";
 
-/** 计算切换流程时实际变化的节点，保留审批顺序，增删节点、人员、抄送变化均需显式核实。 */
+/** 计算切换流程时实际变化的节点，保留审批顺序，增删节点、审批人变化均需显式核实。 */
 export function changedSteps(old: Step[], next: Step[]) {
   const size = Math.max(old.length, next.length);
   return Array.from({ length: size }, (_, i) => i).filter((i) => JSON.stringify(old[i]) !== JSON.stringify(next[i]));
@@ -37,9 +37,6 @@ export function FlowDifference({ before, after, org }: { before: Template; after
                   {j + 1} · {step.name} · {s(step.mode)}
                 </b>
                 <p>{step.lead ? s("lead") : names(step.reviewers ?? [])}</p>
-                {step.cc?.length > 0 && (
-                  <p>{s("copyLine", { time: s("at_" + (step.notify || "enter")), names: names(step.cc) })}</p>
-                )}
               </div>
             ))}
           </div>
