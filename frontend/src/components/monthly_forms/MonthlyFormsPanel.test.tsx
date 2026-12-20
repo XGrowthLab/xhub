@@ -154,12 +154,15 @@ afterEach(() => {
   clients.splice(0).forEach((client) => client.clear());
 });
 
-/** 验证员工中英文主导航、完整填报和用户文案保持原样。模拟员工权限，公共钩子卸载并清除缓存，真实接口由 E2E 覆盖。 */
+/** 验证中英文单一任务直接填报，不重复显示下拉框；保留员工原题和说明。模拟员工权限，公共钩子卸载并清除缓存，真实接口由 E2E 覆盖。 */
 it.each(["zh-CN", "en"] as const)("submits a real choice without translating custom content in %s", async (locale) => {
   show(locale);
   expect(await screen.findByRole("heading", { name: locale === "en" ? "My submissions" : "我的填报" })).toBeVisible();
   expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
   await userEvent.click(await screen.findByRole("radio", { name: "报销 Reimbursement", exact: true }));
+  expect(
+    screen.queryByRole("combobox", { name: locale === "en" ? "Submission task" : "填报任务" }),
+  ).not.toBeInTheDocument();
   await userEvent.click(
     screen.getByRole("button", { name: locale === "en" ? "Save choice" : "保存选择", exact: true }),
   );
@@ -803,6 +806,18 @@ it("retains the preview across transient publication failures", async () => {
   expect(api.publish).toHaveBeenCalledTimes(2);
 });
 
+/** 模拟失效书签下只剩一份有权任务，禁止自动替换或请求越权详情；员工主动切换后才读取。缓存由公共钩子清理。 */
+it("requires an explicit choice when a single available plan does not match the bookmark", async () => {
+  show("zh-CN", false, "mine", "form_id=absent");
+  const selector = await screen.findByRole("combobox", { name: "填报任务" });
+  expect(selector).toHaveValue("");
+  expect(api.detail).not.toHaveBeenCalled();
+  await userEvent.selectOptions(selector, "form-1");
+  expect(await screen.findByRole("radio", { name: "报销 Reimbursement" })).toBeVisible();
+  expect(screen.queryByRole("combobox", { name: "填报任务" })).not.toBeInTheDocument();
+  expect(api.detail).toHaveBeenCalledWith("session", "form-1");
+});
+
 /** 同一员工有多个开窗任务时标出真实进度、待办捷径和秒级截止时间。切语言仍保留标题，未填默认不计作已交，缓存由公共清理销毁。 */
 it("shows one pending shortcut and keeps individual submission states across languages", async () => {
   const entry: NonNullable<MonthlyDetail["my_entry"]> = {
@@ -825,7 +840,7 @@ it("shows one pending shortcut and keeps individual submission states across lan
     ...(["unfilled", "unfilled", "supplement"] as const).map((source, index) => ({
       ...form,
       id: String(index),
-      title: "Task " + index,
+      title: index === 2 ? "Task 2 · 仅收集" : "Task " + index,
       my_entry: { ...entry, form_id: String(index), source },
     })),
   ];
@@ -837,13 +852,14 @@ it("shows one pending shortcut and keeps individual submission states across lan
   show();
   expect(await screen.findByRole("option", { name: /AI benefit.*已填写/ })).toBeInTheDocument();
   expect(screen.getAllByRole("option", { name: /待我填写/ })).toHaveLength(2);
-  expect(screen.getByRole("option", { name: /Task 2.*已代改/ })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "Task 2（2099-01，已代改）" })).toBeInTheDocument();
   expect(await screen.findByText(/23:58:37/)).toBeVisible();
   expect(screen.queryAllByRole("button", { name: /填写 · Task/ })).toHaveLength(1);
   await userEvent.click(screen.getByRole("button", { name: "填写 · Task 0" }));
   expect(screen.getByRole("combobox", { name: "填报任务" })).toHaveValue("0");
   await userEvent.click(screen.getByText("English"));
   expect(screen.getByRole("option", { name: /Task 0.*To do/ })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: /Task 2 · 仅收集/ })).toBeInTheDocument();
   expect(screen.getByRole("option", { name: /AI benefit.*Submitted/ })).toBeInTheDocument();
 });
 

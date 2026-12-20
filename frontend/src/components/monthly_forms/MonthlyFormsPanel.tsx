@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import QuotaApprovalsPanel from "@/components/quota_approvals/QuotaApprovalsPanel";
 import { quotaDeepLink } from "@/components/quota_approvals/state";
 import { MonthlyErrorNotice, MonthlySelect } from "./MonthlyControls";
+import { planTitleText } from "./PlanPresentation";
 import { MonthlyEmptyState } from "./MonthlyLayout";
 import { MyFormPermissions } from "./OrganizationRoles";
 import { usePlanTime, submissionStatusKey } from "./usePlanTime";
@@ -36,7 +37,8 @@ export function employeeTasks(forms: MonthlyForm[], now: number) {
 }
 
 /** 个人填报入口。只读取本人的参与列表；优先显示即将截止的任务，允许切换任意一期和复查当前额度。
- * 会话、组织或入口变化会卸载本组件。无权书签显示不可用，不切换到另一张表单。 */
+ * 仅有一份有效任务时直接显示答卷，保留已关联方案的额度明细。会话或组织变化会卸载本组件。
+ * 无权书签仍提示不可用并提供切换入口，禁止静默跳转至其他任务。 */
 function MySubmissions({
   org,
   token,
@@ -85,11 +87,17 @@ function MySubmissions({
   const form = detail.data?.form;
   // 同时开放多个方案时，最多给出一条待办捷径。已保存的当前选择保持在原位，员工可用下拉框复查其他任务。
   const pending = tasks.open.find((item) => item.id !== selected?.id && item.my_entry?.source === "unfilled");
-  /** 为当前用户的选项标出实际答卷进度。只在开窗内区分本人、补录和未填，关闭后继续显示服务端时间状态。 */
+  const showPicker = forms.length > 1 || (forms.length === 1 && !selected);
+  const showLedger = form?.linked && !detail.isPending && selected?.id === form.id;
+  /** 为本人任务切换器生成本地化选项，传入员工可见表单，返回名称、月份与实际进度。
+   * 仅开窗时区分本人、代改和未填，关闭后显示时间状态。历史题目只在与用途完全重复时去掉末尾标签。 */
   function taskLabel(item: MonthlyForm) {
     const state = monthlyFormState(item, now);
     const source = (form?.id === item.id ? detail.data?.my_entry : item.my_entry)?.source;
-    return t(submissionStatusKey(state, source));
+    const title = item.studio
+      ? planTitleText(item.title, t(item.linked ? "monthlyForms.studio.creditPlan" : "monthlyForms.studio.surveyOnly"))
+      : item.title;
+    return t("monthlyForms.taskOption", { title, month: item.month, status: t(submissionStatusKey(state, source)) });
   }
   if (list.isError || detail.isError)
     return (
@@ -108,26 +116,26 @@ function MySubmissions({
   ) : undefined;
   return (
     <>
-      {forms.length > 0 && (
+      {(showPicker || showLedger) && (
         <div className="flex flex-wrap items-end gap-3">
-          <label className="mr-auto grid w-full max-w-xl min-w-0 gap-1.5 text-sm font-medium md:flex-1">
-            {t("monthlyForms.selectForm")}
-            <MonthlySelect value={selected?.id ?? ""} onChange={(e) => choose(e.target.value)}>
-              {!selected && (
-                <option value="" disabled>
-                  {t("monthlyForms.studio.unavailablePlan")}
-                </option>
-              )}
-              {forms.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.month} · {item.title} · {taskLabel(item)}
-                </option>
-              ))}
-            </MonthlySelect>
-          </label>
-          {form?.linked && !detail.isPending && selected?.id === form.id && (
-            <AllowanceLedger org={org} token={token} user={user} personal />
+          {showPicker && (
+            <label className="mr-auto grid w-full max-w-xl min-w-0 gap-1.5 text-sm font-medium md:flex-1">
+              {t("monthlyForms.selectForm")}
+              <MonthlySelect value={selected?.id ?? ""} onChange={(e) => choose(e.target.value)}>
+                {!selected && (
+                  <option value="" disabled>
+                    {t("monthlyForms.studio.unavailablePlan")}
+                  </option>
+                )}
+                {forms.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {taskLabel(item)}
+                  </option>
+                ))}
+              </MonthlySelect>
+            </label>
           )}
+          {showLedger && <AllowanceLedger org={org} token={token} user={user} personal />}
         </div>
       )}
       {(pending || (tasks.period && tasks.open.length > 0)) && (

@@ -95,6 +95,7 @@ export const monthlyFormsEn = {
   retry: "Try again",
   empty: "No forms are available yet.",
   emptyMine: "There are no published forms assigned to you.",
+  taskOption: "{title} ({month}, {status})",
   selectForm: "Submission task",
   newForm: "Create form",
   editForm: "Edit draft",

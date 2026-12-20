@@ -3566,6 +3566,11 @@ async function studioUXChecks() {
   assert.deepEqual(await mine("before"), [form]);
   const newcomer = await pageAs("before", "monthly-forms", 390);
   await newcomer.getByRole("radio", { name: /B ·/ }).check();
+  assert.equal(
+    await newcomer.getByRole("combobox", { name: "填报任务" }).count(),
+    0,
+    "只有一个方案时不应重复显示任务选择框",
+  );
   await write(newcomer, button(newcomer, "保存选择"), "/response");
   await newcomer
     .getByText(/已保存选择/)
@@ -3574,7 +3579,9 @@ async function studioUXChecks() {
   await shot(newcomer, "newcomer-mobile");
   assert.equal((await entry("before")).option_id, "B");
   assert.equal((await view()).history.length, 0);
-  ok("截止前入组的新人可以手机填报，不进入指定人员的问卷，保存选择未提前发放");
+  ok(
+    "截止前入组的新人直接用手机填写唯一任务，不进入指定人员的问卷，保存选择未提前发放",
+  );
   await sleep(Math.max(0, start - Date.now() + 500));
   await joinResearch("after");
   /** 从授权管理员的周期接口读取个人额度，供入组和定时发放后的轮询核对。 */
@@ -3721,6 +3728,12 @@ async function upgradeSurveyCheck(phase) {
   const path = "/monthly-forms/" + all[0].id;
   const page = await pageAs("admin", "quota-plans");
   await inspectPlan(page, title);
+  await page.getByRole("button", { name: "代改选项" }).first().waitFor();
+  assert.equal(
+    await page.getByText(/^未设(?:置)?默认项$/).count(),
+    1,
+    "旧问卷缺少默认项时，已加载的进度区不应重复提示",
+  );
   await button(page, "设置默认选项").click();
   const dialog = page.getByRole("dialog", { name: /设置默认选项/ });
   await dialog.getByLabel("操作原因").fill("为历史问卷选择默认项");

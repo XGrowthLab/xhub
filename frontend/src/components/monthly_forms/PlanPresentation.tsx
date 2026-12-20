@@ -111,6 +111,15 @@ export function PlanBadges({ linked, state }: { linked: boolean; state?: ReturnT
   );
 }
 
+/** 给标题和任务切换器提取展示用名称。传入原题与当前界面的用途译文，仅折起末尾完全匹配的用途。
+ * 不匹配、译文为空或截取后没有名称时返回原题；不改动筛选、无障碍标题和提交时使用的原始数据。 */
+export function planTitleText(title: string, purpose: string) {
+  const suffix = " · " + purpose;
+  if (!purpose || !title.endsWith(suffix)) return title;
+  const name = title.slice(0, -suffix.length);
+  return name.trim() ? name : title;
+}
+
 /** 将员工与管理端的原题、用途和状态分区显示。title 为原题，linked 与 state 只决定标签，
  * 部分旧问卷把当前语言的用途写在末尾；仅在完全匹配时将该片段作为标签，保留可访问的完整原题。
  * 不修改原始值，筛选、编辑、切换语言和服务端提交均使用保存的标题。 */
@@ -124,8 +133,7 @@ export function PlanHeading({
   state?: ReturnType<typeof monthlyFormState>;
 }) {
   const { s } = useStudioText();
-  const suffix = " · " + s(linked ? "creditPlan" : "surveyOnly");
-  const name = title.endsWith(suffix) && title.length > suffix.length ? title.slice(0, -suffix.length) : title;
+  const name = planTitleText(title, s(linked ? "creditPlan" : "surveyOnly"));
   return (
     <span className="flex min-w-0 flex-wrap items-center gap-2">
       <span className="font-semibold [overflow-wrap:anywhere]">{name}</span>

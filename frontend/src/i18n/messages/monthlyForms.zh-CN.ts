@@ -89,6 +89,7 @@ export const monthlyFormsZhCN = {
   retry: "重试",
   empty: "还没有表单。",
   emptyMine: "暂无分配给你的已发布表单。",
+  taskOption: "{title}（{month}，{status}）",
   selectForm: "填报任务",
   newForm: "新建表单",
   editForm: "编辑草稿",

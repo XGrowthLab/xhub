@@ -96,7 +96,7 @@ export function responsesBySource(people: Person[], filter: string) {
   return [];
 }
 
-/** 以当前表单为唯一上下文，开放期查看进度，截止后展示发放状态及允许的更正。
+/** 按当前表单和授权答卷渲染进度与更正入口。未填时只解释实际存在的默认项，旧问卷的缺省提示集中在上方选项区。
  * 导出按独立权限执行，筛选、分页和操作共用同一名单；跳转时只传当前团队，不跨页保存任何预检令牌。 */
 export default function CollectionRoster({
   ops,
@@ -266,13 +266,11 @@ export default function CollectionRoster({
               ))}
             </div>
           </div>
-          {pending > 0 && (
+          {pending > 0 && form.default_option_id && (
             <p className="text-xs text-muted-foreground">
-              {form.default_option_id
-                ? translate(closed ? "defaultAfter" : "defaultBefore", {
-                    plan: plans.get(form.default_option_id)?.label ?? "—",
-                  })
-                : translate("noDefaultYet")}
+              {translate(closed ? "defaultAfter" : "defaultBefore", {
+                plan: plans.get(form.default_option_id)?.label ?? "—",
+              })}
             </p>
           )}
           <div className="flex flex-wrap items-center gap-2">
