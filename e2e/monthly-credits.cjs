@@ -104,9 +104,47 @@ module.exports = async function monthlyCredits(env) {
     kind: "increase",
   });
   await grant("只读用量", ["cycle.read"], ["finance"], [teams.dev]);
+  // 同一团队有两位负责人。单签匹配多人和另一个节点未授权须同时给出独立原因。
+  const brokenTeam = await act("admin", "template", {
+    kind: "flow",
+    name: "团队提额复核",
+    spec: {
+      steps: [
+        { name: "部门确认", mode: "single", lead: true },
+        { name: "费用复核", mode: "all", reviewers: [ids.reader, ids.final] },
+      ],
+    },
+  });
+  await act("admin", "link", {
+    kind: "department",
+    previous: orgFlow.id,
+    template: brokenTeam.id,
+  });
   const lead = await pageAs("late", poolPath + teams.dev);
   await button(lead, "申请团队提额").click();
   const first = dialog(lead, "申请团队提额");
+  await first.getByRole("spinbutton").fill("90");
+  await first.getByRole("textbox").fill("核对审批范围");
+  const teamFailure = first.getByRole("alert");
+  await teamFailure.getByText("第 1 步「部门确认」", { exact: true }).waitFor();
+  await teamFailure.getByText(/匹配到 2 人，单人审批/).waitFor();
+  await teamFailure.getByText("第 2 步「费用复核」", { exact: true }).waitFor();
+  await teamFailure.getByText(/小吴.*缺少「办理分派的审批」权限/).waitFor();
+  assert(await button(first, "提交申请").isDisabled());
+  await shot(lead, "review-multiple-zh");
+  await button(first, "取消").click();
+  assert.equal(
+    (await view("late")).tickets.length,
+    0,
+    "多处配置失效时不能写入申请",
+  );
+  await act("admin", "link", {
+    kind: "department",
+    previous: brokenTeam.id,
+    template: orgFlow.id,
+  });
+  ok("团队提额预览同时报告单人审批匹配两位负责人、会签中的一位审批人缺少权限");
+  await button(lead, "申请团队提额").click();
   await first.getByRole("spinbutton").fill("100");
   await first.getByRole("textbox").fill("启动额度");
   await first.getByText("本人可审批").waitFor();
@@ -231,10 +269,138 @@ module.exports = async function monthlyCredits(env) {
   await admin.goto(url + "/ui/quota-requests");
   await vote(admin, false);
   assert.equal(await balance(), 100);
+  // 用户见到的三步顺序。第一步与第三步使用同一人，只有中间人的授权在下方被临时设为过期。
+  const three = await act("admin", "template", {
+    name: "三级提额复核",
+    kind: "flow",
+    spec: {
+      steps: [
+        { name: "部门初审", mode: "single", reviewers: [ids.lead] },
+        { name: "财务复核", mode: "single", reviewers: [ids.final] },
+        { name: "部门确认", mode: "single", reviewers: [ids.lead] },
+      ],
+    },
+  });
+  await act("admin", "link", {
+    kind: "increase",
+    previous: personal.id,
+    template: three.id,
+  });
+  /** 对隔离库中唯一的终审人授权设定到期时间或明确恢复为长期。读取最新版本避免覆盖其他修改，外层回收账号。 */
+  async function setReviewerExpiry(expired) {
+    const { roles } = await api(
+      "admin",
+      "/monthly-roles?organization_id=" + org,
+    );
+    const role = roles.find((r) => r.name === "终审人");
+    assert.deepEqual(role.user_ids, [ids.final], "验收只能调整合成的终审账号");
+    await api(
+      "admin",
+      "/monthly-roles/" + role.id + "/members",
+      {
+        organization_id: org,
+        revision: role.revision,
+        user_ids: [ids.final],
+        member_expiry: { [ids.final]: expired ? "2020-01-01T00:00:00Z" : null },
+      },
+      "PUT",
+    );
+  }
+  /** 核对真实失败预览。根据业务类型、原节点序号、预期审批人与原因，验证错误码与脱敏结果。
+   * 仅读网络响应，不拦截或改写数据。后台未按时应答时由 Playwright 超时并保留诊断。 */
+  async function deniedPreview(kind, step, who = "final", reason = "expired") {
+    const r = await employee.waitForResponse((response) => {
+      const req = response.request();
+      if (
+        !new URL(response.url()).pathname.endsWith("/cycle-studio") ||
+        req.method() !== "POST"
+      )
+        return false;
+      const payload = req.postDataJSON();
+      return payload.action === "preview" && payload.kind === kind;
+    });
+    const { error } = await r.json();
+    assert.equal(r.status(), 409, "失效审批人必须拦截预览");
+    assert.equal(error.code, "quota_approval_no_approver");
+    assert.equal(error.param, "reviewers");
+    assert.equal(error.review_path.steps.length, 1);
+    const failed = error.review_path.steps[0];
+    assert.equal(failed.step, step);
+    assert.deepEqual(failed.invalid, [
+      { position: 1, name: accounts[who].name, reason },
+    ]);
+    assert(
+      !JSON.stringify(error).includes(ids[who]) &&
+        !JSON.stringify(error).includes(accounts[who].email),
+      "错误不能披露身份编号或邮箱",
+    );
+  }
+  await setReviewerExpiry(true);
   await employee.reload();
-  await apply(employee, 80);
-  await lead.reload();
-  await vote(lead);
+  const beforeFailure = (await view("dev")).tickets.length;
+  for (const en of [false, true]) {
+    if (en) await button(employee, "English").click();
+    await employee.setViewportSize({
+      width: en ? 375 : 1280,
+      height: en ? 812 : 920,
+    });
+    const title = en ? "Request personal credits" : "申请个人提额";
+    await button(employee, title).click();
+    const form = dialog(employee, title);
+    await form.getByRole("textbox").fill("项目交付");
+    await Promise.all([
+      deniedPreview("increase", 2),
+      form.getByRole("spinbutton").fill(en ? "75" : "80"),
+    ]);
+    const notice = form.getByRole("alert");
+    await notice
+      .getByText(en ? "Step 2 “财务复核”" : "第 2 步「财务复核」", {
+        exact: true,
+      })
+      .waitFor();
+    await notice
+      .getByText(en ? /郑经理.*expired/ : /郑经理.*授权已到期/)
+      .waitFor();
+    assert(
+      !/代理期限|reviewers|部门初审|部门确认/.test(await notice.innerText()),
+      "旧提示或有效节点混入失败提示",
+    );
+    assert(await button(form, en ? "Submit request" : "提交申请").isDisabled());
+    await shot(employee, en ? "review-expired-mobile-en" : "review-expired-zh");
+    await button(form, en ? "Cancel" : "取消").click();
+  }
+  assert.equal((await view("dev")).tickets.length, beforeFailure);
+  assert.equal(await balance(), 100, "失败预览不占用余额");
+  await button(employee, "中文").click();
+  await employee.setViewportSize({ width: 1280, height: 980 });
+  await setReviewerExpiry(false);
+  await employee.reload();
+  ok(
+    "三级流程仅定位第 2 步财务复核的郑经理授权到期，中文与英文窄屏均阻止提交，不留单、不占余额",
+  );
+  const approved = await apply(employee, 80);
+  const manager = await pageAs("lead", "quota-requests");
+  for (const [i, page] of [manager, final, manager].entries()) {
+    await page.reload();
+    assert.equal(await balance(), 20);
+    assert.equal((await view("dev")).wallet.available, 0, "终审前不应到账");
+    const liveTicket = (await view("dev")).tickets.find(
+      (r) => r.id === approved,
+    );
+    assert.equal(liveTicket.payload.index, i, "不能跳过首尾同人的独立审批节点");
+    assert.equal(liveTicket.state, "pending");
+    await vote(page);
+  }
+  assert.equal(
+    (await view("dev")).tickets.find((r) => r.id === approved).state,
+    "applied",
+  );
+  await act("admin", "link", {
+    kind: "increase",
+    previous: three.id,
+    template: personal.id,
+  });
+  ok("续期后陈主管、郑经理、陈主管逐步批准，终审前未到账，生效仅扣一次");
   assert.equal(await balance(), 20);
   assert.equal((await view("dev")).wallet.available, 80);
   await employee.reload();
@@ -385,14 +551,31 @@ module.exports = async function monthlyCredits(env) {
     balance,
     month,
     apply,
+    setReviewerExpiry,
+    deniedPreview,
+    manager,
   });
 };
 
 /** 在新月度组织中发布问卷和不同月份的方案，验证任务切换、实名作答、默认、补发及真实网关结算。
- * env 提供隔离浏览器与后台访问器，参与人已在上一阶段获发 120。所有写入仅落入本轮专属测试库，外层负责清理。 */
+ * env 提供隔离浏览器与后台访问器，参与人已在上一阶段获发 120。复用审批人授权与预览检查来验证改选时再次校验。
+ * 所有写入仅落入本轮专属测试库，外层负责清理。 */
 async function checkPlans(
   env,
-  { admin, employee, lead, final, issue, vote, balance, month, apply },
+  {
+    admin,
+    employee,
+    lead,
+    final,
+    issue,
+    vote,
+    balance,
+    month,
+    apply,
+    setReviewerExpiry,
+    deniedPreview,
+    manager,
+  },
 ) {
   const {
     api,
@@ -819,14 +1002,125 @@ print(json.dumps(stats))
     .last()
     .check();
   await employee.getByLabel("操作说明（必填）").last().fill("新增研发需求");
-  await write(
+  // 即使上一轮预览成功，复核人的资格随后失效也必须隐藏旧路径。查错后无需重填改选理由。
+  const preview = button(employee, "审批路径预览").last();
+  const changeSubmit = button(employee, "提交申请").last();
+  const changePath = await write(employee, preview, "/cycle-studio", "preview");
+  assert.equal(changePath.path.length, 1);
+  assert.deepEqual(changePath.path[0].approver_names, ["郑经理"]);
+  await setReviewerExpiry(true);
+  await Promise.all([deniedPreview("change", 1), preview.click()]);
+  const changeNotice = employee
+    .getByRole("alert")
+    .filter({ hasText: /郑经理.*授权已到期/ });
+  await changeNotice
+    .getByText("第 1 步「确认本期额度」", { exact: true })
+    .waitFor();
+  assert(await changeSubmit.isDisabled());
+  assert.equal(
+    await employee.getByText("郑经理", { exact: true }).count(),
+    0,
+    "新预览失败后不应展示已过期路径",
+  );
+  await changeNotice.scrollIntoViewIfNeeded();
+  await shot(employee, "change-review-expired");
+  await setReviewerExpiry(false);
+  // 复现旧版三级改选。额度管理员只获发放权，不能仅凭角色名称当成审批人。
+  const adminId = (await api("admin", "/user/info")).user_info.user_id;
+  assert(adminId, "缺少合成的终审账号");
+  const former = await env.act("admin", "template", {
+    name: "三级方案改选审批",
+    kind: "flow",
+    spec: {
+      steps: [
+        { name: "主管初审", mode: "single", reviewers: [ids.lead] },
+        { name: "额度复核", mode: "single", reviewers: [ids.budget] },
+        { name: "管理员终审", mode: "single", reviewers: [adminId] },
+      ],
+    },
+  });
+  const localRule = (await view()).links.find(
+    (link) => link.scope === "form:" + live.id && link.trigger === "change",
+  );
+  await env.act("admin", "link", {
+    kind: "change",
+    form: live.id,
+    previous: localRule?.template || "",
+    template: former.id,
+  });
+  await Promise.all([
+    deniedPreview("change", 2, "budget", "missing_permission"),
+    preview.click(),
+  ]);
+  const denied = employee
+    .getByRole("alert")
+    .filter({ hasText: /许老师.*缺少「办理分派的审批」权限/ });
+  await denied.getByText("第 2 步「额度复核」", { exact: true }).waitFor();
+  assert(await changeSubmit.isDisabled());
+  await denied.scrollIntoViewIfNeeded();
+  await shot(employee, "change-review-issue-zh");
+  assert.equal(
+    (await view("dev")).tickets.some(
+      (t) => t.kind === "change" && t.form === live.id,
+    ),
+    false,
+  );
+  ok(
+    "旧版三级方案改选按人员与角色复现，准确指出第 2 步额度复核的许老师缺少办理分派的审批权限",
+  );
+  // 同名修订只应用于后续新申请。用户重查时不切换答卷，验证按最新版重新选人。
+  await env.act("admin", "template", {
+    name: "三级方案改选审批",
+    kind: "flow",
+    version: 1,
+    spec: {
+      steps: [
+        { name: "主管初审", mode: "single", reviewers: [ids.lead] },
+        { name: "经理复核", mode: "single", reviewers: [ids.final] },
+        { name: "主管终审", mode: "single", reviewers: [ids.lead] },
+      ],
+    },
+  });
+  const corrected = await write(employee, preview, "/cycle-studio", "preview");
+  assert.deepEqual(
+    corrected.path.map((step) => step.approver_names),
+    [["陈主管"], ["郑经理"], ["陈主管"]],
+  );
+  await denied.waitFor({ state: "hidden" });
+  assert.equal(
+    await employee.getByLabel("操作说明（必填）").last().inputValue(),
+    "新增研发需求",
+  );
+  ok(
+    "方案改选可主动重查审批路径，失败时移除旧成功路径，修复授权后保留输入继续提交",
+  );
+  await changeSubmit.scrollIntoViewIfNeeded();
+  await shot(employee, "change-review-corrected");
+  const changeTicket = await write(
     employee,
-    button(employee, "提交申请").last(),
+    changeSubmit,
     "/cycle-studio",
     "submit",
   );
-  await final.reload();
-  await vote(final);
+  for (const [index, reviewer] of [manager, final, manager].entries()) {
+    await reviewer.reload();
+    const before = await view("dev");
+    assert.equal(
+      before.tickets.find((t) => t.id === changeTicket.id).payload.index,
+      index,
+    );
+    assert.equal(
+      before.wallet.mine.find((r) => r.title === live.title).personal,
+      500,
+      "终审前不能提前发放改选差额",
+    );
+    await vote(reviewer);
+  }
+  assert.equal(
+    (await view("dev")).tickets.find((t) => t.id === changeTicket.id).state,
+    "applied",
+  );
+  ok("方案改选修订为陈主管、郑经理、陈主管，按三个独立节点通过后生效");
   assert.equal(await balance(), 500);
   assert.equal(
     (await view("dev")).wallet.mine.find((r) => r.title === live.title)

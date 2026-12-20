@@ -137,60 +137,63 @@ func resolveFlow(s *xorm.Session, org, kind, form, team string) (CycleTemplate, 
 	return t, nil
 }
 
-// resolveSteps 为新申请冻结模板的全部节点，逐一核实该团队审批人。旧金额和报销条件不再参与选择。
-// 无流程或人数不符返回业务错误；月度提额保留在任负责人自己的席位，不会自动投票。已在审单据沿用原快照。
+// resolveSteps 为预览和正式提交解析同一条路径，输入当前事务、申请与已匹配模板，返回全部异常节点或系统错误。
+// 只在所有节点通过后写入申请快照。单人、多人与自审规则保持不变，跨节点重复出现的审批人仍须逐节点表决。
 func resolveSteps(s *xorm.Session, t *CycleTicket, flow CycleTemplate) error {
-	b := &t.Payload
 	if flow.ID == "" {
 		return monthlyError("quota_approval_disabled", "template")
 	}
-	b.Template = flow.ID
-	b.TemplateName = flow.Name
-	b.Version = flow.Version
+	if len(flow.Spec.Steps) == 0 {
+		return monthlyError("quota_approval_no_approver", "steps")
+	}
 	self, err := creditSelfReview(s, t)
 	if err != nil {
 		return err
 	}
-	for _, step := range flow.Spec.Steps {
-		if step.OrgAdmin {
-			var admins []OrganizationMembership
-			if err := s.Where("organization_id=? AND role=?", t.Org, OrgAdmin).Asc("user_id").Find(&admins); err != nil {
-				return err
-			}
-			for _, m := range admins {
-				if m.UserID != t.Requester || self {
-					step.Reviewers = append(step.Reviewers, m.UserID)
+	steps := make([]StudioStep, 0, len(flow.Spec.Steps))
+	problems := &ReviewPathProblems{FlowName: flow.Name}
+	// 同一申请的团队和自审规则相同。只复用本次选人检查结果，保留每个出错席位的原始位置。
+	checked := make(map[string]string)
+	for i, node := range flow.Spec.Steps {
+		step, issue, err := reviewCandidates(s, t, node, self)
+		if err != nil {
+			return err
+		}
+		steps = append(steps, step)
+		issue.Step = i + 1
+		if !validReviewerCount(step.Mode, issue.Matched) {
+			// 当前规则要求候选人数本身符合节点模式，不能跳过无权限的人凑单签，也不能将会签降级。
+			problems.Steps = append(problems.Steps, issue)
+			continue
+		}
+		for j, id := range step.Reviewers {
+			reason, ok := checked[id]
+			if !ok {
+				if id == t.Requester && !self {
+					reason = "self"
+				} else if _, denied := quotaReviewUser(s, t.Org, id, t.Team); denied != nil {
+					reason, err = reviewDenial(s, t, id, denied)
+					if err != nil {
+						return err
+					}
 				}
+				checked[id] = reason
+			}
+			if reason != "" {
+				issue.Invalid = append(issue.Invalid, ReviewerProblem{Position: j + 1, Reason: reason})
 			}
 		}
-		if step.Lead {
-			var leads []TeamMembership
-			if err := s.Where("team_id=? AND role=?", t.Team, TeamAdmin).Asc("user_id").Find(&leads); err != nil {
-				return err
-			}
-			for _, m := range leads {
-				if m.UserID != t.Requester || self {
-					step.Reviewers = append(step.Reviewers, m.UserID)
-				}
-			}
+		if len(issue.Invalid) > 0 {
+			problems.Steps = append(problems.Steps, issue)
 		}
-		// 动态审批人按当前关系解析，人数不足不得把会签或或签自动降级为单人。
-		if !validReviewerCount(step.Mode, len(step.Reviewers)) {
-			return monthlyError("quota_approval_no_approver", "reviewers")
-		}
-		for _, id := range step.Reviewers {
-			if id == t.Requester && !self {
-				return monthlyError("quota_approval_self_review", "reviewers")
-			}
-			if _, err := quotaReviewUser(s, t.Org, id, t.Team); err != nil {
-				return monthlyError("quota_approval_no_approver", "reviewers")
-			}
-		}
-		b.Steps = append(b.Steps, step)
 	}
-	if len(b.Steps) == 0 {
-		return monthlyError("quota_approval_no_approver", "steps")
+	if len(problems.Steps) > 0 {
+		return reviewPathError(s, t.Org, steps, problems)
 	}
+	t.Payload.Template = flow.ID
+	t.Payload.TemplateName = flow.Name
+	t.Payload.Version = flow.Version
+	t.Payload.Steps = steps
 	return nil
 }
 

@@ -5,10 +5,12 @@ import (
 	"time"
 )
 
-// MonthlyError 提供稳定的错误码和字段，供月度填报 HTTP 层翻译；Message 只描述诊断，不包含账号或表单正文。
+// MonthlyError 通过稳定的错误码和字段供上层处理。仅在有权预览或提交申请时附带路径诊断，
+// 不把姓名、流程名称写入通用序列化或错误日志，由月度 HTTP 接口显式输出给申请人。
 type MonthlyError struct {
-	Code  string `json:"code"`
-	Field string `json:"field,omitempty"`
+	ReviewPath *ReviewPathProblems `json:"-"`
+	Code       string              `json:"code"`
+	Field      string              `json:"field,omitempty"`
 }
 
 // Error 实现 error 接口；返回机器可识别的错误码和字段，供日志和上层错误映射，无副作用。

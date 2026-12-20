@@ -253,3 +253,51 @@ func TestMonthlySheetResponse(t *testing.T) {
 		t.Fatal("历史快照被更改")
 	}
 }
+
+// TestMonthlyReviewDiagnostic 检查同一节点错误在中英文响应中的结构、旧状态码和只读 message 摘要。
+// 使用模拟写入器覆盖多人、匿名席位和非审批错误，不访问网络或数据库，无需清理。
+func TestMonthlyReviewDiagnostic(t *testing.T) {
+	for _, tc := range []struct {
+		code   string
+		status int
+		step   iam.ReviewStepProblem
+		zh, en string
+	}{
+		{"quota_approval_no_approver", 409, iam.ReviewStepProblem{Mode: "single", Matched: 2}, "单人审批", "exactly one"},
+		{"quota_approval_no_approver", 409, iam.ReviewStepProblem{Mode: "all", Matched: 1}, "至少需要 2 人", "at least two"},
+		{"quota_approval_no_approver", 409, iam.ReviewStepProblem{Mode: "single", ExcludedSelf: true}, "只匹配到申请人", "only the applicant"},
+		{"quota_approval_no_approver", 409, iam.ReviewStepProblem{Invalid: []iam.ReviewerProblem{{Position: 1, Name: "Sam", Reason: "missing_permission"}}}, "办理分派的审批", "Review assigned requests"},
+		{"quota_approval_no_approver", 409, iam.ReviewStepProblem{Invalid: []iam.ReviewerProblem{{Position: 2, Reason: "inactive"}}}, "第 2 位审批人", "Reviewer 2"},
+		{"quota_approval_no_approver", 409, iam.ReviewStepProblem{Invalid: []iam.ReviewerProblem{{Position: 1, Name: "Sam", Reason: "expired"}}}, "授权已到期", "expired"},
+		{"quota_approval_self_review", 403, iam.ReviewStepProblem{Invalid: []iam.ReviewerProblem{{Position: 1, Name: "Sam", Reason: "self"}}}, "不允许自审", "cannot self-review"},
+	} {
+		tc.step.Step, tc.step.Name = 3, "Check 100% 检查"
+		path := &iam.ReviewPathProblems{FlowName: "Original", Steps: []iam.ReviewStepProblem{tc.step}}
+		for locale, want := range map[string]string{"zh-CN": tc.zh, "en": tc.en} {
+			r := httptest.NewRequest("POST", "/cycle-studio?locale="+locale, nil)
+			w := httptest.NewRecorder()
+			monthlyFailure(w, r, &iam.MonthlyError{Code: tc.code, Field: "reviewers", ReviewPath: path})
+			var got struct {
+				Error struct {
+					Code, Param, Message string
+					ReviewPath           *iam.ReviewPathProblems `json:"review_path"`
+				}
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			e := got.Error
+			if w.Code != tc.status || e.Code != tc.code || e.Param != "reviewers" || e.ReviewPath == nil || len(e.ReviewPath.Steps) != 1 || e.ReviewPath.Steps[0].Step != 3 || !strings.Contains(e.Message, tc.step.Name) || !strings.Contains(e.Message, want) || strings.Contains(e.Message, "%!") {
+				t.Fatalf("审批路径诊断未按 %s 暴露原节点、稳定错误和原因 %s", locale, w.Body.String())
+			}
+		}
+	}
+	for _, e := range []*iam.MonthlyError{{Code: "monthly_forbidden", Field: "reviewers"}, {Code: "quota_approval_no_approver", Field: "steps"}} {
+		e.ReviewPath = &iam.ReviewPathProblems{FlowName: "Hidden", Steps: []iam.ReviewStepProblem{{Name: "Secret"}}}
+		w := httptest.NewRecorder()
+		monthlyFailure(w, httptest.NewRequest("POST", "/cycle-studio", nil), e)
+		if strings.Contains(w.Body.String(), "review_path") || strings.Contains(w.Body.String(), "Secret") {
+			t.Fatal("未授权及非人员错误不得返回审批名单")
+		}
+	}
+}

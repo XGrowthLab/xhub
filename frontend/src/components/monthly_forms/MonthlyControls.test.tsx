@@ -85,11 +85,11 @@ it.each(["en", "zh-CN"] as const)("explains the correction window in %s", (local
   );
 });
 
-/** 验证无有效负责人、本人审批以及无适用节点分别给出可操作提示，原始错误不透出。由 afterEach 清理渲染。 */
+/** 验证旧接口未提供节点时仍按错误类别给出操作建议，不推断具体失效人或暴露技术字段。由 afterEach 清理渲染。 */
 it.each([
-  ["quota_approval_no_approver", "reviewers", "团队负责人"],
-  ["quota_approval_no_approver", "steps", "触发条件"],
-  ["quota_approval_self_review", "reviewers", "不能审批自己的申请"],
+  ["quota_approval_no_approver", "reviewers", "审批人配置"],
+  ["quota_approval_no_approver", "steps", "添加审批节点"],
+  ["quota_approval_self_review", "reviewers", "当前节点不允许申请人自审"],
 ])("explains workflow setup failures %s.%s", (code, param, expected) => {
   localStorage.clear();
   document.cookie = "xhub_locale=; max-age=0; path=/";
@@ -137,4 +137,135 @@ it("keeps the native picker value and disabled behavior while animating", async 
   expect(disabled).not.toHaveFocus();
   expect(disabled).toHaveValue("next");
   expect(onChange).toHaveBeenCalledTimes(1);
+});
+
+/** 使用真实字段结构验证多节点、同名复核人、隐藏姓名、组织负责人不足与自审排除提示。
+ * 保留中英文用户输入和原始序号，不暴露响应中的内部编号。无网络调用，测试结束统一卸载。 */
+it.each(["zh-CN", "en"] as const)("locates every rejected step and reviewer in %s", (locale) => {
+  localStorage.clear();
+  document.cookie = "xhub_locale=; max-age=0; path=/";
+  const zh = locale === "zh-CN";
+  const steps = [
+    {
+      step: 2,
+      name: "财务复核",
+      mode: "all",
+      source: "named",
+      matched: 4,
+      invalid: [
+        { position: 1, name: "郑经理", reason: "expired" },
+        { position: 2, name: "郑经理", reason: "outside_scope" },
+        { position: 3, reason: "not_member", id: "secret-id" },
+        { position: 4, reason: "inactive", email: "hidden@example.invalid" },
+      ],
+    },
+    { step: 4, name: "Manager", mode: "single", source: "lead", matched: 2 },
+    { step: 5, name: "Admin", mode: "any", source: "org_admin", matched: 1, excluded_self: true },
+    { step: 7, name: "Missing", mode: "single", source: "lead", matched: 0 },
+    { step: 8, name: "本人", mode: "single", source: "org_admin", matched: 0, excluded_self: true },
+  ];
+  const error = new ApiError("internal error", 409, {
+    error: {
+      code: "quota_approval_no_approver",
+      param: "reviewers",
+      review_path: { flow_name: "Approval 100% 复核", steps },
+    },
+  });
+  render(
+    <I18nProvider initialLocale={locale}>
+      <MonthlyErrorNotice error={error} />
+    </I18nProvider>,
+  );
+  const notice = screen.getByRole("alert");
+  expect(notice).toHaveTextContent("Approval 100% 复核");
+  expect(notice).toHaveTextContent(zh ? "第 2 步「财务复核」" : "Step 2 “财务复核”");
+  expect(notice).toHaveTextContent(zh ? /第 1 位审批人「郑经理」.*已到期/ : /Reviewer 1 “郑经理”.*expired/);
+  expect(notice).toHaveTextContent(
+    zh ? /第 2 位审批人「郑经理」.*不包括当前团队/ : /Reviewer 2 “郑经理”.*does not cover this team/,
+  );
+  expect(notice).toHaveTextContent(zh ? /第 3 位审批人不在当前组织/ : /Reviewer 3 is not an active member/);
+  expect(notice).toHaveTextContent(zh ? /第 4 位审批人的账号已停用/ : /Reviewer 4 has an inactive account/);
+  expect(notice).toHaveTextContent(zh ? /第 4 步.*匹配到 2 人.*只能有 1 人/ : /Step 4.*2 people matched.*exactly one/);
+  expect(notice).toHaveTextContent(
+    zh ? /第 5 步.*只匹配到 1 人.*至少需要 2 人.*未计入/ : /Step 5.*Only 1 person matched.*at least two.*excluded/,
+  );
+  expect(notice).toHaveTextContent(zh ? "当前团队没有负责人" : "This team has no lead");
+  expect(notice).toHaveTextContent(zh ? "只匹配到申请人" : "Only the applicant matched");
+  expect(notice).not.toHaveTextContent(/internal error|secret-id|hidden@|代理期限|monthlyForms\.|outside_scope/);
+});
+
+/** 单人审批通过可见姓名定位；动态角色无人、未授权与本人不能自审分别解释。未披露姓名仅显示席位号，卸载后无副作用。 */
+it.each([
+  ["org_admin", "empty", "当前组织没有组织管理员"],
+  ["named", "empty", "此节点未指定审批人"],
+  ["named", "self", "「陈主管」是申请人，此节点不允许自审"],
+  ["lead", "missing_permission", "「陈主管」缺少「办理分派的审批」权限"],
+])("explains the source %s and reason %s", (source, reason, message) => {
+  localStorage.clear();
+  document.cookie = "xhub_locale=; max-age=0; path=/";
+  const step = {
+    step: 3,
+    name: "确认额度",
+    mode: "single",
+    source,
+    matched: reason === "empty" ? 0 : 1,
+    invalid: reason === "empty" ? undefined : [{ position: 1, name: "陈主管", reason }],
+  };
+  const code = reason === "self" ? "quota_approval_self_review" : "quota_approval_no_approver";
+  render(
+    <I18nProvider initialLocale="zh-CN">
+      <MonthlyErrorNotice
+        error={
+          new ApiError("internal", reason === "self" ? 403 : 409, {
+            error: { code, param: "reviewers", review_path: { flow_name: "批准", steps: [step] } },
+          })
+        }
+      />
+    </I18nProvider>,
+  );
+  expect(screen.getByRole("alert")).toHaveTextContent(message);
+});
+
+/** 不信任旧代理或未升级接口的异常字段，未知原因不能作为翻译键或渲染原始响应。模拟输入不发请求，统一清理 DOM。 */
+it.each([
+  { steps: [] },
+  { steps: [null] },
+  { steps: [{ step: 1, name: "secret", mode: "single", source: "named", matched: 1 }] },
+  {
+    steps: [
+      {
+        step: 1,
+        name: "secret",
+        mode: "single",
+        source: "named",
+        matched: 1,
+        invalid: [{ position: 2, reason: "expired" }],
+      },
+    ],
+  },
+  {
+    steps: [
+      {
+        step: 1,
+        name: "secret",
+        mode: "single",
+        source: "named",
+        matched: 1,
+        invalid: [{ position: 1, reason: "unknown", name: "secret" }],
+      },
+    ],
+  },
+])("falls back safely for malformed review details %#", ({ steps }) => {
+  localStorage.clear();
+  document.cookie = "xhub_locale=; max-age=0; path=/";
+  const error = new ApiError("secret", 409, {
+    error: { code: "quota_approval_no_approver", param: "reviewers", review_path: { flow_name: "secret", steps } },
+  });
+  render(
+    <I18nProvider initialLocale="en">
+      <MonthlyErrorNotice error={error} />
+    </I18nProvider>,
+  );
+  expect(screen.getByRole("alert")).toHaveTextContent("The reviewers do not meet the workflow requirements");
+  expect(screen.getByRole("alert")).not.toHaveTextContent(/secret|monthlyForms\.|delegation/);
 });

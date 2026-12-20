@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"sort"
@@ -77,7 +78,8 @@ func monthlyBody[T any](w http.ResponseWriter, r *http.Request, required ...stri
 	return value, true
 }
 
-// monthlyFailure 把领域错误转换为稳定 code/param 和双语说明；内部错误不向客户端泄露 SQL 或员工信息。
+// monthlyFailure 把领域错误转换为稳定 code/param 和双语说明。审批路径校验失败可附带已脱敏的节点原因，
+// 其他失败不增加字段，内部错误不向客户端泄露 SQL 或员工信息。
 // 所有月度接口调用，使用请求 locale 或 Accept-Language 选择文案，写入一次 HTTP 错误响应。
 func monthlyFailure(w http.ResponseWriter, r *http.Request, err error) {
 	code, field, status := "monthly_internal", "", http.StatusInternalServerError
@@ -109,7 +111,34 @@ func monthlyFailure(w http.ResponseWriter, r *http.Request, err error) {
 	} else if errors.Is(err, iam.ErrQuotaAllocation) {
 		code, status = "budget_cycle_allocation", http.StatusConflict
 	}
-	util.WriteJSON(w, status, map[string]any{"error": map[string]any{"type": code, "code": code, "param": field, "message": monthlyText(monthlyLocale(r), code)}})
+	locale := monthlyLocale(r)
+	detail := map[string]any{"type": code, "code": code, "param": field, "message": monthlyText(locale, code)}
+	if domain != nil && domain.ReviewPath != nil && len(domain.ReviewPath.Steps) > 0 && field == "reviewers" && (code == "quota_approval_no_approver" || code == "quota_approval_self_review") {
+		detail["review_path"] = domain.ReviewPath
+		detail["message"] = monthlyReviewSummary(locale, domain.ReviewPath.Steps[0])
+	}
+	util.WriteJSON(w, status, map[string]any{"error": detail})
+}
+
+// monthlyReviewSummary 为只读取 message 的客户端概括首个失效节点。输入语言与已脱敏的节点诊断，
+// 返回带原始序号、名称和首个原因的本地化文本，不把模板名或人名当成格式串。完整列表由 review_path 返回。
+func monthlyReviewSummary(locale string, step iam.ReviewStepProblem) string {
+	if len(step.Invalid) == 0 {
+		if step.Matched == 0 && step.ExcludedSelf {
+			return fmt.Sprintf(monthlyText(locale, "review_only_self"), step.Step, step.Name)
+		}
+		key := "review_multi"
+		if step.Mode == "single" {
+			key = "review_single"
+		}
+		return fmt.Sprintf(monthlyText(locale, key), step.Step, step.Name, step.Matched)
+	}
+	person := step.Invalid[0]
+	name := person.Name
+	if name == "" {
+		name = fmt.Sprintf(monthlyText(locale, "review_position"), person.Position)
+	}
+	return fmt.Sprintf(monthlyText(locale, "review_problem"), step.Step, step.Name, name, monthlyText(locale, "review_reason_"+person.Reason))
 }
 
 // monthlyOrganization 通过统一授权入口检查组织的有效访问，再由领域方法限制具体动作与范围。

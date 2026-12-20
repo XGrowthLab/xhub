@@ -33,7 +33,7 @@ import {
 import type { MonthlyForm } from "./types";
 
 /** 显示当前用户在该方案中的选择、已发额度与改选入口。使用工作区的原团队余额预判，不能把新团队的余额用于旧方案。
- * 月度提额在个人额度卡独立提交；旧组织保留原方案入口，路由预演和提交均由后台核验。 */
+ * 月度提额在个人额度卡独立提交。预览失败后隐藏旧成功路径，重新预览通过后才能沿用模板，提交仍由后台核验。 */
 export function MyPlan({
   form,
   data,
@@ -90,11 +90,14 @@ export function MyPlan({
   const closed = form.change_until && Date.parse(form.change_until) <= data.observedAt;
   const limited = kind === "change" && (changed || closed);
   const previousChangeLabel = monthly ? "credits.changeDone" : "alreadyChanged";
+  const missingTarget = kind === "change" ? !selected : !(Number(amount) > 0);
+  const previewBlocked = route.isFetching || gap > 0 || over || missingTarget;
+  const submitBlocked = previewBlocked || route.isError || !reason.trim();
   /** 员工在方案详情中提交改选或旧版提额。仅在所选方案、团队余额和状态可提交时发送请求。
    * 接收表单提交事件并阻止跳转；失败保留选择和理由，成功后清除本次输入。 */
   async function requestChange(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (over || gap > 0 || limited || pending || !reason.trim()) return;
+    if (limited || pending || submitBlocked) return;
     if (await send({ action: "submit", kind, form: form.id, reason, template: route.data?.id, ...params })) {
       setReason("");
       setOption("");
@@ -291,24 +294,17 @@ export function MyPlan({
                     <Input required maxLength={1000} value={reason} onChange={(e) => setReason(e.target.value)} />
                   </label>
                   <MonthlyErrorNotice error={route.error} />
-                  {route.data && <ReviewPath route={route.data} />}
+                  {route.isSuccess && !route.isFetching && <ReviewPath route={route.data} />}
                   <div className="flex flex-wrap gap-2">
                     <Button
                       type="button"
                       variant="outline"
                       onClick={() => void route.refetch()}
-                      disabled={
-                        route.isFetching || gap > 0 || over || (kind === "change" ? !selected : !(Number(amount) > 0))
-                      }
+                      disabled={previewBlocked}
                     >
                       {translate("flowPreview")}
                     </Button>
-                    <Button
-                      type="submit"
-                      disabled={
-                        !reason.trim() || gap > 0 || over || (kind === "change" ? !selected : !(Number(amount) > 0))
-                      }
-                    >
+                    <Button type="submit" disabled={submitBlocked}>
                       {translate("submit")}
                     </Button>
                   </div>

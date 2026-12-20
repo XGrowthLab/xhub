@@ -774,9 +774,9 @@ export const monthlyFormsEn = {
       "No approval template is linked to this scope. Ask an authorized administrator to link a workflow.",
     revisionUpdated:
       "The record changed. Your action was not submitted. Review the latest status and amounts before retrying.",
-    selfExcluded: "Applicants cannot review their own requests. Ask an administrator to change the assigned reviewer.",
-    noSteps: "No steps matched. Ask an administrator to check trigger conditions.",
-    noReviewer: "Check team leads, access and delegation dates. Single approval needs exactly one eligible reviewer.",
+    selfExcluded: "This step does not allow self-review. Ask an administrator to change the reviewer.",
+    noSteps: "This template has no approval steps. Ask an administrator to add one.",
+    noReviewer: "The reviewers do not meet the workflow requirements. Ask an administrator to check the steps.",
     shortPool:
       "The team has insufficient funds. Reduce the amount or ask the team lead to request a higher limit for this period.",
     cycle_mismatch: "The effective dates differ from the saved next cycle. Import it again.",

@@ -6,6 +6,7 @@ import { useT } from "@/i18n";
 import { ApiError, readErrorMessage } from "@/lib/http/client";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { cn } from "@/lib/cva.config";
+import { ReviewPathNotice, reviewFailure } from "./ReviewPathNotice";
 import "./monthly-motion.css";
 
 /** 月度页面统一原生下拉框；参数沿用 select 属性，返回可键盘操作的选择器，只触发调用方传入的值变更。
@@ -31,12 +32,20 @@ export function MonthlySelect({ className, children, ...props }: ComponentProps<
 }
 
 /** 将接口错误转为当前语言提示；参数为失败对象，返回错误区或空节点。
- * 月度表单及角色操作调用；已知错误保留字段诊断，未知错误保留后端详情，不隐藏失败。 */
+ * 月度表单及角色操作调用。审批人校验失败时优先展示服务端定位的具体节点，旧接口或不完整诊断显示安全的通用提示。
+ * 其他已知错误保留字段诊断，未知错误保留后端详情。 */
 export function MonthlyErrorNotice({ error }: { error: unknown }) {
   const t = useT();
   if (!error) return null;
-  const body = error instanceof ApiError ? (error.body as { error?: { code?: string; param?: string } }) : undefined;
+  const body =
+    error instanceof ApiError
+      ? (error.body as { error?: { code?: string; param?: string; review_path?: unknown } })
+      : undefined;
   const code = body?.error?.code ?? "";
+  if (body?.error?.review_path) {
+    const result = reviewFailure.safeParse(body.error);
+    if (result.success) return <ReviewPathNotice path={result.data.review_path} />;
+  }
   const suffix = code.replace(/^monthly_/, "");
   const known: Record<string, string> = {
     cycle_member: "cycle_member",

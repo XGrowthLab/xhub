@@ -181,7 +181,11 @@ func filterAudiences(s *xorm.Session, a *monthlyAccess, v *CycleStudioView) erro
 	return nil
 }
 
-// workflowNames 仅查询当前组织、已可见完整流程节点中的姓名。传入工作区可见单据，返回审批人姓名表或查询错误。不返回其他成员和邮箱。
+// workflowMember 限定被查询账号在本组织内。预览姓名与失效诊断共用该条件，不能借模板探测外部账号的状态。
+const workflowMember = `(EXISTS(SELECT 1 FROM organization_members m WHERE m.organization_id=? AND m.user_id=u.id) OR EXISTS(SELECT 1 FROM team_members m JOIN teams t ON m.team_id=t.id WHERE m.user_id=u.id AND t.organization_id=? AND t.status=?))`
+
+// workflowNames 仅查询当前组织、已可见流程节点中的在职姓名。传入已授权单据或预览路径，返回姓名表或查询错误。
+// 失败诊断同样不返回跨组织或停用账号的姓名，也不查询邮箱。
 func workflowNames(s *xorm.Session, org string, tickets []CycleTicket) (map[string]string, error) {
 	ids := map[string]bool{}
 	for _, t := range tickets {
@@ -191,6 +195,12 @@ func workflowNames(s *xorm.Session, org string, tickets []CycleTicket) (map[stri
 			}
 		}
 	}
+	return workflowUserNames(s, org, ids)
+}
+
+// workflowUserNames 按已获准查看的审批人集合查询本组织有效姓名。输入当前事务、组织及去重编号，
+// 返回部分可见的姓名映射和数据库错误。空集合不查库，停用或已离开组织的人员保留空位。
+func workflowUserNames(s *xorm.Session, org string, ids map[string]bool) (map[string]string, error) {
 	out := map[string]string{}
 	if len(ids) == 0 {
 		return out, nil
@@ -200,7 +210,7 @@ func workflowNames(s *xorm.Session, org string, tickets []CycleTicket) (map[stri
 		users = append(users, id)
 	}
 	var rows []User
-	if err := s.Table("users").Alias("u").Select("u.id,u.name").In("u.id", users).Where("u.status=? AND (EXISTS(SELECT 1 FROM organization_members m WHERE m.organization_id=? AND m.user_id=u.id) OR EXISTS(SELECT 1 FROM team_members m JOIN teams t ON m.team_id=t.id WHERE m.user_id=u.id AND t.organization_id=? AND t.status=?))", StatusActive, org, org, StatusActive).Find(&rows); err != nil {
+	if err := s.Table("users").Alias("u").Select("u.id,u.name").In("u.id", users).Where("u.status=? AND "+workflowMember, StatusActive, org, org, StatusActive).Find(&rows); err != nil {
 		return nil, err
 	}
 	for _, r := range rows {

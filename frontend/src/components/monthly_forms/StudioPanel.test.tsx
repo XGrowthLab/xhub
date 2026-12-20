@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/i18n";
+import { ApiError } from "@/lib/http/client";
 import { translate, type Locale } from "@/i18n/translate";
 import StudioPanel, { operationNotice } from "./StudioPanel";
 import type { Dispatch, Ticket, Workspace } from "./studio";
@@ -780,7 +781,8 @@ it("keeps stacked credit separate from the selected form", async () => {
   expect(screen.getByText(/125/)).toBeVisible();
 });
 
-/** 员工只能为本人已发放的方案申请改选。覆盖降额小于已结算、试算只读、人员缺失时仅显示人数，以及正式提交引用已查看的流程。 */
+/** 员工只能为本人已发放的方案申请改选。覆盖已用金额拦截、试算只读、人员隐藏、旧预览失效与重新检查。
+ * 使用独立查询缓存，成功提交引用最后核验的流程，模拟接口与页面在测试后清空。 */
 it("separates personal preview from a change and blocks a limit below settled usage", async () => {
   api.preview.mockResolvedValue({
     id: "review",
@@ -812,6 +814,37 @@ it("separates personal preview from a change and blocks a limit below settled us
     expect.objectContaining({ action: "preview", form: "f1", kind: "change", option: "A" }),
   );
   expect(api.operate).not.toHaveBeenCalled();
+  api.preview.mockRejectedValueOnce(
+    new ApiError("expired", 409, {
+      error: {
+        code: "quota_approval_no_approver",
+        param: "reviewers",
+        review_path: {
+          flow_name: "Manager review",
+          steps: [
+            {
+              step: 2,
+              name: "Check",
+              mode: "single",
+              source: "named",
+              matched: 1,
+              invalid: [{ position: 1, name: "Lee", reason: "expired" }],
+            },
+          ],
+        },
+      },
+    }),
+  );
+  fireEvent.click(preview);
+  expect(await screen.findByRole("alert")).toHaveTextContent(/Step 2.*Check.*Lee.*expired/);
+  expect(screen.queryByText("Budget")).not.toBeInTheDocument();
+  expect(send).toBeDisabled();
+  expect(preview).toBeEnabled();
+  fireEvent.click(send);
+  expect(api.operate).not.toHaveBeenCalled();
+  fireEvent.click(preview);
+  await waitFor(() => expect(send).toBeEnabled());
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   fireEvent.click(send);
   await waitFor(() =>
     expect(api.operate).toHaveBeenCalledWith(
