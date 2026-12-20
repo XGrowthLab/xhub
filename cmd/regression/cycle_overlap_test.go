@@ -163,8 +163,8 @@ func TestBudgetCycleOverlapUpgradeAndRetry(t *testing.T) {
 	}
 	// 在夹具内恢复旧表结构，保留已发权益和实际账单。禁用级联，任何额外依赖都应使测试失败。
 	for _, stmt := range []string{
-		"DROP VIEW budget_cycle_usage", "DROP TABLE budget_cycle_charges", "DROP INDEX cycle_member_term",
-		"ALTER TABLE budget_cycle_periods DROP COLUMN consumed, DROP COLUMN automatic, ADD UNIQUE(organization_id,user_id,start_at)",
+		"DROP VIEW budget_cycle_usage", "DROP TABLE budget_cycle_charges", "DROP INDEX cycle_credit_term",
+		"ALTER TABLE budget_cycle_periods DROP COLUMN consumed, DROP COLUMN automatic, DROP COLUMN credit_ref, ADD UNIQUE(organization_id,user_id,start_at)",
 		"DELETE FROM budget_cycle_windows", "ALTER TABLE budget_cycle_windows DROP CONSTRAINT budget_cycle_windows_pkey, ADD PRIMARY KEY(organization_id,start_at)",
 	} {
 		if _, err := h.db.Engine.Exec(stmt); err != nil {

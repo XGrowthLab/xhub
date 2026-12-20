@@ -22,16 +22,26 @@ vi.mock("./common_components/team_dropdown", () => ({
     id,
     value,
     onChange,
+    onTeamSelect,
   }: {
     id?: string;
     value?: string | null;
     onChange?: (value: string | null) => void;
-  }) => (
-    <select aria-label="Add to a team" id={id} value={value ?? ""} onChange={(event) => onChange?.(event.target.value || null)}>
-      <option value="">none</option>
-      <option value="team-1">Frontend</option>
-    </select>
-  ),
+    onTeamSelect?: (value: { team_id: string; cycle_mode: string } | null) => void;
+  }) => {
+    /** 接收下拉选中值并同步触发编号及完整团队回调，模拟手选和清空。只更新渲染中的测试表单，不访问网络。 */
+    function selectTeam(team: string) {
+      onChange?.(team || null);
+      onTeamSelect?.(team ? { team_id: team, cycle_mode: team === "monthly" ? "monthly" : "" } : null);
+    }
+    return (
+      <select aria-label="Add to a team" id={id} value={value ?? ""} onChange={(event) => selectTeam(event.target.value)}>
+        <option value="">none</option>
+        <option value="team-1">Frontend</option>
+        <option value="monthly">Design</option>
+      </select>
+    );
+  },
 }));
 
 vi.mock("./common_components/OrganizationDropdown", () => ({
@@ -133,6 +143,21 @@ describe("CreateUserButton", () => {
     // The membership travels with the account, so a failure cannot leave a
     // person who exists but can reach nothing.
     expect(submittedPayload()).toMatchObject({ team_id: "team-1", team_role: "admin" });
+  });
+
+  /** 已填写旧上限再选月度团队时，创建请求应仅携带所属团队。模拟接口捕获提交内容，组件及请求在用例后重置。 */
+  it("drops a previously typed user limit after selecting a monthly team", async () => {
+    const user = userEvent.setup();
+    renderButton(true);
+    await fillAccount(user);
+    await user.click(screen.getByRole("switch", { name: /budget/i }));
+    await user.type(screen.getByLabelText("Budget in dollars"), "25");
+    await user.selectOptions(screen.getByLabelText("Add to a team"), "monthly");
+    expect(screen.queryByLabelText("Budget in dollars")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /create user/i }));
+    await waitFor(() => expect(mockUserCreateCall).toHaveBeenCalled());
+    expect(submittedPayload().team_id).toBe("monthly");
+    expect(submittedPayload()).not.toHaveProperty("max_budget");
   });
 
   it("sends a budget only when a ceiling was asked for", async () => {

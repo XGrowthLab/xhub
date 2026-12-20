@@ -17,7 +17,7 @@ func editablePreset(s *xorm.Session, a *monthlyAccess, in StudioCommand) (CycleT
 	if in.Kind != "audience" && in.Kind != "plan" || in.ID == "" {
 		return t, monthlyError("monthly_invalid", "template")
 	}
-	if in.Kind == "plan" && !a.allows("cycle.confirm", "") {
+	if in.Kind == "plan" && !a.allows("cycle.confirm", "") && !a.allows("form.write", "") {
 		return t, monthlyError("monthly_forbidden", "template")
 	}
 	ok, err := s.Where("org=? AND kind=? AND id=? AND NOT archived", a.OrganizationID, in.Kind, in.ID).Get(&t)
@@ -26,6 +26,9 @@ func editablePreset(s *xorm.Session, a *monthlyAccess, in StudioCommand) (CycleT
 	}
 	if !ok {
 		return t, monthlyError("monthly_not_found", "template")
+	}
+	if t.Kind == "plan" && !canEditOptions(a, t.Spec) {
+		return t, monthlyError("monthly_forbidden", "template")
 	}
 	if t.Kind == "audience" {
 		f, e := audienceScope(a, t.Spec)
@@ -63,4 +66,21 @@ func allowSavedOptions(s *xorm.Session, a *monthlyAccess, plan CycleTemplate, bu
 		return monthlyError("monthly_not_found", "template")
 	}
 	return bundleScope(s, a, t.Spec.Bundle)
+}
+
+// canEditOptions 供模板新建、替换与删除共用。全组织制表人可以维护没有金额的选项组；带额度或报销金额须具备发放配置权。
+// 传入同一租户内当前用户授权和待操作快照，不会把单个团队的表单写权限扩为全组织模板管理。
+func canEditOptions(a *monthlyAccess, spec TemplateSpec) bool {
+	if a.allows("cycle.confirm", "") {
+		return true
+	}
+	if !a.allows("form.write", "") {
+		return false
+	}
+	for _, o := range spec.Options {
+		if o.AmountUSD != nil || o.PoolUSD != nil || o.Reimbursement != nil {
+			return false
+		}
+	}
+	return true
 }

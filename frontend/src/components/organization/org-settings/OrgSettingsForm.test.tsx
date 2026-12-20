@@ -95,6 +95,15 @@ const renderForm = (overrides?: { canEditModels?: boolean; patchOrganization?: M
 };
 
 describe("OrgSettingsForm", () => {
+  /** 已启用月度的组织仍可修改速率，但不能覆盖旧上限。保存只包含目标速率，卸载时清空会话替身。 */
+  it("keeps rates editable without a second budget for monthly organizations", async () => {
+    const { patchOrganization } = renderForm({ org: { ...org, monthly_credits: true } });
+    expect(screen.queryByLabelText("Max Budget (USD)")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Requests per minute Limit (RPM)"), { target: { value: "75" } });
+    await userEvent.setup().click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(patchOrganization).toHaveBeenCalledWith("org-1", { rpm_limit: 75 }));
+  });
+
   /** 目的：连续修改 RPM/TPM 不丢字段；前置已有两个限额，验证一次提交包含两项；组件测试自动卸载，无持久化数据。 */
   it("submits both rate edits in the same patch", async () => {
     const user = userEvent.setup();

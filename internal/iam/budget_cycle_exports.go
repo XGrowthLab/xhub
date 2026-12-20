@@ -76,8 +76,9 @@ func validateBudgetCycleExportRange(start, end time.Time) error {
 }
 
 // budgetCycleReportRows 在调用者已建立的快照事务内查询周期、账单和调整；ids为nil表示全授权范围，空切片表示无人员。
-// 每个查询同时约束组织、周期成员和各自的消费部门，超过上限报错而不悄悄截断；不刷新额度、不写账单。
-func budgetCycleReportRows(s *xorm.Session, a *monthlyAccess, orgID string, start, end time.Time, ids []string) (*BudgetCycleReport, error) {
+// creditRef 非空时只导出该自然月方案实际发放的期次。筛选在数量限制之前生效，避免同月其他来源占用名额。
+// 每个查询同时约束组织、周期成员和各自的扣款团队，超过上限报错而不悄悄截断；不刷新额度、不写账单。
+func budgetCycleReportRows(s *xorm.Session, a *monthlyAccess, orgID string, start, end time.Time, ids []string, creditRef string) (*BudgetCycleReport, error) {
 	if err := validateBudgetCycleExportRange(start, end); err != nil {
 		return nil, err
 	}
@@ -89,10 +90,11 @@ func budgetCycleReportRows(s *xorm.Session, a *monthlyAccess, orgID string, star
 	if ids != nil && len(ids) == 0 {
 		return out, nil
 	}
-	if !all {
+	if !all && creditRef == "" {
+		// 月度来源固定在扣款团队，调岗后不能把新密钥当作旧部门的越权消费。只有历史周期仍按调用团队验权。
 		// 调岗后本部门可能有真实消费，但周期起点属于无权查看的旧部门；不能把这类账单静默漏掉后导出成零。
 		// 此完整财务报表要求同时覆盖额度快照和消费部门；明确拒绝并由覆盖两部门的管理员导出，不扩大财务角色。
-		check := s.Table("usage_events").Alias("e").Join("INNER", "budget_cycle_periods p", "p.user_id=e.user_id AND p.organization_id=e.organization_id AND e.ts>=p.start_at AND e.ts<p.end_at").Select("e.id").Where("e.organization_id=? AND e.ts>=? AND e.ts<?", orgID, start, end).In("e.team_id", teams).NotIn("p.team_id", teams)
+		check := s.Table("usage_events").Alias("e").Join("INNER", "budget_cycle_periods p", "p.user_id=e.user_id AND p.organization_id=e.organization_id AND e.ts>=p.start_at AND e.ts<p.end_at AND p.credit_ref=''").Select("e.id").Where("e.organization_id=? AND e.ts>=? AND e.ts<?", orgID, start, end).In("e.team_id", teams).NotIn("p.team_id", teams)
 		if ids != nil {
 			check.In("e.user_id", ids)
 		}
@@ -107,6 +109,9 @@ func budgetCycleReportRows(s *xorm.Session, a *monthlyAccess, orgID string, star
 		}
 	}
 	query := s.Where("organization_id=? AND start_at<? AND end_at>?", orgID, end, start)
+	if creditRef != "" {
+		query.And("credit_ref=?", creditRef)
+	}
 	if !all {
 		query.In("team_id", teams)
 	}
@@ -229,7 +234,7 @@ func (db *DB) CreateBudgetCycleExport(ctx context.Context, by Actor, orgID strin
 		if err != nil {
 			return err
 		}
-		report, err := budgetCycleReportRows(s, a, orgID, start, end, nil)
+		report, err := budgetCycleReportRows(s, a, orgID, start, end, nil, "")
 		if err != nil {
 			return err
 		}

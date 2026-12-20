@@ -21,6 +21,9 @@ func (db *DB) AdjustBudgetCycle(ctx context.Context, by Actor, org, periodID str
 		if err != nil {
 			return err
 		}
+		if a.Monthly {
+			return monthlyError("budget_cycle_managed", "period_id")
+		}
 		ok, err := s.ID(periodID).Get(&out)
 		if err != nil {
 			return err

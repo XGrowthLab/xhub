@@ -6,6 +6,7 @@ import {
   canChooseIncrease,
   reviewAmount,
   reviewerNames,
+  reviewerKind,
   type Ticket,
   covers,
   rowOperation,
@@ -317,4 +318,11 @@ it("initializes collection dates separately from allowance windows", () => {
   expect(initial.title).toBe("春季 Plan");
   expect(initial.options.every((o) => o.amount_usd == null)).toBe(true);
   expect(() => initializeCollection(initial, new Date(NaN))).toThrow(RangeError);
+});
+
+/** 使用内存节点检查组织角色、旧版负责人、指定人员三种来源。无组织标记按旧规则解析，不调用接口，无需清理。 */
+it("distinguishes organization reviewers from team leads and a fixed list", () => {
+  expect(reviewerKind({ org_admin: true, lead: false })).toBe("org");
+  expect(reviewerKind({ lead: true })).toBe("team");
+  expect(reviewerKind({ lead: false })).toBe("named");
 });

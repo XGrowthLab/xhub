@@ -37,6 +37,7 @@ type RoleSaveInput = Omit<MonthlyRole, "id" | "user_ids"> & { id?: string };
  * 保存接口调用；主动剔除 ID、状态和权限等只读字段，编辑时保留指定成员范围，不扩大参与人员。 */
 export function formInput(body: FormSaveInput) {
   return {
+    ...(body.quota_month ? { quota_month: body.quota_month } : {}),
     ...(body.plan_id
       ? {
           plan_id: body.plan_id,

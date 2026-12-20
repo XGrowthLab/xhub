@@ -82,7 +82,27 @@ DO $$ BEGIN
      WHERE p.status IN ('active','blocked');
  END IF;
 END $$;
-CREATE UNIQUE INDEX IF NOT EXISTS cycle_member_term ON budget_cycle_periods(organization_id,user_id,start_at,end_at,automatic);
+-- 自然月额度的发放来源也是唯一键。保留空来源兼容原手工台账，同秒多笔发放仍独立结算。
+ALTER TABLE budget_cycle_periods ADD COLUMN IF NOT EXISTS credit_ref TEXT NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX IF NOT EXISTS cycle_credit_term ON budget_cycle_periods(organization_id,user_id,start_at,end_at,automatic,credit_ref);
+DROP INDEX IF EXISTS cycle_member_term;
+
+-- 迁移由平台管理员在组织内显式开启。仅升级表结构不会更改任何既有预算或刷新规则。
+ALTER TABLE organizations ADD COLUMN IF NOT EXISTS monthly_credits BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE organizations ADD COLUMN IF NOT EXISTS monthly_warning NUMERIC NOT NULL DEFAULT 0;
+ALTER TABLE monthly_forms ADD COLUMN IF NOT EXISTS quota_month TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS monthly_credit_issues (
+ id TEXT PRIMARY KEY, org TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+ team TEXT NOT NULL, member TEXT NOT NULL, actor TEXT NOT NULL, kind TEXT NOT NULL,
+ funding TEXT NOT NULL CHECK (funding IN ('new','organization','team','legacy')),
+ team_amount NUMERIC NOT NULL CHECK(team_amount>=0), personal NUMERIC NOT NULL CHECK(personal>=0),
+ period_id TEXT NOT NULL, form_id TEXT NOT NULL, reason TEXT NOT NULL, state TEXT NOT NULL,
+ starts TIMESTAMPTZ NOT NULL, ends TIMESTAMPTZ NOT NULL CHECK(ends>starts), created_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS monthly_credit_team ON monthly_credit_issues(org,team,ends,starts);
+CREATE UNIQUE INDEX IF NOT EXISTS monthly_credit_period ON monthly_credit_issues(period_id) WHERE period_id<>'';
+CREATE INDEX IF NOT EXISTS monthly_credit_scheduled ON monthly_credit_issues(org,starts) WHERE state='scheduled';
+CREATE INDEX IF NOT EXISTS monthly_credit_holds ON cycle_tickets(org,team,end_at) WHERE kind='increase' AND state='pending';
 CREATE INDEX IF NOT EXISTS cycle_user_live ON budget_cycle_periods(user_id, end_at) WHERE status='active';
 
 -- 单次请求可跨多期，金额用 NUMERIC。调用次数和 token 只归首个扣款期；人工补记沿用同一账单。
@@ -136,12 +156,16 @@ END $$;
 
 -- 新费用使用拆分台账，历史未拆账的明细与零费用请求只归属一个周期，避免重叠时导出重复。
 CREATE OR REPLACE VIEW budget_cycle_usage AS
- SELECT c.period_id,u.id,u.organization_id,u.user_id,u.team_id,u.team_alias,u.ts,c.amount AS cost,
+ SELECT c.period_id,u.id,u.organization_id,u.user_id,
+ CASE WHEN p.credit_ref<>'' THEN p.team_id ELSE u.team_id END AS team_id,
+ CASE WHEN p.credit_ref<>'' THEN p.team_name ELSE u.team_alias END AS team_alias,u.ts,c.amount AS cost,
  c.first_part::integer AS requests,CASE WHEN c.first_part THEN u.prompt_tokens ELSE 0 END AS prompt_tokens,
  CASE WHEN c.first_part THEN u.completion_tokens ELSE 0 END AS completion_tokens
- FROM budget_cycle_charges c JOIN usage_events u ON u.id=c.event_id
+ FROM budget_cycle_charges c JOIN usage_events u ON u.id=c.event_id JOIN budget_cycle_periods p ON p.id=c.period_id
  UNION ALL
- SELECT p.id,u.id,u.organization_id,u.user_id,u.team_id,u.team_alias,u.ts,u.cost,1,u.prompt_tokens,u.completion_tokens
+ SELECT p.id,u.id,u.organization_id,u.user_id,
+ CASE WHEN p.credit_ref<>'' THEN p.team_id ELSE u.team_id END,
+ CASE WHEN p.credit_ref<>'' THEN p.team_name ELSE u.team_alias END,u.ts,u.cost,1,u.prompt_tokens,u.completion_tokens
  FROM budget_cycle_periods p JOIN usage_events u ON p.organization_id=u.organization_id AND p.user_id=u.user_id AND u.ts>=p.start_at AND u.ts<p.end_at
  WHERE NOT EXISTS(SELECT 1 FROM budget_cycle_charges c WHERE c.event_id=u.id)
  AND p.id=(SELECT q.id FROM budget_cycle_periods q WHERE q.organization_id=u.organization_id AND q.user_id=u.user_id AND u.ts>=q.start_at AND u.ts<q.end_at

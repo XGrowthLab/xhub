@@ -228,13 +228,17 @@ const OrganizationInfoView: React.FC<OrganizationInfoProps> = ({
 
         <TabsContent keepMounted={hasVisited("overview")} value="overview">
           <div className="grid min-w-0 items-start gap-4 lg:grid-cols-2">
-            <DirectoryPanel title={t("Budget Status")}>
+            <DirectoryPanel title={t(orgData.monthly_credits ? "monthlyForms.studio.credits.spent" : "Budget Status")}>
               <p className="text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">
                 {"$" + formatNumberWithCommas(orgData.spend || 0, 4)}
               </p>
-              <p className="mt-1 text-sm text-muted-foreground">{t("Budget cap: {value0}", { value0: budgetLabel })}</p>
+              {!orgData.monthly_credits && (
+                <p className="mt-1 text-sm text-muted-foreground">
+                  {t("Budget cap: {value0}", { value0: budgetLabel })}
+                </p>
+              )}
               <QuotaContextLinks token={accessToken} org={organizationId} />
-              {budgetTable.budget_duration && (
+              {!orgData.monthly_credits && budgetTable.budget_duration && (
                 <p className="mt-1 text-xs text-muted-foreground">
                   {t("Reset: {value0}", { value0: organizationBudgetLabel(budgetTable.budget_duration) })}
                 </p>
@@ -324,8 +328,17 @@ const OrganizationInfoView: React.FC<OrganizationInfoProps> = ({
                   { label: t("Organization Name"), value: orgData.organization_alias },
                   { label: t("Organization ID"), value: <code>{orgData.organization_id}</code> },
                   { label: t("Created At"), value: <DateCell value={orgData.created_at} /> },
-                  { label: t("Budget"), value: budgetLabel },
-                  { label: t("Reset Budget"), value: organizationBudgetLabel(budgetTable.budget_duration) },
+                  ...(orgData.monthly_credits
+                    ? [
+                        {
+                          label: t("monthlyForms.studio.credits.budgetMode"),
+                          value: t("monthlyForms.studio.credits.monthlyWarning"),
+                        },
+                      ]
+                    : [
+                        { label: t("Budget"), value: budgetLabel },
+                        { label: t("Reset Budget"), value: organizationBudgetLabel(budgetTable.budget_duration) },
+                      ]),
                 ]}
               />
             </DirectoryPanel>

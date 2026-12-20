@@ -275,6 +275,25 @@ describe("TeamMembersComponent", () => {
     expect(screen.getByText(/10000 TPM/)).toBeInTheDocument();
   });
 
+  /** 月度成员页不能将账号总开支误当团队用量。带旧预算的模拟成员仅显示速率；卸载后清理组件。 */
+  it("keeps monthly member spending inside the permission-scoped team pool", () => {
+    const teamData = createMockTeamData();
+    teamData.team_info.cycle_mode = "monthly";
+    renderWithProviders(
+      <TeamMembersComponent
+        teamData={teamData}
+        canEditTeam={false}
+        handleMemberDelete={mockHandleMemberDelete}
+        setSelectedEditMember={mockSetSelectedEditMember}
+        setIsEditMemberModalVisible={mockSetIsEditMemberModalVisible}
+        setIsAddMemberModalVisible={mockSetIsAddMemberModalVisible}
+      />,
+    );
+    expect(screen.queryByText("$1,000.00")).not.toBeInTheDocument();
+    expect(screen.queryByText("Shared parent budget")).not.toBeInTheDocument();
+    expect(screen.getByText(/100 RPM/)).toBeInTheDocument();
+  });
+
   /** 验证累计额度不展示误导性的重置日期；前置旧周期字段，断言不出现，自动清理。 */
   it("does not promise a budget reset for cumulative personal budgets", () => {
     renderWithProviders(

@@ -44,8 +44,9 @@ export function PlanOptions({ options, defaultID }: { options: MonthlyForm["opti
             <span className="font-semibold tabular-nums">{o.amount_usd == null ? "—" : money(o.amount_usd)}</span>
           )}
           {o.pool_usd != null && (
-            <span className="col-span-2 text-xs text-muted-foreground">
-              {translate("schemeContribution", { value: money(o.pool_usd) })}
+            <span className="col-span-2 flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
+              {translate("credits.teamIncome")}
+              <span className="font-medium tabular-nums text-foreground">{money(o.pool_usd)}</span>
             </span>
           )}
           {(o.note || o.reimbursement_text || o.reimbursement_usd != null) && (
@@ -56,7 +57,8 @@ export function PlanOptions({ options, defaultID }: { options: MonthlyForm["opti
               )}
               {o.reimbursement_text && (
                 <p>
-                  {translate("reimbursement_text")} · {o.reimbursement_text}
+                  <span className="mr-2 font-medium">{translate("reimbursement_text")}</span>
+                  {o.reimbursement_text}
                 </p>
               )}
             </div>

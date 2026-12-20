@@ -16,6 +16,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { CreditWarning, MonthDates } from "./CreditMonth";
+import { warningFor } from "./credit";
 import { PlanResources } from "./PlanResources";
 import BudgetCyclesPanel from "@/components/budget_cycles/BudgetCyclesPanel";
 import { MonthlyErrorNotice } from "./MonthlyControls";
@@ -126,7 +128,7 @@ export function PlanWorkspace({
       : undefined;
   const actions = detail.data?.permissions ?? [];
   const create = org.permissions.includes("form.write");
-  const canPlan = covers(org, "cycle.confirm");
+  const canPlan = covers(org, "cycle.confirm") || covers(org, "form.write");
   const publishable =
     form?.status === "draft" &&
     actions.includes("form.publish") &&
@@ -136,7 +138,7 @@ export function PlanWorkspace({
     form.linked &&
     form.status === "published" &&
     !form.voided &&
-    actions.includes("cycle.confirm")
+    (actions.includes("cycle.confirm") || actions.includes("cycle.read"))
   );
   const now = usePlanTime(forms, Math.max(list.dataUpdatedAt, detail.dataUpdatedAt));
   const state = form ? monthlyFormState(form, now) : undefined;
@@ -247,7 +249,7 @@ export function PlanWorkspace({
           create={create ? () => compose({}) : undefined}
           library={create ? () => show("bundles") : undefined}
           people={create ? () => show("people") : undefined}
-          schedule={org.can_manage_roles ? () => show("periods") : undefined}
+          schedule={!org.monthly_credits && org.can_manage_roles ? () => show("periods") : undefined}
           options={canPlan ? () => show("options") : undefined}
         />
       </div>
@@ -259,7 +261,7 @@ export function PlanWorkspace({
           </Button>
           {form && issued && (
             <div className="flex flex-wrap gap-2">
-              <AllowanceLedger org={org} token={token} user={user} />
+              {!org.monthly_credits && <AllowanceLedger org={org} token={token} user={user} />}
               <Button variant="outline" onClick={() => inspect("")}>
                 <ClipboardList />
                 {s("viewGrant")}
@@ -298,7 +300,7 @@ export function PlanWorkspace({
               </div>
               {!frozen && (
                 <div className="flex flex-wrap gap-2">
-                  {actions.includes("form.write") && (!form.template_id || actions.includes("cycle.confirm")) && (
+                  {actions.includes("form.write") && (!form.linked || actions.includes("cycle.confirm")) && (
                     <Button variant="outline" onClick={() => compose({ draft: form })}>
                       {t("monthlyForms.editForm")}
                     </Button>
@@ -322,7 +324,7 @@ export function PlanWorkspace({
                 {form.description}
               </p>
             )}
-            <PlanDates form={form} />
+            {form.quota_month ? <MonthDates form={form} /> : <PlanDates form={form} />}
             <PlanOptions options={form.options} defaultID={form.default_option_id} />
             {form.status === "published" &&
               actions.includes("form.publish") &&
@@ -407,10 +409,12 @@ export function PlanWorkspace({
                 }
               }}
             >
-              <DialogContent className="monthly-surface max-h-[90dvh] overflow-auto sm:max-w-xl">
+              <DialogContent className="monthly-surface max-h-[90dvh] overflow-auto sm:max-w-2xl">
                 <DialogHeader>
                   <DialogTitle>{t("monthlyForms.publishTitle")}</DialogTitle>
-                  <DialogDescription>{t("monthlyForms.publishHint")}</DialogDescription>
+                  <DialogDescription className={form.quota_month ? "sr-only" : undefined}>
+                    {t("monthlyForms.publishHint")}
+                  </DialogDescription>
                 </DialogHeader>
                 <AudiencePreview organization={org} form={form} />
                 {form.linked &&
@@ -422,10 +426,23 @@ export function PlanWorkspace({
                       </Button>
                     </>
                   ) : (
-                    checks.data && <DraftCapacity form={form} org={org} data={checks.data} />
+                    checks.data &&
+                    (form.quota_month ? (
+                      <CreditWarning
+                        estimate
+                        scheduled={form.quota_month !== (checks.data.wallet?.month ?? "")}
+                        notice={warningFor(
+                          checks.data.wallet,
+                          form.quota_month,
+                          (form.preview?.length ?? 0) * defaultCredit(form),
+                        )}
+                      />
+                    ) : (
+                      <DraftCapacity form={form} org={org} data={checks.data} />
+                    ))
                   ))}
                 <MonthlyErrorNotice error={error} />
-                <DialogFooter>
+                <DialogFooter className="sticky -bottom-6 z-raised -mx-6 -mb-6 border-t bg-background px-6 py-3">
                   <Button
                     variant="outline"
                     disabled={busy}
@@ -555,4 +572,10 @@ function PlanDates({ form }: { form: MonthlyForm }) {
       )}
     </dl>
   );
+}
+
+/** 发布前按当前默认项预估每人的组织新增额。团队计入额已含个人份额；缺少预览或默认项时不估造额外额度。 */
+function defaultCredit(form: MonthlyForm) {
+  const selected = form.options.find((o) => o.id === form.default_option_id);
+  return selected?.pool_usd ?? selected?.amount_usd ?? 0;
 }

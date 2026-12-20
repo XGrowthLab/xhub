@@ -8,14 +8,20 @@ export type QuotaArea = "mine" | "plans" | "approvals" | "pools";
 /** 从组织授权识别方案经办人，涵盖按团队收表或仅导出的岗位。未返回的授权一律不推断为管理员。 */
 export function canOpenPlans(org: QuotaScope) {
   return org.permissions.some(
-    (a) => a.startsWith("form.") || a.startsWith("entry.") || a === "usage.export" || a === "cycle.confirm",
+    (a) =>
+      a.startsWith("form.") ||
+      a.startsWith("entry.") ||
+      a === "usage.export" ||
+      a === "cycle.confirm" ||
+      a === "cycle.read",
   );
 }
 
-/** 判断是否存在团队池入口。传团队时逐项匹配范围，不能把另一个动作的团队当作自己的。 */
+/** 按组织模式和指定的团队逐项匹配额度池入口。仅月度账本支持独立查阅发放明细，此处只控制导航，不补发池余额权限。 */
 export function canOpenPools(org: QuotaScope, team?: string) {
-  return (["pool.read", "pool.request"] as const).some(
+  return (["pool.read", "pool.request", "pool.allocate", "cycle.read"] as const).some(
     (action) =>
+      (action !== "cycle.read" || !!org.monthly_credits) &&
       org.permissions.includes(action) &&
       (!team ||
         org.grants?.some(
@@ -58,6 +64,7 @@ export function quotaHref(area: QuotaArea | "permissions", org?: string | null, 
   const params = new URLSearchParams();
   if (org) params.set("organization_id", org);
   if (area === "pools") params.set("pool", target || "*");
+  if (org && target && area === "approvals") params.set("request_id", target);
   if (target && (area === "plans" || area === "mine")) params.set("form_id", target);
   const path = {
     mine: "monthly-forms",

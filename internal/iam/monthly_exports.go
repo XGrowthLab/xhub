@@ -96,8 +96,22 @@ func (db *DB) createMonthlySnapshot(ctx context.Context, by Actor, formID, kind 
 			e.CanSupplement = false
 			rows = append(rows, MonthlyExportRow{MonthlyEntry: e})
 		}
+		var report *BudgetCycleReport
 		if kind == "usage" {
-			rows, err = monthlyUsageRows(s, f, a, entries)
+			// 同一快照内只取名册授权范围。自然月主表与附表复用同一次拆账查询，避免不同方案按日期重算全部消费。
+			people := make([]string, len(entries))
+			for i, e := range entries {
+				people[i] = e.UserID
+			}
+			report, err = budgetCycleReportRows(s, a, f.OrganizationID, f.PeriodStart, f.PeriodEnd, people, formCreditRef(*f))
+			if err != nil {
+				return err
+			}
+			if f.QuotaMonth != "" {
+				err = fillCreditUsage(rows, report.Usage)
+			} else {
+				rows, err = monthlyUsageRows(s, f, a, entries)
+			}
 			if err != nil {
 				return err
 			}
@@ -129,14 +143,14 @@ func (db *DB) createMonthlySnapshot(ctx context.Context, by Actor, formID, kind 
 			if er != nil {
 				return er
 			}
-			prev := map[string]MonthlyExportRow{}
+			prev := map[[2]string]MonthlyExportRow{}
 			if ok {
 				var saved MonthlyExport
 				if er = json.Unmarshal([]byte(last.Snapshot), &saved); er != nil {
 					return er
 				}
 				for _, r := range saved.Rows {
-					prev[r.UserID] = r
+					prev[[2]string{r.UserID, r.UsageTeamID}] = r
 				}
 			}
 			for i := range rows {
@@ -147,9 +161,9 @@ func (db *DB) createMonthlySnapshot(ctx context.Context, by Actor, formID, kind 
 					r.ReimburseNote = r.Executed.ReimbursementText
 				}
 				r.Change = "version_new"
-				if old, found := prev[r.UserID]; found {
+				if old, found := prev[[2]string{r.UserID, r.UsageTeamID}]; found {
 					r.Change = "version_same"
-					if old.Revision != r.Revision || old.Verified != r.Verified || old.AppliedAt == nil && r.AppliedAt != nil || old.AppliedAt != nil && (r.AppliedAt == nil || !r.AppliedAt.Equal(*old.AppliedAt)) {
+					if monthlyExportChanged(old, *r) {
 						r.Change = "version_changed"
 					}
 				}
@@ -163,13 +177,7 @@ func (db *DB) createMonthlySnapshot(ctx context.Context, by Actor, formID, kind 
 		snapshotForm.AudienceLimited = !a.covers(action, f)
 		monthlyExportFormScope(&snapshotForm, rows)
 		out = MonthlyExport{ID: newID(), FormID: f.ID, OrganizationID: f.OrganizationID, Kind: kind, Version: version, CreatedAt: time.Now(), PeriodStart: f.PeriodStart, PeriodEnd: f.PeriodEnd, Form: snapshotForm, Rows: rows}
-		if kind == "usage" {
-			// 复用同一可重复读事务；只关联本报表名单和独立usage.export范围，不能泄露未参与者或其他团队额度。
-			out.CycleReport, err = budgetCycleReportRows(s, a, f.OrganizationID, f.PeriodStart, f.PeriodEnd, snapshotForm.UserIDs)
-			if err != nil {
-				return err
-			}
-		}
+		out.CycleReport = report
 		if err = validateMonthlyExport(&out); err != nil {
 			return err
 		}
@@ -187,6 +195,44 @@ func (db *DB) createMonthlySnapshot(ctx context.Context, by Actor, formID, kind 
 		return nil, err
 	}
 	return &out, nil
+}
+
+// fillCreditUsage 将同一份月度方案附表的真实扣款按成员累加到待导出的主表。输入行来自冻结名册，零消费行保留原团队。
+// 若账单团队与名册不一致或找不到该成员，返回错误以回滚快照；仅修改当前事务的返回副本。
+func fillCreditUsage(rows []MonthlyExportRow, usage []BudgetCycleUsage) error {
+	index := make(map[string]*MonthlyExportRow, len(rows))
+	for i := range rows {
+		r := &rows[i]
+		if _, duplicate := index[r.UserID]; duplicate {
+			return monthlyError("monthly_invalid", "usage_rows")
+		}
+		r.UsageTeamID, r.UsageTeamName = r.TeamID, r.TeamName
+		index[r.UserID] = r
+	}
+	for _, line := range usage {
+		r := index[line.UserID]
+		if r == nil || r.TeamID != line.TeamID {
+			return monthlyError("budget_cycle_report_scope_conflict", "usage.export")
+		}
+		r.Requests += line.Requests
+		r.PromptTokens += line.PromptTokens
+		r.CompletionTokens += line.CompletionTokens
+		r.CostUSD += line.CostUSD
+	}
+	return nil
+}
+
+// monthlyExportChanged 比较同一人员、同一归属团队两版快照的选择、执行时间与用量。
+// 供导出标记变动；即使答卷未修改，迟到的费用或只增加一次零费用调用也要标记，无写入副作用。
+func monthlyExportChanged(old, current MonthlyExportRow) bool {
+	if old.Revision != current.Revision || old.Verified != current.Verified || old.Requests != current.Requests ||
+		old.CostUSD != current.CostUSD || old.PromptTokens != current.PromptTokens || old.CompletionTokens != current.CompletionTokens {
+		return true
+	}
+	if old.AppliedAt == nil || current.AppliedAt == nil {
+		return old.AppliedAt != current.AppliedAt
+	}
+	return !old.AppliedAt.Equal(*current.AppliedAt)
 }
 
 // monthlyExportFormScope 将导出表单的名单和计数限制到实际返回行；创建和下载快照均调用，避免元数据泄露其他部门成员。

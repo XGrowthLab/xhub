@@ -1,0 +1,147 @@
+package iam
+
+import (
+	"math"
+	"time"
+
+	"xorm.io/xorm"
+)
+
+// prepareCreditIncrease 供个人提额的预览与提交复用。仅取当前所属团队的实时可分配余额，不依赖既有方案或领取记录。
+// 传入当前用户、命令、单据与业务时刻。余额不足或身份变化不留单，成功创建的待办即为预留凭据。
+func prepareCreditIncrease(s *xorm.Session, a *monthlyAccess, in StudioCommand, t *CycleTicket, now time.Time) error {
+	_, team, err := budgetCycleUserTeam(s, a.UserID, a.OrganizationID)
+	if err != nil {
+		return err
+	}
+	if in.Amount <= 0 || !a.allows("quota.request", team.ID) || in.Team != "" && in.Team != team.ID {
+		return monthlyError("monthly_forbidden", "quota.request")
+	}
+	// 月度提额只能走员工当前团队的流程，不能借用某张旧表指定其他审批人或绕过同月在审检查。
+	if in.Form != "" {
+		return monthlyError("monthly_invalid", "form")
+	}
+	pool, err := readCyclePool(s, t.Org, team.ID, now)
+	if err != nil {
+		return err
+	}
+	if pool.Mode != "monthly" || in.Amount > pool.Available+1e-9 {
+		return monthlyError("credit_insufficient", "team")
+	}
+	t.Team, t.StartAt, t.EndAt = team.ID, pool.Start, pool.End
+	t.Payload.Delta = in.Amount
+	_, err = s.SQL("SELECT coalesce(sum(base_budget+adjustment-consumed),0) FROM budget_cycle_periods WHERE organization_id=? AND user_id=? AND start_at<=? AND end_at>? AND status='active'", t.Org, a.UserID, now, now).Get(&t.Payload.Old)
+	return err
+}
+
+// creditTicketGrant 在最后一票后按原归属发放当月额度。组织批准团队提额直接新增，个人提额使用该单的既有预留。
+// 传入实时申请权限和已批准单据，写入一次发放及扣款台账。重试失败单没有预留，必须重新核算余额。
+func creditTicketGrant(s *xorm.Session, a *monthlyAccess, t *CycleTicket, pool CyclePool, now time.Time) error {
+	if !a.Monthly || pool.Mode != "monthly" || !t.StartAt.Equal(pool.Start) || !t.EndAt.Equal(pool.End) || !now.Before(t.EndAt) {
+		return monthlyError("quota_approval_expired", "period")
+	}
+	if ok, err := s.Where("id=? AND organization_id=? AND status=?", t.Team, t.Org, StatusActive).Exist(new(Team)); err != nil {
+		return err
+	} else if !ok {
+		return monthlyError("monthly_not_found", "team")
+	}
+	b := t.Payload
+	issue := creditIssue{ID: t.ID, Org: t.Org, Team: t.Team, Actor: t.Requester, Kind: t.Kind, Funding: "new", TeamAmount: b.Accepted, Reason: b.Reason, Starts: now.UTC().Truncate(time.Microsecond), Ends: t.EndAt}
+	if t.Kind == "department" {
+		if !a.allows("pool.request", t.Team) {
+			return monthlyError("monthly_forbidden", "pool.request")
+		}
+	} else {
+		if !a.allows("quota.request", t.Team) {
+			return monthlyError("monthly_forbidden", "quota.request")
+		}
+		// 外层最终决定尚未写回，数据库中的 pending 行已经从余额扣掉，只能把自己的预留加回一次。
+		own := 0.0
+		if _, err := s.SQL(`SELECT coalesce(sum((payload->>'delta')::numeric),0) FROM cycle_tickets WHERE id=? AND org=? AND team=? AND state='pending' AND end_at>?`, t.ID, t.Org, t.Team, now).Get(&own); err != nil {
+			return err
+		}
+		if b.Accepted > pool.Available+own+1e-9 {
+			return monthlyError("credit_insufficient", "team")
+		}
+		issue.Funding, issue.Member, issue.TeamAmount, issue.Personal = "team", t.Requester, 0, b.Accepted
+	}
+	return saveCreditIssue(s, &issue, now)
+}
+
+// changeShortfall 同时折算个人发放额与团队计入额，仅返回团队改选后的缺口。输入必须为后台核验后的完整选项。
+// 已使用部分不能再次从团队可分配额扣减，浮点尾差不应拦截正好足额的改选。
+func changeShortfall(available float64, orig, target MonthlyOption) float64 {
+	if orig.AmountUSD == nil || target.AmountUSD == nil {
+		return math.Inf(1)
+	}
+	missing := *target.AmountUSD - *orig.AmountUSD - contribution(target) + contribution(orig) - available
+	if missing <= 1e-9 {
+		return 0
+	}
+	return missing
+}
+
+// checkCreditChange 供改选预览、提交和终审共同检查。按原个人来源核对消费和排在该来源上的在途费用，并校验团队余额。
+// 余额不足时不改变方案或任一侧的投影；只返回业务错误，不泄露其他成员的在途单据。
+func checkCreditChange(s *xorm.Session, p *BudgetCyclePeriod, orig, target MonthlyOption, pool CyclePool, now time.Time) error {
+	if target.AmountUSD == nil || orig.AmountUSD == nil {
+		return monthlyError("monthly_invalid", "option")
+	}
+	next := p.BaseBudget + p.Adjustment + *target.AmountUSD - *orig.AmountUSD
+	if next+1e-9 < p.Spend {
+		return monthlyError("credit_personal_used", "option")
+	}
+	if *target.AmountUSD < *orig.AmountUSD {
+		// 其他更早到期的额度先抵扣预占；本笔应承担的在途部分最多等于其原本剩余，避免把后续额度一起冻结。
+		var reserved float64
+		if _, err := s.SQL(`SELECT greatest(0,
+            (SELECT coalesce(sum(amount),0) FROM budget_reservations WHERE user_id=? AND org_id=? AND started_at>=? AND started_at<?) -
+            (SELECT coalesce(sum(greatest(0,base_budget+adjustment-consumed)),0) FROM budget_cycle_periods
+            WHERE user_id=? AND organization_id=? AND status='active' AND start_at<=? AND end_at>?
+            AND (end_at,start_at,id)<(?::timestamptz,?::timestamptz,?)))`, p.UserID, p.OrganizationID, p.StartAt, p.EndAt, p.UserID, p.OrganizationID, now, now, p.EndAt, p.StartAt, p.ID).Get(&reserved); err != nil {
+			return err
+		}
+		if next+1e-9 < p.Spend+reserved {
+			return monthlyError("credit_personal_used", "option")
+		}
+	}
+	if changeShortfall(pool.Available, orig, target) > 0 {
+		return monthlyError("credit_change_short", "team")
+	}
+	return nil
+}
+
+// applyCreditChange 在终审保存点内同时调整方案来源、个人网关投影和已选结果。原选项版本或消费已变化时整笔拒绝。
+// 仅使用服务端冻结的方案金额，调用前已核验成员仍属于原团队，任何数据库错误都由调用方回滚。
+func applyCreditChange(s *xorm.Session, by Actor, t *CycleTicket, p *BudgetCyclePeriod, orig, target MonthlyOption, pool CyclePool, now time.Time) error {
+	if err := checkCreditChange(s, p, orig, target, pool, now); err != nil {
+		return err
+	}
+	b := t.Payload
+	if b.Accepted != 0 {
+		if err := applyCheckedAdjustment(s, by, t.Org, p, BudgetCycleAdjustmentInput{Revision: p.Revision, Amount: b.Accepted, Reason: b.Reason, IdempotencyKey: "studio:" + t.ID}, now, true); err != nil {
+			return err
+		}
+	}
+	res, err := s.Exec(`UPDATE monthly_credit_issues SET team_amount=?,personal=? WHERE org=? AND team=? AND period_id=? AND form_id=? AND member=? AND state='applied'`,
+		contribution(target), *target.AmountUSD, t.Org, t.Team, p.ID, t.FormID, t.Requester)
+	if err != nil {
+		return err
+	}
+	if n, e := res.RowsAffected(); e != nil {
+		return e
+	} else if n != 1 {
+		return monthlyError("monthly_conflict", "option")
+	}
+	_, err = s.Exec("UPDATE monthly_awards SET option_id=?,revision=revision+1,applied_at=?,decision_reason=? WHERE form_id=? AND user_id=?", b.Target, now, b.Reason, t.FormID, t.Requester)
+	return err
+}
+
+// creditSelfReview 仅允许月度两类提额的原节点负责人本人自审。代理、改派、方案改选与旧审批继续沿用隔离规则。
+// 预览、提交和实际投票均读取在任关系，申请人离开团队后不能再使用快照中的权限。
+func creditSelfReview(s *xorm.Session, t *CycleTicket) (bool, error) {
+	if !t.Payload.Monthly || (t.Kind != "increase" && t.Kind != "department") {
+		return false, nil
+	}
+	return s.Where("team_id=? AND user_id=? AND role=?", t.Team, t.Requester, TeamAdmin).Exist(new(TeamMembership))
+}

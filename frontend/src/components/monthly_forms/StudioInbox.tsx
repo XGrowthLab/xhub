@@ -1,13 +1,18 @@
 "use client";
 import { useQuery } from "@tanstack/react-query";
+import { useT } from "@/i18n";
 import { monthlyAPI } from "@/lib/http/monthlyForms";
 import { MonthlyErrorNotice } from "./MonthlyControls";
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import { MonthlyEmptyState } from "./MonthlyLayout";
 import { ChevronDown, Inbox as InboxIcon, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MonthlySelect } from "./MonthlyControls";
+import { ReviewPath } from "./CreditActions";
+import { CreditWarning } from "./CreditMonth";
+import { choiceGap } from "./credit";
+import { ChoiceName, displayChoices } from "./PlanPresentation";
 import { Status } from "./DispatchBoard";
 import {
   box,
@@ -27,7 +32,8 @@ import {
 } from "./studio";
 import type { MonthlyForm } from "./types";
 
-/** 显示本人填报到执行之间的实际状态。同人多期显示汇总和优先扣款提示，申请仅改变本表所属周期。仅有效期内已经生效的表单提供申请，不让旧额度冒充本期额度。 */
+/** 显示当前用户在该方案中的选择、已发额度与改选入口。使用工作区的原团队余额预判，不能把新团队的余额用于旧方案。
+ * 月度提额在个人额度卡独立提交；旧组织保留原方案入口，路由预演和提交均由后台核验。 */
 export function MyPlan({
   form,
   data,
@@ -58,7 +64,10 @@ export function MyPlan({
       }),
   });
   if (!r) return null;
-  const balance = r.own && r.state === "applied" ? data.balance : undefined;
+  const monthly = !!data.wallet;
+  const codes = displayChoices(form.options);
+  const choice = codes[form.options.findIndex((o) => o.id === r.option)];
+  const balance = !monthly && r.own && r.state === "applied" ? data.balance : undefined;
   const pending = data.tickets.find(
     (t) => t.form === form.id && t.mine && t.kind === kind && ["pending", "failed"].includes(t.state),
   );
@@ -66,12 +75,32 @@ export function MyPlan({
     (t) => t.mine && t.form === form.id && t.kind === "change" && t.state === "applied",
   );
   const selected = form.options.find((o) => o.id === option);
+  const gap =
+    kind === "change" && data.wallet?.team === r.team
+      ? choiceGap(
+          data.wallet?.requestable,
+          form.options.find((o) => o.id === r.option),
+          selected,
+        )
+      : 0;
   const difference = selected?.amount_usd == null ? undefined : selected.amount_usd - r.amount;
   const target = kind === "change" ? difference : Number(amount) || 0;
   const remaining = r.own && target != null ? r.own.total + target - r.own.spend : undefined;
   const over = remaining != null && remaining < -1e-9;
   const closed = form.change_until && Date.parse(form.change_until) <= data.observedAt;
   const limited = kind === "change" && (changed || closed);
+  const previousChangeLabel = monthly ? "credits.changeDone" : "alreadyChanged";
+  /** 员工在方案详情中提交改选或旧版提额。仅在所选方案、团队余额和状态可提交时发送请求。
+   * 接收表单提交事件并阻止跳转；失败保留选择和理由，成功后清除本次输入。 */
+  async function requestChange(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (over || gap > 0 || limited || pending || !reason.trim()) return;
+    if (await send({ action: "submit", kind, form: form.id, reason, template: route.data?.id, ...params })) {
+      setReason("");
+      setOption("");
+      setAmount("");
+    }
+  }
   const effect = r.state === "applied" ? "currentTip" : "notEffective";
   let explanation = translate(form.linked ? effect : "noGrant");
   if (r.automatic && ["collecting", "scheduled"].includes(r.state))
@@ -81,18 +110,24 @@ export function MyPlan({
   return (
     <section className={box}>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h3 className="font-semibold">{translate("result")}</h3>
+        <h3 className="font-semibold">{monthly ? form.title : translate("result")}</h3>
         <Status state={r.state === "collecting" && r.source === "self" ? "answered" : r.state} />
       </div>
-      <p>
+      <div className="flex flex-wrap items-center gap-3">
         {r.choice ? (
           <>
-            {r.choice} · {translate(changed ? "changeSource" : r.source)} {form.linked && r.option && money(r.amount)}
+            {choice ? <ChoiceName choice={choice} /> : <strong>{r.choice}</strong>}
+            <span className="rounded-md bg-muted px-2 py-1 text-sm">
+              {translate(changed ? "changeSource" : r.source)}
+            </span>
+            {form.linked && r.option && !(monthly && r.state === "applied" && r.own) && (
+              <b className="ml-auto tabular-nums">{money(r.amount)}</b>
+            )}
           </>
         ) : (
           translate("noChoice")
         )}
-      </p>
+      </div>
       {balance ? (
         <div className="space-y-2 rounded-xl border border-primary/15 bg-primary/5 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -107,50 +142,71 @@ export function MyPlan({
           <p className={hint}>{translate("thisCycle", { from: date(r.start), to: date(r.end) })}</p>
         </div>
       ) : (
-        <p className={hint}>{explanation}</p>
+        (!monthly || r.state !== "applied") && <p className={hint}>{explanation}</p>
       )}
       {r.state === "applied" && r.own && (
         <dl className="grid grid-cols-1 gap-2 rounded-xl bg-muted/40 p-4 sm:grid-cols-3">
           <div>
-            <dt className={hint}>{translate("limitNow")}</dt>
+            <dt className={hint}>{translate(monthly ? "credits.newPlan" : "limitNow")}</dt>
             <dd className="mt-1 text-xl font-semibold tabular-nums">{money(r.own.total)}</dd>
           </div>
           <div>
-            <dt className={hint}>{translate("settled")}</dt>
+            <dt className={hint}>{translate(monthly ? "credits.planSpend" : "settled")}</dt>
             <dd className="mt-1 text-xl font-semibold tabular-nums">{money(r.own.spend)}</dd>
           </div>
           <div>
-            <dt className={hint}>{translate("leftNow")}</dt>
+            <dt className={hint}>{translate(monthly ? "credits.planBalance" : "leftNow")}</dt>
             <dd className="mt-1 text-xl font-semibold tabular-nums text-primary">
               {money(Math.max(0, r.own.total - r.own.spend))}
             </dd>
           </div>
         </dl>
       )}
-      {r.state === "applied" && (
+      {r.state === "applied" && (!monthly || form.options.length > 1) && (
         <details>
-          <summary className="cursor-pointer font-medium text-primary">{translate("newRequest")}</summary>
-          <form
-            className="mt-4 grid gap-3 sm:grid-cols-2"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (await send({ action: "submit", kind, form: form.id, reason, template: route.data?.id, ...params })) {
-                setReason("");
-                setOption("");
-                setAmount("");
-              }
-            }}
-          >
-            <label className={column}>
-              {translate("trigger")}
-              <MonthlySelect value={kind} onChange={(e) => setKind(e.target.value)}>
-                <option value="change">{translate("change")}</option>
-                {covers(org, "quota.request", r.team) && r.amount > 0 && (
-                  <option value="increase">{translate("increase")}</option>
+          <summary className="inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 font-medium shadow-xs hover:bg-muted">
+            <ChevronDown className="size-4" aria-hidden />
+            {translate(monthly ? "credits.confirmChange" : "newRequest")}
+          </summary>
+          <form className="mt-4 grid gap-3 sm:grid-cols-2" onSubmit={requestChange}>
+            {!monthly && (
+              <label className={column}>
+                {translate("trigger")}
+                <MonthlySelect value={kind} onChange={(e) => setKind(e.target.value)}>
+                  <option value="change">{translate("change")}</option>
+                  {covers(org, "quota.request", r.team) && r.amount > 0 && (
+                    <option value="increase">{translate("increase")}</option>
+                  )}
+                </MonthlySelect>
+              </label>
+            )}
+            {monthly && (
+              <fieldset className="grid min-w-0 gap-2 sm:col-span-2 sm:grid-cols-2">
+                <legend className="mb-2 font-medium">{translate("target")}</legend>
+                {form.options.map(
+                  (o, i) =>
+                    o.id !== r.option && (
+                      <label
+                        key={o.id}
+                        className="flex min-w-0 cursor-pointer items-center gap-2 rounded-xl border p-3 has-[:checked]:border-primary/60 has-[:checked]:bg-primary/5"
+                      >
+                        <input
+                          type="radio"
+                          name="replacement"
+                          value={o.id}
+                          checked={o.id === option}
+                          required
+                          onChange={() => setOption(o.id)}
+                          className="accent-primary"
+                        />
+                        <ChoiceName choice={codes[i]} />
+                        <b className="ml-auto tabular-nums">{money(o.amount_usd ?? 0)}</b>
+                      </label>
+                    ),
                 )}
-              </MonthlySelect>
-            </label>
-            {kind === "change" ? (
+              </fieldset>
+            )}
+            {!monthly && kind === "change" && (
               <label className={column}>
                 {translate("target")}
                 <MonthlySelect
@@ -169,7 +225,8 @@ export function MyPlan({
                     ))}
                 </MonthlySelect>
               </label>
-            ) : (
+            )}
+            {!monthly && kind !== "change" && (
               <label className={column}>
                 {translate("delta")}
                 <Input
@@ -183,10 +240,10 @@ export function MyPlan({
               </label>
             )}
             <div className="space-y-3 sm:col-span-2">
-              {r.own && (
+              {r.own && (!monthly || selected) && (
                 <div className="grid gap-3 rounded-xl bg-muted/40 p-3 sm:grid-cols-3">
                   <p>
-                    {translate("baseTotal")}
+                    {translate(monthly ? "credits.creditBefore" : "baseTotal")}
                     <b className="block tabular-nums">{money(r.own.total)}</b>
                   </p>
                   <p>
@@ -194,14 +251,19 @@ export function MyPlan({
                     <b className="block tabular-nums">{money(r.own.spend)}</b>
                   </p>
                   <p>
-                    {translate("estimate")}
+                    {translate(monthly ? "credits.remainingAfter" : "estimate")}
                     <b className="block tabular-nums">{remaining != null ? money(Math.max(0, remaining)) : "—"}</b>
                   </p>
                 </div>
               )}
+              {gap > 0 && (
+                <p role="alert" className="text-destructive">
+                  {translate("credits.gap", { amount: money(gap) })}
+                </p>
+              )}
               {over && (
                 <p role="alert" className="text-destructive">
-                  {translate("overLimit")}
+                  {translate(monthly ? "credits.spentBlock" : "overLimit")}
                 </p>
               )}
               {kind === "change" && selected && (
@@ -211,7 +273,9 @@ export function MyPlan({
               )}
               <p className={hint}>
                 {kind === "change"
-                  ? translate("changeRule", { date: date(form.change_until || form.period_end) })
+                  ? translate(monthly ? "credits.changeBy" : "changeRule", {
+                      date: date(form.change_until || form.period_end),
+                    })
                   : translate("increaseRule")}
               </p>
               {pending && (
@@ -219,7 +283,7 @@ export function MyPlan({
                   {translate("hasPending")} <Status state={pending.state} />
                 </p>
               )}
-              {!pending && limited && <p>{translate(changed ? "alreadyChanged" : "ended")}</p>}
+              {!pending && limited && <p>{translate(changed ? previousChangeLabel : "ended")}</p>}
               {!pending && !limited && (
                 <>
                   <label className={column}>
@@ -227,39 +291,23 @@ export function MyPlan({
                     <Input required maxLength={1000} value={reason} onChange={(e) => setReason(e.target.value)} />
                   </label>
                   <MonthlyErrorNotice error={route.error} />
-                  {route.data && (
-                    <div className="rounded-lg bg-primary/5 p-3">
-                      <b>{route.data.flow_name}</b>
-                      <ol className="mt-2 space-y-2">
-                        {route.data.path.map((step, index) => (
-                          <li key={index} className="rounded-lg bg-background p-3 space-y-1">
-                            <div className="font-medium">
-                              {index + 1} · {step.name}
-                            </div>
-                            <div className="text-primary">
-                              {translate(step.mode)} ·{" "}
-                              {step.approver_names?.length === step.reviewers
-                                ? step.approver_names.join(" · ")
-                                : translate("reviewerCount", { n: step.reviewers })}
-                            </div>
-                          </li>
-                        ))}
-                      </ol>
-                      <p className="mt-2 text-xs text-muted-foreground">{translate("privateRoute")}</p>
-                    </div>
-                  )}
+                  {route.data && <ReviewPath route={route.data} />}
                   <div className="flex flex-wrap gap-2">
                     <Button
                       type="button"
                       variant="outline"
                       onClick={() => void route.refetch()}
-                      disabled={route.isFetching || over || (kind === "change" ? !selected : !(Number(amount) > 0))}
+                      disabled={
+                        route.isFetching || gap > 0 || over || (kind === "change" ? !selected : !(Number(amount) > 0))
+                      }
                     >
                       {translate("flowPreview")}
                     </Button>
                     <Button
                       type="submit"
-                      disabled={!reason.trim() || over || (kind === "change" ? !selected : !(Number(amount) > 0))}
+                      disabled={
+                        !reason.trim() || gap > 0 || over || (kind === "change" ? !selected : !(Number(amount) > 0))
+                      }
                     >
                       {translate("submit")}
                     </Button>
@@ -286,6 +334,23 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
     node = b.steps?.[b.index],
     pending = t.state === "pending",
     locked = t.state === "failed";
+  const text = useT();
+  const failure =
+    b.failure &&
+    [
+      "credit_insufficient",
+      "credit_personal_used",
+      "credit_change_short",
+      "quota_approval_stale",
+      "quota_approval_expired",
+    ].includes(b.failure)
+      ? text("monthlyForms.errors." + b.failure)
+      : translate("executionError");
+  const monthlyBefore = t.kind === "change" ? "credits.creditBefore" : "credits.balancePre";
+  const monthlyAfter = t.kind === "change" ? "credits.creditAfter" : "credits.balancePost";
+  const legacyAfter = t.state === "applied" ? "newLimit" : "targetPreview";
+  const oldTitle = b.monthly ? monthlyBefore : "oldLimit";
+  const targetTitle = b.monthly ? monthlyAfter : legacyAfter;
   const proposed = reviewAmount(t, part);
   const remaining = awaitingVotes(t);
   const visibleAssignees = remaining
@@ -293,7 +358,9 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
     .join("、");
   const editable = canChooseIncrease(t);
   const approvalCount = b.votes?.filter((v) => v.action === "approve" && v.step === b.index).length ?? 0;
-  const showAmounts = !!b.steps?.length && t.kind !== "archive" && t.kind !== "batch";
+  // 团队申请独立于查余额授权，单据只展示申请金额；个人与方案继续列出申请时的前后对照。
+  const teamRequest = b.monthly && t.kind === "department";
+  const showAmounts = !!b.steps?.length && t.kind !== "archive" && t.kind !== "batch" && !teamRequest;
   const canAssign = t.can_manage && pending && !t.mine && node;
   const pool = ops.data.pools.find((p) => p.team === t.team);
   /** 向后台发送当前版本的决定，冲突时保留原因，不能对旧版本重复投票。 */
@@ -318,9 +385,13 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
       <summary className="relative cursor-pointer list-none px-4 py-3 pr-9">
         <ChevronDown size={16} aria-hidden className="absolute right-3 top-5 text-muted-foreground" />
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <span className="min-w-0 break-words text-base font-semibold">
-            {b.applicant} · {translate(t.kind)}
-          </span>
+          <span className="min-w-0 break-words text-base font-semibold">{b.applicant}</span>
+          <span className="rounded-md bg-muted px-2 py-1 text-sm font-medium">{translate(t.kind)}</span>
+          {t.mine && t.can_vote && (
+            <span className="rounded-md bg-emerald-500/10 px-2 py-1 text-sm font-medium text-emerald-800 dark:text-emerald-200">
+              {translate("credits.self")}
+            </span>
+          )}
           <Status state={t.state === "approved" ? "decisionPassed" : t.state} />
           <span className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">{date(t.created_at)}</span>
         </div>
@@ -330,8 +401,11 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
             <span>{translate("currentNode", { n: b.index + 1, name: node.name })}</span>
             <span className="text-muted-foreground">
               {translate(node.mode)}
-              {node.mode !== "single" &&
-                " · " + translate("votedCount", { n: approvalCount, total: node.reviewers.length })}
+              {node.mode !== "single" && (
+                <span className="ml-2">
+                  {translate("votedCount", { n: approvalCount, total: node.reviewers.length })}
+                </span>
+              )}
             </span>
             <span className="inline-flex items-baseline gap-2 rounded-lg bg-primary/10 px-2 py-0.5 ml-auto font-medium text-foreground">
               {translate("assignees")}{" "}
@@ -340,21 +414,27 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
             {node.mode !== "single" && <span>{translate(node.mode === "all" ? "allTrial" : "anyTrial")}</span>}
           </div>
         )}
+        {teamRequest && (
+          <p className="mt-2 flex items-baseline gap-3 text-sm">
+            {translate("credits.amount")}
+            <strong className="text-lg tabular-nums text-primary">{money(b.delta)}</strong>
+          </p>
+        )}
         {showAmounts && proposed !== null && (
           <p className="mt-2 font-semibold tabular-nums group-open/ticket:hidden">
-            {translate(t.state === "applied" ? "newLimit" : "targetPreview")} · {money(b.old)} →{" "}
-            {money(b.old + proposed)}
+            {translate(targetTitle)} <span className="ml-2">{money(b.old)}</span> → {money(b.old + proposed)}
           </p>
         )}
       </summary>
       <div className="space-y-2 px-4 pb-4">
         {b.steps && (
           <>
+            <CreditWarning notice={t.warning} />
             {showAmounts && (
               <div className="rounded-xl border border-primary/20 bg-primary/5 p-3">
                 <dl className="grid grid-cols-1 gap-2 min-[460px]:grid-cols-3">
                   <div>
-                    <dt className="text-xs text-muted-foreground">{translate("oldLimit")}</dt>
+                    <dt className="text-xs text-muted-foreground">{translate(oldTitle)}</dt>
                     <dd className="mt-1 text-base font-medium tabular-nums">{money(b.old)}</dd>
                   </div>
                   <div>
@@ -365,9 +445,7 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-xs text-muted-foreground">
-                      {translate(t.state === "applied" ? "newLimit" : "targetPreview")}
-                    </dt>
+                    <dt className="text-xs text-muted-foreground">{translate(targetTitle)}</dt>
                     <dd className="mt-1 text-lg font-semibold tabular-nums">
                       {proposed === null ? "—" : money(b.old + proposed)}
                     </dd>
@@ -385,7 +463,9 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
               {t.start && (
                 <>
                   {" "}
-                  · {date(t.start)} — {date(t.end)}
+                  <span className="ml-3 font-medium">
+                    {date(t.start)} — {date(t.end)}
+                  </span>
                 </>
               )}
             </p>
@@ -455,7 +535,7 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
         )}
         {locked && (
           <p role="alert" className="rounded-lg bg-destructive/5 p-3 text-destructive">
-            {translate("executionError")} {b.failure}
+            {failure}
           </p>
         )}
         {(t.can_vote || canAssign || ((pending || locked) && t.mine) || (t.can_manage && locked && !t.mine)) && (
@@ -478,7 +558,7 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
                       onChange={(e) => setPart(e.target.value)}
                     />
                   </label>
-                  {pool && pool.available < b.delta && (
+                  {!b.monthly && pool && pool.available < b.delta && (
                     <Button
                       variant="outline"
                       disabled={pool.available <= 0}
@@ -588,6 +668,9 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
                     .map((v, index) => (
                       <p key={index} className="mt-2 break-words border-l-2 pl-3 text-sm">
                         <b>{t.people?.[v.by] || reviewerNames(ops.org, [v.by], translate("hiddenReviewer"))}</b>
+                        {v.by === t.requester && (v.action === "approve" || v.action === "reject") && (
+                          <span className="ml-2 rounded-md bg-muted px-2 py-1">{translate("credits.selfVoted")}</span>
+                        )}
                         <span className="mx-3 font-semibold text-primary">{translate(v.action)}</span>
                         <span className="text-muted-foreground">{date(v.at)}</span>
                         {v.action === "reassign" && v.principal && v.delegation && (
@@ -609,18 +692,21 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
   );
 }
 /** 汇总我的申请和待审批单据。每次切换只过滤后端明确返回的单据。 */
-export function Inbox(ops: Operations) {
+export function Inbox(ops: Operations & { requestID?: string }) {
   const { s: translate } = useStudioText(),
     [choice, setTab] = useState("");
   const tickets = ops.data.tickets;
-  const tab = choice || inboxStart(tickets, ops.org.permissions.includes("quota.review"));
+  // 只在自己的单据中处理提交回执。无权定位时按普通入口展示，不能从链接增加可见范围。
+  const located = tickets.find((t) => t.mine && t.id === ops.requestID);
+  const tab = choice || (located ? "mine" : inboxStart(tickets, ops.org.permissions.includes("quota.review")));
   const voteCount = tickets.filter((t) => t.can_vote).length;
   const list = tickets.filter((t) => {
     if (tab === "vote") return t.can_vote;
     if (tab === "mine") return t.mine;
     return tab === "total";
   });
-  const firstVote = list.find((item) => item.can_vote);
+  if (tab === "mine" && located) list.sort((l, r) => Number(r === located) - Number(l === located));
+  const firstVote = tab === "mine" && located ? located : list.find((item) => item.can_vote);
   return (
     <section className={box}>
       <div className="flex flex-wrap items-center gap-2">

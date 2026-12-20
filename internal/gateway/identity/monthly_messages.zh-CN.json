@@ -1,4 +1,8 @@
 {
+  "credit_migration_busy": "请先处理未结算调用、进行中的申请或旧的循环发放。",
+  "credit_insufficient": "当前可分配额度不足，请减少金额后重试。",
+  "credit_change_short": "改选后团队额度不足，请联系团队负责人。",
+  "credit_personal_used": "新选项无法覆盖这笔额度已消费和结算中的金额。",
   "version_new": "初次导出",
   "version_same": "无变动",
   "version_changed": "有变动",
@@ -51,6 +55,9 @@
   "status": "填写状态",
   "updated_at": "最后保存时间",
   "reason": "补录原因",
+  "credit_usage_team": "扣款团队",
+  "credit_grant_month": "额度月份",
+  "credit_usage_note": "只计本方案实际扣款。一次调用涉及多笔额度时，请求数和令牌数只记在先扣款的一笔。迟到账单可在后续导出中查看。",
   "usage_team": "消费发生时部门",
   "requests": "请求数",
   "prompt_tokens": "输入 Token 数",

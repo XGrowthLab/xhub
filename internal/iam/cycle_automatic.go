@@ -58,6 +58,10 @@ func automaticGroups(s *xorm.Session, periods []BudgetCyclePeriod, now time.Time
 	publishers := map[string]*monthlyAccess{}
 	for i := range forms {
 		f := &forms[i]
+		// 同月同秒发布的方案按来源单独结算，旧合并台账只接收未指定自然月的原表。
+		if formCreditRef(*f) != first.CreditRef {
+			continue
+		}
 		if _, ok := publishers[f.AutoPublisher]; !ok {
 			a, err := monthlyAccessFor(s, Actor{Kind: "session", ID: f.AutoPublisher}, first.OrganizationID)
 			var reason *MonthlyError
@@ -156,6 +160,11 @@ func issueAutomatic(s *xorm.Session, periods []BudgetCyclePeriod, groups map[str
 		state := "failed"
 		if p.Status == "active" {
 			state = "applied"
+			for _, aw := range awards[p.ID] {
+				if err := creditPlanIssue(s, p, aw, now); err != nil {
+					return err
+				}
+			}
 		}
 		for _, part := range groups[p.UserID] {
 			// 同一张表共用稳定批次。保留第一次失败时间，状态变化另记审计，轮询不会不断追加失败记录。

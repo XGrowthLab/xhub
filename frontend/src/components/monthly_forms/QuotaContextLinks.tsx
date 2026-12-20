@@ -72,6 +72,13 @@ export function TeamLimitSummary({
   limit,
 }: Context & { mode?: string; limit?: number | null }) {
   const { s, money } = useStudioText();
+  if (mode === "monthly")
+    return (
+      <section className="rounded-lg bg-muted/35 p-3 text-sm">
+        <strong>{s("credits.monthly")}</strong>
+        <QuotaContextLinks token={token} org={org} team={team} />
+      </section>
+    );
   const source = mode || (limit != null ? "cumulative" : "unset");
   return (
     <section className="rounded-lg bg-muted/35 p-3 text-sm">

@@ -210,6 +210,7 @@ export interface ListPromptsResponse {
 }
 
 export interface Organization {
+  monthly_credits?: boolean;
   organization_id: string;
   organization_alias: string;
   budget_id: string;
@@ -928,6 +929,7 @@ export const teamDeleteCall = async (accessToken: string, teamID: string) => {
 };
 
 export interface UserInfo {
+  monthly_credits?: boolean;
   budget_reset_day?: number;
   budget_reset_at?: string | null;
   user_id: string;
@@ -1000,6 +1002,7 @@ export const userListCall = async (
  * Response type for /v2/user/info — lightweight endpoint that returns only the user object.
  */
 export interface UserInfoV2Response {
+  monthly_credits?: boolean;
   sso_connection_id?: string;
   sso_connection_name?: string;
   sso_external_id?: string;

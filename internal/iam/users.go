@@ -215,6 +215,14 @@ func (db *DB) CreateUser(ctx context.Context, by Actor, in UserInput) (*User, er
 			if err := lockTeam(ctx, s, in.TeamID); err != nil {
 				return err
 			}
+			// 月度额度只能由有权限的发放操作产生，创建账号不能借旧字段增发或设置第二个刷新日期。
+			if in.MaxBudget != nil || (in.BudgetResetDay != nil && *in.BudgetResetDay != 0) {
+				if managed, err := s.Where("id=? AND cycle_mode='monthly'", in.TeamID).Exist(new(Team)); err != nil {
+					return err
+				} else if managed {
+					return monthlyError("budget_cycle_managed", "max_budget")
+				}
+			}
 			role := in.TeamRole
 			if role == "" {
 				role = TeamMember

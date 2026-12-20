@@ -247,6 +247,8 @@ const Teams: React.FC<TeamProps> = ({ accessToken, userID, userRole, premiumUser
 
   const form = useZodForm(teamCreateSchema, { defaultValues: EMPTY_TEAM_CREATE_VALUES });
   const watchedOrganizationId = form.watch("organization_id");
+  const monthly = organizations?.some((org) => org.organization_id === watchedOrganizationId && org.monthly_credits);
+  const onlyMonthly = !!organizations?.length && organizations.every((org) => org.monthly_credits);
   const watchedMcpSelection = form.watch("allowed_mcp_servers_and_groups");
   const watchedToolPermissions = form.watch("mcp_tool_permissions");
 
@@ -427,9 +429,15 @@ const Teams: React.FC<TeamProps> = ({ accessToken, userID, userRole, premiumUser
           team_description: formValues.team_description ?? "",
           organization_id: formValues.organization_id,
           models: Array.isArray(formValues.models) ? formValues.models : [],
-          max_budget: formValues.max_budget,
-          rpm_limit: formValues.rpm_limit == null || String(formValues.rpm_limit).trim() === "" ? null : Number(formValues.rpm_limit),
-          tpm_limit: formValues.tpm_limit == null || String(formValues.tpm_limit).trim() === "" ? null : Number(formValues.tpm_limit),
+          ...(!monthly && { max_budget: formValues.max_budget }),
+          rpm_limit:
+            formValues.rpm_limit == null || String(formValues.rpm_limit).trim() === ""
+              ? null
+              : Number(formValues.rpm_limit),
+          tpm_limit:
+            formValues.tpm_limit == null || String(formValues.tpm_limit).trim() === ""
+              ? null
+              : Number(formValues.tpm_limit),
           ...(formValues.route_template_id ? { route_template_id: formValues.route_template_id } : {}),
         });
         toast.success(t("Team created"));
@@ -576,7 +584,7 @@ const Teams: React.FC<TeamProps> = ({ accessToken, userID, userRole, premiumUser
               </div>
             )}
           />
-          <QuotaGuide scope="team" />
+          {!onlyMonthly && <QuotaGuide scope="team" />}
           {tabItems.map((item) => (
             <TabsContent key={item.key} value={item.key} className={item.className}>
               {item.children}
@@ -706,19 +714,23 @@ const Teams: React.FC<TeamProps> = ({ accessToken, userID, userRole, premiumUser
                     </FormField>
                   </DirectoryFormSection>
                   <DirectoryFormSection section="limits">
-                    <QuotaGuide scope="team" />
-                    <FormField control={form.control} name="max_budget" label={t("Max Budget (USD)")}>
-                      {({ ref, value, ...field }) => (
-                        <NumericalInput
-                          {...field}
-                          ref={ref}
-                          value={value ?? ""}
-                          step={0.01}
-                          precision={2}
-                          width={200}
-                        />
-                      )}
-                    </FormField>
+                    {!monthly && (
+                      <>
+                        <QuotaGuide scope="team" />
+                        <FormField control={form.control} name="max_budget" label={t("Max Budget (USD)")}>
+                          {({ ref, value, ...field }) => (
+                            <NumericalInput
+                              {...field}
+                              ref={ref}
+                              value={value ?? ""}
+                              step={0.01}
+                              precision={2}
+                              width={200}
+                            />
+                          )}
+                        </FormField>
+                      </>
+                    )}
                     <div className="grid gap-4 sm:grid-cols-2">
                       {(["rpm_limit", "tpm_limit"] as const).map((name) => (
                         <FormField

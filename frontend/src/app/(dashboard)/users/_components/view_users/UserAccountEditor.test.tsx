@@ -15,6 +15,21 @@ describe("UserAccountEditor", () => {
   afterEach(() => setActiveLocale("en"));
   beforeEach(() => { vi.clearAllMocks(); update.mockResolvedValue({}); });
 
+  /** 月度账号曾经有个人预算和刷新日，编辑时中英文均隐藏旧字段，提交时也不携带；模拟保存后清理组件。 */
+  it.each(["en", "zh-CN"] as const)("omits projected budgets from monthly account updates in %s", async (locale) => {
+    setActiveLocale(locale);
+    const user = { ...account, monthly_credits: true, budget_reset_day: 15 };
+    render(<UserAccountEditor user={user} accessToken="session" onSaved={vi.fn()} onCancel={vi.fn()} />);
+    expect(screen.queryByLabelText(translate(locale, "pages.users.maxBudget"))).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(translate(locale, "userBudgetReset.label"))).not.toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole("button", { name: translate(locale, "pages.users.saveChanges") }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    const patch = update.mock.calls[0][1];
+    expect(patch.user_id).toEqual(user.user_id);
+    expect(patch).not.toHaveProperty("budget_reset_day");
+    expect(patch).not.toHaveProperty("max_budget");
+  });
+
   /** 双语说明：前置无团队空预算，验证可访问帮助和空值保存；卸载及恢复语言清理，无真实写入。 */
   it.each(["en", "zh-CN"] as const)("explains unlimited personal budgets in %s", async (locale) => {
     setActiveLocale(locale);

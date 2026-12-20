@@ -180,39 +180,52 @@ func TestMonthlyErrorLocalization(t *testing.T) {
 	}
 }
 
-// TestMonthlyWorkbookSnapshot 验证真实 XLSX 保存原始员工输入、中文/英文标题、零用量与精确费用；全部在内存解析，无外部文件。
+// TestMonthlyWorkbookSnapshot 验证真实 XLSX 保存原始员工输入、中文/英文标题、零用量与精确费用。
+// 使用历史报表和月度扣款报表的合成快照，核对表头、时间和扣款归属，全部在内存解析，无外部文件。
 func TestMonthlyWorkbookSnapshot(t *testing.T) {
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	amount := 1000.0
 	report := &iam.MonthlyExport{ID: "export-example", FormID: "form-example", Kind: "usage", Version: 2, CreatedAt: now, PeriodStart: now.Add(-time.Hour), PeriodEnd: now,
 		Rows: []iam.MonthlyExportRow{{MonthlyEntry: iam.MonthlyEntry{UserID: "member", Name: "原名不翻译", Email: "member@example.com", TeamName: "Original team", OptionLabel: "原始选项", AmountUSD: &amount, Source: "supplement", UpdatedAt: &now, Reason: "Original reason"}, UsageTeamName: "Historical team", Requests: 3, PromptTokens: 10, CompletionTokens: 2, CostUSD: 0.12345678}, {MonthlyEntry: iam.MonthlyEntry{UserID: "zero", Source: "unfilled"}}}}
-	for _, locale := range []string{"en", "zh-CN"} {
-		w := httptest.NewRecorder()
-		r := httptest.NewRequest("GET", "/?locale="+locale, nil)
-		writeMonthlyWorkbook(w, r, report)
-		if w.Code != 200 || w.Header().Get("X-Export-Version") != "2" || w.Header().Get("X-Export-ID") != report.ID || w.Header().Get("Cache-Control") != "private, no-store" {
-			t.Fatalf("文件下载响应不正确: %d %v", w.Code, w.Header())
+	for _, monthly := range []bool{false, true} {
+		note, team := "usage_note", "usage_team"
+		if monthly {
+			report.Form.Studio = true
+			report.Form.QuotaMonth = "2026-12"
+			report.CycleReport = &iam.BudgetCycleReport{Periods: []iam.BudgetCyclePeriod{{ID: "source", StartAt: report.PeriodStart, EndAt: report.PeriodEnd, Status: "active"}}, RangeStart: report.PeriodStart, RangeEnd: report.PeriodEnd}
+			note, team = "credit_usage_note", "credit_usage_team"
 		}
-		zipper, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var content string
-		for _, file := range zipper.File {
-			r, err := file.Open()
+		for _, locale := range []string{"en", "zh-CN"} {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest("GET", "/?locale="+locale, nil)
+			writeMonthlyWorkbook(w, r, report)
+			if w.Code != 200 || w.Header().Get("X-Export-Version") != "2" || w.Header().Get("X-Export-ID") != report.ID || w.Header().Get("Cache-Control") != "private, no-store" {
+				t.Fatalf("文件下载响应不正确: %d %v", w.Code, w.Header())
+			}
+			zipper, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
 			if err != nil {
 				t.Fatal(err)
 			}
-			data, err := io.ReadAll(r)
-			r.Close()
-			if err != nil {
-				t.Fatal(err)
+			var content string
+			for _, file := range zipper.File {
+				r, err := file.Open()
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err := io.ReadAll(r)
+				r.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				content += string(data)
 			}
-			content += string(data)
-		}
-		for _, want := range []string{"原名不翻译", "原始选项", "Historical team", "0.12345678", "zero", monthlyText(locale, "requests"), monthlyText(locale, "usage_note")} {
-			if !strings.Contains(content, want) {
-				t.Fatalf("%s 报表遗漏 %q", locale, want)
+			for _, want := range []string{"原名不翻译", "原始选项", "Historical team", "0.12345678", "zero", monthlyText(locale, "requests"), monthlyText(locale, note), monthlyText(locale, team)} {
+				if !strings.Contains(content, want) {
+					t.Fatalf("%s 报表遗漏 %q", locale, want)
+				}
+			}
+			if monthly && (strings.Count(content, monthlyText(locale, team)) < 2 || strings.Contains(content, monthlyText(locale, "cycle_export_note")) || !strings.Contains(content, "20:00:00+08:00")) {
+				t.Fatalf("%s 自然月主附表应统一扣款团队与北京时间", locale)
 			}
 		}
 	}

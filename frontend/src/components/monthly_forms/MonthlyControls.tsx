@@ -55,6 +55,18 @@ export function MonthlyErrorNotice({ error }: { error: unknown }) {
     participant_limit: "participant_limit",
     internal: "unknown",
   };
+  // 余额、迁移或过期的错误按本地语言说明业务原因，不向用户显示内部字段、记录编号或他人预留。
+  const creditCodes = [
+    "credit_migration_busy",
+    "credit_insufficient",
+    "credit_change_short",
+    "credit_personal_used",
+    "quota_approval_pending",
+    "quota_approval_stale",
+    "quota_approval_expired",
+    "quota_approval_not_pending",
+  ];
+  const creditError = creditCodes.includes(code);
   const statusMessages: Record<number, string> = { 403: "forbidden", 404: "not_found", 409: "conflict" };
   const fallback = error instanceof ApiError ? statusMessages[error.status] : "";
   const details: Record<string, string> = {
@@ -67,7 +79,8 @@ export function MonthlyErrorNotice({ error }: { error: unknown }) {
     "quota_approval_self_review.reviewers": "selfExcluded",
     "budget_cycle_allocation.pool": "shortPool",
   };
-  const translation = details[code + "." + (body?.error?.param ?? "")] || known[suffix] || fallback;
+  const specific = details[code + "." + (body?.error?.param ?? "")];
+  const translation = creditError ? code : specific || known[suffix] || fallback;
   return (
     <Alert variant="destructive">
       <AlertCircle aria-hidden />
@@ -76,7 +89,7 @@ export function MonthlyErrorNotice({ error }: { error: unknown }) {
         {translation
           ? t(`monthlyForms.errors.${translation}`)
           : readErrorMessage(error) || t("monthlyForms.errors.unknown")}
-        {body?.error?.param && (
+        {!creditError && !specific && body?.error?.param && (
           <p className="mt-1 font-mono text-xs">{t("monthlyForms.errorField", { field: body.error.param })}</p>
         )}
       </AlertDescription>

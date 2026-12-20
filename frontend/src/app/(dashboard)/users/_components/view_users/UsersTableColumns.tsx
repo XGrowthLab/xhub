@@ -211,7 +211,12 @@ export const getUsersTableColumns = ({
       header: t("pages.users.budgetUsd"),
       size: 130,
       enableSorting: false,
-      cell: ({ row }) => <MoneyCell value={row.original.max_budget} decimals={2} emptyText={t("pages.users.unlimited")} showZero />,
+      cell: ({ row }) =>
+        row.original.monthly_credits ? (
+          <span className="text-sm font-medium">{t("monthlyForms.studio.credits.monthly")}</span>
+        ) : (
+          <MoneyCell value={row.original.max_budget} decimals={2} emptyText={t("pages.users.unlimited")} showZero />
+        ),
     },
     {
       id: "sso_user_id",

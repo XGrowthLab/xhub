@@ -5,6 +5,7 @@ import { CalendarRange, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { monthlyAPI } from "@/lib/http/monthlyForms";
+import { SourceList } from "./MonthlyWallet";
 import { MonthlySelect, MonthlyErrorNotice } from "./MonthlyControls";
 import { quotaHref, useQuotaNavigation, type QuotaScope } from "./quotaAccess";
 import { useStudioText, type Dispatch } from "./studio";
@@ -24,14 +25,14 @@ export function memberPlanRows(rows: Dispatch[], user: string, teams: string[]) 
 export function memberScopes(scopes: QuotaScope[], teams: Membership[]) {
   return scopes.filter(
     (org) =>
-      org.permissions.includes("cycle.confirm") &&
+      (org.permissions.includes("cycle.confirm") || org.permissions.includes("cycle.read")) &&
       teams.some(
         (team) =>
           team.organization_id === org.id &&
           !!team.team_id &&
           org.grants?.some(
             (g) =>
-              g.action === "cycle.confirm" &&
+              (g.action === "cycle.confirm" || g.action === "cycle.read") &&
               Array.isArray(g.team_ids) &&
               (!g.team_ids.length || g.team_ids.includes(team.team_id)),
           ),
@@ -63,7 +64,7 @@ export function MemberPlans({ token, user, teams }: { token: string | null; user
     <>
       <Button className="mt-3" size="sm" variant="outline" onClick={() => toggle(true)}>
         <CalendarRange />
-        {s("memberAllowances")}
+        {s(org?.monthly_credits ? "credits.details" : "memberAllowances")}
       </Button>
       <Dialog
         open={open}
@@ -74,8 +75,10 @@ export function MemberPlans({ token, user, teams }: { token: string | null; user
       >
         <DialogContent className="monthly-surface max-h-[85dvh] overflow-auto sm:max-w-xl">
           <DialogHeader>
-            <DialogTitle>{s("memberPlansTitle")}</DialogTitle>
-            <DialogDescription>{s("memberPlansHelp")}</DialogDescription>
+            <DialogTitle>{s(org?.monthly_credits ? "credits.details" : "memberPlansTitle")}</DialogTitle>
+            <DialogDescription className={org?.monthly_credits ? "sr-only" : ""}>
+              {s(org?.monthly_credits ? "credits.assignedGrants" : "memberPlansHelp")}
+            </DialogDescription>
           </DialogHeader>
           {scopes.length > 1 ? (
             <MonthlySelect aria-label={s("scopeOrg")} value={org?.id ?? ""} onChange={(e) => select(e.target.value)}>
@@ -98,10 +101,18 @@ export function MemberPlans({ token, user, teams }: { token: string | null; user
             </>
           )}
           {org && query.isPending && <p role="status">{s("loading")}</p>}
-          {org && query.isSuccess && !items.length && (
+          {org && query.isSuccess && query.data.wallet && (
+            <SourceList
+              personal
+              lines={(query.data.wallet.records ?? []).filter(
+                (line) => line.member === user && line.team && relevant.includes(line.team),
+              )}
+            />
+          )}
+          {org && query.isSuccess && !query.data.wallet && !items.length && (
             <p className="p-3 text-sm text-muted-foreground">{s("memberPlansNone")}</p>
           )}
-          {org && query.isSuccess && items.length > 0 && (
+          {org && query.isSuccess && !query.data.wallet && items.length > 0 && (
             <ul className="divide-y rounded-xl border">
               {items.map((r) => {
                 const unanswered = r.source === "unfilled" && r.state === "collecting";

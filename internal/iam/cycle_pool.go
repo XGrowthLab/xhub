@@ -34,6 +34,15 @@ type CyclePool struct {
 
 // readCyclePool 以实际生效选项和个人周期为依据，使用去重周期编号计算本期可支配金额，不重复扣已用和预留。
 func readCyclePool(s *xorm.Session, org, team string, now time.Time) (CyclePool, error) {
+	var scope Team
+	if ok, err := s.Where("id=? AND organization_id=?", team, org).Get(&scope); err != nil {
+		return CyclePool{}, err
+	} else if !ok {
+		return CyclePool{}, monthlyError("monthly_not_found", "team")
+	}
+	if scope.CycleMode == "monthly" {
+		return monthlyTeamPool(s, org, team, now)
+	}
 	p := CyclePool{Team: team}
 	var rows []struct {
 		Person  string
@@ -77,12 +86,7 @@ func readCyclePool(s *xorm.Session, org, team string, now time.Time) (CyclePool,
 		p.Assigned += r.Amount
 	}
 	p.Derived = p.Base
-	var owner Team
-	if ok, e := s.ID(team).Get(&owner); e != nil {
-		return p, e
-	} else if !ok || owner.OrganizationID != org {
-		return p, monthlyError("monthly_not_found", "team")
-	}
+	owner := scope
 	p.Mode, p.Version, p.Fixed, p.Original, p.TeamSpent = owner.CycleMode, owner.CycleVersion, owner.CycleFixed, owner.CycleOriginal, owner.Spend
 	if !isMonthlyTeam(p.Mode) {
 		p.Original = owner.MaxBudget
@@ -210,6 +214,7 @@ func newCycleTicket(s *xorm.Session, a *monthlyAccess, in StudioCommand, now tim
 		return nil, err
 	}
 	b.Applicant = person.Name
+	b.Monthly = a.Monthly
 	switch in.Kind {
 	case "department":
 		if !a.allows("pool.request", in.Team) || in.Form != "" || in.Amount <= 0 {
@@ -219,14 +224,29 @@ func newCycleTicket(s *xorm.Session, a *monthlyAccess, in StudioCommand, now tim
 		if err != nil {
 			return nil, err
 		}
-		if pool.Mode == "cumulative" || pool.Count == 0 {
+		if pool.Mode == "monthly" {
+			if valid, e := s.Where("organization_id=? AND id=? AND status=?", t.Org, t.Team, StatusActive).Exist(new(Team)); e != nil {
+				return nil, e
+			} else if !valid {
+				return nil, monthlyError("monthly_not_found", "team")
+			}
+		} else if pool.Mode == "cumulative" || pool.Count == 0 {
 			return nil, monthlyError("budget_cycle_not_ready", "pool")
 		}
 		t.StartAt = pool.Start
 		t.EndAt = pool.End
 		b.Delta = in.Amount
-		b.Old = pool.Base + pool.Extra
+		// 月度团队申请只冻结本次增量。申请资格不授予查看团队余额的权限，提交时点的余额也不代表到账后的余额。
+		if pool.Mode != "monthly" {
+			b.Old = pool.Base + pool.Extra
+		}
 	case "change", "increase":
+		if a.Monthly && in.Kind == "increase" {
+			if err := prepareCreditIncrease(s, a, in, t, now); err != nil {
+				return nil, err
+			}
+			break
+		}
 		f, aw, p, _, err := activeAward(s, in.Org, in.Form, a.UserID, now)
 		if err != nil {
 			return nil, err
@@ -257,7 +277,15 @@ func newCycleTicket(s *xorm.Session, a *monthlyAccess, in StudioCommand, now tim
 			}
 			b.Delta = *target.AmountUSD - *orig.AmountUSD
 			b.Target = in.Option
-			if p.Spend > b.Old+b.Delta+1e-9 {
+			if f.QuotaMonth != "" {
+				pool, e := readCyclePool(s, t.Org, t.Team, now)
+				if e != nil {
+					return nil, e
+				}
+				if e = checkCreditChange(s, p, orig, target, pool, now); e != nil {
+					return nil, e
+				}
+			} else if p.Spend > b.Old+b.Delta+1e-9 {
 				return nil, monthlyError("budget_cycle_allocation", "amount")
 			}
 		}
@@ -339,6 +367,9 @@ func applyTicket(s *xorm.Session, by Actor, t *CycleTicket, now time.Time) error
 	if err != nil {
 		return err
 	}
+	if b.Monthly && (t.Kind == "department" || t.Kind == "increase") {
+		return creditTicketGrant(s, applicant, t, pool, now)
+	}
 	if t.Kind == "department" {
 		if !applicant.allows("pool.request", t.Team) || pool.Mode == "cumulative" || pool.Count == 0 || !pool.Start.Equal(t.StartAt) {
 			return monthlyError("monthly_forbidden", "pool.request")
@@ -387,6 +418,9 @@ func applyTicket(s *xorm.Session, by Actor, t *CycleTicket, now time.Time) error
 		if f.ChangeUntil != nil && !now.Before(*f.ChangeUntil) {
 			return monthlyError("quota_approval_expired", "until")
 		}
+		if f.QuotaMonth != "" {
+			return applyCreditChange(s, by, t, p, orig, target, pool, now)
+		}
 		if pool.Mode != "fixed" && pool.Mode != "cumulative" && orig.PoolUSD != nil && target.PoolUSD != nil {
 			poolDelta = *target.PoolUSD - *orig.PoolUSD
 		}
@@ -417,6 +451,12 @@ func applyTicket(s *xorm.Session, by Actor, t *CycleTicket, now time.Time) error
 		}
 	}
 	if change {
+		if pool.Mode == "monthly" {
+			// 自然月方案已由上方专用分支执行，只有切换前已发布的方案改选才会到达这里。
+			if err = recordCarriedCredits(s, t.Org); err != nil {
+				return err
+			}
+		}
 		_, err = s.Exec("UPDATE monthly_awards SET option_id=?,revision=revision+1,applied_at=?,decision_reason=? WHERE form_id=? AND user_id=?", b.Target, now, b.Reason, t.FormID, t.Requester)
 	}
 	return err

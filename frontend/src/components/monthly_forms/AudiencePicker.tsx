@@ -160,13 +160,15 @@ export function AudiencePicker({
       )}
       {allowIndividuals && participants.length > 0 && (
         <div className="rounded-lg border p-3 text-sm">
-          <p className="font-medium">
-            {t("monthlyForms.memberScope")} ·{" "}
-            {t("monthlyForms.studio.teamsCount", {
-              teams: new Set(recipients.map((p) => p.team_id)).size,
-              n: recipients.length,
-            })}
-          </p>
+          <div className="flex flex-wrap items-center gap-2 font-medium">
+            {t("monthlyForms.studio.credits.memberScopeLabel")}
+            <span className="rounded-md bg-muted px-2 py-1 text-xs">
+              {t("monthlyForms.studio.credits.teamCount", { n: new Set(recipients.map((p) => p.team_id)).size })}
+            </span>
+            <span className="rounded-md bg-primary/10 px-2 py-1 text-xs text-primary">
+              {t("monthlyForms.studio.credits.personCount", { n: recipients.length })}
+            </span>
+          </div>
           <div className="my-3 flex flex-wrap gap-4">
             <label className="flex items-center gap-1.5">
               <input

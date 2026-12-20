@@ -681,7 +681,7 @@ it("keeps zero gateway amounts, pool contributions and expense descriptions dist
   fireEvent.click(screen.getAllByLabelText(s("def"))[1]);
   const save = screen.getByRole("button", { name: s("saveOptions") });
   expect(save).toBeEnabled();
-  fireEvent.click(screen.getByLabelText(s("poolOpt")));
+  fireEvent.click(screen.getByLabelText(s("credits.extraTeam")));
   expect(save).toBeDisabled();
   const pools = screen.getAllByLabelText(s("poolAmount"));
   fireEvent.change(pools[0], { target: { value: "500" } });
@@ -1232,7 +1232,10 @@ it("separates request receipts from completed configuration changes", () => {
   expect(operationNotice({ action: "remove_template" })).toBe("presetDeleted");
   expect(operationNotice({ action: "submit", kind: "department" })).toBe("teamSubmitted");
   expect(operationNotice({ action: "pool_policy" })).toBe("ceilingSaved");
-  expect(operationNotice({ action: "submit", kind: "increase" })).toBe("saved");
+  expect(operationNotice({ action: "submit", kind: "increase" })).toBe("credits.requestDone");
+  expect(operationNotice({ action: "grant" })).toBe("credits.assigned");
+  expect(operationNotice({ action: "set_warning" })).toBe("credits.warningSaved");
+  expect(operationNotice({ action: "enable_monthly" })).toBe("credits.activated");
   expect(operationNotice({})).toBe("saved");
 });
 

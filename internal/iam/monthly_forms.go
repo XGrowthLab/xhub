@@ -58,7 +58,7 @@ func (db *DB) GetMonthlyForm(ctx context.Context, by Actor, id string) (*Monthly
 		return nil, err
 	}
 	if f.Studio && f.Status == "draft" && a.covers("form.publish", f) {
-		if err = monthlyPreviewAudience(s, f, a); err != nil {
+		if err = monthlyPreviewAudience(s, f, a, db.BudgetCycleNow()); err != nil {
 			return nil, err
 		}
 	}
@@ -69,10 +69,17 @@ func (db *DB) GetMonthlyForm(ctx context.Context, by Actor, id string) (*Monthly
 }
 
 // monthlyPreviewAudience 仅用于单个有发布权的草稿详情。名单按实时组织过滤，跨团队不可见的冲突只提示成员；正式发布仍在写事务里复核。
-func monthlyPreviewAudience(s *xorm.Session, f *MonthlyForm, a *monthlyAccess) error {
+func monthlyPreviewAudience(s *xorm.Session, f *MonthlyForm, a *monthlyAccess, now time.Time) error {
 	people, err := monthlyMembers(s, f.OrganizationID, f.TeamIDs, f.UserIDs)
 	if err != nil {
 		return err
+	}
+	// 预览和正式发布按同一个业务时钟排除当月已从原团队领过的转岗人员，不让预警高估人数。
+	if f.QuotaMonth != "" {
+		people, err = eligibleMonthMembers(s, f, people, now)
+		if err != nil {
+			return err
+		}
 	}
 	f.Preview = people
 	if !f.Linked || len(people) == 0 {
@@ -128,7 +135,7 @@ func validateMonthlyAudience(s *xorm.Session, f *MonthlyForm) error {
 // CreateMonthlyForm 保存一个组织草稿及审计；表单金额仅为收集字段，不写用户预算。
 // 输入完整草稿配置；返回持久化表单，授权、成员范围和字段任一步失败时全部回滚。
 func (db *DB) CreateMonthlyForm(ctx context.Context, by Actor, orgID string, in MonthlyFormInput) (*MonthlyForm, error) {
-	f, err := validateMonthlyForm(in)
+	f, err := monthlyDraft(in, db.BudgetCycleNow())
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +171,7 @@ func (db *DB) CreateMonthlyForm(ctx context.Context, by Actor, orgID string, in 
 // UpdateDraftMonthlyForm 按读取版本替换草稿配置；旧范围和新范围均需写权限，已发布表单不可修改。
 // 返回新版本表单；旧页面、非法输入和审计失败均不部分更新。
 func (db *DB) UpdateDraftMonthlyForm(ctx context.Context, by Actor, id string, in MonthlyFormInput) (*MonthlyForm, error) {
-	next, err := validateMonthlyForm(in)
+	next, err := monthlyDraft(in, db.BudgetCycleNow())
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +196,11 @@ func (db *DB) UpdateDraftMonthlyForm(ctx context.Context, by Actor, id string, i
 			next.Linked, next.TemplateID, next.ChangeUntil = true, cur.TemplateID, cur.ChangeUntil
 			next.PeriodStart, next.PeriodEnd, next.Month = cur.PeriodStart, cur.PeriodEnd, cur.Month
 		}
-		if ((cur.Linked || next.Linked) && cur.TemplateID == "" && !a.Admin) || !a.covers("form.write", cur) || !a.covers("form.write", next) {
+		// 自然月草稿按原、新两边名单复核发放权限，防止借改用途跨团队越权。
+		if cur.QuotaMonth != "" && !a.covers("cycle.confirm", cur) {
+			return monthlyError("monthly_forbidden", "cycle.confirm")
+		}
+		if ((cur.Linked || next.Linked) && cur.QuotaMonth == "" && cur.TemplateID == "" && !a.Admin) || !a.covers("form.write", cur) || !a.covers("form.write", next) {
 			return monthlyError("monthly_forbidden", "form.write")
 		}
 		if cur.Status != "draft" || cur.Revision != in.Revision {
@@ -228,6 +239,9 @@ func (db *DB) PublishMonthlyForm(ctx context.Context, by Actor, id string, revis
 		if (f.Linked && !f.Studio && !a.Admin) || !a.covers("form.publish", f) {
 			return monthlyError("monthly_forbidden", "form.publish")
 		}
+		if a.Monthly && f.Linked && f.QuotaMonth == "" {
+			return monthlyError("monthly_invalid", "quota_month")
+		}
 		if f.Status != "draft" || f.Revision != revision {
 			return monthlyError("monthly_conflict", "revision")
 		}
@@ -244,12 +258,30 @@ func (db *DB) PublishMonthlyForm(ctx context.Context, by Actor, id string, revis
 		if len(members) == 0 {
 			return monthlyError("monthly_invalid", "members")
 		}
+		if f.QuotaMonth != "" {
+			members, err = eligibleMonthMembers(s, f, members, db.BudgetCycleNow())
+			if err != nil {
+				return err
+			}
+			if len(members) == 0 {
+				return monthlyError("monthly_invalid", "members")
+			}
+		}
 		if f.Linked {
 			if err = checkLinkedPeriod(s, f, members, db.BudgetCycleNow()); err != nil {
 				return err
 			}
 		}
 		if f.Linked && f.Studio {
+			if f.QuotaMonth != "" {
+				if !a.Monthly {
+					return monthlyError("monthly_forbidden", "cycle.confirm")
+				}
+				if err = creditOptions(f.Options, f.DefaultOptionID); err != nil {
+					return err
+				}
+
+			}
 			// 只有拥有完整名单发放权的发布者才能开启自动执行。默认零是明确的方案，也必须保留。
 			if !a.covers("cycle.confirm", f) {
 				return monthlyError("monthly_forbidden", "cycle.confirm")

@@ -1,5 +1,5 @@
 "use client";
-import { useStudioText, hint, type Template, type Step, type Operations } from "./studio";
+import { useStudioText, reviewerKind, hint, type Template, type Step, type Operations } from "./studio";
 
 /** 计算切换流程时实际变化的节点，保留审批顺序，增删节点、审批人变化均需显式核实。 */
 export function changedSteps(old: Step[], next: Step[]) {
@@ -17,13 +17,17 @@ export function FlowDifference({ before, after, org }: { before: Template; after
   return (
     <section className="space-y-3 rounded-xl border p-4" aria-label={s("flowDelta")}>
       <h4 className="font-semibold">
-        {s("flowDelta")} · {s("stepChanges", { n: changed.length })}
+        {s("flowDelta")}{" "}
+        <span className="ml-2 rounded-md bg-muted px-2 py-1 text-sm font-medium">
+          {s("stepChanges", { n: changed.length })}
+        </span>
       </h4>
       <div className="grid gap-3 sm:grid-cols-2">
         {[before, after].map((flow, i) => (
           <div className="min-w-0 space-y-2" key={flow.id}>
             <div className="font-medium">
-              {s(i ? "newPath" : "oldPath")} · {flow.name} v{flow.version}
+              <span className="mr-2 text-sm text-muted-foreground">{s(i ? "newPath" : "oldPath")}</span>
+              <strong>{flow.name}</strong>
             </div>
             {flow.spec.steps?.map((step, j) => (
               <div
@@ -33,10 +37,18 @@ export function FlowDifference({ before, after, org }: { before: Template; after
                   (changed.includes(j) ? "bg-primary/10" : "bg-muted/40")
                 }
               >
-                <b>
-                  {j + 1} · {step.name} · {s(step.mode)}
-                </b>
-                <p>{step.lead ? s("lead") : names(step.reviewers ?? [])}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="grid size-6 place-items-center rounded-full bg-primary/10 text-primary">
+                    {j + 1}
+                  </span>
+                  <strong>{step.name}</strong>
+                  <span className="rounded-md bg-muted px-2 py-1 text-xs font-medium">{s(step.mode)}</span>
+                </div>
+                <p>
+                  {reviewerKind(step) === "named"
+                    ? names(step.reviewers ?? [])
+                    : s(step.org_admin ? "credits.orgAdmin" : "credits.lead")}
+                </p>
               </div>
             ))}
           </div>

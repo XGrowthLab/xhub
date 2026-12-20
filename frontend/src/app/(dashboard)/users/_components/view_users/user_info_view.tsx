@@ -383,6 +383,7 @@ export default function UserInfoView({
     ? t(teamDetails.length === 0 ? "pages.users.unlimited" : "quotaGuide.blank")
     : `$${formatNumberWithCommas(userData.max_budget, 2)}`;
 
+  const spendingCaption = userData.max_budget == null ? budgetLabel : t("pages.users.spendOf", { limit: budgetLabel });
   const personalModels = userData.models?.length ? (
     <div className="flex flex-wrap gap-2">
       {userData.models.map((model) => (
@@ -456,7 +457,7 @@ export default function UserInfoView({
             <DirectoryPanel title={t("pages.users.spendUsd")}>
               <p className="text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{"$" + formatNumberWithCommas(userData.spend || 0, 2)}</p>
               <p className="mt-1 text-sm text-muted-foreground">
-                {userData.max_budget == null ? budgetLabel : t("pages.users.spendOf", { limit: budgetLabel })}
+                {userData.monthly_credits ? t("monthlyForms.studio.credits.monthly") : spendingCaption}
               </p>
               <MemberPlans token={accessToken} key={userId} user={userId} teams={teamDetails} />
             </DirectoryPanel>
@@ -518,14 +519,42 @@ export default function UserInfoView({
             </DirectoryPanel>
 
             <DirectoryPanel title={t("directoryForm.limits")}>
-              <DirectoryFacts fields={[
-                { label: t("pages.users.maxBudget"), value: userData.max_budget == null ? budgetLabel : "$" + formatNumberWithCommas(userData.max_budget, 4) },
-                { label: t("userBudgetReset.label"), value: budgetReset },
-                { label: t("Requests per minute Limit (RPM)"), value: userData.rpm_limit ?? t("quotaGuide.rateBlank") },
-                { label: t("Tokens per minute Limit (TPM)"), value: userData.tpm_limit ?? t("quotaGuide.rateBlank") },
-              ]} />
-              {userData.budget_reset_at && (
-                <p className="mt-3 text-xs text-muted-foreground">{t("userBudgetReset.next", { date: new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short" }).format(new Date(userData.budget_reset_at)) })}</p>
+              <DirectoryFacts
+                fields={[
+                  ...(userData.monthly_credits
+                    ? [
+                        {
+                          label: t("monthlyForms.studio.credits.budgetMode"),
+                          value: t("monthlyForms.studio.credits.monthlyAccount"),
+                        },
+                      ]
+                    : [
+                        {
+                          label: t("pages.users.maxBudget"),
+                          value:
+                            userData.max_budget == null
+                              ? budgetLabel
+                              : "$" + formatNumberWithCommas(userData.max_budget, 4),
+                        },
+                        { label: t("userBudgetReset.label"), value: budgetReset },
+                      ]),
+                  {
+                    label: t("Requests per minute Limit (RPM)"),
+                    value: userData.rpm_limit ?? t("quotaGuide.rateBlank"),
+                  },
+                  { label: t("Tokens per minute Limit (TPM)"), value: userData.tpm_limit ?? t("quotaGuide.rateBlank") },
+                ]}
+              />
+              {!userData.monthly_credits && userData.budget_reset_at && (
+                <p className="mt-3 text-xs text-muted-foreground">
+                  {t("userBudgetReset.next", {
+                    date: new Intl.DateTimeFormat("sv-SE", {
+                      timeZone: "Asia/Shanghai",
+                      dateStyle: "short",
+                      timeStyle: "short",
+                    }).format(new Date(userData.budget_reset_at)),
+                  })}
+                </p>
               )}
             </DirectoryPanel>
 

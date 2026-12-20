@@ -174,6 +174,10 @@ func (db *DB) UpdateOrg(ctx context.Context, by Actor, id string, in OrgUpdate) 
 		if err != nil {
 			return err
 		}
+		// 已转入月度发放的组织只设置预警，旧编辑请求不得另装上限或重置器。
+		if cur.MonthlyCredits && (in.MaxBudget != nil && *in.MaxBudget != nil || in.BudgetDuration != nil && *in.BudgetDuration != "") {
+			return monthlyError("budget_cycle_managed", "organization")
+		}
 		if in.BudgetDuration != nil {
 			if err := configureOrganizationBudget(cur, *in.BudgetDuration, time.Now()); err != nil {
 				return err
@@ -286,6 +290,17 @@ func (db *DB) CreateTeam(ctx context.Context, by Actor, in TeamInput) (*Team, er
 		}
 		t := Team{ID: newID(), OrganizationID: in.OrganizationID, Name: in.Name, Description: in.Description,
 			Status: StatusActive, Models: nonNil(in.Models), MaxBudget: in.MaxBudget, RPMLimit: in.RPMLimit, TPMLimit: in.TPMLimit}
+		// 新团队直接继承组织账务模式，零余额也可以向组织发起首笔申请。
+		var org Organization
+		if _, err := s.ID(in.OrganizationID).Get(&org); err != nil {
+			return err
+		}
+		if org.MonthlyCredits {
+			if in.MaxBudget != nil {
+				return monthlyError("budget_cycle_managed", "team")
+			}
+			t.CycleMode = "monthly"
+		}
 		if err := ValidateRates(t.RPMLimit, t.TPMLimit); err != nil {
 			return err
 		}
@@ -532,8 +547,16 @@ func (db *DB) MoveTeam(ctx context.Context, by Actor, id, organizationID string)
 		if err != nil {
 			return err
 		}
-		if isMonthlyTeam(current.CycleMode) && current.OrganizationID != organizationID {
-			return ErrInvalid
+		if current.OrganizationID != organizationID {
+			// 整个团队迁移时既不能带走原组织的额度，也不能绕过目标组织的开户。
+			if isMonthlyTeam(current.CycleMode) || current.CycleMode == "monthly" {
+				return ErrInvalid
+			}
+			if managed, err := s.Where("id=? AND monthly_credits", organizationID).Exist(new(Organization)); err != nil {
+				return err
+			} else if managed {
+				return monthlyError("budget_cycle_managed", "team")
+			}
 		}
 		if err := checkOrganizationModels(s, organizationID, current.Models); err != nil {
 			return err
@@ -1041,6 +1064,9 @@ func (db *DB) RemoveMember(ctx context.Context, by Actor, teamID, userID string)
 			if err := keepTeamAdmin(ctx, s, teamID, userID); err != nil {
 				return err
 			}
+		}
+		if err := expireMemberTickets(s, teamID, userID, db.BudgetCycleNow()); err != nil {
+			return err
 		}
 		if err := affected(s.Where("team_id = ? AND user_id = ?", teamID, userID).Delete(&TeamMembership{})); err != nil {
 			return err

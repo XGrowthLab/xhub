@@ -249,6 +249,7 @@ export interface components {
             tpm_limit: number | null;
             /** Format: double */
             rpm_limit: number | null;
+            readonly monthly_credits?: boolean;
             budget_reset_day: number;
             /** Format: date-time */
             budget_reset_at: string | null;
@@ -262,6 +263,7 @@ export interface components {
             sso_binding_managed?: boolean;
         };
         UserTeam: {
+            readonly cycle_mode?: string;
             team_id: string;
             team_alias: string;
             user_role: string;

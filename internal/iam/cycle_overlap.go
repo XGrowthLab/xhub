@@ -11,6 +11,7 @@ type periodIdentity struct {
 	user       string
 	start, end int64
 	automatic  bool
+	ref        string
 }
 
 // closeManualPeriods 在组织串行事务中关闭到期台账，按尚有效的每期额度与已用额重建受影响成员的网关预算。
@@ -139,17 +140,19 @@ func scheduleManualRows(s *xorm.Session, p *BudgetCyclePolicy, now time.Time, te
 	}
 	var missing []BudgetCyclePeriod
 	if err := s.SQL(`SELECT DISTINCT w.organization_id,e.user_id,e.name,e.email,e.team_id,e.team_name,w.start_at,w.end_at,w.revision AS policy_revision,
- (f.auto_publisher<>'') AS automatic FROM budget_cycle_windows w
+ (f.auto_publisher<>'') AS automatic, CASE WHEN f.quota_month<>'' THEN f.id ELSE '' END AS credit_ref FROM budget_cycle_windows w
  JOIN monthly_forms f ON f.organization_id=w.organization_id AND f.period_start=w.start_at AND f.period_end=w.end_at
  JOIN monthly_entries e ON e.form_id=f.id
  WHERE w.organization_id=? AND w.start_at<=? AND w.end_at>? AND f.studio AND f.linked AND f.status='published' AND NOT f.voided
+ AND (f.quota_month='' OR EXISTS(SELECT 1 FROM team_members tm WHERE tm.team_id=e.team_id AND tm.user_id=e.user_id))
  AND NOT EXISTS(SELECT 1 FROM budget_cycle_periods b WHERE b.organization_id=w.organization_id AND b.user_id=e.user_id
- AND b.start_at=w.start_at AND b.end_at=w.end_at AND b.automatic=(f.auto_publisher<>'')) ORDER BY w.start_at,w.end_at,e.user_id,e.team_id`, p.OrganizationID, now, now).Find(&missing); err != nil {
+ AND b.start_at=w.start_at AND b.end_at=w.end_at AND b.automatic=(f.auto_publisher<>'') AND b.credit_ref=CASE WHEN f.quota_month<>'' THEN f.id ELSE '' END)
+ ORDER BY w.start_at,w.end_at,e.user_id,e.team_id`, p.OrganizationID, now, now).Find(&missing); err != nil {
 		return nil, err
 	}
 	seen := map[periodIdentity]bool{}
 	for _, row := range missing {
-		k := periodIdentity{row.UserID, row.StartAt.UnixMicro(), row.EndAt.UnixMicro(), row.Automatic}
+		k := periodIdentity{row.UserID, row.StartAt.UnixMicro(), row.EndAt.UnixMicro(), row.Automatic, row.CreditRef}
 		if seen[k] {
 			continue
 		}
@@ -165,7 +168,7 @@ func scheduleManualRows(s *xorm.Session, p *BudgetCyclePolicy, now time.Time, te
 		teams[row.TeamID] = true
 	}
 	var retry []BudgetCyclePeriod
-	err := s.Where("organization_id=? AND start_at<=? AND end_at>? AND status='blocked' AND reason NOT IN ('cycle_waiting','cycle_failed')", p.OrganizationID, now, now).Asc("start_at", "end_at", "automatic", "user_id").Find(&retry)
+	err := s.Where("organization_id=? AND start_at<=? AND end_at>? AND status='blocked' AND reason NOT IN ('cycle_waiting','cycle_failed')", p.OrganizationID, now, now).Asc("start_at", "end_at", "automatic", "credit_ref", "user_id").Find(&retry)
 	return retry, err
 }
 
@@ -180,6 +183,9 @@ func reconcileManualWindows(s *xorm.Session, p *BudgetCyclePolicy, now time.Time
 	if err != nil {
 		return err
 	}
+	if err = activateScheduledCredits(s, org, now, teams); err != nil {
+		return err
+	}
 	rows, err := scheduleManualRows(s, p, now, teams)
 	if err != nil {
 		return err
@@ -190,7 +196,7 @@ func reconcileManualWindows(s *xorm.Session, p *BudgetCyclePolicy, now time.Time
 	for i := 0; i < len(rows); {
 		head := rows[i]
 		j := i + 1
-		for j < len(rows) && rows[j].StartAt.Equal(head.StartAt) && rows[j].EndAt.Equal(head.EndAt) && rows[j].Automatic == head.Automatic {
+		for j < len(rows) && rows[j].StartAt.Equal(head.StartAt) && rows[j].EndAt.Equal(head.EndAt) && rows[j].Automatic == head.Automatic && rows[j].CreditRef == head.CreditRef {
 			j++
 		}
 		if err = issuePeriodGroup(s, rows[i:j], now, !head.Automatic); err != nil {

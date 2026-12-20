@@ -62,6 +62,7 @@ func (budgetCycleEnrollment) TableName() string { return "budget_cycle_enrollmen
 // BudgetCyclePeriod 保存不可变的人员、归属和起止快照；金额调整另有追加记录，Spend 按账单的实际分摊汇总，Automatic 区分同期历史手工单。
 // Status为active/blocked/closed/stopped；CanAdjust由实时既有个人预算权限计算，不是持久授权。
 type BudgetCyclePeriod struct {
+	CreditRef        string    `xorm:"'credit_ref'" json:"-"` // 方案编号或直发流水，空值保留旧期次分组。
 	Automatic        bool      `xorm:"'automatic'" json:"automatic,omitempty"`
 	ID               string    `xorm:"pk 'id'" json:"id"`
 	OrganizationID   string    `xorm:"'organization_id'" json:"organization_id"`

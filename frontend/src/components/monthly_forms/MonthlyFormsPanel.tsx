@@ -88,7 +88,7 @@ function MySubmissions({
   // 同时开放多个方案时，最多给出一条待办捷径。已保存的当前选择保持在原位，员工可用下拉框复查其他任务。
   const pending = tasks.open.find((item) => item.id !== selected?.id && item.my_entry?.source === "unfilled");
   const showPicker = forms.length > 1 || (forms.length === 1 && !selected);
-  const showLedger = form?.linked && !detail.isPending && selected?.id === form.id;
+  const showLedger = !org.monthly_credits && form?.linked && !detail.isPending && selected?.id === form.id;
   /** 为本人任务切换器生成本地化选项，传入员工可见表单，返回名称、月份与实际进度。
    * 仅开窗时区分本人、代改和未填，关闭后显示时间状态。历史题目只在与用途完全重复时去掉末尾标签。 */
   function taskLabel(item: MonthlyForm) {
@@ -267,7 +267,9 @@ export default function MonthlyFormsPanel({
     <div className="monthly-surface mx-auto w-full max-w-7xl min-w-0 space-y-5">
       <ConsolePageHeader
         title={t(titles[current])}
-        description={org && !(current === "plans" && target) ? t("monthlyForms.studio." + hint) : undefined}
+        description={
+          org && !org.monthly_credits && !(current === "plans" && target) ? t("monthlyForms.studio." + hint) : undefined
+        }
         actions={
           org && (
             <label className="flex min-w-0 max-w-full items-center gap-2 text-sm font-medium">
@@ -321,6 +323,9 @@ export default function MonthlyFormsPanel({
           key={JSON.stringify([org.id, accessToken, current, org.grants, org.permissions])}
           className="monthly-form-pane min-w-0 space-y-4"
         >
+          {current === "mine" && org.monthly_credits && (
+            <StudioPanel mode="wallet" org={org} accessToken={accessToken} />
+          )}
           {current === "mine" && (
             <MySubmissions org={org} token={accessToken} user={currentUserID} initialForm={target} locate={locate} />
           )}
@@ -340,7 +345,12 @@ export default function MonthlyFormsPanel({
                 />
               </>
             ) : (
-              <StudioPanel mode="approvals" org={org} accessToken={accessToken} />
+              <StudioPanel
+                mode="approvals"
+                org={org}
+                accessToken={accessToken}
+                requestID={localized && organizationID === org.id ? query.get("request_id") ?? undefined : undefined}
+              />
             ))}
           {current === "pools" && (
             <StudioPanel mode="pools" org={org} accessToken={accessToken} focus={{ start: "", form: "", team }} />

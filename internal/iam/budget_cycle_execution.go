@@ -131,6 +131,10 @@ func projectPeriodAwards(s *xorm.Session, periods []BudgetCyclePeriod, awards ma
 			}
 		}
 	}
+	// 一次性旧方案可能在组织启用自然月后才生效。其生效与写入余额来源必须在同一事务完成。
+	if !blocked && len(periods) > 0 && periods[0].CreditRef == "" {
+		return recordCarriedCredits(s, periods[0].OrganizationID)
+	}
 	return nil
 }
 
@@ -291,6 +295,22 @@ func (db *DB) reconcileBudgetCycleOrganization(ctx context.Context, org string, 
 // 后台独立调用，不能加入每个账单事务前置步骤；失败保留原账单和周期证据，下次幂等重试。
 func (db *DB) ReconcileManagedBudgetCycles(ctx context.Context, now time.Time) error {
 	s := db.session(ctx)
+	// 零余额团队可能没有任何发放排期，不能依靠个人额度调度顺便关单。只在命中到期单时才取全局写锁。
+	const expired = `state IN ('pending','failed') AND end_at<=? AND payload->>'monthly'='true'`
+	var hasExpired bool
+	if _, err := s.SQL("SELECT EXISTS(SELECT 1 FROM cycle_tickets WHERE "+expired+")", now).Get(&hasExpired); err != nil {
+		s.Close()
+		return err
+	}
+	if hasExpired {
+		if err := db.tx(ctx, func(w *xorm.Session) error {
+			_, e := w.Exec("UPDATE cycle_tickets SET state='expired',revision=revision+1 WHERE "+expired, now)
+			return e
+		}); err != nil {
+			s.Close()
+			return err
+		}
+	}
 	var ids []string
 	err := s.SQL(`SELECT p.organization_id FROM budget_cycle_policies p WHERE (p.next_run_at<=? AND (p.enabled OR EXISTS(SELECT 1 FROM budget_cycle_enrollments e WHERE e.organization_id=p.organization_id AND e.status='managed'))) OR ((p.last_attempt_at IS NULL OR p.last_attempt_at<=?) AND EXISTS(SELECT 1 FROM budget_cycle_periods r WHERE r.organization_id=p.organization_id AND r.status='blocked' AND r.reason NOT IN ('cycle_waiting','cycle_failed') AND r.start_at<=? AND r.end_at>?)) ORDER BY p.organization_id`, now, now.Add(-5*time.Second), now, now).Find(&ids)
 	s.Close()

@@ -222,7 +222,7 @@ func (db *DB) SaveBudgetCycle(ctx context.Context, by Actor, org string, input B
 		if err != nil {
 			return err
 		}
-		if !a.Admin {
+		if !a.Admin || a.Monthly {
 			return monthlyError("monthly_forbidden", "budget_cycle")
 		}
 		preview, err := budgetCyclePreview(s, org, in, now)

@@ -718,10 +718,12 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
         user_email: values.user_email,
         user_id: values.user_id,
         role: values.role,
-        max_budget_in_team: values.max_budget_in_team,
+        ...(teamData?.team_info?.cycle_mode !== "monthly" && {
+          max_budget_in_team: values.max_budget_in_team,
+          budget_duration: values.budget_duration,
+        }),
         tpm_limit: values.tpm_limit,
         rpm_limit: values.rpm_limit,
-        budget_duration: values.budget_duration,
         allowed_models: values.allowed_models,
       };
       toast.dismiss(); // Remove all existing toasts
@@ -981,6 +983,8 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
   }
 
   const { team_info: info } = teamData;
+  const monthly = info.cycle_mode === "monthly";
+  const orgName = organization?.organization_id === info.organization_id ? organization?.organization_alias : undefined;
   const models = computeTeamModelBadges(info.models, info.access_group_models || [], info.access_group_details);
   const budgetLabel = info.max_budget == null ? t("quotaGuide.blank") : "$" + formatNumberWithCommas(info.max_budget, 2);
 
@@ -990,10 +994,14 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
       label: t(TEAM_INFO_TAB_LABELS[TEAM_INFO_TAB_KEYS.OVERVIEW]),
       children: (
         <div className="grid min-w-0 items-start gap-4 lg:grid-cols-2">
-          <DirectoryPanel title={t("Budget Status")}>
-            <p className="text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{"$" + formatNumberWithCommas(info.spend, 2)}</p>
-            <p className="mt-1 text-sm text-muted-foreground">{t("Budget cap: {value0}", { value0: budgetLabel })}</p>
-              <QuotaContextLinks token={accessToken} org={info.organization_id} team={teamId} />
+          <DirectoryPanel title={t(monthly ? "monthlyForms.studio.credits.spent" : "Budget Status")}>
+            <p className="text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">
+              {"$" + formatNumberWithCommas(info.spend, 2)}
+            </p>
+            {!monthly && (
+              <p className="mt-1 text-sm text-muted-foreground">{t("Budget cap: {value0}", { value0: budgetLabel })}</p>
+            )}
+            <QuotaContextLinks token={accessToken} org={info.organization_id} team={teamId} />
           </DirectoryPanel>
 
           <DirectoryPanel title={t("Models")}>
@@ -1054,11 +1062,16 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
             ]} />
           </DirectoryPanel>
           <DirectoryPanel title={t("directoryForm.limits")}>
-            <DirectoryFacts fields={[
-              { label: t("Team Budget"), value: budgetLabel },
-              { label: t("Requests per minute Limit (RPM)"), value: info.rpm_limit ?? t("quotaGuide.rateBlank") },
-              { label: t("Tokens per minute Limit (TPM)"), value: info.tpm_limit ?? t("quotaGuide.rateBlank") },
-            ]} />
+            <DirectoryFacts
+              fields={[
+                {
+                  label: t(monthly ? "monthlyForms.studio.credits.budgetMode" : "Team Budget"),
+                  value: monthly ? t("monthlyForms.studio.credits.monthlyAccount") : budgetLabel,
+                },
+                { label: t("Requests per minute Limit (RPM)"), value: info.rpm_limit ?? t("quotaGuide.rateBlank") },
+                { label: t("Tokens per minute Limit (TPM)"), value: info.tpm_limit ?? t("quotaGuide.rateBlank") },
+              ]}
+            />
           </DirectoryPanel>
           <DirectoryPanel title={t("Models")}>
             {info.models.length ? <div className="flex min-w-0 flex-wrap gap-2">
@@ -1072,14 +1085,32 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
 
   return (
     <div className="mx-auto w-full min-w-0 max-w-[1600px] space-y-4">
-      <DirectoryDetailHeader title={info.team_alias} id={info.team_id}
-        backLabel={t("Back to Teams")} copyLabel={t("Copy team ID")} onBack={onClose}
-        actions={canEditTeam && (
-          <Button size="sm" onClick={() => {
-            setTeamModelAliases(info.litellm_model_table?.model_aliases ?? {});
-            startEditing();
-          }}><Pencil />{t("Edit Settings")}</Button>
-        )}
+      {orgName && (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="text-muted-foreground">{t("monthlyForms.studio.credits.orgPath")}</span>
+          <strong>{orgName}</strong>
+        </div>
+      )}
+      <DirectoryDetailHeader
+        title={info.team_alias}
+        id={info.team_id}
+        backLabel={t("Back to Teams")}
+        copyLabel={t("Copy team ID")}
+        onBack={onClose}
+        actions={
+          canEditTeam && (
+            <Button
+              size="sm"
+              onClick={() => {
+                setTeamModelAliases(info.litellm_model_table?.model_aliases ?? {});
+                startEditing();
+              }}
+            >
+              <Pencil />
+              {t("Edit Settings")}
+            </Button>
+          )
+        }
       />
       {isEditing && editDialog}
 
@@ -1109,16 +1140,34 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
           showEmail: true,
           showUserId: true,
           additionalFields: [
-            { name: "rpm_limit", label: t("Requests per minute Limit (RPM)"), type: "numerical", min: 0, step: 1, placeholder: t("quotaGuide.rateBlank") },
-            { name: "tpm_limit", label: t("Tokens per minute Limit (TPM)"), type: "numerical", min: 0, step: 1, placeholder: t("quotaGuide.rateBlank") },
             {
-              name: "max_budget_in_team",
-              label: t("Team Member Budget (USD)"),
+              name: "rpm_limit",
+              label: t("Requests per minute Limit (RPM)"),
               type: "numerical",
               min: 0,
-              step: 0.01,
-              placeholder: t("quotaGuide.blank"),
+              step: 1,
+              placeholder: t("quotaGuide.rateBlank"),
             },
+            {
+              name: "tpm_limit",
+              label: t("Tokens per minute Limit (TPM)"),
+              type: "numerical",
+              min: 0,
+              step: 1,
+              placeholder: t("quotaGuide.rateBlank"),
+            },
+            ...(monthly
+              ? []
+              : [
+                  {
+                    name: "max_budget_in_team",
+                    label: t("Team Member Budget (USD)"),
+                    type: "numerical" as const,
+                    min: 0,
+                    step: 0.01,
+                    placeholder: t("quotaGuide.blank"),
+                  },
+                ]),
           ],
           roleOptions: [
             { label: t("Team admin"), value: "admin" },

@@ -167,7 +167,8 @@ func nextManualBoundary(s *xorm.Session, p *BudgetCyclePolicy, now time.Time) er
  AND (w.is_preset OR EXISTS (SELECT 1 FROM monthly_forms f WHERE f.organization_id=w.organization_id AND f.linked AND NOT f.voided
  AND f.period_start=w.start_at AND f.period_end=w.end_at AND f.status IN ('draft','published')))
  UNION ALL SELECT start_at,end_at FROM budget_cycle_periods WHERE organization_id=? AND status IN ('active','blocked') AND end_at>?
- ) live ORDER BY CASE WHEN start_at>? THEN start_at ELSE end_at END,start_at,end_at LIMIT 1`, p.OrganizationID, now, p.OrganizationID, now, now).Get(&w)
+ UNION ALL SELECT starts,ends FROM monthly_credit_issues WHERE org=? AND state='scheduled' AND ends>?
+ ) live ORDER BY CASE WHEN start_at>? THEN start_at ELSE end_at END,start_at,end_at LIMIT 1`, p.OrganizationID, now, p.OrganizationID, now, p.OrganizationID, now, now).Get(&w)
 	if err != nil {
 		return err
 	}

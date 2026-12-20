@@ -16,11 +16,13 @@ export function PlanResources({
   select,
   picking,
   onPlan,
+  survey,
 }: {
   resource: "people" | "periods" | "options";
   close: () => void;
   select: (key: string) => void;
   picking?: boolean;
+  survey?: boolean;
   onPlan?: (id: string) => void;
 } & Scope) {
   const { s } = useStudioText();
@@ -29,7 +31,11 @@ export function PlanResources({
   const { title, help, permitted } = {
     people: { title: "managePeople", help: "peopleHelp", permitted: org.permissions.includes("form.write") },
     periods: { title: "managePeriods", help: "periodHelp", permitted: org.can_manage_roles },
-    options: { title: "optionSet", help: "libraryHelp", permitted: covers(org, "cycle.confirm") },
+    options: {
+      title: "optionSet",
+      help: "libraryHelp",
+      permitted: covers(org, "cycle.confirm") || covers(org, "form.write"),
+    },
   }[resource];
   return (
     <Dialog
@@ -46,7 +52,13 @@ export function PlanResources({
         {!permitted && <p role="alert">{s("denied")}</p>}
         {permitted && schedule && <ManualCycle accessToken={token} org={org.id} onCollect={select} picking={picking} />}
         {permitted && !schedule && (
-          <StudioPanel mode={people ? "people" : "plans"} onPlanSaved={onPlan} org={org} accessToken={token} />
+          <StudioPanel
+            mode={people ? "people" : "plans"}
+            onPlanSaved={onPlan}
+            survey={survey}
+            org={org}
+            accessToken={token}
+          />
         )}
       </DialogContent>
     </Dialog>

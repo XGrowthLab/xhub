@@ -29,6 +29,21 @@ func (db *DB) enrollTeamMember(s *xorm.Session, teamID, userID string) error {
 	}
 	wall := time.Now()
 	now := db.BudgetCycleTime(wall)
+	var destination Team
+	if _, err := s.ID(teamID).Get(&destination); err != nil {
+		return err
+	}
+	if destination.CycleMode == "monthly" {
+		if err := migrateCreditOwner(s, destination.OrganizationID, userID, now); err != nil {
+			return err
+		}
+		if err := moveUnissuedEntries(s, destination, userID, now); err != nil {
+			return err
+		}
+		if err := scheduleCredits(s, destination.OrganizationID, now); err != nil {
+			return err
+		}
+	}
 	var forms []MonthlyForm
 	// 与发布、发放使用相同的事务锁。先按租户过滤，已在名单内的成员离开再加入不能重复获发。
 	if err := s.Where(`organization_id IN (SELECT organization_id FROM teams WHERE id=? AND status='active')
@@ -52,6 +67,13 @@ func (db *DB) enrollTeamMember(s *xorm.Session, teamID, userID string) error {
 	for i := range forms {
 		f := &forms[i]
 		if !acceptsNewMember(f, teamID, wall, now) {
+			continue
+		}
+		eligible, err := eligibleMonthMembers(s, f, members, now)
+		if err != nil {
+			return err
+		}
+		if len(eligible) == 0 {
 			continue
 		}
 		n, err := s.Where("form_id=?", f.ID).Count(new(MonthlyEntry))

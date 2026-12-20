@@ -65,7 +65,7 @@ func writeBudgetCycleWorkbook(w http.ResponseWriter, r *http.Request, report *ia
 		{cell(t("report_start")), cell(report.RangeStart.UTC().Format(time.RFC3339))},
 		{cell(t("report_end")), cell(report.RangeEnd.UTC().Format(time.RFC3339))},
 		{cell(t("note")), cell(t("cycle_export_note"))}}
-	sheets := append([]exportxlsx.Sheet{{Name: t("metadata"), Rows: meta}}, budgetCycleSheets(&report.BudgetCycleReport, locale)...)
+	sheets := append([]exportxlsx.Sheet{{Name: t("metadata"), Rows: meta}}, budgetCycleSheets(&report.BudgetCycleReport, locale, false)...)
 	data, err := exportxlsx.Workbook(sheets)
 	if err != nil {
 		monthlyFailure(w, r, err)
@@ -85,7 +85,12 @@ func writeBudgetCycleWorkbook(w http.ResponseWriter, r *http.Request, report *ia
 
 // budgetCycleSheets 将周期上限、统计区间用量和调整明细分别编码，跨周期和多部门都不重复相加上限。
 // report已通过授权和编码校验；自定义姓名与调整原因原样作为文本，避免Excel公式注入。
-func budgetCycleSheets(report *iam.BudgetCycleReport, locale string) []exportxlsx.Sheet {
+// monthly 为真时与月度主表共用北京时间和扣款团队，兼容原独立周期导出的 UTC 列。
+func budgetCycleSheets(report *iam.BudgetCycleReport, locale string, monthly bool) []exportxlsx.Sheet {
+	zone, team := time.UTC, "usage_team"
+	if monthly {
+		zone, team = time.FixedZone("Asia/Shanghai", 8*3600), "credit_usage_team"
+	}
 	t := func(key string) string { return monthlyText(locale, key) }
 	text, number := exportxlsx.Text, exportxlsx.Number
 	header := func(keys ...string) []exportxlsx.Cell {
@@ -103,9 +108,9 @@ func budgetCycleSheets(report *iam.BudgetCycleReport, locale string) []exportxls
 		if p.Reason != "" {
 			reason = t(p.Reason)
 		}
-		periods = append(periods, []exportxlsx.Cell{text(p.ID), text(p.UserID), text(p.Name), text(p.Email), text(p.TeamName), text(p.StartAt.UTC().Format(time.RFC3339)), text(p.EndAt.UTC().Format(time.RFC3339)), text(p.Timezone), number(p.BaseBudget), number(p.Adjustment), number(p.TotalBudget), text(t("cycle_" + p.Status)), text(reason)})
+		periods = append(periods, []exportxlsx.Cell{text(p.ID), text(p.UserID), text(p.Name), text(p.Email), text(p.TeamName), text(p.StartAt.In(zone).Format(time.RFC3339)), text(p.EndAt.In(zone).Format(time.RFC3339)), text(p.Timezone), number(p.BaseBudget), number(p.Adjustment), number(p.TotalBudget), text(t("cycle_" + p.Status)), text(reason)})
 	}
-	usage := [][]exportxlsx.Cell{header("cycle_id", "user_id", "name", "usage_team", "report_start", "report_end", "requests", "prompt_tokens", "completion_tokens", "cost")}
+	usage := [][]exportxlsx.Cell{header("cycle_id", "user_id", "name", team, "report_start", "report_end", "requests", "prompt_tokens", "completion_tokens", "cost")}
 	seen := map[string]bool{}
 	for _, u := range report.Usage {
 		p := byID[u.PeriodID]
@@ -117,7 +122,7 @@ func budgetCycleSheets(report *iam.BudgetCycleReport, locale string) []exportxls
 		if p.EndAt.Before(end) {
 			end = p.EndAt
 		}
-		usage = append(usage, []exportxlsx.Cell{text(p.ID), text(u.UserID), text(p.Name), text(u.TeamName), text(start.UTC().Format(time.RFC3339)), text(end.UTC().Format(time.RFC3339)), number(float64(u.Requests)), number(float64(u.PromptTokens)), number(float64(u.CompletionTokens)), number(u.CostUSD)})
+		usage = append(usage, []exportxlsx.Cell{text(p.ID), text(u.UserID), text(p.Name), text(u.TeamName), text(start.In(zone).Format(time.RFC3339)), text(end.In(zone).Format(time.RFC3339)), number(float64(u.Requests)), number(float64(u.PromptTokens)), number(float64(u.CompletionTokens)), number(u.CostUSD)})
 	}
 	// 无消费成员也保留，避免财务把缺行误认为离职或未参与；统计区间仍按请求范围与周期交集。
 	for _, p := range report.Periods {
@@ -131,12 +136,12 @@ func budgetCycleSheets(report *iam.BudgetCycleReport, locale string) []exportxls
 		if p.EndAt.Before(end) {
 			end = p.EndAt
 		}
-		usage = append(usage, []exportxlsx.Cell{text(p.ID), text(p.UserID), text(p.Name), text(p.TeamName), text(start.UTC().Format(time.RFC3339)), text(end.UTC().Format(time.RFC3339)), number(0), number(0), number(0), number(0)})
+		usage = append(usage, []exportxlsx.Cell{text(p.ID), text(p.UserID), text(p.Name), text(p.TeamName), text(start.In(zone).Format(time.RFC3339)), text(end.In(zone).Format(time.RFC3339)), number(0), number(0), number(0), number(0)})
 	}
 	adjustments := [][]exportxlsx.Cell{header("cycle_id", "user_id", "name", "adjustment", "adjustment_reason", "actor_id", "actor_name", "adjusted_at")}
 	for _, a := range report.Adjustments {
 		p := byID[a.PeriodID]
-		adjustments = append(adjustments, []exportxlsx.Cell{text(a.PeriodID), text(p.UserID), text(p.Name), number(a.Amount), text(a.Reason), text(a.ActorID), text(a.ActorName), text(a.CreatedAt.UTC().Format(time.RFC3339))})
+		adjustments = append(adjustments, []exportxlsx.Cell{text(a.PeriodID), text(p.UserID), text(p.Name), number(a.Amount), text(a.Reason), text(a.ActorID), text(a.ActorName), text(a.CreatedAt.In(zone).Format(time.RFC3339))})
 	}
 	return []exportxlsx.Sheet{{Name: t("cycle_allowances"), Rows: periods}, {Name: t("cycle_usage"), Rows: usage}, {Name: t("cycle_adjustments"), Rows: adjustments}}
 }

@@ -73,4 +73,18 @@ func TestMonthlyEntryTeamAccess(t *testing.T) {
 	if len(got) != 1 || got[0] != "entry.read" || len(a.restrictEntryTeams(possible, nil)) != 0 || len(possible) != 2 {
 		t.Fatalf("跨动作或空团队错误授权：%v", got)
 	}
+	// 仅给 A 团队查账时，不应读到问卷、草稿或仅有 B 团队人员的发放记录。
+	ledger := monthlyAccess{Grants: []MonthlyGrant{{Action: "cycle.read", TeamIDs: []string{"a"}}}}
+	if len(ledger.formPermissions(&f)) != 0 {
+		t.Error("发放权限不能读独立问卷")
+	}
+	f.Linked = true
+	visible := ledger.formPermissions(&f)
+	if len(ledger.restrictEntryTeams(visible, []string{"a"})) != 1 || len(ledger.restrictEntryTeams(visible, []string{"b"})) != 0 {
+		t.Fatal("发放记录未按实际团队裁剪")
+	}
+	f.Status = "draft"
+	if len(ledger.formPermissions(&f)) != 0 {
+		t.Fatal("发放权限不能读草稿")
+	}
 }

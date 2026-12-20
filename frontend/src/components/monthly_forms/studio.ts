@@ -5,8 +5,16 @@ export type Step = {
   name: string;
   mode: string;
   lead: boolean;
+  org_admin?: boolean;
   reviewers: string[];
 };
+/** 将节点的互斥角色映射到编辑器来源选项。传入已保存或编辑中的节点，返回组织、团队或指定人员。
+ * 历史模板可能没有组织标记，不回写模板；冲突配置留给后端拒绝，不能把动态角色当作固定人员。 */
+export function reviewerKind(step: Pick<Step, "org_admin" | "lead">) {
+  if (step.org_admin) return "org";
+  if (step.lead) return "team";
+  return "named";
+}
 /** 保存方案只存配置，不携带员工答卷、已生效金额及审批单。复用后向草稿接口重新验证权限。 */
 export type Bundle = Pick<
   MonthlyForm,
@@ -68,6 +76,7 @@ export type Dispatch = {
   approval: boolean;
 };
 export type Ticket = {
+  warning?: import("./credit").CreditNotice;
   requester?: string;
   start?: string;
   people?: Record<string, string>;
@@ -88,6 +97,7 @@ export type Ticket = {
   can_vote: boolean;
   can_manage: boolean;
   payload: {
+    monthly?: boolean;
     size?: number;
     title?: string;
     template_name: string;
@@ -114,6 +124,8 @@ export type Ticket = {
   };
 };
 export type Workspace = {
+  wallet?: import("./credit").Wallet;
+  can_activate?: boolean;
   balance?: { count: number; available: number; first_end?: string; first_amount: number };
   resources?: { team: string; name: string; models: string[] }[];
   presets?: ScheduleRange[];
@@ -184,6 +196,7 @@ export type RouteInfo = {
     mode: string;
     reviewers: number;
     approver_names?: string[];
+    self?: boolean;
   }[];
 };
 export type Operations = {

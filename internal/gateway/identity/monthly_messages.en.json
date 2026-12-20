@@ -1,4 +1,8 @@
 {
+  "credit_migration_busy": "Resolve in-flight usage, pending requests or recurring grants before switching.",
+  "credit_insufficient": "The amount exceeds the available balance. Enter a smaller amount.",
+  "credit_change_short": "This switch would exceed the team balance. Contact your team lead.",
+  "credit_personal_used": "The new option cannot cover settled and in-flight charges for this grant.",
   "version_new": "First export",
   "version_same": "Unchanged",
   "version_changed": "Changed",
@@ -51,6 +55,9 @@
   "status": "Response status",
   "updated_at": "Last saved at",
   "reason": "Supplement reason",
+  "credit_usage_team": "Charged team",
+  "credit_grant_month": "Credit month",
+  "credit_usage_note": "Only charges against this plan are included. For split charges, requests and tokens count once under the first debit. Late charges appear in a later export.",
   "usage_team": "Department when usage occurred",
   "requests": "Requests",
   "prompt_tokens": "Input tokens",

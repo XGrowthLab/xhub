@@ -14,6 +14,9 @@ import (
 type monthlyAccess struct {
 	UserID         string
 	OrganizationID string
+	System         bool
+	Monthly        bool
+	Warning        float64
 	Admin          bool
 	Grants         []MonthlyGrant
 }
@@ -40,7 +43,7 @@ func monthlyAccessFor(s *xorm.Session, by Actor, orgID string) (*monthlyAccess, 
 	if !found || org.Status != StatusActive {
 		return nil, monthlyError("monthly_not_found", "organization_id")
 	}
-	access := &monthlyAccess{UserID: by.ID, OrganizationID: orgID, Admin: u.Admin(), Grants: []MonthlyGrant{}}
+	access := &monthlyAccess{UserID: by.ID, OrganizationID: orgID, Admin: u.Admin(), System: u.Admin(), Monthly: org.MonthlyCredits, Warning: org.MonthlyWarning, Grants: []MonthlyGrant{}}
 	if !access.Admin {
 		var member OrganizationMembership
 		found, err = s.Where("organization_id=? AND user_id=?", orgID, by.ID).Get(&member)
@@ -122,7 +125,7 @@ func (a *monthlyAccess) covers(action string, f *MonthlyForm) bool {
 
 // formAction 区分收集资源和平台能力，防止仅持有审批权的用户读取未发布的草稿和人员。
 func formAction(action string) bool {
-	return strings.HasPrefix(action, "form.") || strings.HasPrefix(action, "entry.") || action == "usage.export" || action == "cycle.confirm" || action == "workflow.manage"
+	return strings.HasPrefix(action, "form.") || strings.HasPrefix(action, "entry.") || action == "usage.export" || action == "cycle.read" || action == "cycle.confirm" || action == "workflow.manage"
 }
 
 // formPermissions 根据当前身份和表单返回可能的动作列表；管理写入要求全范围，逐行动作不能借草稿查看未发布名单。
@@ -131,6 +134,9 @@ func (a *monthlyAccess) formPermissions(f *MonthlyForm) []string {
 	out := []string{}
 	for _, action := range monthlyActions {
 		if !formAction(action) {
+			continue
+		}
+		if action == "cycle.read" && (!f.Studio || !f.Linked || f.Status != "published") {
 			continue
 		}
 		if f.Status == "draft" && (strings.HasPrefix(action, "entry.") || action == "usage.export") && !a.Admin {
@@ -223,7 +229,7 @@ func (db *DB) monthlyContext(ctx context.Context, by Actor, navigationOnly bool)
 		if err != nil {
 			return nil, err
 		}
-		c := MonthlyOrganizationContext{ID: org.ID, Name: org.Name, Permissions: a.Grants, CanManageRoles: a.Admin, Teams: []MonthlyTeam{}}
+		c := MonthlyOrganizationContext{MonthlyCredits: org.MonthlyCredits, ID: org.ID, Name: org.Name, Permissions: a.Grants, CanManageRoles: a.Admin, Teams: []MonthlyTeam{}}
 		// 从其他控制台页面发现入口无需全公司通讯录，也不应触发人员选择器的一万人上限。
 		if navigationOnly {
 			out.Organizations = append(out.Organizations, c)
@@ -301,7 +307,7 @@ func validateMonthlyTeams(s *xorm.Session, orgID string, ids []string) error {
 func (a *monthlyAccess) restrictEntryTeams(permissions, teams []string) []string {
 	out := make([]string, 0, len(permissions))
 	for _, action := range permissions {
-		if (action != "form.read" && !strings.HasPrefix(action, "entry.") && action != "usage.export") || a.allows(action, "") {
+		if (action != "form.read" && action != "cycle.read" && !strings.HasPrefix(action, "entry.") && action != "usage.export") || a.allows(action, "") {
 			out = append(out, action)
 			continue
 		}
@@ -371,7 +377,8 @@ func monthlyVisibleForm(s *xorm.Session, f *MonthlyForm, a *monthlyAccess) error
 	f.AudienceLimited = true
 	all, teams := false, []string{}
 	for _, grant := range a.Grants {
-		if !formAction(grant.Action) {
+		// 发放记录权限只通过真实回执返回收款人，不可扩展其他已授权团队的填报名单。
+		if !formAction(grant.Action) || grant.Action == "cycle.read" {
 			continue
 		}
 		if len(grant.TeamIDs) == 0 {

@@ -15,6 +15,9 @@ import { MyPlan, Inbox } from "./StudioInbox";
 import { LoaderCircle, CheckCircle2 } from "lucide-react";
 
 import { PeopleLibrary } from "./PeopleLibrary";
+import { TeamWallet, PersonalWallet } from "./MonthlyWallet";
+import { ActivateWallet } from "./CreditActions";
+import { quotaHref } from "./quotaAccess";
 import { PoolDashboard } from "./PoolDashboard";
 
 /** 按选定方案派生发放台账。只使用当前身份可见、属于该方案的响应行、回执与申请。
@@ -32,6 +35,10 @@ export function recordsForPlan(data: Operations["data"], form?: string) {
 /** 将工作区已确认的请求映射到明确的操作反馈。body 为提交时的字段，不回显备注和人员。
  * 其他操作保留通用提示，预检与批量确认由调用处另行处理。 */
 export function operationNotice(body: Record<string, unknown>) {
+  if (body.action === "enable_monthly") return "credits.activated";
+  if (body.action === "set_warning") return "credits.warningSaved";
+  if (body.action === "grant") return "credits.assigned";
+  if (body.action === "submit" && body.kind !== "department") return "credits.requestDone";
   if (body.action === "remove_template") return "presetDeleted";
   if (body.action === "pool_policy") return "ceilingSaved";
   if (body.action === "submit" && body.kind === "department") return "teamSubmitted";
@@ -48,6 +55,7 @@ export default function StudioPanel({
   org,
   accessToken,
   onPlanSaved,
+  survey,
   mode,
   form,
   forms = [],
@@ -57,13 +65,27 @@ export default function StudioPanel({
   focus,
   openLedger,
   reviewTeam,
+  requestID,
   openPool,
   user,
 }: {
   org: MonthlyOrganization;
+  survey?: boolean;
   onPlanSaved?: (id: string) => void;
   accessToken: string;
-  mode: "mine" | "collection" | "grants" | "records" | "pools" | "plans" | "people" | "approvals" | "flow" | "catalog";
+  requestID?: string;
+  mode:
+    | "wallet"
+    | "mine"
+    | "collection"
+    | "grants"
+    | "records"
+    | "pools"
+    | "plans"
+    | "people"
+    | "approvals"
+    | "flow"
+    | "catalog";
   form?: MonthlyForm;
   forms?: MonthlyForm[];
   user?: string;
@@ -79,6 +101,7 @@ export default function StudioPanel({
     cache = useQueryClient();
   const [busy, setBusy] = useState(false),
     [error, setError] = useState<unknown>(null),
+    [request, setRequest] = useState(""),
     [done, setDone] = useState("");
   useEffect(() => {
     if (done) {
@@ -105,6 +128,7 @@ export default function StudioPanel({
     setBusy(true);
     setError(null);
     setDone("");
+    setRequest("");
     const key = JSON.stringify(body);
     if (receipt.current.body !== key) receipt.current = { body: key, id: crypto.randomUUID() };
     try {
@@ -115,16 +139,27 @@ export default function StudioPanel({
         receipt: receipt.current.id,
       });
       if (body.action === "preflight") preflight.current = result.id;
+      if (body.action === "submit" && result.id) setRequest(result.id);
       receipt.current.body = "";
       const message = result.count
         ? translate("batchDone", { n: result.count, id: result.id.slice(0, 8) })
-        : translate(operationNotice(body));
+        : translate(
+            body.action === "grant" && workspace.data?.wallet && String(body.month) > workspace.data.wallet.month
+              ? "credits.scheduledDone"
+              : operationNotice(body),
+          );
       setDone(body.action === "preflight" ? "" : message);
       await cache.invalidateQueries({
         predicate: (q) =>
-          ["pool-history", "monthly-forms", "monthly-detail", "cycle-studio", "monthly-entries"].includes(
-            String(q.queryKey[0]),
-          ) || String(q.queryKey[0]).startsWith("budget-cycle"),
+          [
+            "pool-history",
+            "monthly-context",
+            "quota-navigation",
+            "monthly-forms",
+            "monthly-detail",
+            "cycle-studio",
+            "monthly-entries",
+          ].includes(String(q.queryKey[0])) || String(q.queryKey[0]).startsWith("budget-cycle"),
       });
       if (body.action === "template" && body.kind === "plan" && result.id) onPlanSaved?.(result.id);
       return true;
@@ -172,6 +207,19 @@ export default function StudioPanel({
           )}
         </div>
       )}
+      {request && (
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-card px-4 py-3">
+          <a
+            className="text-sm font-semibold text-primary hover:underline"
+            href={quotaHref("approvals", org.id, request)}
+          >
+            {translate("credits.viewRequest")}
+          </a>
+          <Button type="button" className="ml-auto" variant="ghost" size="sm" onClick={() => setRequest("")}>
+            {translate("credits.close")}
+          </Button>
+        </div>
+      )}
       {mode === "catalog" && (
         <section className={box}>
           <h3 className="text-base font-semibold">{translate("catalog")}</h3>
@@ -186,8 +234,17 @@ export default function StudioPanel({
       )}
       {mode === "flow" && <TemplateLibrary {...ops} kind="flow" />}
       {mode === "people" && <PeopleLibrary {...ops} />}
-      {mode === "plans" && <TemplateLibrary {...ops} kind="plan" />}
-      {mode === "pools" && <PoolDashboard {...ops} initialTeam={focus?.team} />}
+      {mode === "plans" && <TemplateLibrary {...ops} kind="plan" survey={survey} />}
+      {mode === "wallet" && data.wallet && <PersonalWallet {...ops} wallet={data.wallet} />}
+      {mode === "pools" &&
+        (data.wallet ? (
+          <TeamWallet {...ops} initialTeam={focus?.team} wallet={data.wallet} />
+        ) : (
+          <>
+            {data.can_activate && <ActivateWallet ops={ops} />}
+            <PoolDashboard {...ops} initialTeam={focus?.team} />
+          </>
+        ))}
       {mode === "records" && (
         <>
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -228,7 +285,7 @@ export default function StudioPanel({
       {mode === "grants" && <GrantWindow ops={ops} focus={focus} openLedger={openLedger} openPool={openPool} />}
       {mode === "collection" && form?.studio && (
         <>
-          {form.status === "draft" && permissions.includes("cycle.confirm") && (
+          {form.status === "draft" && !data.wallet && permissions.includes("cycle.confirm") && (
             <>
               {form.linked && <DraftCapacity org={org} form={form} data={data} review={reviewTeam} />}
               <details className="rounded-xl border bg-card p-4 text-sm">
@@ -255,7 +312,7 @@ export default function StudioPanel({
         </>
       )}
       {mode === "mine" && form && <MyPlan {...ops} form={form} user={user} />}
-      {mode === "approvals" && <Inbox {...ops} />}
+      {mode === "approvals" && <Inbox {...ops} requestID={requestID} />}
     </fieldset>
   );
 }

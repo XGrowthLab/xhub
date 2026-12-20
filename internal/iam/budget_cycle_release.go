@@ -92,7 +92,7 @@ func (db *DB) ReleaseBudgetCycle(ctx context.Context, by Actor, org, userID stri
 		if err != nil {
 			return err
 		}
-		if !a.Admin {
+		if !a.Admin || a.Monthly {
 			return monthlyError("monthly_forbidden", "budget_cycle_release")
 		}
 		// 原组织管理员不能借退出操作修改已转到其他组织或无团队的个人额度；平台管理员仍有原全局权限。

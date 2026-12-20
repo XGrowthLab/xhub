@@ -14,15 +14,13 @@ type Props = {
 };
 
 /** 仅收集及旧版表单的自定义题目选项，接收草稿、锁定状态和本地更新方法，新增、移除及切换默认均只修改当前草稿。
- * 已绑定的历史选项不能改写。单选最少留一项，删除默认项时保持旧版首项回退规则；此处的参考金额不会触发发放。 */
+ * 已绑定的历史选项不能改写。单选最少留一项，删除默认项时保持旧版首项回退规则；纯问卷不接收任何金额字段。 */
 export function DraftChoices({ draft, locked, change, setDraft }: Props) {
   const t = useT();
   return (
     <fieldset className="space-y-3" disabled={locked}>
       <legend className="mb-2 text-sm font-semibold">{t("monthlyForms.options")}</legend>
-      <p className="text-xs text-muted-foreground">
-        {t(draft.studio ? "monthlyForms.studio.optionTip" : "monthlyForms.amountHint")}
-      </p>
+      {!draft.studio && <p className="text-xs text-muted-foreground">{t("monthlyForms.amountHint")}</p>}
       {draft.studio && !draft.default_option_id && (
         <p role="alert" className="text-sm text-destructive">
           {t("monthlyForms.studio.defaultRequired")}
@@ -52,33 +50,35 @@ export function DraftChoices({ draft, locked, change, setDraft }: Props) {
                 }
               />
             </label>
-            <label className="grid gap-2 text-sm">
-              {draft.studio ? t("monthlyForms.studio.usd") : t("monthlyForms.optionAmount", { index: index + 1 })}
-              <Input
-                type="number"
-                min="0"
-                step="0.01"
-                value={option.amount_usd ?? ""}
-                onChange={(event) =>
-                  change(
-                    "options",
-                    draft.options.map((item) =>
-                      item.id === option.id
-                        ? { ...item, amount_usd: event.target.value === "" ? null : Number(event.target.value) }
-                        : item,
-                    ),
-                  )
-                }
-              />
-            </label>
+            {!draft.studio && (
+              <label className="grid gap-2 text-sm">
+                {t("monthlyForms.optionAmount", { index: index + 1 })}
+                <Input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={option.amount_usd ?? ""}
+                  onChange={(event) =>
+                    change(
+                      "options",
+                      draft.options.map((item) =>
+                        item.id === option.id
+                          ? { ...item, amount_usd: event.target.value === "" ? null : Number(event.target.value) }
+                          : item,
+                      ),
+                    )
+                  }
+                />
+              </label>
+            )}
             {draft.studio ? (
               <>
-                {(["note", "reimbursement_text"] as const).map((field) => (
+                {(["note"] as const).map((field) => (
                   <label key={field} className="grid gap-2 text-sm">
                     {t("monthlyForms.studio." + field)}
                     <Input
                       value={option[field] || ""}
-                      maxLength={field === "note" ? 500 : 300}
+                      maxLength={500}
                       onChange={(e) =>
                         change(
                           "options",

@@ -5,7 +5,8 @@ import { grantSource, issueReason, byBatch, Status } from "./DispatchBoard";
 import { useStudioText, box, hint, type Operations } from "./studio";
 import { MonthlySelect } from "./MonthlyControls";
 
-/** 发放台账严格复用后端可见的发放回执与已执行审批，按单据来源和表单过滤。旧失败保留原因，补发成功后不重复计失败。 */
+/** 向方案详情或发放页返回授权范围内的记录，data 为回执和审批，org 用于显示操作人，
+ * initialForm 限定单份方案。筛选只修改本地状态，金额和人员分列，补发成功后不重复计入失败。 */
 export function IssueLog({ data, org, initialForm }: Operations & { initialForm?: string }) {
   const { s: translate, date, money } = useStudioText();
   const [filter, select] = useState(""),
@@ -91,16 +92,18 @@ export function IssueLog({ data, org, initialForm }: Operations & { initialForm?
             <ul className="mt-3 max-h-96 divide-y overflow-auto border-t">
               {rows.map((r) => (
                 <li key={r.user} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                  <strong>
-                    {r.name} · {r.team_name}
-                  </strong>
+                  <span className="flex flex-wrap items-center gap-2">
+                    <strong>{r.name}</strong>
+                    <span className="rounded-md bg-muted px-2 py-1 text-sm">{r.team_name}</span>
+                  </span>
                   <span>{translate(grantSource(r))}</span>
                   {r.state === "blocked" ? (
                     <span className="text-destructive">{translate(issueReason(r.detail))}</span>
                   ) : (
                     !(r.state === "collecting" && r.source === "unfilled") && (
-                      <span>
-                        {r.choice} · {money(r.amount)}
+                      <span className="flex flex-wrap items-center gap-2">
+                        <span>{r.choice}</span>
+                        <strong className="tabular-nums">{money(r.amount)}</strong>
                       </span>
                     )
                   )}
@@ -120,8 +123,8 @@ export function IssueLog({ data, org, initialForm }: Operations & { initialForm?
       {!upcoming.size && !changes.length && !history.length && <p className={hint}>{translate("emptyRecords")}</p>}
       {history.length > 0 && (
         <div className="space-y-3">
-          <h4 className="font-semibold">
-            {translate("history")} · {batches.size}
+          <h4 className="flex items-center gap-2 font-semibold">
+            {translate("history")} <span className="rounded-md bg-muted px-2 text-sm tabular-nums">{batches.size}</span>
           </h4>
           <div className="mt-3  space-y-2 overflow-auto">
             {Array.from(batches.entries()).map(([id, records]) => {
@@ -136,8 +139,13 @@ export function IssueLog({ data, org, initialForm }: Operations & { initialForm?
                 <details key={id} className="rounded-lg border bg-card p-3">
                   <summary className="cursor-pointer text-sm">
                     <span className="ml-1 font-semibold">
-                      {lookup.get(records[0].form + ":" + records[0].user)?.title} {batchTeams.join("、")}
+                      {lookup.get(records[0].form + ":" + records[0].user)?.title}
                     </span>
+                    {batchTeams.map((team) => (
+                      <span key={team} className="ml-2 inline-block rounded-md bg-muted px-2 py-1 font-medium">
+                        {team}
+                      </span>
+                    ))}
                     <span className="ml-2 text-sm text-muted-foreground">{date(records[0].updated_at)}</span>
                     <span className="ml-2 text-sm text-muted-foreground">
                       {records[0].actor === "system"
@@ -174,8 +182,9 @@ export function IssueLog({ data, org, initialForm }: Operations & { initialForm?
                       const later = resolved ? deliveryProof(d, history) : undefined;
                       return (
                         <div key={d.batch + d.user} className="grid items-center gap-2 py-2 sm:grid-cols-[1fr_1fr_1fr]">
-                          <span className="break-words font-medium">
-                            {row?.name} · {money(d.amount)}
+                          <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1 break-words font-medium">
+                            <span>{row?.name}</span>
+                            <strong className="tabular-nums">{money(d.amount)}</strong>
                           </span>
                           <div>
                             {resolved ? (
@@ -190,8 +199,8 @@ export function IssueLog({ data, org, initialForm }: Operations & { initialForm?
                                       date: date(later.updated_at),
                                       actor:
                                         org.members?.find((m) => m.id === later.actor)?.name || later.actor.slice(0, 8),
-                                    })}{" "}
-                                    · {later.reason}
+                                    })}
+                                    <span className="block">{later.reason}</span>
                                   </p>
                                 )}
                                 <details className="text-xs text-muted-foreground">
@@ -213,8 +222,10 @@ export function IssueLog({ data, org, initialForm }: Operations & { initialForm?
                             <p className="mt-1 text-muted-foreground">
                               {d.actor === "system"
                                 ? translate("autoSystem")
-                                : org.members?.find((m) => m.id === d.actor)?.name || d.actor.slice(0, 8)}{" "}
-                              · {date(d.updated_at)}
+                                : org.members?.find((m) => m.id === d.actor)?.name || d.actor.slice(0, 8)}
+                              <time dateTime={d.updated_at} className="block tabular-nums">
+                                {date(d.updated_at)}
+                              </time>
                             </p>
                           </div>
                         </div>

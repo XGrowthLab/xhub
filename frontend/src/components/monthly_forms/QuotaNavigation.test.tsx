@@ -195,6 +195,16 @@ it("does not combine grants from different actions, organizations or resources",
   expect(
     canOpenPools({ ...org, permissions: ["pool.request"], grants: [{ action: "pool.request", team_ids: [] }] }, "ops"),
   ).toBe(true);
+  const finance: MonthlyOrganization = {
+    ...org,
+    monthly_credits: true,
+    permissions: ["cycle.read"],
+    grants: [{ action: "cycle.read", team_ids: ["d"] }],
+  };
+  expect(canOpenPools(finance, "d")).toBe(true);
+  expect(canOpenPools(finance, "ops")).toBe(false);
+  expect(canOpenPools({ ...finance, monthly_credits: false }, "d")).toBe(false);
+  expect(availableScopes([finance], "pools")).toEqual([finance]);
   const viewer: MonthlyOrganization = { ...org, permissions: ["quota.review"], grants: [] };
   expect(availableScopes([viewer, org], "plans")).toEqual([org]);
   expect(availableScopes([viewer, org], "approvals")).toEqual([viewer, org]);
@@ -215,6 +225,7 @@ it("encodes bookmarks in the console and limits parameters to the selected task"
     "/ui/quota-plans?organization_id=a%2Fb&form_id=https%3A%2F%2Fbad.test%2F%3Ffoo",
   );
   expect(quotaHref("approvals", null, "ignored")).toBe("/ui/quota-requests");
+  expect(quotaHref("approvals", "org", "a/b")).toBe("/ui/quota-requests?organization_id=org&request_id=a%2Fb");
   expect(quotaHref("pools")).toBe("/ui/teams?pool=*");
   expect(quotaHref("mine", "org", "f#1")).toBe("/ui/monthly-forms?organization_id=org&form_id=f%231");
 });
@@ -347,7 +358,7 @@ it("keeps the chosen revision while collapsing duplicate option sets", () => {
   expect(draftOptions([], "a")).toEqual([]);
 });
 
-/** 发放记录按方案同时裁剪员工、回执和审批；切换记录类型无法退回其他表单。无外部写入，挂载后清理。 */
+/** 发放记录按方案同时裁剪员工、回执和审批，单独呈现团队、成员与金额；切换类型不暴露其他表单。挂载后清理。 */
 it("pins issuance history and adjustments to one form without changing the shared cache", async () => {
   const full = workspace([row({ state: "applied" }), row({ form: "B", title: "Other plan", state: "applied" })]);
   const data = recordsForPlan(full, "A");
@@ -367,6 +378,9 @@ it("pins issuance history and adjustments to one form without changing the share
   );
   const pick = screen.getByRole("combobox", { name: "Record type" });
   expect(within(pick).getAllByRole("option")).toHaveLength(4);
+  expect(screen.getByText("开发")).toBeInTheDocument();
+  expect(screen.getByText("User")).toBeInTheDocument();
+  expect(screen.getByText(/^\$500(?:\.00)?$/)).toBeInTheDocument();
   expect(screen.queryByRole("combobox", { name: "Form" })).not.toBeInTheDocument();
   await userEvent.selectOptions(pick, "increase");
   await userEvent.selectOptions(pick, "");
@@ -463,4 +477,18 @@ it.each(["zh-CN", "en"] as const)("labels existing manual plans separately in th
     expect(screen.getByRole("button", { name: label })).not.toHaveTextContent(automatic);
     expect(screen.getByRole("button", { name: label })).not.toHaveTextContent(legacy);
   }
+});
+
+/** 相同发放时刻合并为单个标签，预约与手动方案保留独立时间。只挂载内存列表，由公共清理卸载。 */
+it("combines equivalent deadlines only for monthly auto grants", () => {
+  const forms = [
+    plan({ title: "Same", quota_month: "2027-01", closes_at: "2027-01-01T08:00:01+08:00" }),
+    plan({ title: "Next", id: "B", quota_month: "2027-01", closes_at: "2026-12-30T08:00:01+08:00" }),
+    plan({ title: "Legacy", id: "C", automatic: false }),
+  ];
+  mount(<PlanIndex forms={forms} now={when} org={org} open={vi.fn()} />, "zh-CN");
+  expect(screen.getByText("截止并发放（北京时间）")).toBeVisible();
+  expect(screen.getByRole("button", { name: /Same/ })).toHaveTextContent("到期时间");
+  expect(screen.getByRole("button", { name: /Next/ })).toHaveTextContent("按期自动发放");
+  expect(screen.getByRole("button", { name: /Legacy/ })).toHaveTextContent("填报截止");
 });

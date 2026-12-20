@@ -1,3 +1,4 @@
+import { credits } from "./monthlyCredits.en";
 import { monthlySetup } from "./monthlySetup.en";
 export const monthlyFormsEn = {
   ownAccess: "My form permissions",
@@ -187,6 +188,7 @@ export const monthlyFormsEn = {
   roleHint: "Each action has its own team scope. These roles do not grant platform, model, key or conversation access.",
   studio: {
     ...monthlySetup,
+    credits,
     stopSaved: "Published forms keep their cycle. Confirmed grants will still be checked on schedule.",
     editStop: "Edit scheduled stop",
     keepStop: "Keep scheduled stop",
@@ -292,7 +294,7 @@ export const monthlyFormsEn = {
     defaultBefore: "Unanswered entries use “{plan}” at closing and do not count as responses.",
     defaultAfter: "Unanswered entries use “{plan}” and still count as unanswered.",
     yourDecision: "Your turn",
-    currentNode: "Step {n} · {name}",
+    currentNode: "Step {n}  {name}",
     votedCount: "{n}/{total} approved",
     partialGap: "Requested increase {original}. The difference of {difference} will not be issued automatically.",
     applicantReason: "Request reason",
@@ -311,7 +313,7 @@ export const monthlyFormsEn = {
     balanceTask: "Check your allowance and status by period.",
     employeeTask: "Respond to open forms or request changes and increases from your current plan.",
     currentAction: "Current plan & requests",
-    openAction: "Respond · {title}",
+    openAction: "Respond to “{title}”",
     youSelected: "Selected · {plan}",
     onBehalf: "Changed to “{plan}” by an admin",
     recordedOnly:
@@ -702,6 +704,8 @@ export const monthlyFormsEn = {
     model_read: "View team model lists (no inference permission)",
     entry_verify: "Verify responses and archive",
     cycle_confirm: "Link credit, authorize automatic issuance and view records",
+    cycle_read: "View grants and member usage",
+    pool_allocate: "Allocate team credits to members",
     pool_request: "Request team increases",
     pool_read: "View team pools",
     workflow_manage: "Manage workflows and links",
@@ -753,6 +757,14 @@ export const monthlyFormsEn = {
     choice: "Choose an option before saving.",
   },
   errors: {
+    credit_migration_busy: "Resolve in-flight usage, pending requests or recurring grants before switching.",
+    credit_insufficient: "The amount exceeds the available balance. Enter a smaller amount.",
+    credit_change_short: "This switch would exceed the team balance. Contact your team lead.",
+    credit_personal_used: "The new option cannot cover settled and in-flight charges for this grant.",
+    quota_approval_expired: "The request period has ended. This increase cannot be applied to the next period; submit a new request.",
+    quota_approval_stale: "The allowance, membership or authorization changed after submission. Withdraw and submit a new request using the current information.",
+    quota_approval_pending: "An unresolved quota request already exists for this period. Complete or withdraw it first.",
+    quota_approval_not_pending: "This request is no longer pending and cannot accept this action. Refresh its progress.",
     staleCheck: "This batch changed or the check expired. Refresh the list and run preflight again.",
     workflowChanged: "The approval link changed. Preview the route again.",
     workflowMissing:

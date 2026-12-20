@@ -155,22 +155,22 @@ const menuGroups: MenuGroup[] = [
     groupLabel: "nav.groups.team",
     items: [
       { key: "teams", page: "teams", label: "nav.teams", icon: <Users {...ICON} /> },
-      { key: "projects", page: "projects", label: "nav.projects", icon: <Folder {...ICON} /> },
-      { key: "organizations", page: "organizations", label: "nav.organizations", icon: <Building2 {...ICON} /> },
-      { key: "users", page: "users", label: "nav.users", icon: <User {...ICON} /> },
-    ],
-  },
-  {
-    // 组织经办人只显示有独立授权的两个入口，不继承此分组下的任何平台能力。
-    groupLabel: "nav.groups.platform",
-    requiresPlatformAdmin: true,
-    items: [
       {
         key: "quota-plans",
         page: "quota-plans",
         label: "monthlyForms.studio.planLibrary",
         icon: <Layers3 {...ICON} />,
       },
+      { key: "projects", page: "projects", label: "nav.projects", icon: <Folder {...ICON} /> },
+      { key: "organizations", page: "organizations", label: "nav.organizations", icon: <Building2 {...ICON} /> },
+      { key: "users", page: "users", label: "nav.users", icon: <User {...ICON} /> },
+    ],
+  },
+  {
+    // 保留组织授权和审批模板配置，拥有对应授权不继承分组下的其他平台能力。
+    groupLabel: "nav.groups.platform",
+    requiresPlatformAdmin: true,
+    items: [
       {
         key: "platform-permissions",
         page: "platform-permissions",

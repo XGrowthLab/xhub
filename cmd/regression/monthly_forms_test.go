@@ -177,12 +177,19 @@ func monthlyWorkbookText(t *testing.T, raw []byte) string {
 // raw 为真实 XLSX 响应；返回完整数据行。仅内存解包，格式错误立即失败并关闭 ZIP 读取器。
 func monthlyWorkbookData(t *testing.T, raw []byte) []map[string]string {
 	t.Helper()
+	return monthlyWorkbookSheet(t, raw, "xl/worksheets/sheet2.xml")
+}
+
+// monthlyWorkbookSheet 从内存中的 XLSX 按工作表路径解出列名和行，供交叉核对主表和附表。
+// 前置为真实下载结果；文件缺失、行结构错误或无数据时测试失败，读取器在返回时关闭。
+func monthlyWorkbookSheet(t *testing.T, raw []byte, path string) []map[string]string {
+	t.Helper()
 	z, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, file := range z.File {
-		if file.Name != "xl/worksheets/sheet2.xml" {
+		if file.Name != path {
 			continue
 		}
 		r, err := file.Open()

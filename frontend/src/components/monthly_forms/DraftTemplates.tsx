@@ -143,10 +143,15 @@ export function PeoplePresets({
   );
 }
 
+/** 根据工作区发放模式列出能由单个方案指定的审批。月度个人提额固定从当前团队申请；旧组织保留原方案级流程。 */
+export function planApprovalKinds(data?: Workspace) {
+  return data?.wallet ? ["change"] : ["increase", "change"];
+}
+
 /** 计算本次明确修改的表单审批关联。切换收集用途时排除不适用的动作，保留旧版本供后台并发检查。 */
 export function draftApprovals(linked: boolean, form: string, data: Workspace | undefined, choices: LinkChoice) {
   const changes: Record<string, { template: string; previous: string }> = {};
-  for (const kind of linked ? ["increase", "change"] : []) {
+  for (const kind of linked ? planApprovalKinds(data) : []) {
     const previous = data?.links.find((l) => l.scope === "form:" + form && l.trigger === kind)?.template ?? "";
     if (choices[kind] !== undefined && choices[kind] !== previous)
       changes[kind] = { template: choices[kind], previous };
@@ -176,9 +181,9 @@ export function DraftFlows({
   return (
     <div className="space-y-3 rounded-xl border p-4">
       <h4 className="font-semibold">{s("formApprovals")}</h4>
-      <p className={hint}>{s(flows.length ? "approvalHelp" : "approvalEmpty")}</p>
+      {(!data.wallet || !flows.length) && <p className={hint}>{s(flows.length ? "approvalHelp" : "approvalEmpty")}</p>}
       <div className="grid gap-3">
-        {(linked ? ["increase", "change"] : []).map((kind) => {
+        {planApprovalKinds(data).map((kind) => {
           const rules = data.links.filter((l) => l.trigger === kind);
           const prior = rules.find((l) => l.scope === "form:" + form)?.template ?? "";
           const exceptions = rules.filter(

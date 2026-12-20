@@ -1,6 +1,8 @@
 export type MonthlyAction =
   | "model.read"
   | "cycle.confirm"
+  | "cycle.read"
+  | "pool.allocate"
   | "pool.request"
   | "pool.read"
   | "entry.verify"
@@ -19,6 +21,7 @@ export type MonthlyAction =
   | "quota.reassign";
 
 export interface MonthlyOrganization {
+  monthly_credits?: boolean;
   id: string;
   name: string;
   permissions: MonthlyAction[];
@@ -42,6 +45,7 @@ export interface MonthlyOption {
 }
 
 export interface MonthlyForm {
+  quota_month?: string;
   my_entry?: MonthlyEntry | null;
   studio?: boolean;
   automatic?: boolean;
@@ -116,6 +120,8 @@ export const monthlyActions: MonthlyAction[] = [
   "entry.read",
   "entry.verify",
   "cycle.confirm",
+  "cycle.read",
+  "pool.allocate",
   "pool.read",
   "pool.request",
   "workflow.manage",

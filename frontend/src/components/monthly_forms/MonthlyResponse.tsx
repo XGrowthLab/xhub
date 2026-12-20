@@ -6,6 +6,7 @@ import { CalendarDays, Clock3, CheckCircle2 } from "lucide-react";
 import { useI18n } from "@/i18n";
 import { planDelivery, submissionStatusKey } from "./usePlanTime";
 import { box, useStudioText } from "./studio";
+import { MonthDates } from "./CreditMonth";
 import { monthlyAPI } from "@/lib/http/monthlyForms";
 import { Button } from "@/components/ui/button";
 import { MonthlyErrorNotice } from "./MonthlyControls";
@@ -26,10 +27,9 @@ export default function MonthlyResponse({
   onRefresh: () => void;
 }) {
   const { t, locale } = useI18n();
-  const { s, date } = useStudioText();
+  const { s, date, money } = useStudioText();
   const delivery = planDelivery(form);
   const labels = displayChoices(form.options);
-  const money = new Intl.NumberFormat(locale, { style: "currency", currency: "USD" });
   const [choice, setChoice] = useState(
     entry?.option_id || (form.studio ? "" : entry?.effective_option_id || form.default_option_id),
   );
@@ -46,8 +46,9 @@ export default function MonthlyResponse({
     ? t("monthlyForms.studio.awaitingDefault", { plan: fallback.label })
     : t("monthlyForms.studio.noDefaultYet");
   const stored = t(form.linked ? "monthlyForms.studio.recordedOnly" : "monthlyForms.studio.surveySaved");
-  const savedHint =
+  const deliveryHint =
     delivery === "autoMode" ? t("monthlyForms.studio.autoSaved", { date: date(form.period_start) }) : stored;
+  const savedHint = form.quota_month ? s("credits.monthSaved") : deliveryHint;
   const changed = !!choice && choice !== entry?.option_id;
 
   useEffect(() => {
@@ -87,7 +88,8 @@ export default function MonthlyResponse({
     return (
       <details className={box}>
         <summary className="cursor-pointer font-medium">
-          {t("monthlyForms.studio.closedResponse")} · {form.title}
+          <span className="mr-3">{t("monthlyForms.studio.closedResponse")}</span>
+          {!form.quota_month && <span className="text-muted-foreground">{form.title}</span>}
         </summary>
         <p className="mt-2">
           {entry?.source === "unfilled"
@@ -120,36 +122,42 @@ export default function MonthlyResponse({
           {form.description}
         </p>
       )}
-      <dl className="grid gap-4 rounded-xl bg-muted/40 p-4 text-sm sm:grid-cols-2">
-        <div>
-          <dt className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
-            <CalendarDays className="size-4" aria-hidden />
-            {t(form.studio && !form.linked ? "monthlyForms.opensAt" : "monthlyForms.period")}
-            {delivery && (
-              <span className="rounded-md bg-background px-2 py-0.5 text-xs font-semibold text-foreground">
-                {s(delivery)}
-              </span>
-            )}
-          </dt>
-          <dd className="mt-1 font-semibold tabular-nums">
-            {form.studio && !form.linked ? (
-              date(form.opens_at)
-            ) : (
-              <>
-                {date(form.period_start)} — {date(form.period_end)}
-              </>
-            )}
-          </dd>
-        </div>
-        <div>
-          <dt className="flex items-center gap-1.5 text-muted-foreground">
-            <Clock3 className="size-4" aria-hidden />
-            {t("monthlyForms.deadline")}
-          </dt>
-          <dd className="mt-1 font-semibold tabular-nums">{date(form.closes_at)}</dd>
-        </div>
-      </dl>
-      <p className="text-xs text-muted-foreground">{t("monthlyForms.studio.zone")}</p>
+      {form.quota_month ? (
+        <MonthDates form={form} />
+      ) : (
+        <>
+          <dl className="grid gap-4 rounded-xl bg-muted/40 p-4 text-sm sm:grid-cols-2">
+            <div>
+              <dt className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
+                <CalendarDays className="size-4" aria-hidden />
+                {t(form.studio && !form.linked ? "monthlyForms.opensAt" : "monthlyForms.period")}
+                {delivery && (
+                  <span className="rounded-md bg-background px-2 py-0.5 text-xs font-semibold text-foreground">
+                    {s(delivery)}
+                  </span>
+                )}
+              </dt>
+              <dd className="mt-1 font-semibold tabular-nums">
+                {form.studio && !form.linked ? (
+                  date(form.opens_at)
+                ) : (
+                  <>
+                    {date(form.period_start)} — {date(form.period_end)}
+                  </>
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt className="flex items-center gap-1.5 text-muted-foreground">
+                <Clock3 className="size-4" aria-hidden />
+                {t("monthlyForms.deadline")}
+              </dt>
+              <dd className="mt-1 font-semibold tabular-nums">{date(form.closes_at)}</dd>
+            </div>
+          </dl>
+          <p className="text-xs text-muted-foreground">{t("monthlyForms.studio.zone")}</p>
+        </>
+      )}
       <MonthlyErrorNotice error={error} />
       {form.studio && entry && (
         <div
@@ -160,12 +168,9 @@ export default function MonthlyResponse({
             className={recorded ? "text-emerald-700 dark:text-emerald-300" : "text-amber-800 dark:text-amber-300"}
           >
             {saved && <CheckCircle2 className="mr-1 inline size-4" aria-hidden />}
-            {recorded
-              ? t(entry.source === "supplement" ? "monthlyForms.studio.onBehalf" : "monthlyForms.studio.youSelected", {
-                  plan: recorded.label,
-                })
-              : t("monthlyForms.studio.noReply")}
+            {recorded ? s(entry.source === "supplement" ? "credits.adjusted" : "credits.selected") : s("noReply")}
           </strong>
+          {recorded && <ChoiceName choice={labels[form.options.indexOf(recorded)]} />}
           <span>{recorded ? savedHint : blankHint}</span>
         </div>
       )}
@@ -200,29 +205,32 @@ export default function MonthlyResponse({
                     className="mt-1 size-4 accent-primary"
                   />
                   <span className="min-w-0 font-medium [overflow-wrap:anywhere]">
-                    <ChoiceName choice={labels[index]} />
+                    <span className="inline-flex flex-wrap items-center gap-2">
+                      <ChoiceName choice={labels[index]} />
+                      {option.id === form.default_option_id && (
+                        <span className="inline-block rounded-md bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">
+                          {t("monthlyForms.defaultBadge")}
+                        </span>
+                      )}
+                    </span>
                     {option.note && (
                       <span className="mt-1 block text-xs font-normal text-muted-foreground">{option.note}</span>
                     )}
                     {option.reimbursement_text && (
                       <span className="mt-1 block text-xs font-normal text-muted-foreground">
-                        {t("monthlyForms.studio.reimbursement_text")} · {option.reimbursement_text}
-                      </span>
-                    )}
-                    {option.id === form.default_option_id && (
-                      <span className="ml-2 inline-block rounded-md bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">
-                        {t("monthlyForms.defaultBadge")}
+                        <span className="mr-2 font-medium">{t("monthlyForms.studio.reimbursement_text")}</span>
+                        {option.reimbursement_text}
                       </span>
                     )}
                   </span>
                   {option.reimbursement_usd != null && (
                     <span className="col-start-2 text-xs text-muted-foreground">
-                      {t("monthlyForms.reimburseDisplay", { amount: money.format(option.reimbursement_usd) })}
+                      {t("monthlyForms.reimburseDisplay", { amount: money(option.reimbursement_usd) })}
                     </span>
                   )}
                   {option.amount_usd !== null && (
                     <span className="col-start-2 text-sm font-semibold tabular-nums text-primary">
-                      {t("monthlyForms.studio.gateway")} <span>{money.format(option.amount_usd)}</span>
+                      {t("monthlyForms.studio.gateway")} <span>{money(option.amount_usd)}</span>
                     </span>
                   )}
                 </label>

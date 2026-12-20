@@ -161,6 +161,9 @@ func MonthlyContext(g Gate, w http.ResponseWriter, r *http.Request) {
 		}
 		sort.Strings(permissions)
 		row := map[string]any{"id": org.ID, "name": org.Name, "permissions": permissions, "grants": org.Permissions, "can_manage_roles": org.CanManageRoles}
+		if org.MonthlyCredits {
+			row["monthly_credits"] = true
+		}
 		if !navigation {
 			members := org.Members
 			if members == nil {

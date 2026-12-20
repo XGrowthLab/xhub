@@ -15,6 +15,17 @@ type DraftApproval struct {
 
 // configureDraft 在新建或编辑的同一事务内完成可选的方案和流程关联。按动作分别检查授权与版本，任一步失败均撤销草稿。
 func configureDraft(s *xorm.Session, a *monthlyAccess, f *MonthlyForm, in MonthlyFormInput, now time.Time) error {
+	// 禁止旧客户端在自然月组织绕过月份约束，同时保留历史已发布单据的只读访问。
+	if a.Monthly && f.QuotaMonth == "" && (f.Linked || in.PlanID != "") {
+		return monthlyError("monthly_invalid", "quota_month")
+	}
+	if f.QuotaMonth != "" {
+		if err := bindCreditMonth(s, a, f, in, now); err != nil {
+			return err
+		}
+		in.PlanID = ""
+		in.DraftUntil = nil
+	}
 	if in.PlanID == "" && len(in.Approvals) == 0 && in.DraftUntil == nil {
 		return nil
 	}

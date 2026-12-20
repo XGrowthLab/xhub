@@ -500,6 +500,9 @@ func (db *DB) reconcileDirectory(ctx context.Context, s *xorm.Session, c Directo
 		}
 		if old != next.TeamID {
 			for _, membership := range memberships {
+				if err := expireMemberTickets(s, membership.TeamID, d.UserID, db.BudgetCycleNow()); err != nil {
+					return err
+				}
 				if membership.Role == TeamAdmin {
 					if err := keepTeamAdmin(ctx, s, membership.TeamID, d.UserID); err != nil {
 						return err

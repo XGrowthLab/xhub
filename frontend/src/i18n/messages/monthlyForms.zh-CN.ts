@@ -1,3 +1,4 @@
+import { credits } from "./monthlyCredits.zh-CN";
 import { monthlySetup } from "./monthlySetup.zh-CN";
 export const monthlyFormsZhCN = {
   ownAccess: "我的填报权限",
@@ -172,6 +173,7 @@ export const monthlyFormsZhCN = {
   roleHint: "每项操作单独设置团队范围。这些角色不会授予平台管理、模型配置、密钥或对话内容权限。",
   studio: {
     ...monthlySetup,
+    credits,
     stopSaved: "已发布表单的生效时间不变。已确认额度仍按期复核，之后停止续期。",
     editStop: "调整停用计划",
     keepStop: "保留原计划",
@@ -270,7 +272,7 @@ export const monthlyFormsZhCN = {
     defaultBefore: "未填时默认采用「{plan}」，不计入本人填写。",
     defaultAfter: "未填写的成员已采用「{plan}」，仍计入未填人数。",
     yourDecision: "等你处理",
-    currentNode: "第 {n} 步 · {name}",
+    currentNode: "第 {n} 步　{name}",
     votedCount: "{n}/{total} 已同意",
     partialGap: "申请增加 {original}，差额 {difference} 不会自动补发。",
     applicantReason: "申请理由",
@@ -289,7 +291,7 @@ export const monthlyFormsZhCN = {
     balanceTask: "按周期查看额度和生效状态。",
     employeeTask: "填写开放中的表单，或从本期方案申请改选和提额。",
     currentAction: "本期方案与申请",
-    openAction: "填写 · {title}",
+    openAction: "填写「{title}」",
     youSelected: "已选择 · {plan}",
     onBehalf: "管理员代改为「{plan}」",
     recordedOnly: "选择已保存。当前额度未变，管理员确认后最早在周期开始时生效。",
@@ -673,6 +675,8 @@ export const monthlyFormsZhCN = {
     model_read: "查看团队模型清单（不含调用权限）",
     entry_verify: "核对收集结果与归档",
     cycle_confirm: "关联额度、自动发放及查看记录",
+    cycle_read: "查看发放记录和成员用量",
+    pool_allocate: "分配团队额度给成员",
     pool_request: "申请团队提额",
     pool_read: "查看团队额度池",
     workflow_manage: "管理审批模板与关联",
@@ -722,6 +726,14 @@ export const monthlyFormsZhCN = {
     choice: "请先选择一个选项。",
   },
   errors: {
+    credit_migration_busy: "请先处理未结算调用、进行中的申请或旧的循环发放。",
+    credit_insufficient: "当前可分配额度不足，请减少金额后重试。",
+    credit_change_short: "改选后团队额度不足，请联系团队负责人。",
+    credit_personal_used: "新选项无法覆盖这笔额度已消费和结算中的金额。",
+    quota_approval_expired: "申请所属额度周期已结束，不能将此次提额加到下一期，请重新申请。",
+    quota_approval_stale: "申请后的额度、人员归属或授权已变化，不能按旧信息生效，请撤回并重新申请。",
+    quota_approval_pending: "当前周期已有未完成的提额申请，请先办理或撤回。",
+    quota_approval_not_pending: "该申请当前不在待审批状态，无法执行此次操作，请刷新进度。",
     staleCheck: "这批数据已变化或预检已过期。请刷新名单，重新预检后再确认。",
     workflowChanged: "审批关联已更新。请重新预览审批路径。",
     workflowMissing: "当前范围未关联审批模板。请联系有权限的管理员设置流程。",

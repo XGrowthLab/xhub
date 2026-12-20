@@ -180,7 +180,10 @@ export function PlanIndex({
               const draft = state === "draft";
               const viewLabel = state === "open" || state === "closed" ? "viewResponses" : "openResults";
               const mode = planDelivery(f);
-              const timeLabel = mode ?? "planTime";
+              // 转为绝对时刻比较，避免服务端返回的时区或小数位不同导致重复。旧人工发放不能误标为截止即发。
+              const sameTime =
+                !!f.quota_month && mode === "autoMode" && Date.parse(f.closes_at) === Date.parse(f.period_start);
+              const timeLabel = sameTime ? "credits.dateEnd" : mode ?? "planTime";
               return (
                 <li key={f.id}>
                   <button
@@ -196,13 +199,15 @@ export function PlanIndex({
                     </span>
                     <span className="grid gap-1.5 tabular-nums">
                       <span className="flex flex-wrap items-baseline gap-x-2">
-                        <span className="text-muted-foreground">{s("respondBy")}</span>
+                        <span className="text-muted-foreground">
+                          {s(sameTime ? "credits.dueAndIssue" : "respondBy")}
+                        </span>
                         <strong className="font-semibold">{date(f.closes_at)}</strong>
                       </span>
                       {f.linked && (
                         <span className="flex flex-wrap items-baseline gap-x-2">
                           <span className="text-muted-foreground">{s(timeLabel)}</span>
-                          <span className="font-medium">{date(f.period_start)}</span>
+                          <span className="font-medium">{date(sameTime ? f.period_end : f.period_start)}</span>
                         </span>
                       )}
                     </span>

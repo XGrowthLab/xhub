@@ -75,7 +75,8 @@ func dispatchView(s *xorm.Session, a *monthlyAccess, policy *BudgetCyclePolicy, 
 	// 普通员工只读本人数据，不扫描全组织周期、成员及历史回执。
 	full, limited := a.scope("cycle.confirm")
 	verifyAll, verifyTeams := a.scope("entry.verify")
-	personal := !full && len(limited) == 0 && !verifyAll && len(verifyTeams) == 0
+	readAll, readTeams := a.scope("cycle.read")
+	personal := !readAll && len(readTeams) == 0 && !full && len(limited) == 0 && !verifyAll && len(verifyTeams) == 0
 	var membersOnly []string
 	if personal {
 		membersOnly = []string{a.UserID}
@@ -106,7 +107,7 @@ func dispatchView(s *xorm.Session, a *monthlyAccess, policy *BudgetCyclePolicy, 
 	v.Balance = personalBalance(periods, a.UserID, now)
 	current := map[periodIdentity]BudgetCyclePeriod{}
 	for _, p := range periods {
-		current[periodIdentity{p.UserID, p.StartAt.UnixMicro(), p.EndAt.UnixMicro(), p.Automatic}] = p
+		current[periodIdentity{p.UserID, p.StartAt.UnixMicro(), p.EndAt.UnixMicro(), p.Automatic, p.CreditRef}] = p
 	}
 	members, err := monthlyMembers(s, a.OrganizationID, nil, membersOnly)
 	if err != nil {
@@ -189,13 +190,15 @@ func dispatchView(s *xorm.Session, a *monthlyAccess, policy *BudgetCyclePolicy, 
 			id := e.UserID
 			verify := a.allows("entry.verify", e.TeamID)
 			confirm := f.Linked && a.allows("cycle.confirm", e.TeamID)
-			if !verify && !confirm && id != a.UserID {
+			// 查看发放记录的授权仅覆盖已出现回执的成员。当前选择、未填写人及默认项不能提前从工作台侧漏出。
+			canRead := f.Linked && latest[id] != "" && a.allows("cycle.read", e.TeamID)
+			if !verify && !confirm && !canRead && id != a.UserID {
 				continue
 			}
-			allowed[id] = confirm
+			allowed[id] = confirm || canRead
 			monthlyEffectiveEntry(&f, &e)
 			aw := awards[id]
-			p := current[periodIdentity{id, f.PeriodStart.UnixMicro(), f.PeriodEnd.UnixMicro(), f.AutoPublisher != ""}]
+			p := current[periodIdentity{id, f.PeriodStart.UnixMicro(), f.PeriodEnd.UnixMicro(), f.AutoPublisher != "", formCreditRef(f)}]
 			row := DispatchRow{Form: f.ID, Title: f.Title, Month: f.Month, Start: f.PeriodStart, PeriodEnd: f.PeriodEnd, Team: e.TeamID, TeamName: e.TeamName, User: id, Name: e.Name, Source: e.Source, Choice: e.OptionLabel, State: "ready", Verify: verify, Confirm: confirm, entry: e, award: aw}
 			row.Automatic = f.AutoPublisher != ""
 			row.Whole = !row.Automatic && whole && confirm

@@ -1,4 +1,5 @@
 "use client";
+import { planApprovalKinds } from "./DraftTemplates";
 import { ChoiceName, displayChoices, PlanAudience, PlanBadges } from "./PlanPresentation";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -85,7 +86,7 @@ export function BundleShelf({
         {visible.map((t) => {
           const b = t.spec.bundle!;
           const choices = displayChoices(b.options);
-          const routes = ["increase", "change"].map((kind) => {
+          const routes = planApprovalKinds(query.data).map((kind) => {
             const id = b.approvals?.[kind]?.template;
             const flow = query.data?.templates.find((k) => k.kind === "flow" && k.id === id);
             return { kind, name: id ? flow?.name ?? s("noRule") : s("inheritRules") };

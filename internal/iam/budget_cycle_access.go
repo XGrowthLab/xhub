@@ -165,7 +165,10 @@ func budgetCycleReadPeriods(s *xorm.Session, by Actor, org string, now time.Time
 		if !now.Before(p.EndAt) && (p.Status == "active" || p.Status == "blocked") {
 			p.Status = "closed"
 		}
-		p.CanAdjust = !locked[p.ID] && p.Status == "active" && !now.Before(p.StartAt) && now.Before(p.EndAt) && (a.Admin || slices.Contains(teams, p.TeamID))
+		p.CanAdjust = !a.Monthly && !locked[p.ID] && p.Status == "active" && !now.Before(p.StartAt) && now.Before(p.EndAt) && (a.Admin || slices.Contains(teams, p.TeamID))
+	}
+	if a.Monthly {
+		return rows, nil
 	}
 	if err = budgetCycleReleaseFlags(s, by, org, rows, a.Admin, now); err != nil {
 		return nil, err

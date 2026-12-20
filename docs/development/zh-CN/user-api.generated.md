@@ -444,6 +444,10 @@
       "nullable": true,
       "format": "double"
     },
+    "monthly_credits": {
+      "type": "boolean",
+      "readOnly": true
+    },
     "budget_reset_day": {
       "type": "integer",
       "minimum": 0,
@@ -509,6 +513,10 @@
 {
   "type": "object",
   "properties": {
+    "cycle_mode": {
+      "type": "string",
+      "readOnly": true
+    },
     "team_id": {
       "type": "string"
     },

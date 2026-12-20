@@ -621,7 +621,11 @@ async function run() {
     await write(p, button(p, "保存选择"), "/response");
     await p.getByText(/选择已保存。当前额度未变/).waitFor();
     await p.reload();
-    await p.getByText(/已选择 · B/).waitFor();
+    await p
+      .getByRole("status")
+      .filter({ hasText: "已选择" })
+      .filter({ hasText: "网关与报销" })
+      .waitFor();
     assert(
       await p.getByRole("radio", { name: /B ·/ }).isChecked(),
       "刷新后未保留本人选择",
@@ -2232,7 +2236,7 @@ async function completeTaskChecks() {
   const before = await periods(),
     history = (await view()).history;
   const participant = await pageAs("dev", "monthly-forms", 390);
-  await button(participant, "填写 · AI 工具意向 · 仅收集").click();
+  await button(participant, "填写「AI 工具意向 · 仅收集」").click();
   await participant.getByRole("radio", { name: "代码助手" }).check();
   await write(participant, button(participant, "保存选择"), "/response");
   await participant.getByText(/选择已保存。这份问卷不影响额度/).waitFor();
@@ -2443,7 +2447,11 @@ async function automaticIssueChecks() {
   await write(member, button(member, "保存选择"), "/response");
   await member.getByText(/已保存选择.*自动发放/).waitFor();
   await member.reload();
-  await member.getByText(/已选择 · B/).waitFor();
+  await member
+    .getByRole("status")
+    .filter({ hasText: "已选择" })
+    .filter({ hasText: "网关与报销" })
+    .waitFor();
   assert.equal(
     await member.getByRole("link", { name: "方案管理", exact: true }).count(),
     0,
@@ -3119,7 +3127,11 @@ async function taskEntryChecks() {
   await dev.getByText(/已保存选择.*自动发放/).waitFor();
   assert.equal(new URL(dev.url()).searchParams.get("form_id"), primary);
   await dev.reload();
-  await dev.getByText(/已选择 · B/).waitFor();
+  await dev
+    .getByRole("status")
+    .filter({ hasText: "已选择" })
+    .filter({ hasText: "网关与报销" })
+    .waitFor();
   await dev
     .getByRole("region", { name: "研发工具额度" })
     .getByText("已填写", { exact: true })
@@ -3143,7 +3155,7 @@ async function taskEntryChecks() {
   await dev
     .getByRole("option", { name: /团队工具意向.*待我填写/ })
     .waitFor({ state: "attached" });
-  await button(dev, "填写 · 团队工具意向").click();
+  await button(dev, "填写「团队工具意向」").click();
   await dev.getByRole("radio", { name: /代码检查/ }).waitFor();
   assert.equal(new URL(dev.url()).searchParams.get("form_id"), survey);
   await dev.getByRole("radio", { name: /代码检查/ }).check();
@@ -3768,7 +3780,32 @@ async function upgradeSurveyCheck(phase) {
 (async () => {
   browser = await chromium.launch({ headless: true });
   try {
-    if (automatic && process.env.STUDIO_UPGRADE)
+    // 自然月用例沿用同一浏览器、合成账号和测试库保护。只在隔离自动化启动时开放写入，统一收尾。
+    if (automatic && process.env.STUDIO_MONTHLY_CREDITS) {
+      const seeded = await seed();
+      await require("./monthly-credits.cjs")({
+        ...seeded,
+        api,
+        act,
+        view,
+        pageAs,
+        button,
+        write,
+        ok,
+        shot,
+        sleep,
+        editorDate,
+        joinResearch,
+        org,
+        teams,
+        ids,
+        accounts,
+        grant,
+        url,
+        tokens,
+        expectedLocalReply,
+      });
+    } else if (automatic && process.env.STUDIO_UPGRADE)
       await upgradeSurveyCheck(process.env.STUDIO_UPGRADE);
     else if (automatic && process.env.STUDIO_UX === "yes")
       await studioUXChecks();
@@ -3783,7 +3820,9 @@ async function upgradeSurveyCheck(phase) {
       String(e.message).slice(0, 510),
       e.stack
         ?.split("\n")
-        .filter((x) => x.includes("monthly-studio"))
+        .filter(
+          (x) => x.includes("monthly-studio") || x.includes("monthly-credits"),
+        )
         .slice(-3),
     );
     for (const ctx of browser.contexts()) {

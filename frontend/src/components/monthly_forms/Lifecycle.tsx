@@ -15,6 +15,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { useStudioText } from "./studio";
+import { MonthDates } from "./CreditMonth";
 import { monthlyFormState } from "./formState";
 import type { MonthlyForm, MonthlyOrganization } from "./types";
 import { MonthlyErrorNotice } from "./MonthlyControls";
@@ -41,10 +42,9 @@ function PublishDefault({ form }: { form: MonthlyForm }) {
 
 /** 核对发布前可见名单、填报窗口、自动发放时间、未填默认项和员工选项。仅从当前组织后台已授权的成员中交叉筛选，非管理员不会取得全量名单。 */
 export function AudiencePreview({ form, organization }: { form: MonthlyForm; organization: MonthlyOrganization }) {
-  const { t, locale } = useI18n();
-  const { date } = useStudioText();
+  const { t } = useI18n();
+  const { date, money, s } = useStudioText();
   const labels = displayChoices(form.options);
-  const money = new Intl.NumberFormat(locale, { style: "currency", currency: "USD" });
   const teams = new Set(form.team_ids),
     ids = new Set(form.user_ids);
   const showFullTeam = !ids.size && !form.audience_limited;
@@ -60,7 +60,7 @@ export function AudiencePreview({ form, organization }: { form: MonthlyForm; org
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="break-words font-semibold text-base">{form.title}</h3>
             <span className="rounded-md px-2 py-1 text-xs font-medium bg-primary/10 text-primary">
-              {t(form.linked ? linkedType : "monthlyForms.collectOnly")}
+              {form.quota_month ? s("credits.monthGrant") : t(form.linked ? linkedType : "monthlyForms.collectOnly")}
             </span>
           </div>
           {form.description && <p className="mt-2 break-words text-sm text-muted-foreground">{form.description}</p>}
@@ -80,33 +80,43 @@ export function AudiencePreview({ form, organization }: { form: MonthlyForm; org
               </span>
             )}
             <div className="text-right tabular-nums">
-              {o.amount_usd != null && money.format(o.amount_usd)}
+              {o.amount_usd != null && money(o.amount_usd)}
               {o.reimbursement_usd != null && (
                 <p className="text-xs text-muted-foreground">
-                  {t("monthlyForms.reimburseDisplay", { amount: money.format(o.reimbursement_usd) })}
+                  {t("monthlyForms.reimburseDisplay", { amount: money(o.reimbursement_usd) })}
                 </p>
               )}
             </div>
           </div>
         ))}
       </div>
-      <dl className="grid gap-3 rounded-lg bg-muted/50 p-3 tabular-nums">
-        <div>
-          <dt className="font-medium">{t("monthlyForms.studio.collectTime")}</dt>
-          <dd className="mt-0.5 font-semibold">
-            {date(form.opens_at)} — {date(form.closes_at)}
-          </dd>
-        </div>
-        {form.linked && (
+      {form.quota_month ? (
+        <MonthDates form={form} />
+      ) : (
+        <dl className="grid gap-3 rounded-lg bg-muted/50 p-3 tabular-nums">
           <div>
-            <dt className="font-medium">{t("monthlyForms.studio.planTime")}</dt>
+            <dt className="font-medium">{t("monthlyForms.studio.collectTime")}</dt>
             <dd className="mt-0.5 font-semibold">
-              {date(form.period_start)} — {date(form.period_end)}
+              {date(form.opens_at)} — {date(form.closes_at)}
             </dd>
           </div>
-        )}
-      </dl>
-      {form.studio && <PublishDefault form={form} />}
+          {form.linked && (
+            <div>
+              <dt className="font-medium">{t("monthlyForms.studio.planTime")}</dt>
+              <dd className="mt-0.5 font-semibold">
+                {date(form.period_start)} — {date(form.period_end)}
+              </dd>
+            </div>
+          )}
+        </dl>
+      )}
+      {form.quota_month && form.default_option_id ? (
+        <p className="text-sm text-muted-foreground">
+          {s(showFullTeam ? "credits.appliesToNew" : "credits.autoDefault")}
+        </p>
+      ) : (
+        form.studio && <PublishDefault form={form} />
+      )}
       {!!form.clashes?.length && (
         <div role="alert" className="space-y-1 rounded-lg bg-destructive/5 p-3 text-destructive">
           <b>{t("monthlyForms.studio.conflictPeople")}</b>
@@ -122,7 +132,7 @@ export function AudiencePreview({ form, organization }: { form: MonthlyForm; org
           {t("monthlyForms.studio.noRecipients")}
         </p>
       )}
-      {form.studio && showFullTeam && (
+      {form.studio && !form.quota_month && showFullTeam && (
         <p className="text-sm leading-6">
           {t(form.linked ? "monthlyForms.studio.fullTeamGrant" : "monthlyForms.studio.fullTeamSurvey")}
         </p>

@@ -1,6 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MonthlySelect } from "./MonthlyControls";
+import { surveyOptions } from "./credit";
 import { PlanOptions } from "./TeamPlans";
 import { windowKey, useStudioText, type ScheduleRange, type Template } from "./studio";
 import type { FormDraft } from "./formState";
@@ -156,5 +157,60 @@ export function DraftPeriod({
         />
       )}
     </div>
+  );
+}
+
+/** 问卷及自然月发放共用的选项组选择。只读快照从服务端取，问卷可复制后编辑并剥离所有金额。
+ * 传入当前选择、已授权选项和回调；没有管理权限时仍可套用现有组，不修改原模板。 */
+export function DraftGroup({
+  options,
+  linked,
+  plan,
+  template,
+  choosePlan,
+  manageOptions,
+  customize,
+}: {
+  options: Template[];
+  linked: boolean;
+  plan?: Template;
+  template: string;
+  choosePlan: (id: string) => void;
+  manageOptions?: () => void;
+  customize: () => void;
+}) {
+  const { s } = useStudioText();
+  return (
+    <section className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h4 className="text-sm font-semibold">{s("chooseOptions")}</h4>
+        {manageOptions && (
+          <Button size="sm" type="button" variant="outline" onClick={manageOptions}>
+            {s("editOptions")}
+          </Button>
+        )}
+      </div>
+      <MonthlySelect aria-label={s("chooseOptions")} value={template} onChange={(e) => choosePlan(e.target.value)}>
+        <option value="">{s(linked ? "choosePlan" : "credits.manual")}</option>
+        {options.map((item) => (
+          <option key={item.id} value={item.id}>
+            {item.name}
+          </option>
+        ))}
+      </MonthlySelect>
+      {plan?.spec.options && (
+        <>
+          <PlanOptions
+            options={linked ? plan.spec.options : surveyOptions(plan.spec.options)}
+            defaultID={plan.spec.default}
+          />
+          {!linked && (
+            <Button variant="outline" type="button" size="sm" onClick={customize}>
+              {s("credits.customize")}
+            </Button>
+          )}
+        </>
+      )}
+    </section>
   );
 }

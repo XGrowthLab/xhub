@@ -168,7 +168,13 @@ it.each(["zh-CN", "en"] as const)("submits a real choice without translating cus
   );
   await waitFor(() => expect(api.respond).toHaveBeenCalledWith("session", "form-1", "reimburse", 0));
   expect(screen.getByText("原始说明 keep unchanged")).toBeVisible();
-  const money = new Intl.NumberFormat(locale, { style: "currency", currency: "USD" });
+  const money = new Intl.NumberFormat(locale, {
+    style: "currency",
+    currency: "USD",
+    currencyDisplay: "narrowSymbol",
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 4,
+  });
   expect(screen.getByText(money.format(1000))).toBeVisible();
   expect(
     screen.queryByRole("tab", { name: locale === "en" ? "Information collection" : "信息收集" }),
@@ -854,8 +860,8 @@ it("shows one pending shortcut and keeps individual submission states across lan
   expect(screen.getAllByRole("option", { name: /待我填写/ })).toHaveLength(2);
   expect(screen.getByRole("option", { name: "Task 2（2099-01，已代改）" })).toBeInTheDocument();
   expect(await screen.findByText(/23:58:37/)).toBeVisible();
-  expect(screen.queryAllByRole("button", { name: /填写 · Task/ })).toHaveLength(1);
-  await userEvent.click(screen.getByRole("button", { name: "填写 · Task 0" }));
+  expect(screen.queryAllByRole("button", { name: /填写「Task/ })).toHaveLength(1);
+  await userEvent.click(screen.getByRole("button", { name: "填写「Task 0」" }));
   expect(screen.getByRole("combobox", { name: "填报任务" })).toHaveValue("0");
   await userEvent.click(screen.getByText("English"));
   expect(screen.getByRole("option", { name: /Task 0.*To do/ })).toBeInTheDocument();

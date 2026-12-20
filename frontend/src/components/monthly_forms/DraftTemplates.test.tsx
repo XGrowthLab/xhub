@@ -1,7 +1,7 @@
 import { draftDatesChanged } from "./TeamPlans";
 import type { MonthlyForm } from "./types";
 import { it, expect } from "vitest";
-import { audienceCopy, draftApprovals } from "./DraftTemplates";
+import { audienceCopy, draftApprovals, planApprovalKinds } from "./DraftTemplates";
 import type { Template, Workspace } from "./studio";
 import { manualPeriodInput, manualWindow } from "../budget_cycles/ManualCycle";
 import type { BudgetCycleView } from "../budget_cycles/types";
@@ -33,6 +33,12 @@ it("sends only matching draft flow changes with their previous version", () => {
   expect(draftApprovals(true, "f", data, { change: "" })).toEqual({ change: { template: "", previous: "one" } });
   expect(draftApprovals(false, "", undefined, { change: "one", archive: "two" })).toEqual({});
   expect(draftApprovals(false, "", undefined, {})).toEqual({});
+  const monthly = { ...data, wallet: { month: "2027-01" } } as Workspace;
+  expect(planApprovalKinds(data)).toEqual(["increase", "change"]);
+  expect(planApprovalKinds(monthly)).toEqual(["change"]);
+  expect(draftApprovals(true, "f", monthly, { change: "two", increase: "old" })).toEqual({
+    change: { template: "two", previous: "one" },
+  });
 });
 
 /** 以固定时刻验证北京时间输入不带固定人员，拒绝倒置、回填、非法日期和超长时段，无持久数据。 */

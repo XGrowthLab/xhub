@@ -11,6 +11,9 @@ import (
 
 // StudioCommand 描述一次明确的管理动作。客户端只提交选择、理由与读版本，金额与归属必须在写事务里重新计算。
 type StudioCommand struct {
+	Month        string           `json:"month,omitempty"`
+	Member       string           `json:"member,omitempty"`
+	Funding      string           `json:"funding,omitempty"`
 	Org          string           `json:"organization_id"`
 	Action       string           `json:"action"`
 	Receipt      string           `json:"receipt"`
@@ -38,6 +41,7 @@ type StudioCommand struct {
 
 // RouteStage 返回申请人本次可见审批路径上的姓名，不提供组织目录、登录邮箱或额外权限。
 type RouteStage struct {
+	Self          bool     `json:"self,omitempty"`
 	Name          string   `json:"name"`
 	Mode          string   `json:"mode"`
 	ApproverNames []string `json:"approver_names,omitempty"`
@@ -76,6 +80,9 @@ type poolRequestTarget struct {
 // 不传入任何表单数据；实际申请时 newCycleTicket 仍按当前权限与余额独立复核。
 func requestTarget(p CyclePool) poolRequestTarget {
 	t := poolRequestTarget{Team: p.Team, Name: p.Name}
+	if p.Mode == "monthly" {
+		return t
+	}
 	if p.Mode == "cumulative" {
 		t.Block = "cumulative"
 	} else if p.Count == 0 {
@@ -86,6 +93,8 @@ func requestTarget(p CyclePool) poolRequestTarget {
 
 // CycleStudioView 仅含当前用户有权看到的模板、待办、发放记录和当前周期信息。
 type CycleStudioView struct {
+	Wallet       *CreditView         `json:"wallet,omitempty"`
+	CanActivate  bool                `json:"can_activate,omitempty"`
 	Balance      *combinedBalance    `json:"balance,omitempty"`
 	Resources    []TeamModelScope    `json:"resources"`
 	Templates    []CycleTemplate     `json:"templates"`
@@ -136,7 +145,7 @@ func (db *DB) CycleStudio(ctx context.Context, by Actor, org string) (*CycleStud
 		if err != nil {
 			return nil, err
 		}
-		if a.Admin && p.ManualEnd != nil {
+		if !a.Monthly && a.Admin && p.ManualEnd != nil {
 			v.Presets, err = readCycleWindows(s, org, p, now, true, true)
 			if err != nil {
 				return nil, err
@@ -145,6 +154,15 @@ func (db *DB) CycleStudio(ctx context.Context, by Actor, org string) (*CycleStud
 		if len(v.Windows) > 0 {
 			v.Next, v.End = &v.Windows[0].Start, &v.Windows[0].End
 		}
+	}
+	v.CanActivate = a.System && !a.Monthly
+	if a.Monthly {
+		v.Wallet, err = creditDashboard(s, a, now)
+		if err != nil {
+			return nil, err
+		}
+		v.Windows = nil
+		v.Next, v.End = nil, nil
 	}
 	if err = loadTemplates(s, a, v); err != nil {
 		return nil, err
@@ -197,7 +215,7 @@ func (db *DB) ChangeCycleStudio(ctx context.Context, by Actor, in StudioCommand)
 			return out, err
 		}
 		for _, step := range t.Payload.Steps {
-			out.Path = append(out.Path, RouteStage{Name: step.Name, Mode: step.Mode, Reviewers: len(step.Reviewers), ApproverNames: pathNames(step.Reviewers, names)})
+			out.Path = append(out.Path, RouteStage{Self: slices.Contains(step.Reviewers, a.UserID), Name: step.Name, Mode: step.Mode, Reviewers: len(step.Reviewers), ApproverNames: pathNames(step.Reviewers, names)})
 		}
 		return out, nil
 	}
@@ -220,12 +238,20 @@ func (db *DB) ChangeCycleStudio(ctx context.Context, by Actor, in StudioCommand)
 			return nil
 		}
 		now := db.BudgetCycleNow()
+		if a.Monthly && (in.Action == "bind" || in.Action == "unbind" || in.Action == "remove_window") {
+			return monthlyError("monthly_invalid", "quota_month")
+		}
 		switch in.Action {
+		case "enable_monthly", "set_warning", "grant":
+			out.ID, err = creditCommand(s, a, in, now)
 		case "remove_window":
 			out.ID = in.Org
 			err = removeDatePreset(s, a, in, now)
 		case "pool_policy":
 			out.ID = in.Team
+			if a.Monthly {
+				return monthlyError("budget_cycle_managed", "team")
+			}
 			err = saveTeamPool(s, a, in, now)
 		case "template", "bind", "unbind", "link", "remove_template":
 			out.ID, err = templateCommand(s, a, in, now)
@@ -284,7 +310,8 @@ func (CycleLink) TableName() string { return "cycle_links" }
 // loadTemplates 在管理界面只公开当前有权配置的模板，普通员工不能通过模板接口枚举审批人。
 func loadTemplates(s *xorm.Session, a *monthlyAccess, v *CycleStudioView) error {
 	var kinds []string
-	if all, ids := a.scope("cycle.confirm"); all || len(ids) > 0 {
+	writers, allowedTeams := a.scope("form.write")
+	if all, ids := a.scope("cycle.confirm"); all || len(ids) > 0 || writers || len(allowedTeams) > 0 {
 		kinds = append(kinds, "plan")
 	}
 	if a.allows("workflow.manage", "") {
@@ -317,13 +344,17 @@ func validStudioSpec(in StudioCommand, now time.Time) error {
 		return monthlyError("monthly_invalid", "kind")
 	}
 	start := now.Add(24 * time.Hour).UTC()
-	// 可复用的选项组也必须指定有效的默认项，显式零元仍然有效。
-	_, err := validateMonthlyForm(MonthlyFormInput{Title: in.Name, Linked: true, Timezone: "UTC", Month: start.Format("2006-01"), OpensAt: now, ClosesAt: start, PeriodStart: start, PeriodEnd: start.AddDate(0, 1, 0), Options: in.Spec.Options, DefaultOptionID: in.Spec.Default})
+	// 纯收集组无需填写金额。部分项目填有金额时仍按发放组整组验证，避免空值被推断成零。
+	money := slices.ContainsFunc(in.Spec.Options, func(o MonthlyOption) bool { return o.AmountUSD != nil || o.PoolUSD != nil })
+	_, err := validateMonthlyForm(MonthlyFormInput{Title: in.Name, Linked: money, Timezone: "UTC", Month: start.Format("2006-01"), OpensAt: now, ClosesAt: start, PeriodStart: start, PeriodEnd: start.AddDate(0, 1, 0), Options: in.Spec.Options, DefaultOptionID: in.Spec.Default})
 	pool := 0
 	for _, o := range in.Spec.Options {
 		if o.PoolUSD != nil {
 			pool++
 		}
+	}
+	if in.Spec.Default == "" {
+		return monthlyError("monthly_invalid", "default_option_id")
 	}
 	if pool > 0 && pool != len(in.Spec.Options) {
 		return monthlyError("monthly_invalid", "pool_usd")
@@ -359,7 +390,7 @@ func templateCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now ti
 		if in.Kind == "audience" {
 			return saveAudience(s, a, in)
 		}
-		if (in.Kind == "plan" && !a.allows("cycle.confirm", "")) || (in.Kind != "plan" && !a.allows("workflow.manage", "")) {
+		if (in.Kind == "plan" && !canEditOptions(a, in.Spec)) || (in.Kind != "plan" && !a.allows("workflow.manage", "")) {
 			return "", monthlyError("monthly_forbidden", "template")
 		}
 		in.Name = strings.TrimSpace(in.Name)
@@ -369,6 +400,15 @@ func templateCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now ti
 		var last CycleTemplate
 		if _, err := s.Where("org=? AND name=? AND kind=?", in.Org, in.Name, in.Kind).Desc("version").Get(&last); err != nil {
 			return "", err
+		}
+		// 核对被替换的旧版本，防止只有组卷权限的人借用原名覆盖金额组选项。
+		if in.Kind == "plan" && last.ID != "" && !last.Archived && !canEditOptions(a, last.Spec) {
+			return "", monthlyError("monthly_forbidden", "template")
+		}
+		if in.Kind == "plan" && a.Monthly && slices.ContainsFunc(in.Spec.Options, func(o MonthlyOption) bool { return o.AmountUSD != nil }) {
+			if err := creditOptions(in.Spec.Options, in.Spec.Default); err != nil {
+				return "", err
+			}
 		}
 		if !presetVersionMatches(last, in.Version) {
 			return "", monthlyError("monthly_conflict", "version")
@@ -411,7 +451,8 @@ func templateCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now ti
 		}
 		scope := "org"
 		if in.Form != "" {
-			if in.Kind == "department" {
+			// 月度个人提额使用当前团队的可分配余额，只允许在组织或团队上配置。
+			if in.Kind == "department" || (a.Monthly && in.Kind == "increase") {
 				return "", monthlyError("monthly_invalid", "form")
 			}
 			var f MonthlyForm
@@ -458,7 +499,13 @@ func templateCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now ti
 	f.Linked = in.Action == "bind"
 	f.TemplateID = t.ID
 	f.ChangeUntil = nil
+	if f.QuotaMonth != "" || a.Monthly && f.Linked {
+		return "", monthlyError("monthly_invalid", "quota_month")
+	}
 	if f.Linked {
+		if slices.ContainsFunc(t.Spec.Options, func(o MonthlyOption) bool { return o.AmountUSD == nil }) {
+			return "", monthlyError("monthly_invalid", "amount_usd")
+		}
 		var p BudgetCyclePolicy
 		ok, err := s.ID(in.Org).Get(&p)
 		if err != nil {
