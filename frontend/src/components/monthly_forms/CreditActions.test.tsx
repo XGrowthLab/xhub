@@ -7,7 +7,7 @@ import { translate, type Locale } from "@/i18n/translate";
 import { ApiError } from "@/lib/http/client";
 import { CreditWarning, MonthDates, IssueDates, CreditMonth } from "./CreditMonth";
 import { TemplateLibrary } from "./TemplateLibrary";
-import { SourceList, TeamWallet, PersonalWallet } from "./MonthlyWallet";
+import { SourceList, TeamWallet, PersonalWallet, OrganizationWarning } from "./MonthlyWallet";
 import {
   ActivateWallet,
   IssueCredits,
@@ -57,7 +57,7 @@ function fixture(): WalletOps {
     warning: 200,
     available: 65,
     spent: 15,
-    totals: [{ month: "2027-01", added: 100, unassigned: 10, scheduled: 0 }],
+    totals: [{ month: "2027-01", added: 100, scheduled: 0 }],
     mine: [line],
     records: [line],
     recipients: [{ id: "member", name: "小周", team_id: "team" }],
@@ -283,17 +283,26 @@ it("restricts a delegated allocator to the assigned team, month and balance", as
   expect(close).toHaveBeenCalledOnce();
 });
 
-/** 组织预留余额在转出时不重复计为新增；确认前进行模拟预约和切换对象，检查清空成员并采用新的目标，统一清理。 */
+/** 平台管理员也只能选团队或个人。模拟向个人分配和次月团队预约，验证来源切换、预警及清除旧成员。统一卸载，无真实流水。 */
 it("warns for new issues only and never carries a member into a scheduled team issuance", async () => {
   const ops = fixture();
   const t = show(<IssueCredits ops={ops} close={vi.fn()} />, "en");
+  const target = within(screen.getByRole("group", { name: t("newTarget") }));
+  expect(target.getAllByRole("button").map((el) => el.textContent)).toEqual([t("team"), t("person")]);
+  expect(screen.queryByRole("combobox", { name: t("funding") })).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: t("person") }));
   await userEvent.selectOptions(screen.getByRole("combobox", { name: t("member") }), "member");
   fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "100" } });
   expect(screen.getByRole("status")).toHaveTextContent(t("warningTitle"));
-  await userEvent.selectOptions(screen.getByRole("combobox", { name: t("funding") }), "organization");
+  const funding = screen.getByRole("combobox", { name: t("funding") });
+  expect(
+    within(funding)
+      .getAllByRole("option")
+      .map((el) => el.textContent),
+  ).toEqual([t("creditNew"), t("creditTeam")]);
+  await userEvent.selectOptions(funding, "team");
   expect(screen.queryByRole("status")).not.toBeInTheDocument();
-  expect(screen.getByRole("alert")).toHaveTextContent("$10");
+  expect(screen.getByRole("alert")).toHaveTextContent("$20");
   await userEvent.click(screen.getByRole("button", { name: t("team") }));
   await userEvent.click(screen.getByRole("button", { name: t("nextMonth") }));
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "Review" } });
@@ -302,6 +311,66 @@ it("warns for new issues only and never carries a member into a scheduled team i
   expect(ops.send).toHaveBeenCalledWith(
     expect.objectContaining({ team: "team", member: "", month: "2027-02", funding: "new" }),
   );
+});
+
+/** 对照新旧发放记录。管理员选择全部团队时只展示归属明确的记录，历史组织入账在源数据中仍保留。统一卸载。 */
+it("limits all-team history to team-owned issues without mutating old records", async () => {
+  const ops = fixture();
+  ops.wallet.records = [
+    line,
+    { ...line, id: "old", member: "", name: "", team: "", team_name: "", title: "Prior deposit" },
+  ];
+  const t = show(<TeamWallet {...ops} />);
+  await userEvent.click(screen.getByRole("button", { name: t("records") }));
+  expect(screen.getByText(line.name!)).toBeVisible();
+  expect(screen.queryByText("Prior deposit")).not.toBeInTheDocument();
+  expect(ops.wallet.records).toHaveLength(2);
+});
+
+/** 检查管理员没有可选团队时不会退回到给组织发放，也不在团队页显示组织预警设置。使用空快照，公共钩子回收。 */
+it("keeps organization settings and unscoped grants out of team wallets", () => {
+  const ops = fixture();
+  ops.org.teams = [];
+  ops.data.pools = [];
+  const t = show(<TeamWallet {...ops} />);
+  expect(screen.getByText(t("noPool"))).toBeVisible();
+  expect(screen.queryByRole("button", { name: t("direct") })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: t("setWarning") })).not.toBeInTheDocument();
+  expect(screen.queryByText(t("monthTotal"))).not.toBeInTheDocument();
+});
+
+/** 覆盖两种语言下的预警概览和弹窗。月末预约不计入当月实发，达到预警值仍能修改阈值，模拟保存后统一卸载。 */
+it.each(["zh-CN", "en"] as const)(
+  "isolates the current month warning in the organization overview in %s",
+  async (locale) => {
+    const ops = fixture();
+    ops.wallet.warning = 100;
+    ops.wallet.totals?.unshift({ month: "2027-02", added: 500, scheduled: 25 });
+    const t = show(<OrganizationWarning {...ops} />, locale);
+    const section = screen.getByRole("region", { name: t("monthlyWarning") });
+    expect(section).toHaveTextContent(t("alerts"));
+    expect(section).toHaveTextContent("$100");
+    expect(section).not.toHaveTextContent("$500");
+    expect(section).not.toHaveTextContent("$25");
+    await userEvent.click(within(section).getByRole("button", { name: t("setWarning") }));
+    fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "250" } });
+    await userEvent.click(screen.getByRole("button", { name: t("save") }));
+    expect(ops.send).toHaveBeenCalledWith({ action: "set_warning", amount: 250 });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  },
+);
+
+/** 组织授权被撤销或月份缺少数据时关闭设置入口，不能将缺失金额误显示为零。使用内存快照，统一卸载。 */
+it("requires fresh admin totals before exposing organization alert settings", () => {
+  const ops = fixture();
+  const t = show(
+    <>
+      <OrganizationWarning {...ops} wallet={{ ...ops.wallet, admin: false }} />
+      <OrganizationWarning {...ops} wallet={{ ...ops.wallet, totals: [] }} />
+    </>,
+  );
+  expect(screen.queryByRole("region", { name: t("monthlyWarning") })).not.toBeInTheDocument();
+  expect(ops.send).not.toHaveBeenCalled();
 });
 
 /** 阈值正数时可修改，清空不能保存；关闭时发送零，禁止在界面自动发放。模拟写入后卸载。 */
@@ -344,7 +413,7 @@ it("shows scoped member usage and sources without exposing other controls", asyn
   const t = show(<TeamWallet {...ops} />);
   expect(screen.queryByRole("button", { name: t("direct") })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: t("requestTeam") })).not.toBeInTheDocument();
-  expect(screen.queryByText(t("orgSummary"))).not.toBeInTheDocument();
+  expect(screen.queryByText(t("monthlyWarning"))).not.toBeInTheDocument();
   await userEvent.selectOptions(screen.getByRole("combobox", { name: t("selectTeam") }), "ops");
   expect(screen.getByText(t("nothingUsed"))).toBeVisible();
   await userEvent.selectOptions(screen.getByRole("combobox", { name: t("selectTeam") }), "team");

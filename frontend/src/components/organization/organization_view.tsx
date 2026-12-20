@@ -1,3 +1,5 @@
+import StudioPanel from "@/components/monthly_forms/StudioPanel";
+import { useQuotaNavigation } from "@/components/monthly_forms/quotaAccess";
 import { QuotaContextLinks } from "@/components/monthly_forms/QuotaContextLinks";
 import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
 import { useTeams } from "@/app/(dashboard)/hooks/teams/useTeams";
@@ -40,7 +42,7 @@ interface OrganizationInfoProps {
 }
 
 /** 组织详情视图：接收组织 ID、身份权限与关闭回调，返回团队、管理员和设置页。
- * 模型、预算周期和速率上限仅平台管理员可编辑；组织关系只允许添加/撤销，已授权字段按表单增量保存；加载失败保留页面错误，无自动写入。 */
+ * 组织概览仅为获授权的月度组织管理员提供发放预警设置。原预算周期和速率上限仍由平台管理员管理；加载失败无自动写入。 */
 const OrganizationInfoView: React.FC<OrganizationInfoProps> = ({
   organizationId,
   onClose,
@@ -76,6 +78,10 @@ const OrganizationInfoView: React.FC<OrganizationInfoProps> = ({
     (member) => member?.user_id === userId && (member.user_role === "org_admin" || member.role === "org_admin"),
   );
   const canEditOrg = is_proxy_admin || is_org_admin || selfAdmin;
+  // 组织列表可见不等于能设置预警。按当前组织的精简授权筛选，工作区另行核验管理员身份。
+  const warningOrg = useQuotaNavigation(accessToken).find(
+    (scope) => scope.id === organizationId && scope.monthly_credits && scope.can_manage_roles,
+  );
   const { data: teams } = useTeams();
   const { onTabChange, hasVisited } = useVisitedTabs("overview");
 
@@ -236,6 +242,14 @@ const OrganizationInfoView: React.FC<OrganizationInfoProps> = ({
                 <p className="mt-1 text-sm text-muted-foreground">
                   {t("Budget cap: {value0}", { value0: budgetLabel })}
                 </p>
+              )}
+              {orgData.monthly_credits && warningOrg && accessToken && (
+                <StudioPanel
+                  key={organizationId}
+                  mode="warning"
+                  org={{ ...warningOrg, teams: [] }}
+                  accessToken={accessToken}
+                />
               )}
               <QuotaContextLinks token={accessToken} org={organizationId} />
               {!orgData.monthly_credits && budgetTable.budget_duration && (

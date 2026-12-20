@@ -508,7 +508,7 @@ export const monthlyFormsZhCN = {
     saved: "操作已记录，请查看最新状态。",
     batchDone: "批次 {id} 已处理 {n} 人，请核对状态。",
     refresh: "刷新状态",
-    planLibrary: "方案管理",
+    planLibrary: "预算管理",
     flowLibrary: "审批模板",
     newplan: "新建选项组",
     newflow: "新建审批模板",

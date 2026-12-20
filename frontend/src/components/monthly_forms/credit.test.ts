@@ -78,8 +78,8 @@ it("previews the selected month including earlier bookings but never changes iss
     mine: [],
     warning: 100,
     totals: [
-      { month: current, added: 90, unassigned: 10, scheduled: 0 },
-      { month: "2027-02", added: 0, unassigned: 0, scheduled: 70 },
+      { month: current, added: 90, scheduled: 0 },
+      { month: "2027-02", added: 0, scheduled: 70 },
     ],
   };
   expect(warningFor(wallet, current, 10)).toEqual({ threshold: 100, added: 90, delta: 10 });

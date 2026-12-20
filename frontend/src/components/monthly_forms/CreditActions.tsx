@@ -260,14 +260,13 @@ export function ActivateWallet({ ops }: { ops: Operations }) {
   );
 }
 
-/** 统一组织新增与已有余额分配。团队授权只开放本团队本月成员，组织入账只向系统管理员开放。
- * 切换目的地、团队或来源时重置不再有效的选择，用户确认后才向后台提交一次真实流水。 */
+/** 在团队额度池根据 ops 的授权和 initial 预选团队，返回向团队或成员发放的弹窗，关闭时调用 close。
+ * 直发始终有明确的归属团队；从团队余额分配仅限本月成员，不能给团队自身入账。切换对象时清除已失效的选择。 */
 export function IssueCredits({ ops, initial, close }: ActionProps & { initial?: string }) {
   const { s, money } = useStudioText(),
     { org, wallet, data } = ops;
   const teams = org.teams.filter((t) => wallet.admin || covers(org, "pool.allocate", t.id));
-  const defaultTarget = wallet.system && !teams.length ? "org" : "team";
-  const [scope, change] = useState(wallet.admin ? defaultTarget : "person");
+  const [scope, change] = useState(wallet.admin ? "team" : "person");
   const [team, pick] = useState(teams.find((t) => t.id === initial)?.id ?? teams[0]?.id ?? "");
   const [member, select] = useState(""),
     [raw, input] = useState(""),
@@ -275,12 +274,11 @@ export function IssueCredits({ ops, initial, close }: ActionProps & { initial?: 
   const [selected, source] = useState(wallet.admin ? "new" : "team"),
     [month, choose] = useState(wallet.month);
   const options = wallet.recipients?.filter((r) => r.team_id === team) ?? [];
-  const toOrg = scope === "org",
-    toMember = scope === "person";
-  const from = toOrg ? "new" : selected;
-  const bucket = wallet.totals?.find((t) => t.month === wallet.month);
-  const orgBalance = from === "organization" ? bucket?.unassigned : undefined;
-  const available = from === "team" ? data.pools.find((p) => p.team === team)?.available : orgBalance;
+  const toMember = scope === "person";
+  const canAllocate = toMember && covers(org, "pool.allocate", team);
+  // 权限刷新时不能把原先选定的团队分配悄悄改成新增发放，提交条件会按当前权限再次核验。
+  const from = toMember ? selected : "new";
+  const available = from === "team" ? data.pools.find((p) => p.team === team)?.available : undefined;
   /** 发放弹窗切换目标时清除上一个对象和扣款来源。target 来自当前权限下可见入口，保留金额与用途，不提交。 */
   function selectTarget(target: string) {
     if (target === scope) return;
@@ -299,7 +297,8 @@ export function IssueCredits({ ops, initial, close }: ActionProps & { initial?: 
     !exceeds &&
     followingMonth(effective) &&
     effective >= wallet.month &&
-    (toOrg ? wallet.system : teams.some((t) => t.id === team)) &&
+    teams.some((t) => t.id === team) &&
+    (from === "team" ? canAllocate : wallet.admin) &&
     (!toMember || options.some((m) => m.id === member))
   );
   return (
@@ -312,7 +311,7 @@ export function IssueCredits({ ops, initial, close }: ActionProps & { initial?: 
       submit={() =>
         ops.send({
           action: "grant",
-          team: toOrg ? "" : team,
+          team,
           member: toMember ? member : "",
           amount: value,
           month: effective,
@@ -323,7 +322,7 @@ export function IssueCredits({ ops, initial, close }: ActionProps & { initial?: 
     >
       {wallet.admin && (
         <div className="flex gap-1 rounded-xl bg-muted/50 p-1" role="group" aria-label={s("credits.newTarget")}>
-          {(wallet.system ? ["org", "team", "person"] : ["team", "person"]).map((k) => (
+          {["team", "person"].map((k) => (
             <Button
               type="button"
               variant="ghost"
@@ -337,50 +336,45 @@ export function IssueCredits({ ops, initial, close }: ActionProps & { initial?: 
           ))}
         </div>
       )}
-      {toOrg ? (
-        <strong>{org.name}</strong>
-      ) : (
-        <div className={"grid gap-3 " + (toMember ? "sm:grid-cols-2" : "")}>
+      <div className={"grid gap-3 " + (toMember ? "sm:grid-cols-2" : "")}>
+        <label className={column}>
+          {s("credits.team")}
+          <MonthlySelect
+            required
+            value={team}
+            onChange={(e) => {
+              pick(e.target.value);
+              select("");
+            }}
+          >
+            {!teams.length && <option value="">{s("credits.noPool")}</option>}
+            {teams.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </MonthlySelect>
+        </label>
+        {toMember && (
           <label className={column}>
-            {s("credits.team")}
-            <MonthlySelect
-              required
-              value={team}
-              onChange={(e) => {
-                pick(e.target.value);
-                select("");
-              }}
-            >
-              {!teams.length && <option value="">{s("credits.noPool")}</option>}
-              {teams.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
+            {s("credits.member")}
+            <MonthlySelect required value={member} onChange={(e) => select(e.target.value)}>
+              <option value="">{s("credits.selectPerson")}</option>
+              {options.map((m) => (
+                <option value={m.id} key={m.id}>
+                  {m.name}
                 </option>
               ))}
             </MonthlySelect>
           </label>
-          {toMember && (
-            <label className={column}>
-              {s("credits.member")}
-              <MonthlySelect required value={member} onChange={(e) => select(e.target.value)}>
-                <option value="">{s("credits.selectPerson")}</option>
-                {options.map((m) => (
-                  <option value={m.id} key={m.id}>
-                    {m.name}
-                  </option>
-                ))}
-              </MonthlySelect>
-            </label>
-          )}
-        </div>
-      )}
-      {wallet.admin && !toOrg && (
+        )}
+      </div>
+      {wallet.admin && canAllocate && (
         <label className={column}>
           {s("credits.funding")}
           <MonthlySelect value={from} onChange={(e) => source(e.target.value)}>
             <option value="new">{s("credits.creditNew")}</option>
-            {!!bucket?.unassigned && <option value="organization">{s("credits.creditOrganization")}</option>}
-            {toMember && covers(org, "pool.allocate", team) && <option value="team">{s("credits.creditTeam")}</option>}
+            <option value="team">{s("credits.creditTeam")}</option>
           </MonthlySelect>
         </label>
       )}
@@ -388,7 +382,7 @@ export function IssueCredits({ ops, initial, close }: ActionProps & { initial?: 
         <CreditMonth current={wallet.month} value={month} change={choose} />
       ) : (
         <div className="flex flex-wrap justify-between gap-2 rounded-lg bg-primary/5 p-3 text-sm">
-          <span>{s(from === "team" ? "credits.teamAvailable" : "credits.unassigned")}</span>
+          <span>{s("credits.teamAvailable")}</span>
           <strong className="tabular-nums">{money(available ?? 0)}</strong>
         </div>
       )}

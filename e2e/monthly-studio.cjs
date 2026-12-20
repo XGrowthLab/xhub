@@ -187,7 +187,7 @@ async function quotaNavigation(page, name) {
 }
 /** 用管理员视角进入方案列表中的周期管理。仅检查界面，不自行写入周期，关闭后仍在方案页。 */
 async function periodDialog(page, en = false) {
-  const title = en ? "Plan management" : "方案管理";
+  const title = en ? "Budget management" : "预算管理";
   if (new URL(page.url()).pathname !== "/ui/quota-plans")
     await quotaNavigation(page, title);
   await button(page, en ? "Manage periods" : "管理周期").click();
@@ -196,7 +196,7 @@ async function periodDialog(page, en = false) {
 /** 进入列表中标题匹配的唯一方案。等待标题完成后可核对名单、发布或查发放记录，真实数据随验收库回收。 */
 async function inspectPlan(page, title, en = false) {
   if (new URL(page.url()).pathname !== "/ui/quota-plans")
-    await quotaNavigation(page, en ? "Plan management" : "方案管理");
+    await quotaNavigation(page, en ? "Budget management" : "预算管理");
   if (!new URL(page.url()).searchParams.has("form_id"))
     await page.getByRole("button", { name: new RegExp(title) }).click();
   await page.getByRole("heading", { name: title, exact: true }).waitFor();
@@ -1445,7 +1445,7 @@ async function checkReviewUI(sample) {
   await p.getByRole("dialog").waitFor();
   await p.keyboard.press("Escape");
   assert.equal(await pick.inputValue(), sample.dev);
-  await tab(p, "方案管理");
+  await tab(p, "预算管理");
   await button(p, "额度选项库").click();
   await p.getByLabel("搜索模板名或选项").fill("研发通用");
   assert.equal(await p.getByText("对比同一周期的方案").count(), 0);
@@ -1483,7 +1483,7 @@ async function checkReviewUI(sample) {
   await p.keyboard.press("Escape");
   await p.getByRole("dialog").waitFor({ state: "hidden" });
   assert.equal(await period.inputValue(), selectedPeriod);
-  assert.equal(await button(p, "方案管理").count(), 0);
+  assert.equal(await button(p, "预算管理").count(), 0);
   const board = p
     .locator("section")
     .filter({
@@ -1652,7 +1652,7 @@ async function checkReviewUI(sample) {
   assert.equal(await row("小陈").count(), 0);
   // 切换英文后保留表单原文，核对人员模板、单次排期、草稿用途和默认流程；退出弹窗后不保存页面修改。
   await button(p, "English").click();
-  await tab(p, "Plan management");
+  await tab(p, "Budget management");
   await button(p, "New plan").waitFor();
   await button(p, "Allowance options").waitFor();
   await tab(p, "Issuance records");
@@ -2024,7 +2024,7 @@ async function completeTaskChecks() {
       [ids.dev],
       "新方案应使用已修订的名单",
     );
-    await tab(page, "方案管理");
+    await tab(page, "预算管理");
     await button(page, "新建方案").click();
     await d.getByLabel("方案名称", { exact: true }).fill("跨期研发");
     await d.getByLabel("问题标题").fill("研发 · 多期发放验收");
@@ -2453,7 +2453,7 @@ async function automaticIssueChecks() {
     .filter({ hasText: "网关与报销" })
     .waitFor();
   assert.equal(
-    await member.getByRole("link", { name: "方案管理", exact: true }).count(),
+    await member.getByRole("link", { name: "预算管理", exact: true }).count(),
     0,
   );
   assert.equal(await button(member, "查看发放记录").count(), 0);
@@ -3059,7 +3059,7 @@ async function taskEntryChecks() {
     await page.getByRole("link", { name: "月度填报", exact: true }).count(),
     0,
   );
-  await quotaNavigation(page, "方案管理");
+  await quotaNavigation(page, "预算管理");
   await button(page, "新建方案").waitFor();
   await shot(page, "plan-empty");
   await createOptionsInsidePlan(page);
@@ -3183,7 +3183,7 @@ async function taskEntryChecks() {
     "员工端仅见自己的方案，运营端没有研发选项。选择已保存，问卷只记录答复，员工直达管理页和跨团队接口均拒绝",
   );
   const hr = await pageAs("hr");
-  await quotaNavigation(hr, "方案管理");
+  await quotaNavigation(hr, "预算管理");
   await hr.getByRole("button", { name: /研发工具额度/ }).waitFor();
   assert.equal(
     await hr.getByRole("button", { name: /运营工具额度/ }).count(),
@@ -3224,7 +3224,7 @@ async function taskEntryChecks() {
   assert(project);
   await page.goto(url + "/ui/organizations?org=" + org);
   const orgPlans = page
-    .getByRole("link", { name: "方案管理", exact: true })
+    .getByRole("link", { name: "预算管理", exact: true })
     .filter({ visible: true });
   await page.locator("a[href*='quota-plans?organization_id=']").waitFor();
   assert.equal(await orgPlans.count(), 2);
@@ -3472,7 +3472,7 @@ async function studioUXChecks() {
   ok(
     "管理员在团队额度池单独设置运营累计上限为 1234，刷新后已保存，团队更新接口不能另设上限",
   );
-  await quotaNavigation(admin, "方案管理");
+  await quotaNavigation(admin, "预算管理");
   await button(admin, "管理人员").click();
   const people = admin.getByRole("dialog", { name: "管理人员" });
   await button(people, "新建名单").click();

@@ -534,7 +534,7 @@ export const monthlyFormsEn = {
     saved: "Recorded. See the updated status below.",
     batchDone: "Batch {id} processed {n} people. Check the results.",
     refresh: "Refresh",
-    planLibrary: "Plan management",
+    planLibrary: "Budget management",
     flowLibrary: "Approval templates",
     newplan: "New option set",
     newflow: "New workflow",

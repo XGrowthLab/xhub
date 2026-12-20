@@ -259,8 +259,49 @@ function MemberUsage({ lines }: { lines: CreditLine[] }) {
   );
 }
 
+/** 只在组织概览展示月度预警。接收同一组织的工作区与写操作，按后端授权返回当月新增和预警值。
+ * 缺少授权或当月数据时不显示设置。保存只改阈值，默认不展示无关的预约额及任何团队明细。 */
+export function OrganizationWarning(ops: WalletOps) {
+  const { wallet } = ops;
+  const { s, money } = useStudioText();
+  const [editing, edit] = useState(false);
+  const totals = wallet.totals?.find((item) => item.month === wallet.month);
+  if (!wallet.admin || !totals) return null;
+  return (
+    <section className="mt-4 space-y-3 border-t pt-3" aria-label={s("credits.monthlyWarning")}>
+      <div className={rowTitle}>
+        <h3 className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+          {s("credits.monthlyWarning")}
+          {!!wallet.warning && totals.added >= wallet.warning && (
+            <span className="rounded-md bg-amber-500/10 px-2 py-1 text-xs font-medium text-amber-900 dark:text-amber-200">
+              {s("credits.alerts")}
+            </span>
+          )}
+        </h3>
+        <Button type="button" size="sm" variant="outline" onClick={() => edit(true)}>
+          <SlidersHorizontal aria-hidden />
+          {s("credits.setWarning")}
+        </Button>
+      </div>
+      <dl className="grid grid-cols-2 gap-3">
+        <div>
+          <dt className={caption}>{s("credits.monthTotal")}</dt>
+          <dd className="mt-1 break-words font-semibold tabular-nums">{money(totals.added)}</dd>
+        </div>
+        <div>
+          <dt className={caption}>{s("credits.monthTotalNote")}</dt>
+          <dd className="mt-1 break-words font-semibold tabular-nums">
+            {wallet.warning ? money(wallet.warning) : s("credits.disabled")}
+          </dd>
+        </div>
+      </dl>
+      {editing && <WarningSettings ops={ops} close={() => edit(false)} />}
+    </section>
+  );
+}
+
 /** 从团队列表或详情进入月度额度池。initialTeam 仅用作定位，权限由组织范围与后台快照共同决定。
- * 申请、分配和查看明细互相独立。只授权申请时不显示金额；只授权分配时仅提供校验所需余额。 */
+ * 申请、分配和查看明细互相独立。无团队时不可发放；仅展示团队范围的金额，预警设置由组织概览承接。 */
 export function TeamWallet(ops: WalletOps & { initialTeam?: string }) {
   const { org, data, wallet: w } = ops,
     { s, money } = useStudioText();
@@ -278,11 +319,11 @@ export function TeamWallet(ops: WalletOps & { initialTeam?: string }) {
   const chosen = current?.team ?? "";
   const selected = teams.filter((p) => !chosen || chosen === p.team);
   const requests = selected.filter((t) => covers(org, "pool.request", t.team));
-  const allocate = w.admin || selected.some((t) => covers(org, "pool.allocate", t.team));
+  const allocate = w.admin ? org.teams.length > 0 : selected.some((t) => covers(org, "pool.allocate", t.team));
   const pools = data.pools.filter((p) => !chosen || chosen === p.team);
   const read = pools.length > 0 && pools.every((p) => covers(org, "pool.read", p.team));
-  const totals = w.totals?.find((t) => t.month === w.month);
-  const allowed = (w.records ?? []).filter((r) => !chosen || chosen === r.team);
+  // “全部团队”只汇总有团队归属的记录，旧版无团队的组织入账留在原始账本中。
+  const allowed = (w.records ?? []).filter((r) => r.team && (!chosen || chosen === r.team));
   const canSeeRecords = chosen ? covers(org, "cycle.read", chosen) : org.permissions.includes("cycle.read");
   const close = () => show("");
   return (
@@ -363,38 +404,6 @@ export function TeamWallet(ops: WalletOps & { initialTeam?: string }) {
           </div>
         )}
       </section>
-      {w.admin && totals && (
-        <section className={box} aria-label={s("credits.orgSummary")}>
-          <div className={rowTitle}>
-            <h3 className="flex flex-wrap items-center gap-2 text-base font-semibold">
-              {s("credits.orgSummary")}
-              {!!w.warning && totals.added >= w.warning && (
-                <span className="rounded-md bg-amber-500/10 px-2 py-1 text-xs font-medium text-amber-900 dark:text-amber-200">
-                  {s("credits.alerts")}
-                </span>
-              )}
-            </h3>
-            <Button type="button" variant="outline" onClick={() => show("warning")}>
-              <SlidersHorizontal aria-hidden />
-              {s("credits.setWarning")}
-            </Button>
-          </div>
-          <dl className="grid gap-3 sm:grid-cols-3">
-            {(
-              [
-                ["unassigned", money(totals.unassigned)],
-                ["monthTotal", money(totals.added)],
-                ["monthTotalNote", w.warning ? money(w.warning) : s("credits.disabled")],
-              ] as const
-            ).map(([k, v]) => (
-              <div key={k}>
-                <dt className={caption}>{s("credits." + k)}</dt>
-                <dd className="mt-1 text-base font-semibold tabular-nums">{v}</dd>
-              </div>
-            ))}
-          </dl>
-        </section>
-      )}
       {canSeeRecords && (
         <section className={box}>
           <div
@@ -426,7 +435,6 @@ export function TeamWallet(ops: WalletOps & { initialTeam?: string }) {
       {action === "request" && !!requests.length && (
         <RaiseRequest ops={ops} teams={requests} initial={chosen} close={close} />
       )}
-      {action === "warning" && w.admin && <WarningSettings ops={ops} close={close} />}
     </>
   );
 }

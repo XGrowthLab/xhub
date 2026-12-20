@@ -2,13 +2,14 @@ package iam
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"xorm.io/xorm"
 )
 
 // creditIssue 将发放方式、实际资金来源和归属团队分开记账。TeamAmount 为团队收到的总额（包括同时下发给个人的部分），
-// Personal 是同一次已分配给成员的金额。组织直接给个人时两者相等，团队再次分配时前者为零。纯组织入账的 team 为空。
+// Personal 是同一次已分配给成员的金额。组织直接给个人时两者相等，团队再次分配时前者为零。仅旧记录可能没有归属团队。
 type creditIssue struct {
 	ID         string `xorm:"pk 'id'"`
 	Org        string
@@ -144,7 +145,7 @@ func saveCreditIssue(s *xorm.Session, issue *creditIssue, now time.Time) error {
 }
 
 // activateScheduledCredits 在组织调度事务内兑现到期直发。参数为组织、业务时钟和用于刷新快照的团队集合。
-// 已错过整月的预约不补发；成员移出、团队停用、跨组织时保留失败记录，数据库异常则由外层统一回滚。
+// 已错过整月的预约不补发。旧的组织入账预约、成员移出、团队停用或跨组织时保留失败记录，数据库异常则由外层统一回滚。
 func activateScheduledCredits(s *xorm.Session, org string, now time.Time, teams map[string]bool) error {
 	var rows []creditIssue
 	if err := s.Where("org=? AND state='scheduled' AND starts<=?", org, now).Asc("starts", "id").Find(&rows); err != nil {
@@ -154,7 +155,10 @@ func activateScheduledCredits(s *xorm.Session, org string, now time.Time, teams 
 		issue.State = "applied"
 		if !now.Before(issue.Ends) {
 			issue.State = "expired"
-		} else if issue.Team != "" {
+		} else if validateCreditDestination(issue.Team, issue.Member, issue.Funding) != nil {
+			// 旧预约无可归属的团队，保留原始流水供核对，不擅自指定收款人。
+			issue.State = "failed"
+		} else {
 			valid, err := s.Where("id=? AND organization_id=? AND status=?", issue.Team, org, StatusActive).Exist(new(Team))
 			if err != nil {
 				return err
@@ -178,8 +182,23 @@ func activateScheduledCredits(s *xorm.Session, org string, now time.Time, teams 
 	return nil
 }
 
-// creditCommand 处理已认证工作台的开户、预警和发放。组织新增、组织已有款项划转、团队分配分别校验实时权限和余额。
-// 只有平台管理员可以给组织入账。团队分配限当月，避免用本月余额预支下月。返回流水号，拒绝跨范围、负数或重复来源。
+// validateCreditDestination 在直发和预约到账前核对归属。传入目标团队、成员和来源，仅允许向具体团队或其成员发放。
+// 组织仅统计新增金额，不是收款人或中转账户。非法输入返回具体字段，不接触数据库，也不替代事务内的实时授权。
+func validateCreditDestination(team, member, funding string) error {
+	if strings.TrimSpace(team) == "" {
+		return monthlyError("monthly_invalid", "team")
+	}
+	if funding != "new" && funding != "team" {
+		return monthlyError("monthly_invalid", "funding")
+	}
+	if funding == "team" && strings.TrimSpace(member) == "" {
+		return monthlyError("monthly_invalid", "member")
+	}
+	return nil
+}
+
+// creditCommand 在工作台写事务中按当前组织权限处理开户、预警和发放，成功返回归属或流水号。
+// 管理员可给团队或成员直接新增，团队再分配仅限本月本团队成员。校验失败由外层回滚，预警不影响发放。
 func creditCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time.Time) (string, error) {
 	if in.Action == "enable_monthly" {
 		if !a.System || a.Monthly {
@@ -200,21 +219,18 @@ func creditCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time
 	if in.Action != "grant" || in.Amount <= 0 || !budgetCycleAmount(in.Amount) || !quotaText(in.Reason, 1000, true) {
 		return "", monthlyError("monthly_invalid", "amount")
 	}
+	if err := validateCreditDestination(in.Team, in.Member, in.Funding); err != nil {
+		return "", err
+	}
 	start, end, err := creditWindow(in.Month, now, now)
 	if err != nil {
 		return "", err
 	}
 	issue := creditIssue{ID: newID(), Org: a.OrganizationID, Team: in.Team, Member: in.Member, Kind: "direct", Funding: in.Funding, Actor: a.UserID, Reason: in.Reason, Starts: start, Ends: end, TeamAmount: in.Amount}
-	if in.Team == "" {
-		if !a.System || in.Funding != "new" || in.Member != "" {
-			return "", monthlyError("monthly_forbidden", "team")
-		}
-	} else {
-		if ok, e := s.Where("id=? AND organization_id=? AND status=?", in.Team, in.Org, StatusActive).Exist(new(Team)); e != nil {
-			return "", e
-		} else if !ok {
-			return "", monthlyError("monthly_not_found", "team")
-		}
+	if ok, e := s.Where("id=? AND organization_id=? AND status=?", in.Team, in.Org, StatusActive).Exist(new(Team)); e != nil {
+		return "", e
+	} else if !ok {
+		return "", monthlyError("monthly_not_found", "team")
 	}
 	if in.Member != "" {
 		if !a.Admin && !a.allows("pool.allocate", in.Team) {
@@ -234,19 +250,8 @@ func creditCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time
 		if !a.Admin {
 			return "", monthlyError("monthly_forbidden", "credits")
 		}
-	case "organization":
-		if !a.Admin || in.Team == "" || start.After(now) {
-			return "", monthlyError("monthly_forbidden", "organization")
-		}
-		totals, e := organizationTotals(s, in.Org, now)
-		if e != nil {
-			return "", e
-		}
-		if in.Amount > totals.Unassigned+1e-9 {
-			return "", monthlyError("credit_insufficient", "organization")
-		}
 	case "team":
-		if !a.allows("pool.allocate", in.Team) || in.Member == "" || start.After(now) {
+		if !a.allows("pool.allocate", in.Team) || start.After(now) {
 			return "", monthlyError("monthly_forbidden", "pool.allocate")
 		}
 		p, e := readCyclePool(s, in.Org, in.Team, now)
@@ -263,7 +268,7 @@ func creditCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time
 	if err = saveCreditIssue(s, &issue, now); err != nil {
 		return "", err
 	}
-	if in.Team != "" && issue.State == "applied" {
+	if issue.State == "applied" {
 		err = recordPool(s, in.Org, in.Team, now)
 	}
 	return issue.ID, err

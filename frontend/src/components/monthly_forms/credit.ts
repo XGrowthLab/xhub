@@ -27,7 +27,7 @@ export interface Wallet {
   available: number;
   spent: number;
   warning?: number;
-  totals?: { month: string; added: number; unassigned: number; scheduled: number }[];
+  totals?: { month: string; added: number; scheduled: number }[];
   system: boolean;
   admin: boolean;
   mine: CreditLine[];

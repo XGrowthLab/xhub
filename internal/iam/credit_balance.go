@@ -8,10 +8,9 @@ import (
 
 // CreditTotals 按组织的生效月汇总新增额。组织内已有款项的转出不计入新增，预警只读，不参与网关准入。
 type CreditTotals struct {
-	Month      string  `xorm:"-" json:"month"`
-	Added      float64 `json:"added"`
-	Unassigned float64 `json:"unassigned"`
-	Scheduled  float64 `json:"scheduled"`
+	Month     string  `xorm:"-" json:"month"`
+	Added     float64 `json:"added"`
+	Scheduled float64 `json:"scheduled"`
 }
 
 // CreditLine 是已授权的额度明细，申请理由和在审信息均不会返回。Spent 按真实扣费来源分摊，失效余额不计入消费。
@@ -50,14 +49,14 @@ type CreditView struct {
 	Recipients  []MonthlyMember `json:"recipients,omitempty"`
 }
 
-// organizationTotals 以输入业务时间所在自然月统计本组织实发、预约及待划转金额。仅聚合一次新增，内部划转不再预警。
+// organizationTotals 在当前会话中按组织和生效自然月统计已新增及预约金额，供预警与发放预览读取。
+// 团队再分配不重复计入，历史已生效组织入账保留原统计，无团队的旧预约不会兑现，不计入预警。查询错误原样返回。
 func organizationTotals(s *xorm.Session, org string, at time.Time) (CreditTotals, error) {
 	month, start, end := creditMonth(at)
 	result := CreditTotals{Month: month}
 	_, err := s.SQL(`SELECT coalesce(sum(team_amount) FILTER(WHERE funding='new' AND state='applied'),0) AS added,
-        coalesce(sum(team_amount) FILTER(WHERE funding='new' AND state='scheduled'),0) AS scheduled,
-        coalesce(sum(CASE WHEN team='' THEN team_amount WHEN funding='organization' THEN -team_amount ELSE 0 END)
-        FILTER (WHERE state='applied'),0) AS unassigned FROM monthly_credit_issues WHERE org=? AND starts>=? AND starts<?`, org, start, end).Get(&result)
+        coalesce(sum(team_amount) FILTER(WHERE funding='new' AND team<>'' AND state='scheduled'),0) AS scheduled
+		FROM monthly_credit_issues WHERE org=? AND starts>=? AND starts<?`, org, start, end).Get(&result)
 	return result, err
 }
 
@@ -86,7 +85,7 @@ func monthlyTeamPool(s *xorm.Session, org, team string, now time.Time) (CyclePoo
 }
 
 // creditDashboard 在已认证组织快照内按动作求交，分离发放记录、团队可分配额和个人用量。参数由工作区传入。
-// 仅管理人员或持有明细授权的账号能访问团队成员的消费，员工不返回任何同事记录或申请。历史可追溯来源团队。
+// 仅管理人员或持有明细授权的账号能访问团队成员的消费，员工不返回任何同事记录或申请。未来预警只取可归属的新增预约，历史流水保留。
 func creditDashboard(s *xorm.Session, a *monthlyAccess, now time.Time) (*CreditView, error) {
 	month, _, end := creditMonth(now)
 	out := &CreditView{Month: month, Ends: end, Admin: a.Admin, System: a.System, Mine: []CreditLine{}}
@@ -113,7 +112,7 @@ func creditDashboard(s *xorm.Session, a *monthlyAccess, now time.Time) (*CreditV
 		}
 		out.Totals = append(out.Totals, totals)
 		var future []struct{ Starts time.Time }
-		if e = s.SQL(`SELECT min(starts) AS starts FROM monthly_credit_issues WHERE org=? AND starts>=? AND state='scheduled'
+		if e = s.SQL(`SELECT min(starts) AS starts FROM monthly_credit_issues WHERE org=? AND starts>=? AND state='scheduled' AND funding='new' AND team<>''
             GROUP BY date_trunc('month',starts AT TIME ZONE 'Asia/Shanghai') ORDER BY min(starts)`, a.OrganizationID, end).Find(&future); e != nil {
 			return nil, e
 		}

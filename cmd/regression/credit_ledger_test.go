@@ -92,7 +92,7 @@ func (c *creditFixture) advance(at string) {
 	}
 }
 
-// TestMonthlyCreditsDirectAndExpiry 在新组织验证空团队、零余额、跨月预约、直发、内部划转与重复回执。
+// TestMonthlyCreditsDirectAndExpiry 在独立组织验证空团队、零余额、跨月预约、直发、团队再分配与重复回执，拒绝旧组织目标及来源。
 // 通过真实结算写入费用，核实预警只算组织新增、消耗与过期不回流，私有库在测试结束时删除。
 func TestMonthlyCreditsDirectAndExpiry(t *testing.T) {
 	c := newCreditFixture(t)
@@ -100,9 +100,20 @@ func TestMonthlyCreditsDirectAndExpiry(t *testing.T) {
 	empty := firstString(c.h.ok("POST", "/team/new", c.admin, map[string]any{"organization_id": c.org, "team_alias": "New group"}).json(), "team_id")
 	c.grant(empty, "", 12)
 	c.checkPool(empty, 12, 0, 0)
-	c.run(c.admin, "set_warning", map[string]any{"amount": 120})
-	c.grant("", "", 100)
-	c.run(c.admin, "grant", map[string]any{"team": c.team, "month": "2027-01", "funding": "organization", "amount": 80})
+	c.run(c.admin, "set_warning", map[string]any{"amount": 100})
+	monthlyAssertError(t, c.h.do("POST", "/cycle-studio", c.worker.session, c.body("set_warning", map[string]any{"amount": 20})), 403, "monthly_forbidden")
+	// 旧客户端仍可能送出无归属的请求。即使是平台管理员也不得创建或预约这类流水。
+	for _, input := range []map[string]any{
+		{"team": "", "funding": "new", "month": "2027-01", "amount": 100},
+		{"funding": "new", "month": "2027-02", "amount": 100},
+		{"member": c.worker.id, "funding": "new", "month": "2027-01", "amount": 100},
+		{"team": c.team, "funding": "organization", "month": "2027-01", "amount": 80},
+		{"team": c.team, "member": c.worker.id, "funding": "organization", "month": "2027-01", "amount": 8},
+	} {
+		monthlyAssertError(t, c.h.do("POST", "/cycle-studio", c.admin, c.body("grant", input)), 400, "monthly_invalid")
+	}
+	c.checkPool(c.team, 0, 0, 0)
+	c.grant(c.team, "", 80)
 	c.grant(c.team, c.worker.id, 8)
 	c.checkPool(c.team, 80, 8, 0)
 	transfer := c.body("grant", map[string]any{"team": c.team, "member": c.worker.id, "month": "2027-01", "funding": "team", "amount": 30})
@@ -115,11 +126,10 @@ func TestMonthlyCreditsDirectAndExpiry(t *testing.T) {
 		t.Fatalf("个人余额错误或泄露全组织信息 %v", w)
 	}
 	info := c.wallet(c.admin)
-	if r := listField(info, "totals"); len(r) != 2 || r[0]["added"] != float64(120) || r[0]["unassigned"] != float64(20) || r[1]["scheduled"] != float64(88) {
+	if r := listField(info, "totals"); len(r) != 2 || info["warning"] != float64(100) || r[0]["added"] != float64(100) || r[0]["unassigned"] != nil || r[1]["scheduled"] != float64(88) {
 		t.Fatalf("组织新增额重复入账或预约月份错误 %v", r)
 	}
 	for _, input := range []map[string]any{
-		{"team": c.team, "funding": "organization", "month": "2027-01", "amount": 21},
 		{"team": c.team, "member": c.worker.id, "funding": "team", "month": "2027-01", "amount": 51},
 		{"team": c.team, "member": c.peer.id, "funding": "new", "month": "2027-01", "amount": 5},
 		{"team": c.team, "funding": "new", "month": "2026-12", "amount": 5},

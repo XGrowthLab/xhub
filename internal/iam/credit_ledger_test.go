@@ -6,6 +6,75 @@ import (
 	"time"
 )
 
+// TestCreditDestinations 用内存输入核验直发及预约共用的归属规则。空团队可收款，向成员发放须有团队，
+// 旧组织对象及组织中转均返回明确字段。测试不访问外部状态，无需清理。
+func TestCreditDestinations(t *testing.T) {
+	for _, tc := range []struct{ team, member, funding, field string }{
+		{"team-a", "", "new", ""},
+		{"team-a", "user", "new", ""},
+		{"team-a", "user", "team", ""},
+		{"", "", "new", "team"},
+		{"  ", "user", "new", "team"},
+		{"team-a", "", "team", "member"},
+		{"team-a", "user", "organization", "funding"},
+		{"team-a", "", "", "funding"},
+	} {
+		err := validateCreditDestination(tc.team, tc.member, tc.funding)
+		if tc.field == "" && err == nil {
+			continue
+		}
+		if e, ok := err.(*MonthlyError); !ok || e.Code != "monthly_invalid" || e.Field != tc.field {
+			t.Errorf("发放归属校验不符，输入及期望错误字段 %+v，实际 %v", tc, err)
+		}
+	}
+}
+
+// TestCreditLegacyOrganizationIssue 在临时数据库模拟升级前组织入账和同月的两类预约。历史流水原样保留，
+// 旧的无团队预约不触发预警或落给任意团队，正常团队预约仅到账一次。测试结束由夹具回收整个独立库表。
+func TestCreditLegacyOrganizationIssue(t *testing.T) {
+	f := newMonthlyFixture(t)
+	s := f.db.session(t.Context())
+	defer s.Close()
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	_, start, next := creditMonth(now)
+	rows := []creditIssue{
+		{ID: "prior", State: "applied", Starts: start, Ends: next, TeamAmount: 30},
+		{ID: "orphan", State: "scheduled", Starts: next, Ends: next.AddDate(0, 1, 0), TeamAmount: 80},
+		{ID: "scoped", State: "scheduled", Team: f.team.ID, Starts: next, Ends: next.AddDate(0, 1, 0), TeamAmount: 20},
+	}
+	for i := range rows {
+		row := &rows[i]
+		row.Org, row.Actor, row.Kind, row.Funding, row.CreatedAt = f.org.ID, f.admin.ID, "direct", "new", now
+		if _, err := s.Insert(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	access, err := monthlyAccessFor(s, f.admin, f.org.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := creditDashboard(s, access, now)
+	if err != nil || len(before.Totals) != 2 || before.Totals[0].Added != 30 || before.Totals[1].Scheduled != 20 {
+		t.Fatalf("已生效入账应保留，未来预警只统计有归属的预约，快照 %v，错误 %v", before, err)
+	}
+	teams := map[string]bool{}
+	for n := 0; n < 2; n++ {
+		if err := activateScheduledCredits(s, f.org.ID, next, teams); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after, err := creditDashboard(s, access, next)
+	if err != nil || len(after.Totals) != 1 || after.Totals[0].Added != 20 || after.Totals[0].Scheduled != 0 || len(teams) != 1 || !teams[f.team.ID] {
+		t.Fatalf("有效预约应仅入账一次，快照 %v，团队 %v，错误 %v", after, teams, err)
+	}
+	for id, want := range map[string]string{"prior": "applied", "orphan": "failed", "scoped": "applied"} {
+		var stored creditIssue
+		if exists, err := s.ID(id).Get(&stored); err != nil || !exists || stored.State != want {
+			t.Errorf("发放流水 %s 应保留状态 %s，实际 %s，错误 %v", id, want, stored.State, err)
+		}
+	}
+}
+
 // TestCreditCalendar 用固定的北京元旦与闰月验证到账、到期和填报截止的半开区间。
 // 不改进程时钟，无需清理；错误年份、格式与已过期日期必须拒绝。
 func TestCreditCalendar(t *testing.T) {

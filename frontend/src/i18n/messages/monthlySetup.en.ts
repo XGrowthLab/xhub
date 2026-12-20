@@ -90,7 +90,7 @@ export const monthlySetup = {
   reuse: "Use a template",
   visibleScope: "Members in your scope",
   chooseScope: "View available organizations",
-  openPlans: "Go to plan management",
+  openPlans: "Go to budget management",
   backMine: "View my forms",
   unavailablePlan: "This plan is unavailable or outside your access.",
   managePlans: "Create and publish plans, then check responses and grants.",

@@ -239,13 +239,13 @@ it("rechecks the parent team link after identity changes and hides it on failure
     "href",
     "/ui/teams?organization_id=org&pool=d",
   );
-  expect(screen.queryByText("Plan management")).not.toBeInTheDocument();
+  expect(screen.queryByText("Budget management")).not.toBeInTheDocument();
   api.navigation.mockRejectedValueOnce(new Error("unavailable"));
   change(<QuotaContextLinks token="two" org="org" team="d" fromProject />);
   await waitFor(() => expect(api.navigation).toHaveBeenCalledWith("two"));
   expect(screen.queryAllByRole("link")).toHaveLength(0);
   change(<QuotaContextLinks token="three" org="org" />);
-  expect(await screen.findByRole("link", { name: "Plan management" })).toHaveAttribute(
+  expect(await screen.findByRole("link", { name: "Budget management" })).toHaveAttribute(
     "href",
     "/ui/quota-plans?organization_id=org",
   );

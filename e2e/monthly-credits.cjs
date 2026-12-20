@@ -37,7 +37,11 @@ module.exports = async function monthlyCredits(env) {
     "/cycle-studio",
     "enable_monthly",
   );
-  await button(admin, "设置预警").waitFor();
+  await button(admin, "发放额度").waitFor();
+  assert.equal(await button(admin, "设置预警").count(), 0);
+  assert.equal(await admin.getByText("组织额度", { exact: true }).count(), 0);
+  assert.equal(await admin.getByText("组织待分配", { exact: true }).count(), 0);
+  await shot(admin, "monthly-start");
   assert.equal(await button(admin, "设置基础方案").count(), 0);
   assert.equal(
     (await api("admin", "/user/info?user_id=" + ids.dev)).user_info
@@ -46,15 +50,24 @@ module.exports = async function monthlyCredits(env) {
   );
   const wallet = (await view()).wallet;
   const month = wallet.month;
-  await button(admin, "设置预警").click();
+  const organizationPath = url + "/ui/organizations?org=" + org;
+  await admin.goto(organizationPath);
+  const alert = admin.getByRole("region", { name: "组织月度预警", exact: true });
+  await alert.getByText("未开启", { exact: true }).waitFor();
+  await button(alert, "设置预警").click();
   const panel = dialog(admin, "组织月度预警");
   await panel.getByRole("checkbox").check();
   await panel.getByRole("spinbutton").fill("100");
   await write(admin, button(panel, "保存"), "/cycle-studio", "set_warning");
   await panel.waitFor({ state: "hidden" });
   assert.equal((await view()).wallet.warning, 100);
-  await shot(admin, "monthly-start");
-  ok("启用自然月，个人编辑模式切换，管理员按组织设置可选预警");
+  await alert.getByText("$100", { exact: true }).waitFor();
+  await shot(admin, "organization-warning");
+  await button(admin, "English").click();
+  await button(admin.getByRole("region", { name: "Monthly organization alert" }), "Set alert").waitFor();
+  await button(admin, "中文").click();
+  await button(alert, "设置预警").waitFor();
+  ok("组织概览可设置月度预警并切换语言，团队额度池不显示组织预警和待分配金额");
   // 同一人本身担任团队和组织审批人。保留下一位指定复核人，验证自审不能略过后续步骤。
   await api("admin", "/team/member_update", {
     team_id: teams.dev,
@@ -192,15 +205,34 @@ module.exports = async function monthlyCredits(env) {
   );
   // 同时验证来源路径。内部再分配不计入当月新增，个人直发保留归属但不再占用团队余额。
   await admin.goto(url + "/ui/" + poolPath + teams.dev);
-  /** 在管理弹窗选择发放对象、来源和生效月。传入金额和是否提醒，断言超额仅提醒，写入后保留服务端流水号。 */
+  await button(admin, "发放额度").waitFor();
+  assert.equal(await button(admin, "设置预警").count(), 0);
+  await button(admin, "English").click();
+  await button(admin, "Issue credits").click();
+  const enDialog = dialog(admin, "Issue credits");
+  const recipients = enDialog.getByRole("group", { name: "Recipient" });
+  await recipients.waitFor();
+  assert.deepEqual(await recipients.getByRole("button").allTextContents(), ["Team", "Person"]);
+  assert.equal(await enDialog.getByRole("combobox", { name: "Credit source" }).count(), 0);
+  await button(recipients, "Person").click();
+  const enFunding = enDialog.getByRole("combobox", { name: "Credit source" });
+  await enFunding.waitFor();
+  assert.deepEqual(await enFunding.getByRole("option").allTextContents(), ["New credits", "Team balance"]);
+  await button(enDialog, "Cancel").click();
+  await button(admin, "中文").click();
+  /** 在发放弹窗选择团队或个人、来源及月份。断言不能给组织入账，达到阈值仍可写入，返回流水号，数据随测试库回收。 */
   async function issue(scope, n, funding = "new", future = false) {
     await button(admin, "发放额度").click();
     const form = dialog(admin, "发放额度");
-    await button(form, scope).click();
-    if (scope !== "组织")
-      await form
-        .getByRole("combobox", { name: "团队", exact: true })
-        .selectOption(teams.dev);
+    const target = form.getByRole("group", { name: "发放对象" });
+    await target.waitFor();
+    assert.deepEqual(await target.getByRole("button").allTextContents(), ["团队", "个人"]);
+    await button(target, scope).click();
+    await form
+      .getByRole("combobox", { name: "团队", exact: true })
+      .selectOption(teams.dev);
+    assert.equal(await form.getByRole("option", { name: "组织已有额度" }).count(), 0);
+    assert.equal(await form.getByRole("combobox", { name: "额度来源" }).count(), Number(scope === "个人"));
     if (scope === "个人")
       await form
         .getByRole("combobox", { name: "成员", exact: true })
@@ -216,6 +248,7 @@ module.exports = async function monthlyCredits(env) {
       await form.getByText("达到组织月度预警值").count(),
       Number(funding === "new" && (!future || n >= 100)),
     );
+    if (scope === "团队" && !future) await shot(admin, "team-direct");
     if (scope === "个人" && funding === "new")
       await shot(admin, "admin-direct");
     const result = await write(
@@ -227,8 +260,7 @@ module.exports = async function monthlyCredits(env) {
     await form.waitFor({ state: "hidden" });
     return result.id;
   }
-  await issue("组织", 50);
-  await issue("团队", 40, "organization");
+  await issue("团队", 40);
   await issue("个人", 15, "team");
   assert.equal(await balance(), 45);
   await issue("个人", 25);
@@ -236,12 +268,31 @@ module.exports = async function monthlyCredits(env) {
   await issue("团队", 125, "new", true);
   const totals = (await view()).wallet.totals;
   assert.deepEqual(
-    totals.map((t) => [t.added, t.unassigned, t.scheduled]),
+    totals.map((t) => [t.added, t.scheduled]),
     [
-      [175, 10, 0],
-      [0, 0, 125],
+      [165, 0],
+      [0, 125],
     ],
   );
+  assert(totals.every((t) => !("unassigned" in t)));
+  await admin.goto(organizationPath);
+  await alert.getByText("$165", { exact: true }).waitFor();
+  await alert.getByText("已达预警值").waitFor();
+  await shot(admin, "organization-reached");
+  // 再用实际组织管理员验证入口，团队成员不可改预警的请求由后台回归独立覆盖。
+  const orgAdmin = await pageAs("late", "organizations?org=" + org, 390);
+  const threshold = orgAdmin.getByRole("region", { name: "组织月度预警", exact: true });
+  await threshold.getByText("$165", { exact: true }).waitFor();
+  await button(threshold, "设置预警").click();
+  const orgDialog = dialog(orgAdmin, "组织月度预警");
+  assert.equal(await orgDialog.getByRole("spinbutton").inputValue(), "100");
+  await button(orgDialog, "取消").click();
+  await shot(orgAdmin, "organization-mobile");
+  await orgAdmin.close();
+  ok("组织管理员在手机宽度核对到已发金额及预警值，取消设置不改数据");
+  await admin.goto(url + "/ui/" + poolPath + teams.dev);
+  await button(admin, "成员用量").waitFor();
+  await shot(admin, "team-only");
   assert.equal((await view("dev")).wallet.available, 120);
   await button(admin, "发放记录").click();
   await shot(admin, "grant-sources");
@@ -249,7 +300,7 @@ module.exports = async function monthlyCredits(env) {
   await admin.getByText(accounts.dev.name).first().click();
   await shot(admin, "member-detail");
   ok(
-    "组织入账、组织分给团队、团队分给个人、直发个人和预约下月都能查到，组织预警不重复",
+    "直发团队或个人、团队余额分配及预约次月都能查到，组织预警按生效月只算新增金额",
   );
   // 使用仅有团队申请权的合成经办人，检查申请前、单据提交后和撤回后的隐私边界。由本轮独立数据库维持权限。
   await grant("仅代团队申请", ["pool.request"], ["reader"], [teams.dev]);
@@ -297,7 +348,7 @@ module.exports = async function monthlyCredits(env) {
   });
 };
 
-/** 在新月度组织中，通过方案管理依次发布问卷、预约和本月发放，验证实名作答、默认、补发及真实网关结算。
+/** 在新月度组织中，从预算管理依次发布问卷、预约和本月发放，验证实名作答、默认、补发及真实网关结算。
  * env 提供隔离浏览器与后台访问器，参与人已在上一阶段获发 120。所有写入仅落入本轮专属测试库，外层负责清理。 */
 async function checkPlans(
   env,
@@ -321,7 +372,16 @@ async function checkPlans(
     tokens,
     expectedLocalReply,
   } = env;
-  await admin.goto(url + "/ui/quota-plans");
+  // 只更换入口显示名，沿用原链接、页面和新建方案操作。复用真实登录会话并核对语言切换后的标题。
+  // 当前页面的面包屑也有同名链接，按同组的个人填报入口定位侧栏，避免依赖两个导航的排列顺序。
+  const sidebar = admin.getByRole("navigation").filter({
+    has: admin.getByRole("link", { name: /^(我的填报|My submissions)$/ }),
+  });
+  const plansLink = sidebar.getByRole("link", { name: "预算管理", exact: true });
+  await plansLink.waitFor();
+  assert.equal(await plansLink.getAttribute("href"), "/ui/quota-plans", "预算管理应沿用已有方案地址");
+  await plansLink.click();
+  await admin.getByRole("heading", { name: "预算管理", exact: true }).waitFor();
   await button(admin, "新建方案").waitFor();
   assert.equal(await button(admin, "管理周期").count(), 0);
   await button(admin, "管理人员").waitFor();
@@ -490,6 +550,10 @@ async function checkPlans(
   await button(admin, "New plan").waitFor();
   await admin
     .getByRole("button", { name: /研发项目额度.*Due and issued.*Expires at/ })
+    .waitFor();
+  await admin.getByRole("heading", { name: "Budget management", exact: true }).waitFor();
+  await sidebar
+    .getByRole("link", { name: "Budget management", exact: true })
     .waitFor();
   await shot(admin, "monthly-list-en");
   await admin.reload();

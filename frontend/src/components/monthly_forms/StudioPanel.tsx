@@ -15,7 +15,7 @@ import { MyPlan, Inbox } from "./StudioInbox";
 import { LoaderCircle, CheckCircle2 } from "lucide-react";
 
 import { PeopleLibrary } from "./PeopleLibrary";
-import { TeamWallet, PersonalWallet } from "./MonthlyWallet";
+import { TeamWallet, PersonalWallet, OrganizationWarning } from "./MonthlyWallet";
 import { ActivateWallet } from "./CreditActions";
 import { quotaHref } from "./quotaAccess";
 import { PoolDashboard } from "./PoolDashboard";
@@ -50,7 +50,8 @@ export function operationNotice(body: Record<string, unknown>) {
   return "saved";
 }
 
-/** 单组织工作区。表单、批次与审批共享同一份即时快照；刷新失败时收起写入口。嵌入编辑器时可由 onPlanSaved 选用已保存的选项。回执与参数绑定，防止网络重试重复扣发。 */
+/** 在 accessToken 授权的 org 内按 mode 返回对应工作区。表单、批次、审批与组织预警共用即时快照，刷新失败时收起写入口。
+ * 组织概览只嵌入预警，不需要人员目录。编辑器通过 onPlanSaved 选用已保存的选项，写入回执与参数绑定以防重试重复扣发。 */
 export default function StudioPanel({
   org,
   accessToken,
@@ -76,6 +77,7 @@ export default function StudioPanel({
   requestID?: string;
   mode:
     | "wallet"
+    | "warning"
     | "mine"
     | "collection"
     | "grants"
@@ -180,7 +182,8 @@ export default function StudioPanel({
         </Button>
       </div>
     );
-  if (!workspace.data)
+  // 进入组织详情时先核对最新授权，再显示预警，避免在撤权后的首次请求中短暂暴露缓存统计。
+  if (!workspace.data || (mode === "warning" && !workspace.isFetchedAfterMount))
     return (
       <p className={hint} role="status">
         {translate("loading")}
@@ -236,6 +239,7 @@ export default function StudioPanel({
       {mode === "people" && <PeopleLibrary {...ops} />}
       {mode === "plans" && <TemplateLibrary {...ops} kind="plan" survey={survey} />}
       {mode === "wallet" && data.wallet && <PersonalWallet {...ops} wallet={data.wallet} />}
+      {mode === "warning" && data.wallet && <OrganizationWarning {...ops} wallet={data.wallet} />}
       {mode === "pools" &&
         (data.wallet ? (
           <TeamWallet {...ops} initialTeam={focus?.team} wallet={data.wallet} />

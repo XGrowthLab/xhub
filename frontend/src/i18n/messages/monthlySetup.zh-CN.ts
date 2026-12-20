@@ -89,7 +89,7 @@ export const monthlySetup = {
   reuse: "复用模板",
   visibleScope: "授权范围内的成员",
   chooseScope: "查看已授权的组织",
-  openPlans: "前往方案管理",
+  openPlans: "前往预算管理",
   backMine: "查看我的填报",
   unavailablePlan: "未找到该方案，或你没有查看权限。",
   managePlans: "创建、发布方案，查看员工的选择和发放结果。",
