@@ -144,6 +144,7 @@ export const monthlySetup = {
   activeScope: "All members ({n} currently)",
   optionPersonal: "Personal quota",
   optionTeam: "Team contribution",
+  optionExtra: "Extra team credits",
   choiceHeading: "Option",
   groupSaved: "Option group saved.",
   audienceSaved: "Participant list saved.",

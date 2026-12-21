@@ -1,5 +1,6 @@
 "use client";
 import { surveyOptions } from "./credit";
+import { grantOption, optionDraft, teamColumn, teamTotal, type OptionDraft } from "./teamExtra";
 import { PresetRemoval } from "./PresetRemoval";
 import { ChoiceName, displayChoices } from "./PlanPresentation";
 import { useState } from "react";
@@ -162,14 +163,15 @@ export function libraryPage(list: Template[], term: string, page: number) {
   return { items: matches.slice(current * 4, current * 4 + 4), count, current };
 }
 
-/** 管理选项时并排核对个人额度与该选项计入团队的金额。spec 是当前组的只读快照。
+/** 管理选项时并排核对个人额度与团队额外可分配额度，历史不足额的组仍标明原计入额。spec 是当前组的只读快照。
  * 未设置团队计入时隐藏整列；金额缺失时不伪装为零，默认项使用单独标签。 */
 function OptionAmounts({ spec }: { spec: Template["spec"] }) {
   const { s, money } = useStudioText();
   const options = spec.options ?? [];
   const codes = displayChoices(options);
   const amounts = options.some((o) => o.amount_usd != null);
-  const team = options.some((o) => o.pool_usd != null);
+  const { label, values } = teamColumn(options);
+  const team = values.some((n) => n != null);
   if (!options.length) return null;
   return (
     <table className="w-full table-fixed mt-2 text-sm text-right tabular-nums">
@@ -185,7 +187,7 @@ function OptionAmounts({ spec }: { spec: Template["spec"] }) {
           )}
           {team && (
             <th scope="col" className="pl-1 font-medium">
-              {s("optionTeam")}
+              {s(label)}
             </th>
           )}
         </tr>
@@ -204,7 +206,7 @@ function OptionAmounts({ spec }: { spec: Template["spec"] }) {
               </span>
             </th>
             {amounts && <td className="pl-1 font-semibold">{o.amount_usd == null ? "—" : money(o.amount_usd)}</td>}
-            {team && <td className="pl-1">{o.pool_usd == null ? "—" : money(o.pool_usd)}</td>}
+            {team && <td className="pl-1">{values[i] == null ? "—" : money(values[i])}</td>}
           </tr>
         ))}
       </tbody>
@@ -221,7 +223,7 @@ export function TemplateLibrary({
   kind,
   survey,
 }: { kind: "plan" | "flow"; survey?: boolean } & Operations) {
-  const { s: translate } = useStudioText(),
+  const { s: translate, money: formatAmount } = useStudioText(),
     plan = kind === "plan";
   const canGrant = covers(org, "cycle.confirm") || org.can_manage_roles;
   const [money, monetary] = useState(canGrant && !survey);
@@ -235,17 +237,17 @@ export function TemplateLibrary({
     [base, pick] = useState<Template>(),
     [name, rename] = useState("");
   const [steps, setSteps] = useState<Step[]>([]),
-    [options, setOptions] = useState<MonthlyOption[]>([]),
+    [options, setOptions] = useState<OptionDraft[]>([]),
     [def, setDefault] = useState("A"),
     [pool, setPool] = useState(false);
   const version = versionFor(list, name, base);
-  /** 保存前复核名称版本与字段；无效数据或接口失败时保留用户的本地输入。 */
+  /** 编辑表单提交时阻止默认跳转；仅发放模式合并个人与团队额外金额，纯收集不发送金额。校验或接口失败时保留输入。 */
   async function saveTemplate(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (invalid || version < 0) return;
     const spec = plan
       ? {
-          options: money ? options.map((o) => ({ ...o, pool_usd: pool ? o.pool_usd : null })) : surveyOptions(options),
+          options: money ? options.map((o) => grantOption(o, pool)) : surveyOptions(options),
           default: def,
         }
       : { steps };
@@ -259,7 +261,7 @@ export function TemplateLibrary({
     };
     if (await send(command)) edit(false);
   }
-  /** 复用现有模板或表单时复制字段，防止修改缓存快照。 */
+  /** 新建或编辑时从模板 t 或表单 source 复制选项；将含个人的团队计入额拆为差额，不改动原快照。 */
   function begin(t?: Template, source?: MonthlyForm) {
     edit(true);
     pick(t);
@@ -271,19 +273,14 @@ export function TemplateLibrary({
     );
     const choices = t?.spec.options ?? source?.options ?? [blankOption("A"), blankOption("B")];
     monetary(canGrant && (t || source ? choices.some((o) => o.amount_usd != null) : !survey));
-    setOptions(choices);
+    setOptions(choices.map(optionDraft));
     setPool(choices[0]?.pool_usd != null);
     setDefault(t?.spec.default ?? source?.default_option_id ?? "A");
   }
   const drafts = forms.filter((f) => f.studio && f.status === "draft" && !f.linked);
   const invalid = plan
     ? !options.some((o) => o.id === def) ||
-      options.some(
-        (o) =>
-          !o.label.trim() ||
-          (money &&
-            (o.amount_usd == null || o.amount_usd < 0 || (pool && (o.pool_usd == null || o.pool_usd < o.amount_usd)))),
-      )
+      options.some((o) => !o.label.trim() || (money && teamTotal(o.amount_usd, pool ? o.extra : 0) == null))
     : steps.some(
         (st) =>
           !st.name.trim() ||
@@ -445,11 +442,14 @@ export function TemplateLibrary({
                 </div>
               )}
               {options.map((o, i) => {
-                /** 仅替换当前选项；数字空值保留为空，避免误设为零。 */
-                const patch = (v: Partial<MonthlyOption>) =>
+                const total = teamTotal(o.amount_usd, o.extra);
+                const negative = o.extra != null && o.extra < 0;
+                const exceeds = o.extra != null && (o.amount_usd ?? -1) >= 0 && total == null;
+                /** 响应输入事件，只将 v 合并到当前草稿；金额留空时保持空值，避免误发零额度。 */
+                const patch = (v: Partial<OptionDraft>) =>
                   setOptions(options.map((x) => (x.id === o.id ? { ...o, ...v } : x)));
                 return (
-                  <div key={o.id} className="grid gap-3 rounded-xl bg-muted/40 p-3 sm:grid-cols-2 lg:grid-cols-3">
+                  <div key={o.id} className="grid items-start gap-3 rounded-xl bg-muted/40 p-3 sm:grid-cols-2 lg:grid-cols-3">
                     <label className={column}>
                       {translate("label")} {i + 1}
                       <Input required value={o.label} onChange={(e) => patch({ label: e.target.value })} />
@@ -468,22 +468,29 @@ export function TemplateLibrary({
                       </label>
                     )}
                     {money && pool && (
-                      <label className={column}>
-                        {translate("poolAmount")}
-                        <Input
-                          required
-                          type="number"
-                          min={0}
-                          step="any"
-                          value={o.pool_usd ?? ""}
-                          onChange={(e) => patch({ pool_usd: e.target.value === "" ? null : Number(e.target.value) })}
-                        />
-                      </label>
-                    )}
-                    {money && pool && o.pool_usd != null && o.amount_usd != null && o.pool_usd < o.amount_usd && (
-                      <p className="text-sm text-destructive" role="alert">
-                        {translate("credits.poolBelow")}
-                      </p>
+                      <div className="space-y-1">
+                        <label className={column}>
+                          {translate("poolAmount")}
+                          <Input
+                            required
+                            type="number"
+                            min={0}
+                            step="any"
+                            value={o.extra ?? ""}
+                            onChange={(e) => patch({ extra: e.target.value === "" ? null : Number(e.target.value) })}
+                          />
+                        </label>
+                        {total != null && (
+                          <p className="text-xs tabular-nums text-muted-foreground">
+                            {translate("credits.optionTotal", { amount: formatAmount(total) })}
+                          </p>
+                        )}
+                        {(negative || exceeds) && (
+                          <p className="text-sm text-destructive" role="alert">
+                            {translate(negative ? "credits.poolBelow" : "credits.totalExceeded")}
+                          </p>
+                        )}
+                      </div>
                     )}
                     {(["note", "reimbursement_text"] as const)
                       .filter((k) => money || k === "note")

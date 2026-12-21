@@ -12,13 +12,15 @@ import type { MonthlyForm } from "./types";
 
 import { canOpenPools } from "./quotaAccess";
 import { draftRisks } from "./dispatchChecks";
+import { teamColumn } from "./teamExtra";
 /** 以已发布表单或模板快照展示真实选项。金额缺失、金额为零、默认项各自独立，备注和报销要求保留原文。
- * 总览与关联草稿共用；不将报销上限并入网关额度，也不修改表单。
+ * 总览与关联草稿按选项组口径展示团队额外金额，历史不足额组仍显示计入总额；不将报销上限并入网关额度，也不修改表单。
  */
 export function PlanOptions({ options, defaultID }: { options: MonthlyForm["options"]; defaultID?: string }) {
   const { s: translate, money } = useStudioText();
   const { t } = useI18n();
   const labels = displayChoices(options);
+  const team = teamColumn(options);
   const showAmounts = options.some((o) => o.amount_usd != null);
   // 简短问卷保持紧凑。若有金额或说明，整组选项采用相同宽度，便于比较。
   const hasDetails = options.some((o) => {
@@ -43,10 +45,10 @@ export function PlanOptions({ options, defaultID }: { options: MonthlyForm["opti
           {showAmounts && (
             <span className="font-semibold tabular-nums">{o.amount_usd == null ? "—" : money(o.amount_usd)}</span>
           )}
-          {o.pool_usd != null && (
+          {team.values[index] != null && (
             <span className="col-span-2 flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
-              {translate("credits.teamIncome")}
-              <span className="font-medium tabular-nums text-foreground">{money(o.pool_usd)}</span>
+              {translate(team.label)}
+              <span className="font-medium tabular-nums text-foreground">{money(team.values[index])}</span>
             </span>
           )}
           {(o.note || o.reimbursement_text || o.reimbursement_usd != null) && (

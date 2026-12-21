@@ -3410,10 +3410,12 @@ async function reviseAndRemovePresets(page, roster) {
     .first()
     .waitFor();
   await dialog
-    .getByRole("columnheader", { name: "团队计入额" })
+    .getByRole("columnheader", { name: "团队额外额度" })
     .first()
     .waitFor();
-  await dialog.getByRole("row", { name: /公司网关.*800.*1,500/ }).waitFor();
+  await dialog.getByRole("row", { name: /公司网关.*800.*500/ }).waitFor();
+  const changed = (await view()).templates.find((t) => t.name === "研发新选项");
+  assert.equal(changed.spec.options[0].pool_usd, 1300, "个人额度改为 800 后，团队额外额度仍为 500");
   await shot(page, "option-groups");
   await remove(dialog, "删除「研发新选项」", "remove_template");
   await button(page, "管理周期").click();

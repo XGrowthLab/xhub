@@ -557,6 +557,67 @@ module.exports = async function monthlyCredits(env) {
   });
 };
 
+/** 在预算管理中用中英文编辑同一份历史选项组。验证关闭、恢复、零值与错误提示，再通过接口核对合计。
+ * 参数为管理员浏览器和隔离验收工具，返回前恢复原有数值供后续实际发布与扣款；失败由外层清理整库。 */
+async function checkExtraCredits(admin, { button, write, view, shot, ok, plans }) {
+  await button(admin, "English").click();
+  await button(admin, "Manage options").click();
+  const panel = admin.getByRole("dialog", { name: "Manage options", exact: true });
+  await panel.getByRole("searchbox").fill("研发通用");
+  await panel.getByRole("columnheader", { name: "Extra team credits", exact: true }).waitFor();
+  await panel.getByRole("row", { name: /公司网关.*1,000.*500/ }).waitFor();
+  await button(panel, "Edit").click();
+  const toggle = panel.getByRole("checkbox", { name: "Add extra credits for the team to allocate", exact: true });
+  const saved = panel.getByRole("spinbutton", { name: "Extra team credits (USD)", exact: true });
+  assert(await toggle.isChecked(), "原有团队额外发放开关应保持开启");
+  for (const [i, value] of ["500", "1000", "0"].entries()) {
+    assert.equal(await saved.nth(i).inputValue(), value, "旧计入额应扣除个人部分后回显");
+  }
+  await saved.first().fill("-1");
+  await panel.getByRole("alert").getByText("Extra team credits cannot be negative").waitFor();
+  assert(await button(panel, "Save option set").isDisabled(), "负数不允许保存");
+  await saved.first().fill("500");
+  await shot(admin, "team-extra-en");
+  await toggle.uncheck();
+  assert.equal(await saved.count(), 0);
+  await write(admin, button(panel, "Save option set"), "/cycle-studio", "template");
+  await panel.getByRole("searchbox").waitFor();
+  const off = (await view()).templates.find((t) => t.name === "研发通用");
+  assert.deepEqual(off.spec.options.map((o) => o.amount_usd), [1000, 500, 0]);
+  assert(off.spec.options.every((o) => o.pool_usd == null), "关闭后不能提交额外金额");
+  await admin.keyboard.press("Escape");
+  await panel.waitFor({ state: "hidden" });
+  await button(admin, "中文").click();
+  await button(admin, "管理选项").click();
+  const dialog = admin.getByRole("dialog", { name: "管理选项", exact: true });
+  await dialog.getByRole("searchbox").fill("研发通用");
+  await button(dialog, "编辑").click();
+  const enable = dialog.getByRole("checkbox", { name: "额外发放团队可分配额度", exact: true });
+  assert(!(await enable.isChecked()), "关闭额外发放后重新打开应保持关闭");
+  await enable.check();
+  const extra = dialog.getByRole("spinbutton", { name: "团队额外额度（美元）", exact: true });
+  const save = button(dialog, "保存选项组");
+  assert(await save.isDisabled(), "额外金额未填全时不能保存");
+  for (const [i, value] of ["500", "1000", "0"].entries()) await extra.nth(i).fill(value);
+  const personal = dialog.getByRole("spinbutton", { name: "网关额度（美元）", exact: true }).first();
+  await personal.fill("800");
+  assert.equal(await extra.first().inputValue(), "500");
+  await dialog.getByText("个人与团队合计 $1,300", { exact: true }).waitFor();
+  await personal.fill("1000");
+  await shot(admin, "team-extra-zh");
+  await write(admin, save, "/cycle-studio", "template");
+  await dialog.getByRole("searchbox").fill("研发通用");
+  await dialog.getByRole("columnheader", { name: "团队额外额度", exact: true }).waitFor();
+  await dialog.getByRole("row", { name: /网关与报销.*500.*1,000/ }).waitFor();
+  await shot(admin, "team-extra-list");
+  const on = (await view()).templates.find((t) => t.name === "研发通用");
+  assert.deepEqual(on.spec.options.map((o) => o.pool_usd), [1500, 1500, 0], "只在保存时将个人与额外金额合计一次");
+  plans.dev = on.id;
+  await admin.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  ok("中英文管理选项可回显历史差额、取消额外发放、拦截负数和空值，重新保存后额度合计保持不变");
+}
+
 /** 在新月度组织中发布问卷和不同月份的方案，验证任务切换、实名作答、默认、补发及真实网关结算。
  * env 提供隔离浏览器与后台访问器，参与人已在上一阶段获发 120。复用审批人授权与预览检查来验证改选时再次校验。
  * 所有写入仅落入本轮专属测试库，外层负责清理。 */
@@ -609,6 +670,7 @@ async function checkPlans(
   assert.equal(await button(admin, "管理周期").count(), 0);
   await button(admin, "管理人员").waitFor();
   await button(admin, "管理选项").waitFor();
+  await checkExtraCredits(admin, env);
   // 在问卷内创建选项应保留草稿；切换到发放时不得将无金额的问卷当成零额度方案。
   await button(admin, "新建方案").click();
   const modal = admin.getByRole("dialog", { name: "新建方案", exact: true });
@@ -704,7 +766,12 @@ async function checkPlans(
       exact: true,
     });
     await review.waitFor();
-    if (!survey) await review.getByText("达到组织月度预警值").waitFor();
+    if (!survey) {
+      await review.getByText("达到组织月度预警值").waitFor();
+      assert.deepEqual(draft.options.map((o) => o.pool_usd), [1500, 1500, 0], "复用后方案必须沿用正确的合计");
+      await review.getByText("选项预览", { exact: true }).waitFor();
+      await review.getByText("团队额外额度", { exact: true }).first().waitFor();
+    }
     if (mode === month) await shot(admin, "monthly-preview");
     await write(admin, button(review, "确认发布"), "/publish");
     await review.waitFor({ state: "hidden" });

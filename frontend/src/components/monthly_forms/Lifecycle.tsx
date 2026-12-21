@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/dialog";
 import { useStudioText } from "./studio";
 import { MonthDates } from "./CreditMonth";
+import { teamColumn } from "./teamExtra";
 import { monthlyFormState } from "./formState";
 import type { MonthlyForm, MonthlyOrganization } from "./types";
 import { MonthlyErrorNotice } from "./MonthlyControls";
@@ -40,11 +41,13 @@ function PublishDefault({ form }: { form: MonthlyForm }) {
   );
 }
 
-/** 核对发布前可见名单、填报窗口、自动发放时间、未填默认项和员工选项。仅从当前组织后台已授权的成员中交叉筛选，非管理员不会取得全量名单。 */
+/** 发布前按方案快照 form 展示个人和团队额外额度、填报窗口和默认项，纯收集不增加金额栏。
+ * 名单仅取 organization 中已授权成员的交集。组件只读，不改动选项或执行发放。 */
 export function AudiencePreview({ form, organization }: { form: MonthlyForm; organization: MonthlyOrganization }) {
   const { t } = useI18n();
   const { date, money, s } = useStudioText();
   const labels = displayChoices(form.options);
+  const team = teamColumn(form.options);
   const teams = new Set(form.team_ids),
     ids = new Set(form.user_ids);
   const showFullTeam = !ids.size && !form.audience_limited;
@@ -80,7 +83,18 @@ export function AudiencePreview({ form, organization }: { form: MonthlyForm; org
               </span>
             )}
             <div className="text-right tabular-nums">
-              {o.amount_usd != null && money(o.amount_usd)}
+              {o.amount_usd != null && (
+                <div className="flex justify-end gap-2">
+                  {team.values[index] != null && <span className="text-muted-foreground">{s("optionPersonal")}</span>}
+                  <span>{money(o.amount_usd)}</span>
+                </div>
+              )}
+              {team.values[index] != null && (
+                <div className="flex justify-end gap-2">
+                  <span className="text-muted-foreground">{s(team.label)}</span>
+                  <span>{money(team.values[index])}</span>
+                </div>
+              )}
               {o.reimbursement_usd != null && (
                 <p className="text-xs text-muted-foreground">
                   {t("monthlyForms.reimburseDisplay", { amount: money(o.reimbursement_usd) })}

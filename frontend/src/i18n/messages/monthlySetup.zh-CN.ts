@@ -142,6 +142,7 @@ export const monthlySetup = {
   activeScope: "全员（当前 {n} 人）",
   optionPersonal: "个人额度",
   optionTeam: "团队计入额",
+  optionExtra: "团队额外额度",
   choiceHeading: "选项",
   groupSaved: "已保存选项组。",
   audienceSaved: "已保存人员名单。",

@@ -67,13 +67,13 @@ afterEach(() => {
   clients.splice(0).forEach((c) => c.clear());
 });
 
-/** 预览仅取团队与成员交集，关闭须有理由及版本；失败保留输入后可重试。使用真实对话框，统一清理缓存。 */
+/** 预览只展示授权名单，团队额外金额不含个人份额。关闭时校验理由及版本，失败保留输入。真实对话框由公共钩子清理。 */
 it("scopes the preview and requires a reason before closing", async () => {
   api.lifecycle.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({});
   show(
     <>
       <AudiencePreview
-        form={form}
+        form={{ ...form, options: [{ ...form.options[0], pool_usd: 1300 }, form.options[1]] }}
         organization={{
           id: "org",
           name: "Example",
@@ -89,6 +89,10 @@ it("scopes the preview and requires a reason before closing", async () => {
       <LifecycleActions form={form} accessToken="session" now={Date.parse("2098-12-02")} refresh={props.refresh} />
     </>,
   );
+  expect(screen.getByText("Option preview")).toBeVisible();
+  expect(screen.getByText("Extra team credits")).toBeVisible();
+  expect(screen.getByText("$300")).toBeVisible();
+  expect(screen.queryByText("$1,300")).not.toBeInTheDocument();
   expect(screen.queryByText(/Bob/)).not.toBeInTheDocument();
   expect(screen.getByText(/Expected participants.*1/)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Return to draft" })).not.toBeInTheDocument();

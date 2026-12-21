@@ -668,7 +668,7 @@ it("links the latest matching approval flow without carrying the previous form t
   );
 });
 
-/** 方案模板把网关金额、报销说明和计入池金额分开。验证空金额阻止保存、显式零额度可作默认项，新增再删除选项不更改默认项。每例卸载清理。 */
+/** 新建选项组时验证负数和空值拦截、每人合计和零额默认项，报销说明独立保存且删除新增项不影响默认项。每例卸载清理。 */
 it("keeps zero gateway amounts, pool contributions and expense descriptions distinct in a plan", async () => {
   const s = mountTask("plans", {}, "zh-CN");
   fireEvent.click(await screen.findByRole("button", { name: s("newplan") }));
@@ -685,8 +685,15 @@ it("keeps zero gateway amounts, pool contributions and expense descriptions dist
   fireEvent.click(screen.getByLabelText(s("credits.extraTeam")));
   expect(save).toBeDisabled();
   const pools = screen.getAllByLabelText(s("poolAmount"));
-  fireEvent.change(pools[0], { target: { value: "500" } });
   fireEvent.change(pools[1], { target: { value: "0" } });
+  fireEvent.change(pools[0], { target: { value: "-1" } });
+  expect(screen.getByRole("alert")).toHaveTextContent(s("credits.poolBelow"));
+  expect(save).toBeDisabled();
+  fireEvent.change(pools[0], { target: { value: "1000000000000" } });
+  expect(screen.getByRole("alert")).toHaveTextContent(s("credits.totalExceeded"));
+  expect(save).toBeDisabled();
+  fireEvent.change(pools[0], { target: { value: "200" } });
+  expect(screen.getByText(s("credits.optionTotal", { amount: "$500" }))).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: s("addOption") }));
   expect(save).toBeDisabled();
   const remove = screen.getAllByRole("button", { name: s("remove") });
@@ -718,6 +725,27 @@ it("keeps zero gateway amounts, pool contributions and expense descriptions dist
       }),
     ),
   );
+});
+
+/** 用英文界面编辑旧合计，改个人金额应保留团队差额。取消勾选后界面隐藏差额且请求不携带草稿字段，公共钩子清理。 */
+it("keeps the extra stable while editing and clears it when switched off", async () => {
+  const options = [{ id: "A", label: "研发网关", amount_usd: 1000, pool_usd: 1500 }];
+  const s = mountTask("plans", {
+    templates: [{ id: "group", name: "Dev", version: 1, kind: "plan", spec: { default: "A", options } }],
+  });
+  fireEvent.click(await screen.findByRole("button", { name: s("editPreset") }));
+  const checkbox = screen.getByRole("checkbox", { name: "Add extra credits for the team to allocate" });
+  expect(checkbox).toBeChecked();
+  const extra = screen.getByLabelText("Extra team credits (USD)");
+  expect(extra).toHaveValue(500);
+  fireEvent.change(screen.getByLabelText(s("usd")), { target: { value: "800" } });
+  expect(extra).toHaveValue(500);
+  expect(screen.getByText("Personal and team total $1,300")).toBeVisible();
+  fireEvent.click(checkbox);
+  expect(screen.queryByLabelText(s("poolAmount"))).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: s("saveOptions") }));
+  await waitFor(() => expect(api.operate).toHaveBeenCalledTimes(1));
+  expect(api.operate.mock.calls[0][1].spec.options).toEqual([{ ...options[0], amount_usd: 800, pool_usd: null }]);
 });
 
 /** 有改派权但无投票权的管理员不可将请求交回申请人或当前审批人，必须说明原因并提交带版本的替换关系。只发往接口替身，公共钩子清理。 */

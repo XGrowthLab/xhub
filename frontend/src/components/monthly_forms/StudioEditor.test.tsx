@@ -322,9 +322,12 @@ it("updates the library in place and opens the separate option template editor",
   fireEvent.click(screen.getByRole("button", { name: label("optionSet") }));
   const modal = await screen.findByRole("dialog");
   expect(await within(modal).findByRole("button", { name: label("newplan") })).toBeEnabled();
-  // 个人额度与团队计入使用独立列，零金额和默认标记必须可读。
+  // 只展示团队额外获得的份额，不能把含个人的合计当作团队可再次分配的余额。
   expect(within(modal).getByRole("columnheader", { name: label("optionPersonal") })).toBeVisible();
-  expect(within(modal).getByRole("columnheader", { name: label("optionTeam") })).toBeVisible();
+  expect(within(modal).getByRole("columnheader", { name: label("optionExtra") })).toBeVisible();
+  const gateway = within(modal).getByRole("row", { name: /Gateway/ });
+  expect(within(gateway).getByRole("cell", { name: "$100" })).toBeVisible();
+  expect(within(gateway).queryByText("$600")).not.toBeInTheDocument();
   const selected = within(modal).getByRole("row", { name: /Offline/ });
   expect(within(selected).getAllByRole("cell", { name: "$0" })).toHaveLength(2);
   expect(within(selected).getByText(label("def"))).toBeVisible();

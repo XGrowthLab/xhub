@@ -221,7 +221,7 @@ it("separates open surveys from current applications at the exact period boundar
   expect(tasks.period).toBe(current);
   expect(employeeTasks([current], Date.parse(current.period_end)).period).toBeUndefined();
 });
-/** 在无门槛、零额度和未提供金额并存时展示团队方案，切换语言后仍保留原始凭证说明。组件由 afterEach 卸载。 */
+/** 团队方案展示个人额度与团队额外额度，零和未提供金额分开展示，切换语言后保留原始凭证说明。组件由 afterEach 卸载。 */
 it("renders the default, receipts and zero separately from a missing value", async () => {
   render(
     <I18nProvider initialLocale="zh-CN">
@@ -229,6 +229,7 @@ it("renders the default, receipts and zero separately from a missing value", asy
       <PlanOptions
         defaultID="free"
         options={[
+          { id: "paid", label: "Gateway", amount_usd: 1000, pool_usd: 1500 },
           { id: "free", label: "C only", amount_usd: 0, reimbursement_text: "Receipt 原文" },
           { id: "na", label: "No amount", amount_usd: null },
         ]}
@@ -239,6 +240,9 @@ it("renders the default, receipts and zero separately from a missing value", asy
   expect(screen.getByText("$0")).toBeVisible();
   expect(screen.getByText("—")).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "English" }));
+  expect(screen.getByText("Extra team credits")).toBeVisible();
+  expect(screen.getByText("$500")).toBeVisible();
+  expect(screen.queryByText("$1,500")).not.toBeInTheDocument();
   expect(screen.getByText(/Receipt 原文/)).toBeVisible();
   expect(screen.queryByText("默认项")).not.toBeInTheDocument();
 });
