@@ -737,7 +737,7 @@ export const monthlyFormsZhCN = {
     selfExcluded: "当前节点不允许申请人自审，请联系管理员更换审批人。",
     noSteps: "审批模板中没有可用节点，请联系管理员添加审批节点。",
     noReviewer: "审批人配置不符合当前流程要求，请联系管理员检查审批节点。",
-    shortPool: "已超过可分配额度 {n}，请先核对基础方案和发放记录。",
+    shortPool: "团队可分配额度不足，请减少金额或申请团队提额。",
     cycle_mismatch: "表单有效期与已保存的下一期不一致，请重新带入周期。",
     cycle_member: "部分成员未纳入下期，请核对团队和周期名单。",
     bridge_busy: "仅支持没有历史周期冲突、消费或在途预留的新成员。",

@@ -56,3 +56,48 @@ func TestCycleStudioTeamProjection(t *testing.T) {
 		}
 	}
 }
+
+// TestBudgetCyclePoolFallback 在独立库写入无方案计入额的个人周期，验证额度池只选本团队仍有效的窗口。
+// 覆盖已停用、同组织其他团队、起止时刻和组织不匹配。关闭会话后由 testDB 统一清理 schema。
+func TestBudgetCyclePoolFallback(t *testing.T) {
+	db := testDB(t)
+	ctx := t.Context()
+	by := Actor{Kind: "master"}
+	org, err := db.CreateOrg(ctx, by, "Pool tests", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	team, err := db.CreateTeam(ctx, by, TeamInput{OrganizationID: org.ID, Name: "Research"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := db.Engine.NewSession()
+	defer s.Close()
+	begin := time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC)
+	end := begin.Add(time.Hour)
+	for _, tc := range []struct {
+		team, status string
+		until        time.Time
+	}{
+		{"other", "active", begin.Add(time.Minute)},
+		{team.ID, "stopped", begin.Add(2 * time.Minute)},
+		{team.ID, "closed", begin.Add(3 * time.Minute)},
+		{team.ID, "active", end},
+	} {
+		id := newID()
+		row := BudgetCyclePeriod{ID: id, OrganizationID: org.ID, UserID: id, TeamID: tc.team, Status: tc.status, StartAt: begin, EndAt: tc.until}
+		if _, err := s.Insert(&row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, when := range []time.Time{begin.Add(-time.Second), begin, end} {
+		p, err := readCyclePool(s, org.ID, team.ID, when)
+		want := when.Equal(begin)
+		if err != nil || p.Active != want || (want && (!p.Start.Equal(begin) || !p.End.Equal(end))) {
+			t.Fatalf("时刻 %s 的团队周期错误，生效=%v 起止=%s/%s 错误=%v", when, p.Active, p.Start, p.End, err)
+		}
+	}
+	if _, err := readCyclePool(s, "other", team.ID, begin); err == nil {
+		t.Fatal("跨组织读取不应返回团队周期")
+	}
+}

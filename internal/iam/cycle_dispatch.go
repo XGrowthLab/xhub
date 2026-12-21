@@ -301,8 +301,8 @@ func dispatchRevision(p BudgetCyclePeriod, policy *BudgetCyclePolicy, f MonthlyF
 	return policy.Revision
 }
 
-// dispatchCommand 在一笔串行事务中重新取行并检查摘要，支持核对默认项、分批确认及失败重试。
-// 已收到的答卷与零预算均显式保留。只收集的表只能核对，永远不产生发放行。
+// dispatchCommand 供工作台在串行事务内按当前授权、命令和业务时间复核旧表快照，返回批次结果。
+// 预检不写额度，确认或重试只执行人工周期。重复或越权请求返回业务错误，写入失败由调用方回滚。
 func dispatchCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time.Time) (StudioResult, error) {
 	out := StudioResult{ID: newID()}
 	if len(in.Tokens) == 0 || len(in.Tokens) > 1000 || !quotaText(in.Reason, 1000, true) {
@@ -467,7 +467,9 @@ func dispatchCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now ti
 		}
 	}
 	if len(run) > 0 {
-		return out, applyCycleRows(s, run, now)
+		// run 只包含已核验的非自动周期。同一人同一时段可能另有自动表，
+		// 此处按人工组执行，避免补确认时改写发放方式并与已生效的自动周期冲突。
+		return out, issuePeriodGroup(s, run, now, true)
 	}
 	return out, nil
 }

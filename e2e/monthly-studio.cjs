@@ -2336,7 +2336,7 @@ async function completeTaskChecks() {
 }
 /** 使用独立本机网关和空白验收库，覆盖员工填写、未填默认、零额度、叠加、只收集与三类审批。
  * 浏览器以真实角色提交，发放等待系统时钟，台账经授权接口读取。双周期生效时核对模板页省略本期且不影响个人扣款。
- * 页面或账单不符时抛错，由外层关闭浏览器，运行者在结束后回收专用库。
+ * 同时验证另一团队配置固定额度不借用首个团队的生效时间。页面或账单不符时抛错，由外层关闭浏览器并回收专用库。
  */
 async function automaticIssueChecks() {
   const { plans, flow } = await seed();
@@ -2857,6 +2857,37 @@ async function automaticIssueChecks() {
   ok(
     "真实等到短期结束，同一把密钥继续使用长期，短期历史和六张发放回执均不重放",
   );
+
+  // 研发长期额度仍有效时，另建空团队预设固定金额。仅在本验收库操作，先核对配置响应，再刷新确认仍未生效。
+  const emptyTeam = (
+    await api("admin", "/team/new", {
+      organization_id: org,
+      team_alias: "未发放团队",
+    })
+  ).team_id;
+  const pendingPool = await pageAs(
+    "admin",
+    "teams?organization_id=" + org + "&pool=" + emptyTeam,
+  );
+  await button(pendingPool, "设置基础方案").click();
+  const poolDialog = pendingPool.getByRole("dialog", { name: /设置基础方案/ });
+  await poolDialog.getByRole("radio", { name: /每期固定/ }).check();
+  await poolDialog.getByLabel("每期基础额度（美元）").fill("400");
+  await poolDialog.getByLabel("变更原因（必填）").fill("仅预设新团队金额");
+  await poolDialog.getByText(/当前团队预算暂不改变/).waitFor();
+  await write(
+    pendingPool,
+    button(poolDialog, "确认变更上限"),
+    "/cycle-studio",
+    "pool_policy",
+  );
+  await poolDialog.waitFor({ state: "hidden" });
+  await pendingPool.reload();
+  await pendingPool.getByText(/已设每期上限 \$400，周期开始后生效/).waitFor();
+  const pendingPolicy = (await view()).pools.find((p) => p.team === emptyTeam);
+  assert.equal(pendingPolicy.fixed, 400);
+  assert.equal(pendingPolicy.active, false);
+  ok("同组织其他团队有生效额度时，新团队的固定额度只保存配置，不提前生效");
 }
 
 /** 将绝对毫秒转成北京时间的编辑控件值。浏览器时区故意不同，不使用本机时区，秒位为零时遵守 datetime-local 规范。 */

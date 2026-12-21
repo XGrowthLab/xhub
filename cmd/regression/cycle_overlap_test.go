@@ -201,3 +201,105 @@ func TestBudgetCycleOverlapUpgradeAndRetry(t *testing.T) {
 		t.Fatalf("旧账被改写 %v", p)
 	}
 }
+
+// TestBudgetCyclePoolWindowIsolation 在同一隔离组织只给研发发布有效方案，财务团队另有累计上限。
+// 调用真实额度池读写接口，确认财务可预设固定额度但不会借用研发的生效时间。用例结束由夹具删除独立 schema。
+func TestBudgetCyclePoolWindowIsolation(t *testing.T) {
+	f := newCycleFixture(t)
+	h := f.h
+	h.ok("POST", "/team/update", f.admin, map[string]any{"team_id": f.peerTeam, "max_budget": 75})
+	const end = "2027-02-19T00:00:00Z"
+	body := manualDraftBody(f, end)
+	h.ok("PUT", "/budget-cycles", f.admin, map[string]any{
+		"organization_id": f.org, "revision": 0, "from_forms": true, "enabled": true, "add_window": true,
+		"schedule":       map[string]any{"day": 0, "hour": 0, "minute": 0, "timezone": "Asia/Shanghai"},
+		"default_budget": 0, "user_ids": []string{}, "overrides": []any{},
+		"manual_start": body["period_start"], "manual_end": end,
+	})
+	form := h.ok("POST", "/monthly-forms", f.admin, body).json()["form"].(map[string]any)
+	h.ok("POST", "/monthly-forms/"+strField(form, "id")+"/publish", f.admin, map[string]any{"revision": form["revision"]})
+	f.setTime("2027-02-16T00:00:00Z")
+	if err := h.db.ReconcileManagedBudgetCycles(t.Context(), f.now()); err != nil {
+		t.Fatal(err)
+	}
+	if p := f.period(f.worker.id, "2027-02-15T00:00:00Z"); p["status"] != "active" {
+		t.Fatalf("研发方案未按期发放 %v", p)
+	}
+	view := h.ok("GET", "/cycle-studio?organization_id="+f.org, f.admin, nil).json()
+	for _, p := range listField(view, "pool_options") {
+		if p["team"] != f.peerTeam {
+			continue
+		}
+		h.ok("POST", "/cycle-studio", f.admin, map[string]any{
+			"receipt": "peer-fixed", "action": "pool_policy", "organization_id": f.org, "team": f.peerTeam, "kind": "fixed",
+			"amount": 400, "version": p["version"], "previous": p["fingerprint"], "reason": "财务首次发放前配置",
+		})
+		team, err := h.db.GetTeam(t.Context(), f.peerTeam)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p["active"] != false || team.BudgetPeriodStart != nil || team.CycleFixed != 400 || team.MaxBudget == nil || *team.MaxBudget != 75 {
+			t.Fatalf("财务团队未领额度，不应沿用研发团队的生效期或覆盖原上限，active=%v，启动时间=%v，固定配置=%v，原上限保留=%v", p["active"], team.BudgetPeriodStart, team.CycleFixed, team.MaxBudget != nil && *team.MaxBudget == 75)
+		}
+		return
+	}
+	t.Fatal("未找到待配置的财务团队")
+}
+
+// TestBudgetCycleMixedConfirmation 在独立库模拟升级前保留的一份人工表，给同一人再发布同起止时间的自动表。
+// 真实路由补确认只能写入人工周期，重复调度后两笔仍各发一次。业务时间与旧版数据由夹具自动清理。
+func TestBudgetCycleMixedConfirmation(t *testing.T) {
+	f := newCycleFixture(t)
+	h := f.h
+	const end = "2027-02-19T00:00:00Z"
+	body := manualDraftBody(f, end)
+	h.ok("PUT", "/budget-cycles", f.admin, map[string]any{
+		"organization_id": f.org, "revision": 0, "from_forms": true, "enabled": true, "add_window": true,
+		"schedule":       map[string]any{"day": 0, "hour": 0, "minute": 0, "timezone": "Asia/Shanghai"},
+		"default_budget": 0, "user_ids": []string{}, "overrides": []any{}, "manual_start": body["period_start"], "manual_end": end,
+	})
+	var oldID string
+	for _, title := range []string{"Legacy", "Automatic"} {
+		body["title"] = title
+		form := h.ok("POST", "/monthly-forms", f.admin, body).json()["form"].(map[string]any)
+		id := strField(form, "id")
+		h.ok("POST", "/monthly-forms/"+id+"/publish", f.admin, map[string]any{"revision": form["revision"]})
+		if title == "Legacy" {
+			oldID = id
+			// 新版不允许发布人工表。只对本测试新建的表还原升级前的发布方式。
+			if _, err := h.db.Engine.Exec("UPDATE monthly_forms SET auto_publisher='' WHERE id=?", id); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	f.setTime("2027-02-16T00:00:00Z")
+	if err := h.db.ReconcileManagedBudgetCycles(t.Context(), f.now()); err != nil {
+		t.Fatal(err)
+	}
+	v := h.ok("GET", "/cycle-studio?organization_id="+f.org, f.admin, nil).json()
+	var token string
+	for _, row := range listField(v, "rows") {
+		if row["form"] == oldID && row["state"] == "waiting" {
+			token = strField(row, "token")
+		}
+	}
+	if token == "" {
+		t.Fatalf("找不到人工待确认的行 %v", v["rows"])
+	}
+	in := map[string]any{"organization_id": f.org, "tokens": []string{token}, "action": "preflight", "receipt": "legacy-preview", "reason": "补发旧表"}
+	h.ok("POST", "/cycle-studio", f.admin, in)
+	in["action"], in["receipt"], in["previous"] = "confirm", "legacy-pay", "legacy-preview"
+	h.ok("POST", "/cycle-studio", f.admin, in)
+	if err := h.db.ReconcileManagedBudgetCycles(t.Context(), f.now()); err != nil {
+		t.Fatal(err)
+	}
+	rows := f.periods(f.admin)
+	if len(rows) != 2 {
+		t.Fatalf("补发后周期数量错误 %v", rows)
+	}
+	for _, p := range rows {
+		if p["status"] != "active" || p["total_budget"] != float64(100) {
+			t.Fatalf("旧人工表不能覆盖同一时段的自动发放 %v", p)
+		}
+	}
+}

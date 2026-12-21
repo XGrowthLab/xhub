@@ -32,6 +32,22 @@ it.each(["en", "zh-CN"] as const)("shows an explicit participant-limit error in 
   expect(screen.getByText(locale === "en" ? "Field: team_ids" : "字段：team_ids")).toBeVisible();
 });
 
+/** 额度不足接口只返回错误类型和字段。验证两种语言均给出解决办法且不显示金额占位符，渲染由 afterEach 清理。 */
+it.each(["en", "zh-CN"] as const)("explains a team shortfall without a missing amount in %s", (locale) => {
+  localStorage.clear();
+  document.cookie = "xhub_locale=; max-age=0; path=/";
+  render(
+    <I18nProvider initialLocale={locale}>
+      <MonthlyErrorNotice
+        error={new ApiError("raw", 409, { error: { code: "budget_cycle_allocation", param: "pool" } })}
+      />
+    </I18nProvider>,
+  );
+  const alert = screen.getByRole("alert");
+  expect(alert).toHaveTextContent(locale === "en" ? /Reduce the amount/ : /减少金额或申请团队提额/);
+  expect(alert).not.toHaveTextContent("{n}");
+});
+
 /** 验证未知错误不会被笼统文案吞掉；参数保留实际失败原因，卸载组件即可清理。 */
 it("keeps an unknown server diagnostic visible", () => {
   render(

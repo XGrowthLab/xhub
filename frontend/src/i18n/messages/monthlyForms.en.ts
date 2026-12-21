@@ -777,8 +777,7 @@ export const monthlyFormsEn = {
     selfExcluded: "This step does not allow self-review. Ask an administrator to change the reviewer.",
     noSteps: "This template has no approval steps. Ask an administrator to add one.",
     noReviewer: "The reviewers do not meet the workflow requirements. Ask an administrator to check the steps.",
-    shortPool:
-      "The team has insufficient funds. Reduce the amount or ask the team lead to request a higher limit for this period.",
+    shortPool: "The team has insufficient funds. Reduce the amount or request more team funds.",
     cycle_mismatch: "The effective dates differ from the saved next cycle. Import it again.",
     cycle_member: "Some participants are not enrolled. Check team membership and the next cycle.",
     bridge_busy: "Only first-time members without overlapping periods, spending or pending holds can start early.",

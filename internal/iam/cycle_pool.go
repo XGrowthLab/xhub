@@ -32,7 +32,8 @@ type CyclePool struct {
 	End         time.Time    `json:"end"`
 }
 
-// readCyclePool 以实际生效选项和个人周期为依据，使用去重周期编号计算本期可支配金额，不重复扣已用和预留。
+// readCyclePool 供额度池展示和保存时校验。按事务内的组织、团队和业务时间读取有效周期，返回按周期去重的额度快照。
+// 仅使用本团队的生效窗口。组织与团队不匹配时返回业务错误，存储故障原样上抛，不在读取时变更账本。
 func readCyclePool(s *xorm.Session, org, team string, now time.Time) (CyclePool, error) {
 	var scope Team
 	if ok, err := s.Where("id=? AND organization_id=?", team, org).Get(&scope); err != nil {
@@ -93,7 +94,10 @@ func readCyclePool(s *xorm.Session, org, team string, now time.Time) (CyclePool,
 	}
 	if p.Count == 0 {
 		var period BudgetCyclePeriod
-		ok, e := s.Where("organization_id=? AND start_at<=? AND end_at>?", org, now, now).Asc("end_at", "start_at").Get(&period)
+		// 未计入额度池的个人周期也能确定窗口，范围与 syncManualPools 一致。
+		// 其他团队的窗口不能触发本团队提前切换上限，已关闭的周期也不再启用。
+		ok, e := s.Where("organization_id=? AND team_id=? AND status IN ('active','blocked') AND start_at<=? AND end_at>?", org, team, now, now).
+			Asc("end_at", "start_at").Get(&period)
 		if e != nil {
 			return p, e
 		}
