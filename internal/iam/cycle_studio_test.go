@@ -60,16 +60,21 @@ func TestStudioValidations(t *testing.T) {
 	if err := validStudioSpec(plan, now); err != nil {
 		t.Fatal(err)
 	}
+	plan.Spec.Default = ""
+	if validStudioSpec(plan, now) == nil {
+		t.Fatal("选项组缺少默认项仍能保存")
+	}
+	plan.Spec.Default = "c"
 	plan.Spec.Options[0].PoolUSD = &zero
 	if validStudioSpec(plan, now) == nil {
 		t.Fatal("部门池未逐项配置时不应生效")
 	}
-	for _, s := range []StudioStep{{Mode: "single", Name: "one"}, {Mode: "all", Name: "two", Reviewers: []string{"a", "a"}}, {Mode: "any", Name: "x", Reviewers: []string{"one"}}, {Name: "one", Mode: "single", Lead: true, Reviewers: []string{"a"}}, {Name: "x", Mode: "single", Lead: true, Threshold: -1}} {
+	for _, s := range []StudioStep{{Mode: "single", Name: "one"}, {Mode: "all", Name: "two", Reviewers: []string{"a", "a"}}, {Mode: "any", Name: "x", Reviewers: []string{"one"}}, {Name: "one", Mode: "single", Lead: true, Reviewers: []string{"a"}}, {Name: "x", Mode: "invalid", Lead: true}} {
 		if validStudioSteps([]StudioStep{s}) == nil {
 			t.Fatalf("错误节点通过 %v", s)
 		}
 	}
-	if validStudioSteps([]StudioStep{{Name: "one", Mode: "single", Lead: true, Notify: "finish"}}) != nil {
+	if validStudioSteps([]StudioStep{{Name: "one", Mode: "single", Lead: true}}) != nil {
 		t.Fatal("有效节点被拒")
 	}
 	yesterday := time.Now().Add(-time.Hour)
@@ -110,5 +115,34 @@ func TestStudioReassignment(t *testing.T) {
 	ticket.Payload.Votes = []StudioVote{{Action: "approve", Principal: "a"}}
 	if _, err := reviewerChanges(StudioCommand{Previous: "a", Option: "x"}, ticket); err == nil {
 		t.Fatal("允许改派已投票席位")
+	}
+}
+
+// TestBudgetCycleDispatchTokenBounds 在没有待确认旧表的独立库校验补确认的数量上限与过期快照。
+// 合法数量进入行版本校验，空集合和超上限应在发放前被拒绝，均不产生发放记录。会话与测试库在结束时关闭并清理。
+func TestBudgetCycleDispatchTokenBounds(t *testing.T) {
+	db := testDB(t)
+	s := db.Engine.NewSession()
+	defer s.Close()
+	a := &monthlyAccess{Admin: true, OrganizationID: "isolated", UserID: "operator"}
+	for _, tc := range []struct {
+		count       int
+		code, field string
+	}{
+		{0, "monthly_invalid", "tokens"}, {1, "monthly_conflict", "revision"},
+		{1000, "monthly_conflict", "revision"}, {1001, "monthly_invalid", "tokens"},
+	} {
+		in := StudioCommand{Org: a.OrganizationID, Action: "confirm", Reason: "Confirm old plan", Tokens: make([]string, tc.count)}
+		for i := range in.Tokens {
+			in.Tokens[i] = "missing"
+		}
+		result, err := dispatchCommand(s, a, in, time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC))
+		e, ok := err.(*MonthlyError)
+		if !ok || e.Code != tc.code || e.Field != tc.field || result.Count != 0 {
+			t.Fatalf("补确认 %d 项应拒绝并保留原发放，得到 %v，处理 %d 项", tc.count, err, result.Count)
+		}
+	}
+	if n, err := s.Count(new(CycleDispatch)); err != nil || n != 0 {
+		t.Fatalf("无效补确认不应产生发放记录，记录数=%d 错误=%v", n, err)
 	}
 }

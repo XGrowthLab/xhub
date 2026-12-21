@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { poolPreview, poolPoints, type PoolSample } from "./PoolDashboard";
+import { poolSettingChange, poolMode, raiseBlock, poolPreview, poolPoints, type PoolSample } from "./PoolDashboard";
 import { deliveryProof, draftRisks, poolRisks, retainedHeight } from "./dispatchChecks";
 import type { Dispatch, Workspace } from "./studio";
 import type { MonthlyForm } from "./types";
@@ -28,6 +28,10 @@ it("compares each source with committed quota", () => {
   expect(poolPreview(pool, "plan", "").limit).toBe(650);
   expect(poolPreview(pool, "cumulative", "").limit).toBe(1300);
   expect(poolPreview({ ...pool, original: undefined }, "cumulative", "").limit).toBeNull();
+  expect(poolPreview(pool, "cumulative", "0", false)).toMatchObject({ limit: 0, invalid: false });
+  expect(poolPreview(pool, "cumulative", "900", true).limit).toBeNull();
+  expect(poolPreview(pool, "cumulative", "", false).invalid).toBe(true);
+  expect(poolPreview(pool, "cumulative", "-1", false).invalid).toBe(true);
   for (const x of ["", " ", "-1", "NaN", "Infinity", "1e13"]) expect(poolPreview(pool, "fixed", x).invalid).toBe(true);
 });
 
@@ -112,4 +116,44 @@ it("keeps only the visible part of the board when filtering", () => {
   expect(retainedHeight("all", { top: 1000, height: 300 }, 980)).toBe(0);
   expect(retainedHeight("", { top: 10, height: 300 }, 980)).toBe(0);
   expect(retainedHeight("waiting", undefined, 980)).toBe(0);
+});
+
+/** 验证团队来源和提额状态独立于组织其他团队的周期。只用额度快照，零余额不等于没有生效选项，测试无副作用。 */
+it("distinguishes an empty pool from a plan with a zero contribution", () => {
+  const empty = { ...pool, count: 0, mode: "", active: true, limit: 0, assigned: 0, used: 0, available: 0 };
+  expect(poolMode(empty)).toBe("unset");
+  expect(raiseBlock(empty)).toBe("raiseNoPlan");
+  expect(raiseBlock({ ...empty, mode: "cumulative", count: 1 })).toBe("raiseCumulative");
+  expect(poolMode({ ...empty, count: 1 })).toBe("plan");
+  expect(raiseBlock({ ...empty, count: 1 })).toBe("");
+  expect(raiseBlock(pool)).toBe("");
+});
+
+/** 校验仅授权提额的最小接口结构。允许申请、累计来源及未知错误分别测试，未知状态默认不能提交，内存数据无需清理。 */
+it("keeps unavailable request targets blocked without account snapshots", () => {
+  const target = { team: "rd", name: "Engineering", request_block: "" };
+  expect(raiseBlock(target)).toBe("");
+  expect(raiseBlock({ ...target, request_block: "cumulative" })).toBe("raiseCumulative");
+  expect(raiseBlock({ ...target, request_block: "unknown" })).toBe("raiseNoPlan");
+});
+
+/** 使用固定、累计与未设置三种团队快照，校验未修改、来源更换、清空上限、非法金额和低于已分配的情况。只用内存，无持久化。 */
+it("only enables meaningful pool changes after validating the amounts", () => {
+  expect(poolSettingChange(pool, "fixed", { fixed: "400", ceiling: "", unlimited: true }).inactive).toBe(true);
+  expect(poolSettingChange(pool, "fixed", { fixed: "300", ceiling: "", unlimited: true }).inactive).toBe(false);
+  expect(poolSettingChange(pool, "fixed", { fixed: "200", ceiling: "", unlimited: true }).inactive).toBe(true);
+  expect(poolSettingChange(pool, "fixed", { fixed: "-1", ceiling: "", unlimited: true }).inactive).toBe(true);
+  expect(poolSettingChange(pool, "plan", { fixed: "", ceiling: "", unlimited: true })).toMatchObject({
+    editAmount: false,
+    inactive: false,
+  });
+  const lifetime = { ...pool, mode: "cumulative" };
+  expect(poolSettingChange(lifetime, "cumulative", { fixed: "", ceiling: "1300", unlimited: false }).inactive).toBe(
+    true,
+  );
+  expect(poolSettingChange(lifetime, "cumulative", { fixed: "", ceiling: "1300", unlimited: true })).toMatchObject({
+    inactive: false,
+    result: { limit: null },
+  });
+  expect(poolSettingChange(pool, "unset", { fixed: "", ceiling: "", unlimited: false }).inactive).toBe(true);
 });

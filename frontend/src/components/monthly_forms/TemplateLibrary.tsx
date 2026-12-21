@@ -1,4 +1,8 @@
 "use client";
+import { surveyOptions } from "./credit";
+import { grantOption, optionDraft, teamColumn, teamTotal, type OptionDraft } from "./teamExtra";
+import { PresetRemoval } from "./PresetRemoval";
+import { ChoiceName, displayChoices } from "./PlanPresentation";
 import { useState } from "react";
 import { Layers, Route, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -7,8 +11,10 @@ import { MonthlySelect } from "./MonthlyControls";
 import { FlowDifference } from "./FlowDifference";
 import {
   useStudioText,
+  covers,
   latestTemplates,
   reviewerNames,
+  reviewerKind,
   versionFor,
   box,
   column,
@@ -26,10 +32,6 @@ function blankStep(): Step {
     mode: "single",
     lead: false,
     reviewers: [],
-    cc: [],
-    notify: "",
-    threshold: 0,
-    reimbursement: false,
   };
 }
 /** 生成独立选项对象，未决定的池规则保持关闭，不能以 0 冒充未配置。 */
@@ -59,7 +61,7 @@ function People({
       <Input
         type="search"
         placeholder={translate("find")}
-        aria-label={label + " · " + translate("find")}
+        aria-label={translate("credits.reviewerSearch", { label })}
         value={query}
         onChange={(e) => setQuery(e.target.value)}
       />
@@ -79,8 +81,9 @@ function People({
               />
               <span className="grid min-w-0 flex-1 break-words">
                 {m.name}{" "}
-                <small className="truncate text-muted-foreground" title={m.email}>
-                  {org.teams.find((t) => t.id === m.team_id)?.name} · {m.email}
+                <small className="flex flex-wrap gap-x-2 text-muted-foreground" title={m.email}>
+                  <span>{org.teams.find((t) => t.id === m.team_id)?.name}</span>
+                  <span className="truncate">{m.email}</span>
                 </small>
               </span>
             </label>
@@ -89,7 +92,7 @@ function People({
     </div>
   );
 }
-/** 编辑节点顺序、分支、抄送与决策方式，保存动作只创建新版本，不影响已提交单据。 */
+/** 编辑节点名称、审批人与通过方式，保存动作只创建新版本，不影响已提交单据。 */
 function StepEditor({
   step,
   org,
@@ -118,72 +121,30 @@ function StepEditor({
           </MonthlySelect>
         </label>
         <label className={column}>
-          {translate("threshold")}
-          <Input
-            type="number"
-            min={0}
-            step="any"
-            value={step.threshold}
-            onChange={(e) => onEdit({ threshold: Number(e.target.value) })}
-          />
-        </label>
-        <label className={column}>
-          {translate("approvalCondition")}
+          {translate("credits.assignee")}
           <MonthlySelect
-            value={step.reimbursement ? "expense" : "always"}
-            onChange={(e) => onEdit({ reimbursement: e.target.value === "expense" })}
+            value={reviewerKind(step)}
+            onChange={(e) =>
+              onEdit({ org_admin: e.target.value === "org", lead: e.target.value === "team", reviewers: [] })
+            }
           >
-            <option value="always">{translate("allRequests")}</option>
-            <option value="expense">{translate("expenseOnly")}</option>
-          </MonthlySelect>
-        </label>
-        {step.reimbursement && (
-          <p className="text-xs text-amber-800 dark:text-amber-300 md:col-span-2">{translate("expenseHint")}</p>
-        )}
-        <label>
-          <input
-            type="checkbox"
-            checked={step.lead}
-            onChange={(e) => onEdit({ lead: e.target.checked, reviewers: [] })}
-          />{" "}
-          {translate("lead")}
-        </label>
-        <label className={column}>
-          {translate("notify")}
-          <MonthlySelect
-            value={step.notify || ""}
-            onChange={(e) => onEdit({ notify: e.target.value, ...(!e.target.value ? { cc: [] } : {}) })}
-          >
-            <option value="">{translate("noCopy")}</option>
-            {["submit", "enter", "finish"].map((id) => (
-              <option key={id} value={id}>
-                {translate("at_" + id)}
-              </option>
-            ))}
+            <option value="named">{translate("credits.named")}</option>
+            <option value="team">{translate("credits.lead")}</option>
+            <option value="org">{translate("credits.orgAdmin")}</option>
           </MonthlySelect>
         </label>
       </div>
-      {step.lead && (
-        <p className="rounded-lg bg-amber-500/10 text-amber-900 dark:text-amber-200 text-sm p-3">
-          {translate(step.mode === "single" ? "leadSingle" : "leadMany")}
-        </p>
+      {(step.lead || step.org_admin) && step.mode !== "single" && (
+        <p className="text-sm text-muted-foreground">{translate("credits.multiReview")}</p>
       )}
-      <div className={"grid gap-3 " + (!step.lead && step.notify ? "md:grid-cols-2" : "")}>
-        {!step.lead && (
+      <div className="grid gap-3">
+        {!step.lead && !step.org_admin && (
           <People
             label={translate("reviewers")}
             org={org}
             ids={step.reviewers ?? []}
             select={(reviewers) => onEdit({ reviewers })}
           />
-        )}
-        {step.notify && (
-          <div className="space-y-2">
-            <People label={translate("cc")} org={org} ids={step.cc ?? []} select={(cc) => onEdit({ cc })} />
-            {!step.cc?.length && (
-              <p className="text-xs text-amber-800 dark:text-amber-300">{translate("chooseCopy")}</p>
-            )}
-          </div>
         )}
       </div>
     </>
@@ -202,11 +163,73 @@ export function libraryPage(list: Template[], term: string, page: number) {
   return { items: matches.slice(current * 4, current * 4 + 4), count, current };
 }
 
-/** 编辑可复制方案或审批模板。模板只保存字段和配置，需通过关联面板显式采用版本。 */
-export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan" | "flow" } & Operations) {
-  const { s: translate, money } = useStudioText(),
+/** 管理选项时并排核对个人额度与团队额外可分配额度，历史不足额的组仍标明原计入额。spec 是当前组的只读快照。
+ * 未设置团队计入时隐藏整列；金额缺失时不伪装为零，默认项使用单独标签。 */
+function OptionAmounts({ spec }: { spec: Template["spec"] }) {
+  const { s, money } = useStudioText();
+  const options = spec.options ?? [];
+  const codes = displayChoices(options);
+  const amounts = options.some((o) => o.amount_usd != null);
+  const { label, values } = teamColumn(options);
+  const team = values.some((n) => n != null);
+  if (!options.length) return null;
+  return (
+    <table className="w-full table-fixed mt-2 text-sm text-right tabular-nums">
+      <thead className="text-muted-foreground text-xs">
+        <tr>
+          <th scope="col" className="py-2 text-left w-[46%] font-medium">
+            {s("choiceHeading")}
+          </th>
+          {amounts && (
+            <th scope="col" className="pl-1 font-medium">
+              {s("optionPersonal")}
+            </th>
+          )}
+          {team && (
+            <th scope="col" className="pl-1 font-medium">
+              {s(label)}
+            </th>
+          )}
+        </tr>
+      </thead>
+      <tbody>
+        {options.map((o, i) => (
+          <tr key={o.id} className="border-t border-border/60 [overflow-wrap:anywhere]">
+            <th scope="row" className="py-2 text-left">
+              <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                <ChoiceName choice={codes[i]} />
+                {o.id === spec.default && (
+                  <span className="rounded-md px-1.5 py-0.5 bg-emerald-500/10 text-xs font-medium text-emerald-800 dark:text-emerald-300">
+                    {s("def")}
+                  </span>
+                )}
+              </span>
+            </th>
+            {amounts && <td className="pl-1 font-semibold">{o.amount_usd == null ? "—" : money(o.amount_usd)}</td>}
+            {team && <td className="pl-1">{values[i] == null ? "—" : money(values[i])}</td>}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+/** 通过当前组织和已授权名单编辑选项或审批流程，提交失败保留输入。变更不改动既有方案和已提交的申请。 */
+export function TemplateLibrary({
+  org,
+  data,
+  send,
+  forms,
+  kind,
+  survey,
+}: { kind: "plan" | "flow"; survey?: boolean } & Operations) {
+  const { s: translate, money: formatAmount } = useStudioText(),
     plan = kind === "plan";
-  const list = latestTemplates(data.templates, kind);
+  const canGrant = covers(org, "cycle.confirm") || org.can_manage_roles;
+  const [money, monetary] = useState(canGrant && !survey);
+  const list = latestTemplates(data.templates, kind).filter(
+    (item) => !plan || canGrant || item.spec.options?.every((o) => o.amount_usd == null),
+  );
   const [term, search] = useState(""),
     [page, move] = useState(0);
   const slice = libraryPage(list, term, page);
@@ -214,22 +237,31 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
     [base, pick] = useState<Template>(),
     [name, rename] = useState("");
   const [steps, setSteps] = useState<Step[]>([]),
-    [options, setOptions] = useState<MonthlyOption[]>([]),
+    [options, setOptions] = useState<OptionDraft[]>([]),
     [def, setDefault] = useState("A"),
     [pool, setPool] = useState(false);
   const version = versionFor(list, name, base);
-  const [trial, setTrial] = useState("0"),
-    [expense, setExpense] = useState(false);
-  /** 保存前复核名称版本与字段；无效数据或接口失败时保留用户的本地输入。 */
+  /** 编辑表单提交时阻止默认跳转；仅发放模式合并个人与团队额外金额，纯收集不发送金额。校验或接口失败时保留输入。 */
   async function saveTemplate(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (invalid || version < 0) return;
     const spec = plan
-      ? { options: options.map((o) => ({ ...o, pool_usd: pool ? o.pool_usd : null })), default: def }
+      ? {
+          options: money ? options.map((o) => grantOption(o, pool)) : surveyOptions(options),
+          default: def,
+        }
       : { steps };
-    if (await send({ action: "template", kind, version, name, spec })) edit(false);
+    const command = {
+      action: "template",
+      kind,
+      version,
+      name: name.trim(),
+      spec,
+      ...(plan && base ? { id: base.id, version: base.version } : {}),
+    };
+    if (await send(command)) edit(false);
   }
-  /** 复用现有模板或表单时复制字段，防止修改缓存快照。 */
+  /** 新建或编辑时从模板 t 或表单 source 复制选项；将含个人的团队计入额拆为差额，不改动原快照。 */
   function begin(t?: Template, source?: MonthlyForm) {
     edit(true);
     pick(t);
@@ -237,38 +269,39 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
     setSteps(
       t?.spec.steps?.map((step) => ({
         ...step,
-        notify: step.cc?.length ? step.notify || "enter" : "",
-        cc: step.cc ?? [],
       })) ?? [blankStep()],
     );
     const choices = t?.spec.options ?? source?.options ?? [blankOption("A"), blankOption("B")];
-    setOptions(choices);
+    monetary(canGrant && (t || source ? choices.some((o) => o.amount_usd != null) : !survey));
+    setOptions(choices.map(optionDraft));
     setPool(choices[0]?.pool_usd != null);
     setDefault(t?.spec.default ?? source?.default_option_id ?? "A");
   }
   const drafts = forms.filter((f) => f.studio && f.status === "draft" && !f.linked);
   const invalid = plan
-    ? options.some((o) => !o.label.trim() || o.amount_usd == null || (pool && o.pool_usd == null))
+    ? !options.some((o) => o.id === def) ||
+      options.some((o) => !o.label.trim() || (money && teamTotal(o.amount_usd, pool ? o.extra : 0) == null))
     : steps.some(
         (st) =>
           !st.name.trim() ||
-          (!!st.notify && !st.cc?.length) ||
-          (!st.lead && (st.mode === "single" ? st.reviewers.length !== 1 : st.reviewers.length < 2)),
+          (!st.lead && !st.org_admin && (st.mode === "single" ? st.reviewers.length !== 1 : st.reviewers.length < 2)),
       );
   return (
     <section className={box}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="flex items-center gap-2 text-base font-semibold">
           {plan ? <Layers size={19} className="text-primary" /> : <Route size={19} className="text-primary" />}
-          {translate(plan ? "planLibrary" : "flowStepOne")}
+          {translate(plan ? "savedOptions" : "flowStepOne")}
           <span className="text-xs text-muted-foreground">{list.length}</span>
         </h3>
-        <Button variant="outline" onClick={() => begin()}>
-          <Plus size={16} />
-          {translate("new" + kind)}
-        </Button>
+        {!editing && (
+          <Button variant={plan ? "default" : "outline"} size="sm" onClick={() => begin()}>
+            <Plus size={16} />
+            {translate("new" + kind)}
+          </Button>
+        )}
       </div>
-      <p className={hint}>{translate(kind + "Tip")}</p>
+      {!plan && <p className={hint}>{translate("flowTip")}</p>}
       {plan && drafts.length > 0 && (
         <label className={column}>
           {translate("import")}
@@ -334,28 +367,30 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
             {slice.items.map((t) => (
               <div key={t.id} className="min-w-0 rounded-xl border bg-muted/15 p-3">
                 <div className="flex items-center gap-2">
-                  <b className="min-w-0 flex-1 break-words">
-                    {plan ? translate("versionLabel", { name: t.name, version: t.version }) : t.name}
-                  </b>
-                  <Button size="sm" variant="ghost" onClick={() => begin(t)}>
-                    {translate(plan ? "copy" : "editFlow")}
+                  <b className="min-w-0 flex-1 break-words">{t.name}</b>
+                  <Button size="sm" variant={plan ? "outline" : "ghost"} onClick={() => begin(t)}>
+                    {translate(plan ? "editPreset" : "editFlow")}
                   </Button>
+                  {plan && (
+                    <PresetRemoval
+                      name={t.name}
+                      remove={() => {
+                        const deletion = { action: "remove_template", kind: "plan", id: t.id, version: t.version };
+                        void send(deletion);
+                      }}
+                    />
+                  )}
                 </div>
                 {plan ? (
-                  t.spec.options?.map((o) => (
-                    <p key={o.id} className="flex flex-wrap justify-between gap-1 py-1 text-muted-foreground">
-                      <span>
-                        {o.label} {o.id === t.spec.default && translate("def")}
-                      </span>
-                      <span className="font-medium tabular-nums text-foreground">
-                        {money(o.amount_usd ?? 0)}{" "}
-                        {o.pool_usd != null && " · " + translate("pool") + " " + money(o.pool_usd)}
-                      </span>
-                    </p>
-                  ))
+                  <OptionAmounts spec={t.spec} />
                 ) : (
                   <p className={hint}>
-                    {t.spec.steps?.map((node) => node.name + " · " + translate(node.mode)).join(" → ")}
+                    {t.spec.steps?.map((node, index) => (
+                      <span key={index} className="mt-2 flex flex-wrap items-center gap-2">
+                        <span className="font-medium text-foreground">{node.name}</span>
+                        <span className="rounded-md bg-muted px-2 py-1 text-xs">{translate(node.mode)}</span>
+                      </span>
+                    ))}
                   </p>
                 )}
               </div>
@@ -366,10 +401,10 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
       {editing && (
         <form className="space-y-4 rounded-xl border border-primary/30 p-4" onSubmit={saveTemplate}>
           <label className={column}>
-            {translate("name")}
+            {translate(plan ? "optionName" : "name")}
             <Input required autoFocus value={name} maxLength={80} onChange={(e) => rename(e.target.value)} />
           </label>
-          {base && version >= 0 && (
+          {base && !plan && version >= 0 && (
             <p role="status" className="inline-flex rounded-lg bg-primary/5 text-primary px-3 py-2 text-sm">
               {translate(name.trim() === base.name ? "reviseVersion" : "copyVersion", { n: version + 1 })}
             </p>
@@ -377,53 +412,94 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
           {version < 0 && <p role="alert">{translate("duplicate")}</p>}
           {plan ? (
             <>
-              <label className="mr-5">
-                <input type="radio" checked={!def} onChange={() => setDefault("")} /> {translate("noDef")}
-              </label>
-              <label>
-                <input type="checkbox" checked={pool} onChange={(e) => setPool(e.target.checked)} />{" "}
-                {translate("poolOpt")}
-              </label>
+              {canGrant && (
+                <div
+                  role="group"
+                  aria-label={translate("credits.choicePurpose")}
+                  className="flex flex-wrap gap-1 rounded-xl bg-muted/50 p-1"
+                >
+                  {[false, true].map((flag) => (
+                    <Button
+                      type="button"
+                      key={String(flag)}
+                      variant="ghost"
+                      className="flex-1 aria-pressed:bg-background aria-pressed:text-primary aria-pressed:shadow-sm"
+                      aria-pressed={money === flag}
+                      onClick={() => monetary(flag)}
+                    >
+                      {translate(flag ? "credits.withMoney" : "credits.noMoney")}
+                    </Button>
+                  ))}
+                </div>
+              )}
+              {money && (
+                <div className="flex flex-wrap items-center gap-3 text-sm">
+                  <label className="inline-flex items-center gap-2">
+                    <input type="checkbox" checked={pool} onChange={(e) => setPool(e.target.checked)} />
+                    {translate("credits.extraTeam")}
+                  </label>
+                  {pool && <span className={hint}>{translate("credits.poolHelp")}</span>}
+                </div>
+              )}
               {options.map((o, i) => {
-                /** 仅替换当前选项；数字空值保留为空，避免误设为零。 */
-                const patch = (v: Partial<MonthlyOption>) =>
+                const total = teamTotal(o.amount_usd, o.extra);
+                const negative = o.extra != null && o.extra < 0;
+                const exceeds = o.extra != null && (o.amount_usd ?? -1) >= 0 && total == null;
+                /** 响应输入事件，只将 v 合并到当前草稿；金额留空时保持空值，避免误发零额度。 */
+                const patch = (v: Partial<OptionDraft>) =>
                   setOptions(options.map((x) => (x.id === o.id ? { ...o, ...v } : x)));
                 return (
-                  <div key={o.id} className="grid gap-3 rounded-xl bg-muted/40 p-3 sm:grid-cols-2 lg:grid-cols-3">
+                  <div key={o.id} className="grid items-start gap-3 rounded-xl bg-muted/40 p-3 sm:grid-cols-2 lg:grid-cols-3">
                     <label className={column}>
                       {translate("label")} {i + 1}
                       <Input required value={o.label} onChange={(e) => patch({ label: e.target.value })} />
                     </label>
-                    <label className={column}>
-                      {translate("usd")}
-                      <Input
-                        required
-                        type="number"
-                        min={0}
-                        step="any"
-                        value={o.amount_usd ?? ""}
-                        onChange={(e) => patch({ amount_usd: e.target.value === "" ? null : Number(e.target.value) })}
-                      />
-                    </label>
-                    {pool && (
+                    {money && (
                       <label className={column}>
-                        {translate("poolAmount")}
+                        {translate("usd")}
                         <Input
                           required
                           type="number"
                           min={0}
                           step="any"
-                          value={o.pool_usd ?? ""}
-                          onChange={(e) => patch({ pool_usd: e.target.value === "" ? null : Number(e.target.value) })}
+                          value={o.amount_usd ?? ""}
+                          onChange={(e) => patch({ amount_usd: e.target.value === "" ? null : Number(e.target.value) })}
                         />
                       </label>
                     )}
-                    {(["note", "reimbursement_text"] as const).map((k) => (
-                      <label key={k} className={column}>
-                        {translate(k)}
-                        <Input value={o[k] ?? ""} maxLength={300} onChange={(e) => patch({ [k]: e.target.value })} />
-                      </label>
-                    ))}
+                    {money && pool && (
+                      <div className="space-y-1">
+                        <label className={column}>
+                          {translate("poolAmount")}
+                          <Input
+                            required
+                            type="number"
+                            min={0}
+                            step="any"
+                            value={o.extra ?? ""}
+                            onChange={(e) => patch({ extra: e.target.value === "" ? null : Number(e.target.value) })}
+                          />
+                        </label>
+                        {total != null && (
+                          <p className="text-xs tabular-nums text-muted-foreground">
+                            {translate("credits.optionTotal", { amount: formatAmount(total) })}
+                          </p>
+                        )}
+                        {(negative || exceeds) && (
+                          <p className="text-sm text-destructive" role="alert">
+                            {translate(negative ? "credits.poolBelow" : "credits.totalExceeded")}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                    {(["note", "reimbursement_text"] as const)
+                      .filter((k) => money || k === "note")
+                      .map((k) => (
+                        <label key={k} className={column}>
+                          {translate(k)}
+                          <Input value={o[k] ?? ""} maxLength={300} onChange={(e) => patch({ [k]: e.target.value })} />
+                        </label>
+                      ))}
                     <div className="flex items-center gap-3 self-end">
                       <label>
                         <input
@@ -494,23 +570,14 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
               </Button>
             </>
           )}
-          {!plan && (
-            <FlowPreview
-              org={org}
-              amount={trial}
-              steps={steps}
-              price={setTrial}
-              reimburse={expense}
-              toggle={setExpense}
-            />
-          )}
+          {!plan && <FlowPreview org={org} steps={steps} />}
           {invalid && <p className={hint}>{translate(plan ? "missingChoice" : "missingStep")}</p>}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={() => edit(false)}>
               {translate("cancel")}
             </Button>
             <Button type="submit" disabled={invalid || version < 0 || !name.trim()}>
-              {translate("saveConfig")}
+              {translate(plan ? "saveOptions" : "saveConfig")}
             </Button>
           </div>
         </form>
@@ -519,45 +586,12 @@ export function TemplateLibrary({ org, data, send, forms, kind }: { kind: "plan"
     </section>
   );
 }
-/** 按照增加额及报销变化试算有效节点；这里只预览，不改变版本和引用关系。 */
-export function previewSteps(steps: Step[], amount: number, reimburse: boolean) {
-  return steps.filter((step) => (!step.threshold || amount >= step.threshold) && (!step.reimbursement || reimburse));
-}
-/** 编辑或切换流程前查看条件路径和抄送时点；人员资格由后端提交时核定。 */
-function FlowPreview({
-  org,
-  steps,
-  amount,
-  price,
-  reimburse,
-  toggle,
-}: {
-  org: Operations["org"];
-  steps: Step[];
-  amount: string;
-  price: (v: string) => void;
-  reimburse: boolean;
-  toggle: (v: boolean) => void;
-}) {
+/** 按实际执行顺序预览所有节点，输入已选流程与组织名册。提交时由服务器校验人员资格，预览无写操作。 */
+function FlowPreview({ org, steps: visible }: { org: Operations["org"]; steps: Step[] }) {
   const { s: translate } = useStudioText();
-  const visible = previewSteps(steps, Number(amount), reimburse);
   return (
     <div className="space-y-3 rounded-lg bg-muted/40 p-3">
-      <div className="flex flex-wrap items-center gap-4">
-        <b>{translate("flowPreview")}</b>
-        {steps.some((n) => n.threshold > 0) && (
-          <label className="flex flex-wrap items-center gap-2">
-            {translate("flowTrial")}
-            <Input type="number" className="w-28" value={amount} onChange={(e) => price(e.target.value)} />
-          </label>
-        )}
-        {steps.some((n) => n.reimbursement) && (
-          <label>
-            <input type="checkbox" checked={reimburse} onChange={(e) => toggle(e.target.checked)} />{" "}
-            {translate("trialExpense")}
-          </label>
-        )}
-      </div>
+      <b>{translate("flowPreview")}</b>
       <ol className="grid gap-3 sm:grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))]">
         {visible.map((step, i) => (
           <li key={i} className="rounded-xl border bg-card p-4 min-w-0 space-y-3 break-words [overflow-wrap:anywhere]">
@@ -571,36 +605,23 @@ function FlowPreview({
             <div className="space-y-1.5 rounded-lg bg-muted/40 p-3">
               <p className="text-xs text-muted-foreground">{translate("reviewers")}</p>
               <p className="font-semibold">
-                {step.lead
-                  ? translate("lead")
-                  : reviewerNames(org, step.reviewers, translate("hiddenReviewer")) || translate("choose")}
+                {reviewerKind(step) === "named"
+                  ? reviewerNames(org, step.reviewers, translate("hiddenReviewer")) || translate("choose")
+                  : translate(step.org_admin ? "credits.orgAdmin" : "credits.lead")}
               </p>
-              {step.lead && <p className="text-xs text-amber-800 dark:text-amber-300">{translate("leadRequired")}</p>}
+
               {step.mode !== "single" && (
                 <p className="text-xs text-muted-foreground">
                   {translate(step.mode === "all" ? "allTrial" : "anyTrial")}
                 </p>
               )}
             </div>
-            {step.cc?.length ? (
-              <div className="grid gap-1 rounded-lg bg-teal-50 text-teal-900 dark:bg-teal-950/40 dark:text-teal-200 p-3">
-                <span className="text-xs">
-                  {translate("copyWhen", { time: translate("at_" + (step.notify || "enter")) })}
-                </span>
-                <span className="font-medium">{reviewerNames(org, step.cc, translate("hiddenReviewer"))}</span>
-              </div>
-            ) : (
-              <p className="text-xs text-muted-foreground">{translate(step.notify ? "copyPending" : "noCopy")}</p>
-            )}
           </li>
         ))}
       </ol>
-      {visible.some((step) => step.cc?.length > 0) && (
-        <p className="text-xs text-muted-foreground">{translate("ccNoVote")}</p>
+      {!visible.length && (
+        <p className="text-sm font-medium text-amber-800 dark:text-amber-300">{translate("noRoute")}</p>
       )}
-      <p className={visible.length ? hint : "text-sm font-medium text-amber-800 dark:text-amber-300"}>
-        {translate(visible.length ? "flowMemo" : "noRoute")}
-      </p>
     </div>
   );
 }
@@ -612,16 +633,14 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
     [scope, setScope] = useState("org"),
     [template, setTemplate] = useState("");
   const flows = latestTemplates(data.templates, "flow");
-  const [amount, price] = useState("0"),
-    [reimburse, toggle] = useState(false);
   const names: Record<string, string> = { org: translate("org") };
   org.teams.forEach((t) => {
-    names["team:" + t.id] = translate("team") + " · " + t.name;
+    names["team:" + t.id] = translate("credits.teamScope", { team: t.name });
   });
   forms
     .filter((f) => f.studio && !f.voided)
     .forEach((f) => {
-      names["form:" + f.id] = translate("form") + " · " + f.month + " · " + f.title;
+      names["form:" + f.id] = translate("credits.planScope", { title: f.title, month: f.quota_month || f.month });
     });
   const old = data.links.find((l) => l.trigger === kind && l.scope === scope)?.template ?? "";
   /** 切换触发动作时丢弃旧目标，避免误用先前选中的表单和版本。 */
@@ -629,14 +648,10 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
     setKind(value);
     setScope("org");
     setTemplate("");
-    price("0");
-    toggle(false);
   }
-  /** 变更范围或版本时清除之前试填的金额和报销条件，不保存规则。 */
+  /** 选择要预览的审批模板编号，不保存规则。 */
   function previewVersion(id: string) {
     setTemplate(id);
-    price("0");
-    toggle(false);
   }
   /** 从下拉框或已有规则选择范围，撤销旧范围的未保存版本。 */
   function selectScope(value: string) {
@@ -657,12 +672,12 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
         </h3>
         <span className="text-xs text-muted-foreground">{translate("newOnly")}</span>
       </div>
-      <p className={hint}>{translate("flowUse")}</p>
+      <p className={hint}>{translate(data.wallet ? "credits.flowMonthly" : "flowUse")}</p>
       <div className="grid items-end gap-3 md:grid-cols-3">
         <label className={column}>
           {translate("trigger")}
           <MonthlySelect value={kind} onChange={(e) => changeTrigger(e.target.value)}>
-            {["archive", "change", "increase", "department", "batch"].map((k) => (
+            {["increase", "department", "change"].map((k) => (
               <option key={k} value={k}>
                 {translate(k)}
               </option>
@@ -677,7 +692,8 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
                 ([k]) =>
                   !k.startsWith("form:") ||
                   (kind !== "department" &&
-                    forms.some((f) => "form:" + f.id === k && Boolean(f.linked) !== (kind === "archive"))),
+                    (!data.wallet || kind === "change") &&
+                    forms.some((f) => "form:" + f.id === k && f.linked)),
               )
               .map(([k, n]) => (
                 <option key={k} value={k}>
@@ -700,10 +716,9 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
       </div>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-primary/5 px-3 py-2 text-sm">
         <span className="text-muted-foreground">{translate("directLink")}</span>
-        <b>
-          {names[scope] ?? translate("unavailable")} · {translate(kind)}
-        </b>{" "}
-        → <span>{before ? before.name : translate(old ? "unavailable" : fallback)}</span>
+        <span className="rounded-md bg-background px-2 py-1">{names[scope] ?? translate("unavailable")}</span>
+        <span className="rounded-md bg-primary/10 px-2 py-1 font-medium text-primary">{translate(kind)}</span>
+        <strong className="break-words">{before ? before.name : translate(old ? "unavailable" : fallback)}</strong>
       </div>
       {before && after && before.id !== after.id && <FlowDifference org={org} before={before} after={after} />}
       {(after || before) && (
@@ -715,21 +730,15 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
       {flows
         .filter((t) => t.id === (template || old))
         .map((t) => (
-          <FlowPreview
-            org={org}
-            key={t.id}
-            steps={t.spec.steps ?? []}
-            amount={amount}
-            price={price}
-            reimburse={reimburse}
-            toggle={toggle}
-          />
+          <FlowPreview org={org} key={t.id} steps={t.spec.steps ?? []} />
         ))}
       {after && after.id !== old && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
-          <span className="text-sm font-medium">
-            {names[scope] || translate("unavailable")} · {translate(kind)} → {after.name}
-          </span>
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span>{names[scope] || translate("unavailable")}</span>
+            <span className="rounded-md bg-primary/10 px-2 py-1 font-medium text-primary">{translate(kind)}</span>
+            <strong>{after.name}</strong>
+          </div>
           <Button
             disabled={!after || template === old || !names[scope]}
             onClick={() =>

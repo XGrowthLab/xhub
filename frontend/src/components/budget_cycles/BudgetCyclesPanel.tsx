@@ -16,14 +16,15 @@ import BudgetCycleOverview from "./Overview";
 import { formatBudgetCycleDate } from "./state";
 import type { BudgetCyclePolicy, BudgetCycleView } from "./types";
 
-/** 月度填报中的独立额度周期入口；参数为组织、当前用户和会话，不要求存在或发布表单。
- * 个人余额、历史与设置分开显示，导出独立验权，通用上级规则只展示一次。
+/** 在方案详情或本人填报中显示指定组织与会话的额度周期。personal 限制为本人只读模式，缺少用户标识时不展示其他成员或管理功能。
+ * 个人余额、历史与设置分开显示，组织导出独立验权，通用上级规则只展示一次。
  * 设置仅依据预算接口 can_manage 展示，财务表单权限不参与判断；组织/会话纳入查询键以隔离缓存。 */
 export default function BudgetCyclesPanel({
   organizationID,
   currentUserID,
   accessToken,
   task,
+  personal = false,
   canExport = false,
   teamNames = [],
 }: {
@@ -31,6 +32,7 @@ export default function BudgetCyclesPanel({
   currentUserID?: string | null;
   accessToken: string;
   task?: "overview" | "settings";
+  personal?: boolean;
   canExport?: boolean;
   teamNames?: { id: string; name: string }[];
 }) {
@@ -46,7 +48,7 @@ export default function BudgetCyclesPanel({
   };
   const [savedNotice, setSavedNotice] = useState(false);
   const view = query.data;
-  const activeTab = task ?? (view?.can_manage ? tab : "overview");
+  const activeTab = personal ? "overview" : task ?? (view?.can_manage ? tab : "overview");
   /** 保存成功后使用服务器完整视图更新缓存；参数为真实返回值，不把预览当作生效结果，保留成功提示。 */
   const saved = (next: BudgetCycleView) => {
     client.setQueryData(queryKey, next);
@@ -77,7 +79,7 @@ export default function BudgetCyclesPanel({
       )}
       {view && !query.isError && (
         <Tabs className="min-w-0 gap-4" value={activeTab} onValueChange={(value) => navigate(String(value))}>
-          {!task && (
+          {!task && !personal && (
             <MonthlyNavigation
               label={t("budgetCycles.title")}
               actions={
@@ -101,10 +103,12 @@ export default function BudgetCyclesPanel({
               {view.can_manage && <TabsTrigger value="settings">{t("budgetCycles.settings")}</TabsTrigger>}
             </MonthlyNavigation>
           )}
-          {!task && !view.policy?.manual_end && activeTab === "overview" && <RenewalStatus policy={view.policy} />}
-          {["overview", "settings"].includes(activeTab) && <BudgetCycleWarnings codes={view.warnings} />}
+          {!personal && !task && !view.policy?.manual_end && activeTab === "overview" && (
+            <RenewalStatus policy={view.policy} />
+          )}
+          {!personal && ["overview", "settings"].includes(activeTab) && <BudgetCycleWarnings codes={view.warnings} />}
           <TabsContent value="overview" className="space-y-3">
-            {task && (
+            {(task || personal) && (
               <div className="flex justify-end">
                 <Button variant="outline" size="sm" onClick={refresh}>
                   <RefreshCw size={15} />
@@ -117,11 +121,12 @@ export default function BudgetCyclesPanel({
               organizationID={organizationID}
               currentUserID={currentUserID}
               accessToken={accessToken}
-              canExport={canExport}
+              canExport={canExport && !personal}
+              personal={personal}
               onRefresh={refresh}
-              onConfigure={view.can_manage && !task ? () => navigate("settings") : undefined}
+              onConfigure={!personal && view.can_manage && !task ? () => navigate("settings") : undefined}
             />
-            {activeTab === "overview" && (
+            {!personal && activeTab === "overview" && (
               <TeamLimits
                 view={view}
                 currentUserID={currentUserID}
@@ -131,7 +136,7 @@ export default function BudgetCyclesPanel({
               />
             )}
           </TabsContent>
-          {view.can_manage && (
+          {!personal && view.can_manage && (
             <TabsContent value="settings" className="space-y-4">
               {view.policy && (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4">

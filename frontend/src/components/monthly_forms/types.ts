@@ -1,6 +1,8 @@
 export type MonthlyAction =
   | "model.read"
   | "cycle.confirm"
+  | "cycle.read"
+  | "pool.allocate"
   | "pool.request"
   | "pool.read"
   | "entry.verify"
@@ -19,6 +21,7 @@ export type MonthlyAction =
   | "quota.reassign";
 
 export interface MonthlyOrganization {
+  monthly_credits?: boolean;
   id: string;
   name: string;
   permissions: MonthlyAction[];
@@ -27,6 +30,9 @@ export interface MonthlyOrganization {
   members?: { id: string; name: string; email: string; team_id?: string }[];
   can_manage_roles: boolean;
 }
+
+/** 侧栏及目录权限响应。仅含标识、名称、授权动作与范围，成员和团队目录必须进入业务页再加载。 */
+export type QuotaScope = Omit<MonthlyOrganization, "teams" | "members">;
 
 export interface MonthlyOption {
   note?: string;
@@ -39,7 +45,10 @@ export interface MonthlyOption {
 }
 
 export interface MonthlyForm {
+  quota_month?: string;
+  my_entry?: MonthlyEntry | null;
   studio?: boolean;
+  automatic?: boolean;
   preview?: { id: string; name: string; email: string; team_id?: string }[];
   clashes?: { member: string; form?: string }[];
   template_id?: string;
@@ -111,6 +120,8 @@ export const monthlyActions: MonthlyAction[] = [
   "entry.read",
   "entry.verify",
   "cycle.confirm",
+  "cycle.read",
+  "pool.allocate",
   "pool.read",
   "pool.request",
   "workflow.manage",

@@ -7,6 +7,7 @@ import type { ModelBudgetUsage, ModelMaxBudget } from "./ModelMaxBudgetEditor";
 import { useT } from "@/i18n";
 
 export interface Team {
+  cycle_mode?: string;
   team_id: string;
   team_alias: string;
   models: string[];

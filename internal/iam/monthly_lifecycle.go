@@ -12,7 +12,7 @@ import (
 
 // checkLinkedPeriod 在发布时用服务器周期核对表单和真实受众；旧表仍检查固定名单，新表按发布快照登记，不修改配置。
 func checkLinkedPeriod(s *xorm.Session, f *MonthlyForm, members []MonthlyMember, now time.Time) error {
-	p, err := policyForStart(s, f.OrganizationID, f.PeriodStart, now)
+	p, err := policyForStart(s, f.OrganizationID, f.PeriodStart, now, f.PeriodEnd)
 	if err != nil {
 		return err
 	}
@@ -33,9 +33,10 @@ func checkLinkedPeriod(s *xorm.Session, f *MonthlyForm, members []MonthlyMember,
 
 // MonthlyLifecycleInput 为发布者提交的单次状态变更；原因仅写入审计，版本号避免旧页面误操作。
 type MonthlyLifecycleInput struct {
-	Action   string `json:"action"`
-	Revision int64  `json:"revision"`
-	Reason   string `json:"reason"`
+	Action          string `json:"action"`
+	Revision        int64  `json:"revision"`
+	Reason          string `json:"reason"`
+	DefaultOptionID string `json:"default_option_id,omitempty"`
 }
 
 // lifecycleAllowed 根据已读表单、操作与服务器时刻判断是否可变更；截止边界不可重复关闭，作废不得覆盖已生效的联动。
@@ -44,6 +45,9 @@ func lifecycleAllowed(f *MonthlyForm, action string, now time.Time) bool {
 		return false
 	}
 	switch action {
+	case "set_default":
+		// 只为没有默认项、尚未截止的纯问卷补设一次。已发额度与历史统计不会被重新解释。
+		return f.Studio && !f.Linked && f.DefaultOptionID == "" && now.Before(f.ClosesAt)
 	case "withdraw":
 		return now.Before(f.OpensAt)
 	case "close":
@@ -54,7 +58,7 @@ func lifecycleAllowed(f *MonthlyForm, action string, now time.Time) bool {
 	return false
 }
 
-// ChangeMonthlyLifecycle 供已发布表单的管理入口调用，按表单标识、版本及原因撤回、提前截止或作废。
+// ChangeMonthlyLifecycle 供已发布表单的管理入口调用，按表单标识、版本及原因撤回、提前截止、作废或为旧问卷补设默认项。
 // 只有覆盖全部成员的发布者可处理；已有答卷不得撤回，作废留存快照，绝不改已生效额度或账单。
 func (db *DB) ChangeMonthlyLifecycle(ctx context.Context, by Actor, id string, in MonthlyLifecycleInput) (*MonthlyForm, error) {
 	in.Reason = strings.TrimSpace(in.Reason)
@@ -68,6 +72,12 @@ func (db *DB) ChangeMonthlyLifecycle(ctx context.Context, by Actor, id string, i
 		}
 		if (f.Linked && !a.Admin) || !a.covers("form.publish", f) {
 			return monthlyError("monthly_forbidden", "form.publish")
+		}
+		if in.Action == "set_default" && !a.covers("form.write", f) {
+			return monthlyError("monthly_forbidden", "form.write")
+		}
+		if in.Action != "set_default" && in.DefaultOptionID != "" {
+			return monthlyError("monthly_invalid", "default_option_id")
 		}
 		now := time.Now().UTC().Truncate(time.Microsecond)
 		if f.Revision != in.Revision || !lifecycleAllowed(f, in.Action, now) {
@@ -86,6 +96,13 @@ func (db *DB) ChangeMonthlyLifecycle(ctx context.Context, by Actor, id string, i
 		cols := []string{"revision", "updated_at"}
 		previous := f.ClosesAt
 		switch in.Action {
+		case "set_default":
+			// 只更新题目上的兜底项，已填、未填的原始答卷、修改人、时间和版本均不变。
+			if in.DefaultOptionID == "" || !slices.ContainsFunc(f.Options, func(o MonthlyOption) bool { return o.ID == in.DefaultOptionID }) {
+				return monthlyError("monthly_invalid", "default_option_id")
+			}
+			f.DefaultOptionID = in.DefaultOptionID
+			cols = append(cols, "default_option_id")
 		case "withdraw":
 			var count int64
 			if _, err = s.SQL("SELECT count(*) FROM monthly_entries WHERE form_id=? AND (revision<>0 OR source<>'unfilled')", id).Get(&count); err != nil {
@@ -99,7 +116,8 @@ func (db *DB) ChangeMonthlyLifecycle(ctx context.Context, by Actor, id string, i
 			}
 			f.Status = "draft"
 			f.PublishedAt = nil
-			cols = append(cols, "status", "published_at")
+			f.AutoPublisher = ""
+			cols = append(cols, "status", "published_at", "auto_publisher")
 		case "close":
 			f.ClosesAt = now
 			cols = append(cols, "closes_at")
@@ -111,7 +129,11 @@ func (db *DB) ChangeMonthlyLifecycle(ctx context.Context, by Actor, id string, i
 		if _, err = s.ID(id).Cols(cols...).Update(f); err != nil {
 			return err
 		}
-		return writeAudit(s, by, Audit{Action: "monthly.form." + in.Action, ObjectType: "monthly_form", ObjectID: id, Detail: map[string]any{"organization_id": f.OrganizationID, "previous_deadline": previous, "reason": in.Reason, "revision": f.Revision}})
+		detail := map[string]any{"organization_id": f.OrganizationID, "previous_deadline": previous, "reason": in.Reason, "revision": f.Revision}
+		if in.Action == "set_default" {
+			detail["default_option_id"] = f.DefaultOptionID
+		}
+		return writeAudit(s, by, Audit{Action: "monthly.form." + in.Action, ObjectType: "monthly_form", ObjectID: id, Detail: detail})
 	})
 	if err != nil {
 		return nil, err

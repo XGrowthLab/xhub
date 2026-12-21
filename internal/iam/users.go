@@ -176,6 +176,7 @@ type UserInput struct {
 // 返回 *User（*User）：新建的平台账户。成员关系在同一事务里写入。失败时为 nil；error（error）：密码、唯一约束或事务失败。nil 表示账户和成员都已写入。
 // 调用：gateway/identity/handlers.go
 // 测试：activity_http_test.go、authz_test.go、dial_log_test.go
+// 入组时同步追加符合范围的整团队方案，已到期的不追加，名单或额度登记异常时一并回滚。
 func (db *DB) CreateUser(ctx context.Context, by Actor, in UserInput) (*User, error) {
 	if err := ValidateRates(in.RPMLimit, in.TPMLimit); err != nil {
 		return nil, err
@@ -214,6 +215,14 @@ func (db *DB) CreateUser(ctx context.Context, by Actor, in UserInput) (*User, er
 			if err := lockTeam(ctx, s, in.TeamID); err != nil {
 				return err
 			}
+			// 月度额度只能由有权限的发放操作产生，创建账号不能借旧字段增发或设置第二个刷新日期。
+			if in.MaxBudget != nil || (in.BudgetResetDay != nil && *in.BudgetResetDay != 0) {
+				if managed, err := s.Where("id=? AND cycle_mode='monthly'", in.TeamID).Exist(new(Team)); err != nil {
+					return err
+				} else if managed {
+					return monthlyError("budget_cycle_managed", "max_budget")
+				}
+			}
 			role := in.TeamRole
 			if role == "" {
 				role = TeamMember
@@ -234,6 +243,9 @@ func (db *DB) CreateUser(ctx context.Context, by Actor, in UserInput) (*User, er
 			}
 		}
 		if err := validateQuota(s, "user", u.ID); err != nil {
+			return err
+		}
+		if err := db.enrollTeamMember(s, in.TeamID, u.ID); err != nil {
 			return err
 		}
 		out = &u

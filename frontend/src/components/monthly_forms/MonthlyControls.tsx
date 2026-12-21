@@ -6,6 +6,7 @@ import { useT } from "@/i18n";
 import { ApiError, readErrorMessage } from "@/lib/http/client";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { cn } from "@/lib/cva.config";
+import { ReviewPathNotice, reviewFailure } from "./ReviewPathNotice";
 import "./monthly-motion.css";
 
 /** 月度页面统一原生下拉框；参数沿用 select 属性，返回可键盘操作的选择器，只触发调用方传入的值变更。
@@ -16,24 +17,35 @@ export function MonthlySelect({ className, children, ...props }: ComponentProps<
       <select
         {...props}
         className={cn(
-          "h-10 w-full appearance-none rounded-lg border border-input bg-background py-2 pl-3 pr-9 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
+          "h-9 w-full max-w-full appearance-none rounded-md border border-input bg-background py-1.5 pl-3 pr-9 text-sm font-medium text-foreground shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
           className,
         )}
       >
         {children}
       </select>
-      <ChevronDown className="pointer-events-none absolute right-3 top-3 size-4 text-muted-foreground" aria-hidden />
+      <ChevronDown
+        className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground"
+        aria-hidden
+      />
     </div>
   );
 }
 
 /** 将接口错误转为当前语言提示；参数为失败对象，返回错误区或空节点。
- * 月度表单及角色操作调用；已知错误保留字段诊断，未知错误保留后端详情，不隐藏失败。 */
+ * 月度表单及角色操作调用。审批人校验失败时优先展示服务端定位的具体节点，旧接口或不完整诊断显示安全的通用提示。
+ * 其他已知错误保留字段诊断，未知错误保留后端详情。 */
 export function MonthlyErrorNotice({ error }: { error: unknown }) {
   const t = useT();
   if (!error) return null;
-  const body = error instanceof ApiError ? (error.body as { error?: { code?: string; param?: string } }) : undefined;
+  const body =
+    error instanceof ApiError
+      ? (error.body as { error?: { code?: string; param?: string; review_path?: unknown } })
+      : undefined;
   const code = body?.error?.code ?? "";
+  if (body?.error?.review_path) {
+    const result = reviewFailure.safeParse(body.error);
+    if (result.success) return <ReviewPathNotice path={result.data.review_path} />;
+  }
   const suffix = code.replace(/^monthly_/, "");
   const known: Record<string, string> = {
     cycle_member: "cycle_member",
@@ -52,6 +64,18 @@ export function MonthlyErrorNotice({ error }: { error: unknown }) {
     participant_limit: "participant_limit",
     internal: "unknown",
   };
+  // 余额、迁移或过期的错误按本地语言说明业务原因，不向用户显示内部字段、记录编号或他人预留。
+  const creditCodes = [
+    "credit_migration_busy",
+    "credit_insufficient",
+    "credit_change_short",
+    "credit_personal_used",
+    "quota_approval_pending",
+    "quota_approval_stale",
+    "quota_approval_expired",
+    "quota_approval_not_pending",
+  ];
+  const creditError = creditCodes.includes(code);
   const statusMessages: Record<number, string> = { 403: "forbidden", 404: "not_found", 409: "conflict" };
   const fallback = error instanceof ApiError ? statusMessages[error.status] : "";
   const details: Record<string, string> = {
@@ -64,7 +88,8 @@ export function MonthlyErrorNotice({ error }: { error: unknown }) {
     "quota_approval_self_review.reviewers": "selfExcluded",
     "budget_cycle_allocation.pool": "shortPool",
   };
-  const translation = details[code + "." + (body?.error?.param ?? "")] || known[suffix] || fallback;
+  const specific = details[code + "." + (body?.error?.param ?? "")];
+  const translation = creditError ? code : specific || known[suffix] || fallback;
   return (
     <Alert variant="destructive">
       <AlertCircle aria-hidden />
@@ -73,7 +98,7 @@ export function MonthlyErrorNotice({ error }: { error: unknown }) {
         {translation
           ? t(`monthlyForms.errors.${translation}`)
           : readErrorMessage(error) || t("monthlyForms.errors.unknown")}
-        {body?.error?.param && (
+        {!creditError && !specific && body?.error?.param && (
           <p className="mt-1 font-mono text-xs">{t("monthlyForms.errorField", { field: body.error.param })}</p>
         )}
       </AlertDescription>

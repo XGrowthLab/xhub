@@ -1,7 +1,7 @@
 import { draftDatesChanged } from "./TeamPlans";
 import type { MonthlyForm } from "./types";
 import { it, expect } from "vitest";
-import { audienceCopy, draftApprovals } from "./DraftTemplates";
+import { audienceCopy, draftApprovals, planApprovalKinds } from "./DraftTemplates";
 import type { Template, Workspace } from "./studio";
 import { manualPeriodInput, manualWindow } from "../budget_cycles/ManualCycle";
 import type { BudgetCycleView } from "../budget_cycles/types";
@@ -29,14 +29,16 @@ it("sends only matching draft flow changes with their previous version", () => {
       { scope: "form:g", trigger: "batch", template: "two" },
     ],
   } as Workspace;
-  expect(draftApprovals(true, "f", data, { change: "one", archive: "ignore", batch: "two" })).toEqual({
-    batch: { template: "two", previous: "" },
-  });
+  expect(draftApprovals(true, "f", data, { change: "one", archive: "ignore", batch: "two" })).toEqual({});
   expect(draftApprovals(true, "f", data, { change: "" })).toEqual({ change: { template: "", previous: "one" } });
-  expect(draftApprovals(false, "", undefined, { change: "one", archive: "two" })).toEqual({
-    archive: { template: "two", previous: "" },
-  });
+  expect(draftApprovals(false, "", undefined, { change: "one", archive: "two" })).toEqual({});
   expect(draftApprovals(false, "", undefined, {})).toEqual({});
+  const monthly = { ...data, wallet: { month: "2027-01" } } as Workspace;
+  expect(planApprovalKinds(data)).toEqual(["increase", "change"]);
+  expect(planApprovalKinds(monthly)).toEqual(["change"]);
+  expect(draftApprovals(true, "f", monthly, { change: "two", increase: "old" })).toEqual({
+    change: { template: "two", previous: "one" },
+  });
 });
 
 /** 以固定时刻验证北京时间输入不带固定人员，拒绝倒置、回填、非法日期和超长时段，无持久数据。 */
@@ -60,7 +62,7 @@ it("suggests dates without renewing and locks only published future usage", () =
     periods: [{ start_at: "2027-01-01T00:00:00Z", end_at: next }],
     policy: { enabled: true },
   } as BudgetCycleView;
-  const row = { form: "d", title: "Dev", linked: true, start: next };
+  const row = { form: "d", title: "Dev", linked: true, start: next, end };
   const space = { rows: [row, row, { ...row, form: "s", title: "Survey", linked: false }], next, end } as Workspace;
   expect(manualWindow(view, space, now)).toMatchObject({
     legacy: true,

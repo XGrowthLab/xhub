@@ -82,6 +82,8 @@ func (u *User) Admin() bool { return u.Active() && u.Role == RoleAdmin }
 
 // Organization 保存组织当前预算计数、固定重置周期、模型授权上限及元数据；历史用量独立保留，模型范围由平台设置。
 type Organization struct {
+	MonthlyCredits bool    `xorm:"'monthly_credits'" json:"monthly_credits,omitempty"` // 已切换到自然月额度账，原上限不再可编辑。
+	MonthlyWarning float64 `xorm:"'monthly_warning'" json:"-"`                         // 仅向有组织管理权限的工作区展示。
 	// 固定时间周期及下一次重置；未启用时为空。Spend 是当前组织预算已用额，历史明细与日用量独立保留。
 	BudgetDuration string     `xorm:"'budget_duration'" json:"budget_duration"`
 	BudgetResetAt  *time.Time `xorm:"'budget_reset_at'" json:"budget_reset_at"`

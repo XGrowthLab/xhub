@@ -123,6 +123,9 @@ export default function MonthlyEntries({
     setInvalid("");
   };
 
+  const legacyHint = form.linked ? "verifyAgain" : "correctArchive";
+  const closedHint = form.automatic ? "autoCorrection" : legacyHint;
+  const correctionHint = closed ? closedHint : "whileOpen";
   const correcting = ops && editing && editing.source !== "unfilled";
   const unchanged = !!correcting && option === editing?.option_id;
   return (
@@ -295,9 +298,7 @@ export default function MonthlyEntries({
               </DialogTitle>
               <DialogDescription>
                 {t("monthlyForms.reasonHint")}
-                {form.studio
-                  ? s(form.linked ? "verifyAgain" : "correctArchive")
-                  : form.linked && t("monthlyForms.benefits.correction")}
+                {form.studio ? s(correctionHint) : form.linked && t("monthlyForms.benefits.correction")}
               </DialogDescription>
             </DialogHeader>
             <MonthlyErrorNotice error={error} />

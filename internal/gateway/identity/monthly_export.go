@@ -74,7 +74,7 @@ func writeMonthlyWorkbook(w http.ResponseWriter, r *http.Request, report *iam.Mo
 }
 
 // monthlyWorkbook 将快照身份、选择和用量编码成双语 XLSX；金额以数值保存，题目、姓名等原样写文本。
-// 参数必须已授权；返回完整文件或编码错误，用量中的历史部门与发布时部门分别列出。
+// 参数必须已授权；返回完整文件或编码错误，自然月显示扣款所属团队，历史快照仍列出调用时的部门。
 func monthlyWorkbook(report *iam.MonthlyExport, locale string) ([]byte, error) {
 	t := func(key string) string { return monthlyText(locale, key) }
 	text := exportxlsx.Text
@@ -84,6 +84,11 @@ func monthlyWorkbook(report *iam.MonthlyExport, locale string) ([]byte, error) {
 	if report.Form.Studio {
 		zone = time.FixedZone("Asia/Shanghai", 8*3600)
 	}
+	note, month, usageTeam := "usage_note", "month", "usage_team"
+	monthly := report.Form.QuotaMonth != ""
+	if monthly {
+		note, month, usageTeam = "credit_usage_note", "credit_grant_month", "credit_usage_team"
+	}
 	meta := [][]exportxlsx.Cell{{text(t("field")), text(t("value"))},
 		{text(t("export_id")), text(report.ID)},
 		{text(t("export_version")), number(float64(report.Version))},
@@ -91,15 +96,15 @@ func monthlyWorkbook(report *iam.MonthlyExport, locale string) ([]byte, error) {
 		{text(t("form_id")), text(report.FormID)},
 		{text(t("period_start")), text(report.PeriodStart.In(zone).Format(time.RFC3339))},
 		{text(t("period_end")), text(report.PeriodEnd.In(zone).Format(time.RFC3339))},
-		{text(t("note")), text(t("usage_note"))},
+		{text(t("note")), text(t(note))},
 	}
-	meta = append(meta, []exportxlsx.Cell{text(t("month")), text(report.Form.Month)},
+	meta = append(meta, []exportxlsx.Cell{text(t(month)), text(report.Form.Month)},
 		[]exportxlsx.Cell{text(t("title")), text(report.Form.Title)},
 		[]exportxlsx.Cell{text(t("timezone")), text(report.Form.Timezone)},
 		[]exportxlsx.Cell{text(t("deadline")), text(report.Form.ClosesAt.In(zone).Format(time.RFC3339))})
 	keys := []string{"user_id", "name", "email", "team", "choice", "amount", "status", "updated_at", "reason"}
 	if report.Kind == "usage" {
-		keys = append(keys, "usage_team", "requests", "prompt_tokens", "completion_tokens", "cost")
+		keys = append(keys, usageTeam, "requests", "prompt_tokens", "completion_tokens", "cost")
 	}
 	keys = append(keys, "benefit_reimburse", "benefit_applied", "benefit_base", "benefit_cap", "benefit_time")
 	if report.Form.Studio {
@@ -145,8 +150,10 @@ func monthlyWorkbook(report *iam.MonthlyExport, locale string) ([]byte, error) {
 	}
 	sheets := []exportxlsx.Sheet{{Name: t("metadata"), Rows: meta}, {Name: t(report.Kind), Rows: rows}}
 	if report.CycleReport != nil {
-		sheets[0].Rows = append(sheets[0].Rows, []exportxlsx.Cell{text(t("cycle_allowances")), text(t("cycle_export_note"))})
-		sheets = append(sheets, budgetCycleSheets(report.CycleReport, locale)...)
+		if !monthly {
+			sheets[0].Rows = append(sheets[0].Rows, []exportxlsx.Cell{text(t("cycle_allowances")), text(t("cycle_export_note"))})
+		}
+		sheets = append(sheets, budgetCycleSheets(report.CycleReport, locale, monthly)...)
 	}
 	return exportxlsx.Workbook(sheets)
 }

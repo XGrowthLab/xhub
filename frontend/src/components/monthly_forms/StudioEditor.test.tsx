@@ -129,14 +129,17 @@ it("copies a bundle into a different window, normalizes the approval and submits
   await screen.findByLabelText(label("useBundle"));
   select("useBundle", "preset");
   expect(screen.getByLabelText(label("change"))).toHaveValue("review-next");
-  expect(screen.getByLabelText(label("periodRange"))).toHaveValue(windowA.start);
+  expect(screen.getByLabelText(label("periodRange"))).toHaveValue("");
   const save = screen.getByRole("button", { name: translate("en", "monthlyForms.saveDraft") });
-  select("periodRange", windowB.start);
+  select("periodRange", windowB.start + "|" + windowB.end);
+  expect(screen.getByLabelText(label("formUntil"))).toHaveValue("");
+  expect(save).toBeEnabled();
+  select("formUntil", "2090-02-15T17:30");
   expect(screen.getByText(label("invalidUntil"))).toBeInTheDocument();
   expect(save).toBeDisabled();
   select("formUntil", "2090-03-17T17:30");
   select("applyPeople", "roster");
-  select("batch", "audit");
+  select("increase", "audit");
   fireEvent.change(screen.getByLabelText(translate("en", "monthlyForms.titleField")), {
     target: { value: "研发工具选择" },
   });
@@ -152,7 +155,7 @@ it("copies a bundle into a different window, normalizes the approval and submits
     team_ids: ["dev"],
     user_ids: ["Lee"],
     default_option_id: "B",
-    approvals: { change: { template: "review-next", previous: "" }, batch: { template: "audit", previous: "" } },
+    approvals: { change: { template: "review-next", previous: "" }, increase: { template: "audit", previous: "" } },
   });
   expect(Date.parse(payload.period_start)).toBe(Date.parse(windowB.start));
   expect(Date.parse(payload.draft_until)).toBe(Date.parse("2090-03-17T09:30Z"));
@@ -191,19 +194,19 @@ it("retains the audience receipt for an unchanged retry without saving a form", 
   expect(saved).not.toHaveBeenCalled();
 });
 
-/** 独立收集无需额度授权。取消关联后仅保留归档审批，填报没有生成发放命令，也没有复用旧方案的改选审批。 */
+/** 独立收集无需额度授权。取消关联后无审批，填报没有生成发放命令，也没有复用旧方案的改选审批。 */
 it("clears quota-only approval associations when the draft switches back to a survey", async () => {
   const saved = editor();
   await screen.findByLabelText(label("useBundle"));
   select("useBundle", "preset");
   fireEvent.click(screen.getByLabelText(label("surveyOnly")));
   expect(screen.queryByLabelText(label("batch"))).not.toBeInTheDocument();
-  select("archive", "audit");
+  expect(screen.queryByLabelText(label("archive"))).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: translate("en", "monthlyForms.saveDraft") }));
   await waitFor(() => expect(saved).toHaveBeenCalledOnce());
   const payload = api.saveForm.mock.calls[0][1];
   expect(payload).not.toHaveProperty("plan_id");
-  expect(payload.approvals).toEqual({ archive: { template: "audit", previous: "" } });
+  expect(payload.approvals).toEqual({});
   expect(api.operate).not.toHaveBeenCalled();
 });
 
@@ -211,7 +214,8 @@ it("clears quota-only approval associations when the draft switches back to a su
 it.each(["Spring", "New round"])("saves a reusable bundle independently as %s", async (name) => {
   const saveBlueprint = vi.fn().mockResolvedValue(undefined);
   const saved = editor({ blueprint: bundle, saveBlueprint });
-  await screen.findByLabelText(label("batch"));
+  await screen.findByLabelText(label("change"));
+  expect(screen.queryByLabelText(label("periodRange"))).not.toBeInTheDocument();
   select("bundleName", name);
   fireEvent.click(screen.getByRole("button", { name: label("saveBundle") }));
   const same = name === bundle.name;
@@ -240,7 +244,7 @@ function renderWorkspacePage(organizations: MonthlyOrganization[], permissions =
   render(
     <QueryClientProvider client={client}>
       <I18nProvider initialLocale="en">
-        {permissions ? <Permissions /> : <MonthlyFormsPanel accessToken="local" />}
+        {permissions ? <Permissions /> : <MonthlyFormsPanel area="plans" accessToken="local" />}
       </I18nProvider>
     </QueryClientProvider>,
   );
@@ -273,10 +277,10 @@ it("recovers the bundle list, filters it and returns from an unsaved collection 
   api.studio
     .mockRejectedValueOnce(new Error("Retry"))
     .mockResolvedValue({ ...formWorkspace, templates: [...formWorkspace.templates, expired, survey] });
-  fireEvent.click(await screen.findByRole("tab", { name: label("planLibrary") }));
+  fireEvent.click(await screen.findByRole("button", { name: label("reuse") }));
   fireEvent.click(await screen.findByRole("button", { name: label("refresh") }));
   const query = await screen.findByLabelText(label("findBundle"));
-  expect(screen.getByText(label("expiredWindow"))).toBeInTheDocument();
+  expect(screen.queryByText(label("expiredWindow"))).not.toBeInTheDocument();
   expect(screen.getByText(/Internal only/)).toBeInTheDocument();
   fireEvent.change(query, { target: { value: "No match" } });
   expect(screen.getByText(label("bundleNone"))).toBeInTheDocument();
@@ -288,27 +292,45 @@ it("recovers the bundle list, filters it and returns from an unsaved collection 
   expect(within(dialog).getByDisplayValue("Design survey")).toBeInTheDocument();
   fireEvent.click(within(dialog).getByRole("button", { name: translate("en", "monthlyForms.cancel") }));
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-  expect(screen.getByRole("tab", { name: translate("en", "monthlyForms.collection") })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  expect(screen.getByRole("heading", { name: label("planLibrary") })).toBeInTheDocument();
   expect(api.saveForm).not.toHaveBeenCalled();
   expect(api.operate).not.toHaveBeenCalled();
 });
 
 /** 管理员从方案库修订已有方案。成功后只刷新库，切到选项弹窗仍可从头保存另一套方案，不会发布表单。 */
 it("updates the library in place and opens the separate option template editor", async () => {
-  renderWorkspacePage([org]);
-  fireEvent.click(await screen.findByRole("tab", { name: label("planLibrary") }));
+  renderWorkspacePage([
+    {
+      ...org,
+      grants: [
+        { action: "form.write", team_ids: [] },
+        { action: "cycle.confirm", team_ids: [] },
+      ],
+    },
+  ]);
+  fireEvent.click(await screen.findByRole("button", { name: label("reuse") }));
   fireEvent.click(await screen.findByRole("button", { name: label("reviseBundle") }));
-  await screen.findByLabelText(label("batch"));
+  await screen.findByLabelText(label("change"));
   fireEvent.click(screen.getByRole("button", { name: label("saveBundle") }));
-  expect(await screen.findByText(label("bundleSaved"))).toBeInTheDocument();
+  expect(
+    await within(await screen.findByRole("dialog", { name: label("reuse") })).findByText(label("bundleSaved")),
+  ).toBeInTheDocument();
   expect(api.operate.mock.calls[0][1]).toMatchObject({ action: "template", kind: "bundle", version: bundle.version });
   expect(api.saveForm).not.toHaveBeenCalled();
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   fireEvent.click(screen.getByRole("button", { name: label("optionSet") }));
   const modal = await screen.findByRole("dialog");
   expect(await within(modal).findByRole("button", { name: label("newplan") })).toBeEnabled();
+  // 只展示团队额外获得的份额，不能把含个人的合计当作团队可再次分配的余额。
+  expect(within(modal).getByRole("columnheader", { name: label("optionPersonal") })).toBeVisible();
+  expect(within(modal).getByRole("columnheader", { name: label("optionExtra") })).toBeVisible();
+  const gateway = within(modal).getByRole("row", { name: /Gateway/ });
+  expect(within(gateway).getByRole("cell", { name: "$100" })).toBeVisible();
+  expect(within(gateway).queryByText("$600")).not.toBeInTheDocument();
+  const selected = within(modal).getByRole("row", { name: /Offline/ });
+  expect(within(selected).getAllByRole("cell", { name: "$0" })).toHaveLength(2);
+  expect(within(selected).getByText(label("def"))).toBeVisible();
 });
 
 /** 无权组织不能由地址栏参数指定。管理者切换到只读团队时必须卸载角色及流程编辑器，不能请求其角色或表单数据。 */
@@ -331,6 +353,9 @@ it("filters unauthorized organizations and resets the permissions view with its 
       ...formWorkspace,
       resources: [{ team: "dev", name: "Engineering", models: ["Visible model"] }],
     });
+    expect(await screen.findByText(label("denied"))).toBeInTheDocument();
+    expect(api.roles).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: label("chooseScope") }));
     const scope = await screen.findByLabelText(label("scopeOrg"));
     expect(scope).toHaveValue(org.id);
     expect(within(scope).queryByText("No rights")).not.toBeInTheDocument();
@@ -357,4 +382,34 @@ it("does not query privileged endpoints when the permission list is empty", asyn
   expect(api.forms).not.toHaveBeenCalled();
   expect(api.roles).not.toHaveBeenCalled();
   expect(api.studio).not.toHaveBeenCalled();
+});
+
+/** 新建直发方案时底栏先提示选择周期，然后是额度选项和授权团队。未完成前不得保存或提前发放。卸载清除测试查询。 */
+it("guides direct setup in the order needed and only asks for review after saving", async () => {
+  const onReview = vi.fn();
+  const saved = editor({
+    direct: true,
+    organization: {
+      ...org,
+      permissions: [...org.permissions, "form.publish"],
+      grants: [...org.grants!, { action: "form.publish", team_ids: [] }],
+    },
+    onReview,
+  });
+  expect(await screen.findByRole("button", { name: label("completePeriod") })).toBeVisible();
+  const save = screen.getByRole("button", { name: translate("en", "monthlyForms.saveDraft") });
+  expect(save).toBeDisabled();
+  select("periodRange", windowA.start + "|" + windowA.end);
+  expect(screen.getByRole("button", { name: label("completeOptions") })).toBeVisible();
+  select("chooseOptions", "gateway");
+  expect(screen.getByRole("button", { name: label("completeTeam") })).toBeVisible();
+  fireEvent.click(screen.getByLabelText(translate("en", "monthlyForms.specificTeams")));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Engineering" }));
+  expect(save).toBeEnabled();
+  const review = screen.getByRole("button", { name: label("reviewPublish") });
+  fireEvent.click(review);
+  await waitFor(() => expect(onReview).toHaveBeenCalledWith({ id: "draft" }));
+  expect(saved).not.toHaveBeenCalled();
+  expect(api.saveForm.mock.calls[0][1]).toMatchObject({ plan_id: "gateway", team_ids: ["dev"] });
+  expect(api.operate).not.toHaveBeenCalled();
 });

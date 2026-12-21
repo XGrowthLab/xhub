@@ -18,6 +18,7 @@ type budgetCycleBody struct {
 
 	AddWindow       bool                      `json:"add_window,omitempty"`
 	ReplaceStart    *time.Time                `json:"replace_start,omitempty"`
+	ReplaceEnd      *time.Time                `json:"replace_end,omitempty"`
 	ManualStart     *time.Time                `json:"manual_start,omitempty"`
 	ManualEnd       *time.Time                `json:"manual_end,omitempty"`
 	FromForms       bool                      `json:"from_forms,omitempty"`
@@ -44,7 +45,7 @@ type budgetCycleOverrideBody struct {
 	Budget *float64 `json:"budget"`
 }
 
-// input 区分缺失开关/金额和显式false/零，避免残缺JSON意外停用周期或清成零额度；纯校验无持久化副作用。
+// input 将原起止时间一并传入业务层，供定位同日起始的不同周期。区分缺失开关/金额和显式false/零，避免残缺JSON意外停用周期或清成零额度；纯校验无持久化副作用。
 func (b budgetCycleBody) input() (iam.BudgetCycleInput, error) {
 	for _, field := range []struct {
 		name    string
@@ -70,7 +71,7 @@ func (b budgetCycleBody) input() (iam.BudgetCycleInput, error) {
 		overrides[i] = iam.BudgetCycleOverride{UserID: override.UserID, Budget: *override.Budget}
 	}
 	schedule := iam.BudgetCycleSchedule{Day: *b.Schedule.Day, Hour: *b.Schedule.Hour, Minute: *b.Schedule.Minute, Timezone: b.Schedule.Timezone}
-	return iam.BudgetCycleInput{AddWindow: b.AddWindow, ReplaceStart: b.ReplaceStart, ManualStart: b.ManualStart, ManualEnd: b.ManualEnd, Schedule: schedule, DefaultBudget: *b.DefaultBudget, UserIDs: b.UserIDs, Overrides: overrides, Revision: b.Revision, Enabled: *b.Enabled, FromForms: b.FromForms, FinishPublished: b.FinishPublished}, nil
+	return iam.BudgetCycleInput{AddWindow: b.AddWindow, ReplaceStart: b.ReplaceStart, ReplaceEnd: b.ReplaceEnd, ManualStart: b.ManualStart, ManualEnd: b.ManualEnd, Schedule: schedule, DefaultBudget: *b.DefaultBudget, UserIDs: b.UserIDs, Overrides: overrides, Revision: b.Revision, Enabled: *b.Enabled, FromForms: b.FromForms, FinishPublished: b.FinishPublished}, nil
 }
 
 // BudgetCycles 查询当前组织的周期概览或保存未来生效规则；只接受登录会话，不接受API Key。

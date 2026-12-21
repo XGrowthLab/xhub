@@ -143,6 +143,10 @@ func (db *DB) CreateQuotaApprovalRequest(ctx context.Context, by Actor, org stri
 			}
 			return quotaDecorateRequest(s, by, a, out, now)
 		}
+		// 旧接口不做团队预留。月度组织只允许统一审批入口新建，历史回执仍可幂等读取。
+		if a.Monthly {
+			return monthlyError("monthly_conflict", "workflow")
+		}
 		var period BudgetCyclePeriod
 		ok, err := s.ID(in.PeriodID).Get(&period)
 		if err != nil {

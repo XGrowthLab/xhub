@@ -1,6 +1,8 @@
 export const pageDescriptionsEn = {
   reconciliation: "Compare supplier bills and pricing evidence",
-  "monthly-forms": "Collect monthly choices and export submissions and usage reports",
+  "monthly-forms": "Choose a plan, check your allowance and request a change",
+  "quota-plans": "Configure and publish plans, review submissions and track grants",
+  "quota-requests": "Track your requests, review pending decisions and read copies",
   "platform-permissions": "Manage roles, team access and approval workflows by organization",
   "model-providers": "Manage supplier connections and credentials",
   "route-templates": "Route templates, including the platform default. Organizations, teams and keys each select one.",

@@ -270,7 +270,8 @@ type User struct {
 	Metadata  map[string]interface{} `json:"metadata"`
 
 	// Models 当前空占位，不是可用模型列表。 / Currently empty placeholder, not available models.
-	Models []string `json:"models"`
+	Models         []string `json:"models"`
+	MonthlyCredits *bool    `json:"monthly_credits,omitempty"`
 
 	// Organizations 当前空占位，不是组织权限。 / Currently empty placeholder, not organization permissions.
 	Organizations     []interface{} `json:"organizations"`
@@ -321,10 +322,11 @@ type UserPicker struct {
 
 // UserTeam defines model for UserTeam.
 type UserTeam struct {
-	OrganizationId string `json:"organization_id"`
-	TeamAlias      string `json:"team_alias"`
-	TeamId         string `json:"team_id"`
-	UserRole       string `json:"user_role"`
+	CycleMode      *string `json:"cycle_mode,omitempty"`
+	OrganizationId string  `json:"organization_id"`
+	TeamAlias      string  `json:"team_alias"`
+	TeamId         string  `json:"team_id"`
+	UserRole       string  `json:"user_role"`
 }
 
 // SetPersonalLogCaptureJSONBody defines parameters for SetPersonalLogCapture.

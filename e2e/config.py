@@ -13,6 +13,9 @@ if not re.fullmatch(r"[a-z][a-z0-9_]*", database):
 models = [{"model_name": "gpt-4o-mini", "litellm_params": {
     "model": "openai/gpt-4o-mini", "api_key": "sk-fake",
     "api_base": "http://127.0.0.1:" + env["E2E_UP_PORT"]}, "model_info": {"transport": "bypass_openai_chat", "endpoint_types": ["chat", "responses"]}}]
+# 额度验收只请求本机模型替身，显式提供固定测试单价，避免缺价时只记请求数、无法断言扣减顺序。
+if env.get("STUDIO_AUTOMATIC") == "yes" and env.get("E2E_LIVE") != "1":
+    models[0]["litellm_params"].update(input_cost_per_token=0.000001, output_cost_per_token=0.000002)
 live = env.get("E2E_LIVE") == "1"
 # 续接用例使用专属本地模型，回复内容取决于真实上游收到的完整历史。
 if env.get("E2E_RESPONSES_CONTINUATION") == "1":

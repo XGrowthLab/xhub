@@ -1,3 +1,5 @@
+import { QuotaContextLinks } from "@/components/monthly_forms/QuotaContextLinks";
+import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
 import { useProjectDetails } from "@/app/(dashboard)/hooks/projects/useProjectDetails";
 import { useTeam } from "@/app/(dashboard)/hooks/teams/useTeams";
 import { BarChart } from "@/components/shared/charts";
@@ -27,6 +29,7 @@ const utilisationTone = (percent: number) => (percent >= 90 ? "over" : percent >
 /** 按项目 ID 显示模型、用量与账户预算；onBack 返回列表，编辑动作仍通过现有项目接口验证。 */
 export function ProjectDetail({ projectId, onBack }: ProjectDetailProps) {
   const t = useT();
+  const { accessToken } = useAuthorized();
   const { data: project, isLoading } = useProjectDetails(projectId);
   const { data: teamInfo } = useTeam(project?.team_id ?? undefined);
   const [isEditModalVisible, setIsEditModalVisible] = useState(false);
@@ -249,6 +252,7 @@ export function ProjectDetail({ projectId, onBack }: ProjectDetailProps) {
                       <span className="text-xs text-muted-foreground">{t("Members")}</span>
                       <span className="text-xs text-foreground">{teamInfo.members_with_roles?.length ?? 0}</span>
                     </div>
+                    <QuotaContextLinks token={accessToken} org={teamInfo.organization_id} team={teamInfo.team_id} fromProject />
                   </div>
                 );
               })()

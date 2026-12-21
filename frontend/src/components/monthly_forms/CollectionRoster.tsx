@@ -1,4 +1,5 @@
 "use client";
+import { ChoiceName, displayChoices } from "./PlanPresentation";
 import { useState } from "react";
 import { ArrowRight, Download, RefreshCw, Search } from "lucide-react";
 import { useI18n } from "@/i18n";
@@ -69,7 +70,7 @@ export function rosterFor(form: MonthlyForm, entries: MonthlyEntry[], rows: Disp
         actual: e.applied_option_id,
       });
   for (const r of rows) {
-    if (r.form !== form.id || !r.verify) continue;
+    if (r.form !== form.id || (!r.verify && !(r.confirm && r.automatic))) continue;
     const prev = people.get(r.user);
     people.set(r.user, {
       id: r.user,
@@ -86,69 +87,6 @@ export function rosterFor(form: MonthlyForm, entries: MonthlyEntry[], rows: Disp
   return Array.from(people.values());
 }
 
-/** 按本团队整组送审，展示筛选外人数和未填写人数。各团队独立输入并二次确认，失败保留原因。 */
-function ArchiveGroup({
-  ops,
-  form,
-  group,
-  visible,
-}: {
-  ops: Operations;
-  form: MonthlyForm;
-  group: Person[];
-  visible: Person[];
-}) {
-  const { s: translate } = useStudioText(),
-    [reason, write] = useState(""),
-    [review, show] = useState(false);
-  const team = group[0].team;
-  const missing = group.filter((p) => p.source === "unfilled").length;
-  const waiting = ops.data.tickets.some(
-    (t) => t.kind === "archive" && t.form === form.id && t.team === team && t.state === "pending",
-  );
-  const keepBlank = missing > 0 && !form.default_option_id;
-  return (
-    <div className="space-y-2 rounded-xl border bg-muted/25 p-3">
-      <strong>{translate("archiveGroup", { team: group[0].teamName, n: group.length })}</strong>
-      <p className={hint}>
-        {translate("archiveScope", { n: group.length, missing, hidden: group.length - visible.length })}
-      </p>
-      {waiting && <Status state="pending" />}
-      {!waiting && keepBlank && <p className={hint}>{translate("archiveBlank")}</p>}
-      {!waiting && (
-        <div className="flex flex-wrap gap-2">
-          <Input
-            className="min-w-36 flex-1"
-            aria-label={translate("reason")}
-            placeholder={translate("reason")}
-            maxLength={1000}
-            value={reason}
-            onChange={(e) => {
-              write(e.target.value);
-              show(false);
-            }}
-          />
-          <Button
-            disabled={!reason.trim()}
-            onClick={async () => {
-              if (!review) {
-                show(true);
-                return;
-              }
-              if (await ops.send({ action: "submit", kind: "archive", form: form.id, team, reason })) {
-                write("");
-                show(false);
-              }
-            }}
-          >
-            {translate(review ? "archiveConfirm" : "archive")}
-          </Button>
-        </div>
-      )}
-    </div>
-  );
-}
-
 /** 用答卷来源筛选当前授权名单，不改写答卷。传入查询后的人员与选中的来源，返回可展示与导出的子集。
  * 默认方案与改选结果不改变原始提交来源。未知筛选项返回空集，避免导出范围意外扩大。 */
 export function responsesBySource(people: Person[], filter: string) {
@@ -158,7 +96,7 @@ export function responsesBySource(people: Person[], filter: string) {
   return [];
 }
 
-/** 以当前表单为唯一上下文，开放期查看进度，截止后才开放批量核对及按人更正。
+/** 按当前表单和授权答卷渲染进度与更正入口。未填时只解释实际存在的默认项，旧问卷的缺省提示集中在上方选项区。
  * 导出按独立权限执行，筛选、分页和操作共用同一名单；跳转时只传当前团队，不跨页保存任何预检令牌。 */
 export default function CollectionRoster({
   ops,
@@ -189,6 +127,13 @@ export default function CollectionRoster({
       [p.name, p.teamName, p.entry?.email].some((v) => v?.toLowerCase().includes(queryText)),
   );
   const pending = responsesBySource(inScope, "unanswered").length;
+  // 一次遍历完成各选项计数。截止前未填写者不能提前计入默认项，已审批改选则以实际选项为准。
+  const counts = new Map<string, number>();
+  for (const person of inScope) {
+    if (!person.actual && person.source === "unfilled" && !closed) continue;
+    const id = person.actual || person.choice;
+    if (id) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
   // 以答卷来源区分员工填写、授权补录与未填。默认项不会改变填写状态，额度改选另在行内展示。
   const filters = [
     ["allEntries", inScope.length],
@@ -212,14 +157,15 @@ export default function CollectionRoster({
   );
   const subset = filtered && !full;
   const limit = subset && (!visible.length || visible.length > 1000);
-  const mayEdit = closed && permissions.includes("entry.supplement") && people.some((p) => p.entry?.can_supplement);
+  const mayEdit = permissions.includes("entry.supplement") && people.some((p) => p.entry?.can_supplement);
   const columns = [
     "person",
     closed && form.linked ? "resolvedPlan" : "answers",
     "source",
-    ...(closed ? ["state"] : []),
+    ...(closed && form.linked ? ["state"] : []),
     ...(mayEdit ? ["entryActions"] : []),
   ];
+  const labels = displayChoices(form.options);
   const plans = new Map(form.options.map((o) => [o.id, o]));
   const progress = inScope.length ? Math.round(100 * (1 - pending / inScope.length)) : 0;
   /** 名单范围改变即丢弃跨范围选择、说明和全量导出开关。 */
@@ -241,7 +187,7 @@ export default function CollectionRoster({
     <section aria-label={t("monthlyForms.entries")} className={box + " @container/roster"}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="text-base font-semibold">{readable ? t("monthlyForms.entries") : translate("exportFull")}</h3>
-        <div className="flex flex-wrap items-center gap-2 @max-md/roster:w-full @max-md/roster:[&>button]:flex-1">
+        <div className="flex flex-wrap items-center gap-2 [&>button]:h-9 @max-md/roster:w-full @max-md/roster:[&>button]:flex-1">
           {readable && (
             <Button
               variant="outline"
@@ -280,11 +226,7 @@ export default function CollectionRoster({
             ))}
           {closed && go && (
             <Button size="sm" onClick={() => go(team)}>
-              {translate(
-                people.some((p) => p.dispatch && !["applied", "expired"].includes(p.dispatch.state)) || !people.length
-                  ? "continueGrant"
-                  : "viewGrant",
-              )}
+              {translate("issueLog")}
               <ArrowRight size={15} />
             </Button>
           )}
@@ -316,32 +258,25 @@ export default function CollectionRoster({
               </div>
             </div>
             <div className="flex flex-wrap items-center justify-around gap-x-6 gap-y-3">
-              {form.options.map((o) => (
-                <div key={o.id} className="flex min-w-0 items-baseline gap-2">
-                  <span className="break-words text-muted-foreground">{o.label}</span>
-                  <strong className="tabular-nums">
-                    {
-                      inScope.filter((p) => (p.actual || p.source !== "unfilled") && (p.actual || p.choice) === o.id)
-                        .length
-                    }
-                  </strong>
+              {form.options.map((o, index) => (
+                <div key={o.id} className="flex min-w-0 items-center gap-2">
+                  <ChoiceName choice={labels[index]} />
+                  <strong className="tabular-nums">{counts.get(o.id) ?? 0}</strong>
                 </div>
               ))}
             </div>
           </div>
-          {pending > 0 && (
+          {pending > 0 && form.default_option_id && (
             <p className="text-xs text-muted-foreground">
-              {form.default_option_id
-                ? translate(closed ? "defaultAfter" : "defaultBefore", {
-                    plan: plans.get(form.default_option_id)?.label ?? "—",
-                  })
-                : translate("noDefaultYet")}
+              {translate(closed ? "defaultAfter" : "defaultBefore", {
+                plan: plans.get(form.default_option_id)?.label ?? "—",
+              })}
             </p>
           )}
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex flex-wrap gap-0.5 rounded-lg bg-muted/60 p-1">
               {filters
-                .filter(([key]) => key !== "supplement" || closed)
+                .filter(([key, count]) => key !== "supplement" || count > 0 || mayEdit)
                 .map(([key, n]) => (
                   <button
                     key={key}
@@ -383,10 +318,10 @@ export default function CollectionRoster({
               </MonthlySelect>
             )}
             <div className="relative min-w-44 flex-1">
-              <Search className="absolute left-3 top-3 size-4 text-muted-foreground" />
+              <Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" />
               <Input
                 type="search"
-                className="h-10 pl-9"
+                className="h-9 pl-9"
                 value={query}
                 aria-label={translate("entrySearch")}
                 placeholder={translate("entrySearch")}
@@ -440,7 +375,8 @@ export default function CollectionRoster({
                       p.source === "supplement"
                         ? "bg-primary/10 text-primary"
                         : "bg-emerald-500/10 text-emerald-800 dark:text-emerald-300";
-                    const state = collectionState(p);
+                    const hiddenState = p.actual ? "applied" : "noVisibility";
+                    const state = form.automatic && !d ? hiddenState : collectionState(p);
                     return (
                       <tr
                         key={p.id}
@@ -516,10 +452,10 @@ export default function CollectionRoster({
                             <div className="text-xs text-muted-foreground">{date(e.updated_at)}</div>
                           )}
                         </td>
-                        {closed && (
+                        {closed && form.linked && (
                           <td className="p-3">
                             <Status state={state} />
-                            {go && d?.confirm && ["waiting", "ready", "failed"].includes(d.state) && (
+                            {go && !d?.automatic && d?.confirm && ["waiting", "ready", "failed"].includes(d.state) && (
                               <button
                                 type="button"
                                 className="mt-1 block text-xs font-medium text-primary hover:underline"
@@ -534,7 +470,7 @@ export default function CollectionRoster({
                           <td className="p-3">
                             {e?.can_supplement && !p.actual && (
                               <Button size="sm" variant="outline" onClick={() => edit(e)}>
-                                {blank ? t("monthlyForms.supplement") : translate("editEntry")}
+                                {translate("editEntry")}
                               </Button>
                             )}
                           </td>
@@ -578,23 +514,6 @@ export default function CollectionRoster({
               </Button>
             </div>
           )}
-          {closed &&
-            !form.linked &&
-            [
-              ...new Set(
-                visible
-                  .filter((p) => p.dispatch?.approval && ["warning", "blocked"].includes(p.dispatch.state))
-                  .map((p) => p.team),
-              ),
-            ].map((id) => (
-              <ArchiveGroup
-                key={id + ":" + filter + ":" + query}
-                ops={ops}
-                form={form}
-                group={people.filter((p) => p.team === id)}
-                visible={visible.filter((p) => p.team === id)}
-              />
-            ))}
         </>
       )}
     </section>

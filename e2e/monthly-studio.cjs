@@ -2,10 +2,22 @@ const { chromium } = require("../frontend/node_modules/playwright");
 const fs = require("node:fs"),
   assert = require("node:assert/strict"),
   { randomUUID, randomBytes } = require("node:crypto");
+// 新发放规则固定使用独立的临时库和本地模型。历史快照走查不能混用写入模式。
+const automatic = process.env.STUDIO_AUTOMATIC === "yes";
+// 仓库自带的 e2e/fake_upstream.py 与早期本机替身响应不同，按启动参数严格校验，不能仅凭 HTTP 200 判定计费成功。
+const expectedLocalReply =
+  process.env.STUDIO_UPSTREAM === "repository" ? "e2e-ok" : "Local reply";
+if (automatic)
+  assert(
+    !process.env.STUDIO_ACTIONS &&
+      !process.env.STUDIO_VERIFY &&
+      !process.env.STUDIO_EXPERIENCE,
+  );
 const lab = process.env.STUDIO_LAB,
   // 体验实例只用于登录和只读走查。创建数据的回归用例固定走单独端口和验收库。
-  url =
-    process.env.STUDIO_EXPERIENCE === "yes"
+  url = automatic
+    ? "http://127.0.0.1:33341"
+    : process.env.STUDIO_EXPERIENCE === "yes"
       ? "http://127.0.0.1:33121"
       : "http://127.0.0.1:33221",
   schema = process.env.STUDIO_EXPERIENCE === "yes" ? "studio" : "acceptance";
@@ -18,11 +30,13 @@ assert(
 const root = lab + "/" + schema,
   config = JSON.parse(fs.readFileSync(root + "/config.yaml"));
 const database = new URL(config.general_settings.database_url);
-assert.equal(database.host, "127.0.0.1:56412");
+assert.equal(database.host, automatic ? "127.0.0.1:56439" : "127.0.0.1:56412");
 assert.equal(database.searchParams.get("search_path"), schema);
 assert(
   config.model_list.every(
-    (m) => new URL(m.litellm_params.api_base).host === "127.0.0.1:33123",
+    (m) =>
+      new URL(m.litellm_params.api_base).host ===
+      (automatic ? "127.0.0.1:33343" : "127.0.0.1:33123"),
   ),
 );
 const accounts = {
@@ -128,30 +142,92 @@ async function pageAs(user, path = "monthly-forms", width = 1440) {
   page.on("pageerror", (e) =>
     console.error("pageerror", e.message.slice(0, 130)),
   );
+  // 登录失败时只保留本地路由和状态，不记录查询串、会话和口令。
+  page.on("response", (res) => {
+    if (res.status() >= 400 && new URL(res.url()).pathname.endsWith("/login"))
+      console.error("login status", res.status());
+  });
   await page.goto(url + "/ui/login");
   await page.getByLabel("用户名", { exact: true }).fill(accounts[user].email);
   await page.locator("input[name=password]").fill(accounts[user].password);
   await button(page, "登录").click();
-  await page.waitForURL((u) => !u.pathname.includes("login"));
+  await page
+    .waitForURL((u) => !u.pathname.includes("login"), { timeout: 11000 })
+    .catch(async (e) => {
+      const alert = await page.getByRole("alert").allTextContents();
+      console.error(
+        "login diagnostic",
+        user,
+        alert.map((t) => t.slice(0, 90)),
+      );
+      throw e;
+    });
   await page.goto(url + "/ui/" + path);
   if (path === "monthly-forms")
-    await page.getByRole("tab", { name: "我的填报" }).waitFor();
+    await page
+      .getByRole("heading", { name: "我的填报", exact: true })
+      .waitFor();
   return page;
 }
 /** 定位中文按钮，避免标题或其他区域的重名误触。 */
 function button(p, name) {
   return p.getByRole("button", { name, exact: true });
 }
+/** 在员工页面切换本人任务。传入浏览器页面和接口返回的表单编号，等待地址定位后结束。
+ * 任务多时走完整列表，少量任务按按钮的业务值消除同名歧义。找不到目标就报出编号，不代填或改写答卷。 */
+async function chooseSubmission(page, id) {
+  const nav = page.getByRole("navigation", { name: "填报任务", exact: true });
+  await nav.waitFor();
+  const all = nav.getByRole("combobox", { name: "填报任务", exact: true });
+  if (await all.count()) {
+    await all.selectOption(id);
+  } else {
+    const buttons = nav.getByRole("button");
+    const index = await buttons.evaluateAll(
+      (items, formID) => items.findIndex((item) => item.value === formID),
+      id,
+    );
+    assert(index >= 0, "本人任务中缺少表单 " + id);
+    await buttons.nth(index).click();
+  }
+  await page.waitForURL((u) => u.searchParams.get("form_id") === id);
+}
 /** 按可访问名称切换页签，未授权页面没有对应页签。 */
 async function tab(p, name) {
   await p.getByRole("tab", { name, exact: true }).click();
 }
-/** 等待真实写请求并断言状态码；返回服务端响应供后续确认。 */
-async function write(page, control, tail) {
+/** 从当前页面点开个人或授权角色的侧栏入口。接收登录页和中英文名称，限定导航避免误点同名操作；路由切换后验证新页面标题。 */
+async function quotaNavigation(page, name) {
+  const nav = page
+    .getByRole("navigation")
+    .getByRole("link", { name, exact: true });
+  await nav.click();
+  await page.getByRole("heading", { name, exact: true }).first().waitFor();
+}
+/** 用管理员视角进入方案列表中的周期管理。仅检查界面，不自行写入周期，关闭后仍在方案页。 */
+async function periodDialog(page, en = false) {
+  const title = en ? "Budget management" : "预算管理";
+  if (new URL(page.url()).pathname !== "/ui/quota-plans")
+    await quotaNavigation(page, title);
+  await button(page, en ? "Manage periods" : "管理周期").click();
+  return page.getByRole("dialog");
+}
+/** 进入列表中标题匹配的唯一方案。等待标题完成后可核对名单、发布或查发放记录，真实数据随验收库回收。 */
+async function inspectPlan(page, title, en = false) {
+  if (new URL(page.url()).pathname !== "/ui/quota-plans")
+    await quotaNavigation(page, en ? "Budget management" : "预算管理");
+  if (!new URL(page.url()).searchParams.has("form_id"))
+    await page.getByRole("button", { name: new RegExp(title) }).click();
+  await page.getByRole("heading", { name: title, exact: true }).waitFor();
+}
+/** 点击指定控件，按路径尾部和可选操作名确认真实写请求，避免把同时发出的趋势查询当成提额回执。
+ * 接收页面、控件、接口尾缀及可选动作，返回后端响应数据。请求失败时附上业务错误。 */
+async function write(page, control, tail, action) {
   const pending = page.waitForResponse(
     (r) =>
       new URL(r.url()).pathname.endsWith(tail) &&
-      ["POST", "PUT"].includes(r.request().method()),
+      ["POST", "PUT"].includes(r.request().method()) &&
+      (!action || r.request().postDataJSON()?.action === action),
     { timeout: 8500 },
   );
   const [r] = await Promise.all([pending, control.click()]);
@@ -182,7 +258,7 @@ async function shot(p, name) {
     "horizontal overflow " + name,
   );
 }
-/** 建两团队、不同审批/抄送身份及预设方案。测试模式由外层脚本销毁整个独立 schema，体验模式保留合成账号。 */
+/** 建两团队、不同审批和只读身份及预设方案。测试模式由外层脚本销毁整个独立 schema，体验模式保留合成账号。 */
 async function seed() {
   await auth("admin");
   assert.equal(
@@ -211,7 +287,7 @@ async function seed() {
     ["ops", "ops", "小周 · 运营"],
     ["lead", "ops", "陈主管"],
     ["final", "ops", "郑经理"],
-    ["cc", "ops", "小吴 · 抄送"],
+    ["reader", "ops", "小吴"],
     ["hr", "ops", "小王 · 人事"],
     ["finance", "ops", "小张 · 财务"],
     ["grant", "ops", "临时额度员"],
@@ -231,13 +307,14 @@ async function seed() {
     ).user_id;
     await auth(code);
   }
-  fs.writeFileSync(
-    root + "/accounts.txt",
-    Object.entries(accounts)
-      .map(([key, o]) => [o.name || key, o.email, o.password].join("\t"))
-      .join("\n"),
-    { mode: 0o600 },
-  );
+  if (!automatic)
+    fs.writeFileSync(
+      root + "/accounts.txt",
+      Object.entries(accounts)
+        .map(([key, o]) => [o.name || key, o.email, o.password].join("\t"))
+        .join("\n"),
+      { mode: 0o600 },
+    );
   await grant("额度管理员", ["cycle.confirm"], ["budget"]);
   await grant("填报 · 个人提额", ["quota.request"], ["dev", "late", "ops"]);
   await grant(
@@ -264,6 +341,7 @@ async function seed() {
     ["lead"],
     [teams.dev],
   );
+  await grant("仅查看研发填报", ["entry.read"], ["reader"], [teams.dev]);
   await grant("终审人", ["quota.review", "pool.read"], ["final"]);
   const revoke = await grant(
     "发放专员",
@@ -317,8 +395,6 @@ async function seed() {
     name: "方案会签",
     mode: "all",
     reviewers: [ids.lead, ids.final],
-    cc: [ids.cc],
-    notify: "submit",
   };
   const flow = (
     await act("admin", "template", {
@@ -337,14 +413,14 @@ async function seed() {
             name: "确认本期额度",
             mode: "single",
             reviewers: [ids.final],
-            cc: [ids.cc],
-            notify: "finish",
           },
         ],
       },
     })
   ).id;
-  for (const kind of ["increase", "department", "archive", "change"])
+  for (const kind of automatic
+    ? ["increase", "department", "change"]
+    : ["increase", "department", "archive", "change"])
     await act("admin", "link", { kind, template: single });
   ok("隔离组织、两团队、最小权限及可复用审批模板");
   return { plans, choices, flow, revoke, single };
@@ -483,9 +559,9 @@ async function run() {
   );
   assert.equal(edited.options.length, 3);
   assert.deepEqual(edited.user_ids.slice().sort(), [ids.dev, ids.late].sort());
-  await button(admin, "发布表单").click();
+  await button(admin, "核对并发布").click();
   await shot(admin, "02-audience");
-  await write(admin, button(admin.getByRole("dialog"), "发布表单"), "/publish");
+  await write(admin, button(admin.getByRole("dialog"), "确认发布"), "/publish");
   assert(
     (await view()).links.some(
       (l) =>
@@ -564,7 +640,11 @@ async function run() {
     await write(p, button(p, "保存选择"), "/response");
     await p.getByText(/选择已保存。当前额度未变/).waitFor();
     await p.reload();
-    await p.getByText(/已选择 · B/).waitFor();
+    await p
+      .getByRole("status")
+      .filter({ hasText: "已选择" })
+      .filter({ hasText: "网关与报销" })
+      .waitFor();
     assert(
       await p.getByRole("radio", { name: /B ·/ }).isChecked(),
       "刷新后未保留本人选择",
@@ -712,7 +792,7 @@ async function run() {
   // 截止后 HR 仅通过该表唯一的名单办理补录，再用旧预检回执确认，必须被拒绝。
   const staff = await pageAs("hr");
   await tab(staff, "信息收集");
-  await staff.getByRole("combobox", { name: /表单期次/ }).selectOption(dev);
+  await staff.getByRole("combobox", { name: /填报任务/ }).selectOption(dev);
   await button(staff, "补录").click();
   const correction = staff.getByRole("dialog");
   await correction.getByRole("combobox").selectOption("A");
@@ -912,7 +992,7 @@ async function prepareExperience({ dev, ops, make, plans, flow, single }) {
   const admin = await pageAs("admin");
   await tab(admin, "信息收集");
   await admin
-    .getByRole("combobox", { name: "表单期次" })
+    .getByRole("combobox", { name: "填报任务" })
     .selectOption(open.dev);
   await admin
     .getByText(/每月可报销 20 美元/)
@@ -921,16 +1001,14 @@ async function prepareExperience({ dev, ops, make, plans, flow, single }) {
   assert.equal(await admin.getByRole("tab", { name: "团队方案" }).count(), 0);
   await shot(admin, "10-options");
   const employee = await pageAs("ops");
-  await employee
-    .getByRole("combobox", { name: "表单期次" })
-    .selectOption(open.ops);
+  await chooseSubmission(employee, open.ops);
   await employee
     .getByRole("heading", { name: "运营 · 下期 AI 方案", exact: true })
     .waitFor();
   await shot(employee, "11-ready");
   ok("体验环境保留下期两种开放表、独立问卷、等待确认及一笔待审批");
 }
-/** 在本人、两位会签人和抄送账号中核对正式投票与授权范围，校验实际周期账本。 */
+/** 在本人、两位会签人和团队只读账号中核对正式投票与授权范围，校验实际周期账本。 */
 async function approvals(member, dev, ops) {
   await member.reload();
   await member.getByText("申请改选或提高额度", { exact: true }).click();
@@ -938,12 +1016,12 @@ async function approvals(member, dev, ops) {
   await member.getByLabel("操作说明（必填）").fill("需要开发工具");
   await button(member, "审批路径预览").click();
   await member.getByText("部门会签", { exact: true }).waitFor();
-  // 普通申请人能核对审批与抄送姓名，不需要组织花名册，点击预览不应产生申请。
+  // 普通申请人能核对审批人姓名，不需要组织花名册，点击预览不应产生申请。
   await member
     .getByText(/郑经理/)
     .first()
     .waitFor();
-  await member.getByText(/小吴/).first().waitFor();
+  assert.equal(await member.getByText(/小吴/).count(), 0);
   await shot(member, "44-applicant-route");
   assert.equal(
     (await view("dev")).tickets.filter((t) => t.kind === "change").length,
@@ -952,20 +1030,17 @@ async function approvals(member, dev, ops) {
   await write(member, button(member, "提交申请"), "/cycle-studio");
   const lead = await pageAs("lead"),
     final = await pageAs("final");
-  const copyPage = await pageAs("cc");
-  await tab(copyPage, "申请与审批");
-  await button(copyPage, "抄送").click();
-  const incoming = (await view("cc")).tickets[0];
+  const reader = await pageAs("reader", "quota-requests");
+  assert.equal(await button(reader, "抄送").count(), 0);
+  const incoming = (await view("dev")).tickets.find((t) => t.kind === "change");
   assert(
-    incoming.copied &&
-      !incoming.can_vote &&
-      !incoming.payload.reason &&
-      !incoming.people,
+    incoming &&
+      !(await view("reader")).tickets.some((t) => t.id === incoming.id),
   );
   await act(
-    "cc",
+    "reader",
     "approve",
-    { id: incoming.id, version: 1, reason: "越权" },
+    { id: incoming.id, version: 1, reason: "无审批权" },
     true,
   );
   // 两页先打开同一版申请，确保第二位投票人在版本冲突时需亲自复核。会签一票不足以更新额度。
@@ -1021,7 +1096,7 @@ async function approvals(member, dev, ops) {
     { form: dev, kind: "change", option: "B", reason: "再次改选" },
     true,
   );
-  ok("员工改选、指定表单会签、抄送摘要隔离、投票写入和每期成功一次");
+  ok("员工改选、指定表单会签、查看权独立、投票写入和每期成功一次");
   const request = await act("dev", "submit", {
     form: dev,
     kind: "increase",
@@ -1049,7 +1124,7 @@ async function approvals(member, dev, ops) {
     "批准操作不在首屏",
   );
   await shot(final, "07-partial");
-  await write(final, button(final, "批准"), "/cycle-studio");
+  await write(final, button(final, "批准"), "/cycle-studio", "approve");
   const partial = (await view("dev")).tickets.find((t) => t.id === request.id);
   assert.equal(partial.payload.accepted, 500);
   assert.equal(partial.state, "applied");
@@ -1172,7 +1247,7 @@ async function checkMonthlyMotion(p, sample) {
     window.monthlyMotionTest = { events, tracker };
   });
   await tab(p, "信息收集");
-  const pick = p.getByRole("combobox", { name: "表单期次" });
+  const pick = p.getByRole("combobox", { name: "填报任务" });
   await pick.selectOption(sample.open.ops);
   const summary = p.getByText(/^查看选项（/);
   await p.getByRole("row").filter({ hasText: "小周" }).waitFor();
@@ -1209,7 +1284,7 @@ async function checkMonthlyMotion(p, sample) {
     assert.equal(
       await pick.inputValue(),
       sample.open.dev,
-      "点选后表单期次没有更新",
+      "点选后填报任务没有更新",
     );
     await p.getByRole("row").filter({ hasText: "小陈" }).waitFor();
   }
@@ -1267,7 +1342,7 @@ async function checkMonthlyMotion(p, sample) {
 async function checkReviewUI(sample) {
   const p = await pageAs("admin");
   await checkMonthlyMotion(p, sample);
-  const pick = p.getByRole("combobox", { name: "表单期次" });
+  const pick = p.getByRole("combobox", { name: "填报任务" });
   const list = p.getByRole("region", { name: "员工填报情况" });
   const row = (who) => list.getByRole("row").filter({ hasText: who });
   for (let n = 0; n < 10; n++) {
@@ -1387,7 +1462,7 @@ async function checkReviewUI(sample) {
   await p.getByRole("dialog").waitFor();
   await p.keyboard.press("Escape");
   assert.equal(await pick.inputValue(), sample.dev);
-  await tab(p, "方案模板");
+  await tab(p, "预算管理");
   await button(p, "额度选项库").click();
   await p.getByLabel("搜索模板名或选项").fill("研发通用");
   assert.equal(await p.getByText("对比同一周期的方案").count(), 0);
@@ -1425,7 +1500,7 @@ async function checkReviewUI(sample) {
   await p.keyboard.press("Escape");
   await p.getByRole("dialog").waitFor({ state: "hidden" });
   assert.equal(await period.inputValue(), selectedPeriod);
-  assert.equal(await button(p, "方案模板").count(), 0);
+  assert.equal(await button(p, "预算管理").count(), 0);
   const board = p
     .locator("section")
     .filter({
@@ -1594,7 +1669,7 @@ async function checkReviewUI(sample) {
   assert.equal(await row("小陈").count(), 0);
   // 切换英文后保留表单原文，核对人员模板、单次排期、草稿用途和默认流程；退出弹窗后不保存页面修改。
   await button(p, "English").click();
-  await tab(p, "Plan templates");
+  await tab(p, "Budget management");
   await button(p, "New plan").waitFor();
   await button(p, "Allowance options").waitFor();
   await tab(p, "Issuance records");
@@ -1644,7 +1719,7 @@ async function verifyExperience() {
     );
     const text = (name) => p.getByText(name, { exact: true }).first();
     const pickForm = async (id) =>
-      p.getByRole("combobox", { name: "表单期次" }).selectOption(id);
+      p.getByRole("combobox", { name: "填报任务" }).selectOption(id);
     if (code === "admin") {
       await button(p, "创建角色").waitFor();
       await text("人事 · 研发收集").waitFor();
@@ -1662,32 +1737,20 @@ async function verifyExperience() {
       await p.getByLabel("搜索模板名或审批节点").fill("部门会签");
       await text("部门会签").waitFor();
       await p.getByLabel("搜索模板名或审批节点").fill("");
-      // 不保存地检查节点条件、抄送时点与版本提示。只操作临时编辑区，退出不产生模板版本。
+      // 检查模板已移除抄送和金额门槛，修订仍有版本提示。只操作临时编辑区，退出不产生模板版本。
       await button(p, "编辑模板").first().click();
       const name = p.getByLabel("模板名称", { exact: true });
       await p.getByText(/保留原名即可更新/).waitFor();
       await name.fill("临时核对流程");
       await text("名称已更改，将另存为新模板。").waitFor();
-      const timing = p.getByRole("combobox", { name: "抄送时点", exact: true });
-      await timing.selectOption("");
-      assert.equal(await timing.inputValue(), "");
-      await p
-        .getByRole("combobox", { name: "何时需要此节点" })
-        .selectOption("expense");
-      await p.getByText(/仅当改选前后的报销说明/).waitFor();
-      await p
-        .getByRole("combobox", { name: "何时需要此节点" })
-        .selectOption("always");
-      await timing.selectOption("finish");
-      await p
-        .getByText("请选择抄送人，或将抄送时点改为「不抄送」。")
-        .first()
-        .waitFor();
-      await timing.selectOption("");
       await button(p, "添加审批节点").click();
       assert.equal(
         await p.getByRole("combobox", { name: "抄送时点" }).count(),
-        2,
+        0,
+      );
+      assert.equal(
+        await p.getByRole("combobox", { name: "何时需要此节点" }).count(),
+        0,
       );
       await text("待填写节点名称").scrollIntoViewIfNeeded();
       await shot(p, "43-preview");
@@ -1721,7 +1784,7 @@ async function verifyExperience() {
       assert(!(await p.locator("main").first().innerText()).includes("在途"));
       await shot(p, "13-waiting");
     } else if (["dev", "ops"].includes(code)) {
-      await pickForm(sample.open[code]);
+      await chooseSubmission(p, sample.open[code]);
       await p.getByRole("radio", { name: /B ·/ }).waitFor();
       assert.equal(await p.getByRole("radio").count(), code === "dev" ? 3 : 2);
       await p
@@ -1729,7 +1792,7 @@ async function verifyExperience() {
         .first()
         .waitFor();
       await shot(p, "11-ready-" + code);
-      await pickForm(sample.open.survey);
+      await chooseSubmission(p, sample.open.survey);
       await text("只记录选择，不发放额度。").waitFor();
       await shot(p, "14-survey-" + code);
     } else if (code === "lead" || code === "budget") {
@@ -1749,7 +1812,7 @@ async function verifyExperience() {
         assert.equal(await p.getByRole("tab", { name: "周期设置" }).count(), 0);
       }
       await shot(p, "15-" + code);
-    } else if (code === "cc" || code === "final") {
+    } else if (code === "final") {
       if (code === "final") {
         await p
           .getByRole("tab", { name: "申请与审批", selected: true })
@@ -1758,14 +1821,13 @@ async function verifyExperience() {
           .getByRole("button", { name: "待我审批", pressed: true })
           .waitFor();
       } else await tab(p, "申请与审批");
-      await button(p, code === "cc" ? "抄送" : "待我审批").click();
+      await button(p, "待我审批").click();
       await p
         .locator("details summary")
         .filter({ hasText: /小林/ })
         .first()
         .waitFor();
-      if (code === "cc") assert.equal(await button(p, "批准").count(), 0);
-      else {
+      {
         await button(p, "批准").first().waitFor();
         await text("变动金额").waitFor();
         await text("+$100").waitFor();
@@ -1830,7 +1892,7 @@ async function verifyExperience() {
   assert.equal(checks.length, 11);
 }
 /** 在已造好的验收库中继续执行终态测试。参数为本次专用数据的后台编号，要求处于 33221 和 acceptance。
- * 实际拒绝、补发、归档均通过 UI，接口检查抄送裁剪和拒绝后的金额。只允许一次性验收库执行，结束由外层销毁该库。 */
+ * 实际拒绝、补发、归档均通过 UI，接口检查财务无审批权和拒绝后的金额。只允许一次性验收库执行，结束由外层销毁该库。 */
 async function completeTaskChecks() {
   assert.equal(schema, "acceptance");
   assert.equal(url, "http://127.0.0.1:33221");
@@ -1875,7 +1937,7 @@ async function completeTaskChecks() {
       .getByRole("combobox", { name: "套用人员模板" })
       .selectOption(people.id);
     await d
-      .getByRole("combobox", { name: "额度选项库", exact: true })
+      .getByRole("combobox", { name: "选择选项组", exact: true })
       .selectOption(plan.id);
     await d
       .getByRole("combobox", { name: "发放批次审批", exact: true })
@@ -1962,8 +2024,8 @@ async function completeTaskChecks() {
         .toISOString()
         .slice(0, 16),
     );
-    await page.getByText(/和已有周期重叠/).waitFor();
-    assert(await button(page, "预览周期").isDisabled());
+    await page.getByText(/优先扣最早到期/).waitFor();
+    assert(await button(page, "预览周期").isEnabled());
     await from.fill(suggested);
     await write(page, button(page, "预览周期"), "/budget-cycles/preview");
     await write(page, button(page, "保存周期"), "/budget-cycles");
@@ -1979,7 +2041,7 @@ async function completeTaskChecks() {
       [ids.dev],
       "新方案应使用已修订的名单",
     );
-    await tab(page, "方案模板");
+    await tab(page, "预算管理");
     await button(page, "新建方案").click();
     await d.getByLabel("方案名称", { exact: true }).fill("跨期研发");
     await d.getByLabel("问题标题").fill("研发 · 多期发放验收");
@@ -1988,12 +2050,12 @@ async function completeTaskChecks() {
       name: "额度周期（北京时间）",
     });
     assert.equal(await windowSelect.inputValue(), "");
-    await windowSelect.selectOption(second.start);
+    await windowSelect.selectOption(second.start + "|" + second.end);
     await d
       .getByRole("combobox", { name: "套用人员模板" })
       .selectOption(people.id);
     await d
-      .getByRole("combobox", { name: "额度选项库", exact: true })
+      .getByRole("combobox", { name: "选择选项组", exact: true })
       .selectOption(plan.id);
     await d
       .getByRole("combobox", { name: "发放批次审批", exact: true })
@@ -2013,7 +2075,10 @@ async function completeTaskChecks() {
     await d
       .getByRole("combobox", { name: "套用已有方案" })
       .selectOption(template.id);
-    assert.equal(await windowSelect.inputValue(), second.start);
+    assert.equal(
+      await windowSelect.inputValue(),
+      second.start + "|" + second.end,
+    );
     assert.equal(
       await d.getByLabel("问题标题").inputValue(),
       "研发 · 多期发放验收",
@@ -2028,8 +2093,8 @@ async function completeTaskChecks() {
       .form;
     assert.deepEqual(created.user_ids, [ids.dev]);
     assert.equal(Date.parse(created.period_start), Date.parse(second.start));
-    await button(page, "发布表单").click();
-    await write(page, button(d, "发布表单"), "/publish");
+    await button(page, "核对并发布").click();
+    await write(page, button(d, "确认发布"), "/publish");
     const selected = (await view("dev")).rows.find(
       (r) => r.form === created.id,
     );
@@ -2177,7 +2242,7 @@ async function completeTaskChecks() {
       1,
     );
     const employee = await pageAs("late");
-    await button(employee, "本期方案与申请").click();
+    await chooseSubmission(employee, sample.dev);
     await employee.getByText("已生效", { exact: true }).first().waitFor();
     await shot(employee, "39-issued");
     ok("专员补发、小陈本人查看、后台实发一次且未填不按零元记账");
@@ -2188,7 +2253,7 @@ async function completeTaskChecks() {
   const before = await periods(),
     history = (await view()).history;
   const participant = await pageAs("dev", "monthly-forms", 390);
-  await button(participant, "填写 · AI 工具意向 · 仅收集").click();
+  await chooseSubmission(participant, id);
   await participant.getByRole("radio", { name: "代码助手" }).check();
   await write(participant, button(participant, "保存选择"), "/response");
   await participant.getByText(/选择已保存。这份问卷不影响额度/).waitFor();
@@ -2202,8 +2267,6 @@ async function completeTaskChecks() {
           name: "归档校验",
           mode: "single",
           reviewers: [ids.final],
-          cc: [ids.finance],
-          notify: "enter",
         },
       ],
     },
@@ -2216,7 +2279,7 @@ async function completeTaskChecks() {
     reason: "测试独立问卷截止",
   });
   const manager = await pageAs("admin");
-  await manager.getByRole("combobox", { name: "表单期次" }).selectOption(id);
+  await manager.getByRole("combobox", { name: "填报任务" }).selectOption(id);
   const group = manager
     .getByText(/提交 研发团队 全部 1 人的归档审批/)
     .locator("..");
@@ -2227,23 +2290,9 @@ async function completeTaskChecks() {
     button(group, "确认整组送审"),
     "/cycle-studio",
   );
-  const cc = (await view("finance")).tickets.find((t) => t.id === req.id);
-  assert(
-    cc?.copied &&
-      !cc.can_vote &&
-      !cc.payload.steps &&
-      !cc.payload.reason &&
-      !cc.payload.votes &&
-      !cc.payload.delta,
-  );
-  const f = await pageAs("finance");
-  await f.getByRole("tab", { name: "信息收集", selected: true }).waitFor();
-  await tab(f, "申请与审批");
-  await button(f, "抄送").click();
-  await f
-    .getByText(/仅供知悉/)
-    .first()
-    .waitFor();
+  assert(!(await view("finance")).tickets.some((t) => t.id === req.id));
+  const f = await pageAs("finance", "quota-requests");
+  assert.equal(await button(f, "抄送").count(), 0);
   assert.equal(await button(f, "批准").count(), 0);
   assert(
     !(await f.locator("body").innerText()).includes("内部归档原因仅审批人可见"),
@@ -2254,7 +2303,7 @@ async function completeTaskChecks() {
       await act(
         "finance",
         action,
-        { id: req.id, version: cc.revision, reason: "财务无投票权限" },
+        { id: req.id, version: 1, reason: "财务无投票权限" },
         true,
       ),
       403,
@@ -2281,13 +2330,1555 @@ async function completeTaskChecks() {
   );
   assert.deepEqual(after.history, history);
   assert.deepEqual(await periods(), before);
-  ok("独立问卷填报到分团队归档，财务抄送脱敏、审批接口拒绝，额度和批次无变化");
+  ok(
+    "独立问卷填报到分团队归档，财务无法读取审批单、审批接口拒绝，额度和批次无变化",
+  );
 }
+/** 使用独立本机网关和空白验收库，覆盖员工填写、未填默认、零额度、叠加、只收集与三类审批。
+ * 浏览器以真实角色提交，发放等待系统时钟，台账经授权接口读取。双周期生效时核对模板页省略本期且不影响个人扣款。
+ * 同时验证另一团队配置固定额度不借用首个团队的生效时间。页面或账单不符时抛错，由外层关闭浏览器并回收专用库。
+ */
+async function automaticIssueChecks() {
+  const { plans, flow } = await seed();
+  const admin = await pageAs("admin");
+  const start = Math.ceil((Date.now() + 45000) / 1000) * 1000;
+  const cutoff = new Date(start - 10000).toISOString();
+  const from = new Date(start).toISOString(),
+    until = new Date(start + 16 * 86400000).toISOString();
+  await api(
+    "admin",
+    "/budget-cycles",
+    {
+      organization_id: org,
+      enabled: true,
+      from_forms: true,
+      add_window: true,
+      revision: 0,
+      user_ids: [],
+      overrides: [],
+      default_budget: 0,
+      schedule: { timezone: "Asia/Shanghai", day: 0, hour: 0, minute: 0 },
+      manual_start: from,
+      manual_end: until,
+    },
+    "PUT",
+  );
+  // 嵌套短周期在第一批审批验收后启用，不能提前发放。输入使用北京时间，浏览器所在时区故意设为纽约。
+  const shortStart = start + 35000,
+    shortEnd = start + 70000;
+  // datetime-local 在秒为零时会省略秒位。用浏览器规范值填入北京时间，避免整分钟随机触发 Playwright 的无效值错误。
+  const beginValue = new Date(shortStart + 28800000)
+    .toISOString()
+    .slice(0, 19)
+    .replace(/:00$/, "");
+  const endValue = new Date(shortEnd + 28800000)
+    .toISOString()
+    .slice(0, 19)
+    .replace(/:00$/, "");
+  const calendars = await pageAs("admin");
+  await periodDialog(calendars);
+  await button(calendars, "新建周期").click();
+  const begins = calendars.getByLabel("生效时间", { exact: true });
+  const ends = calendars.getByLabel("结束时间", { exact: true });
+  await begins.fill(beginValue);
+  await ends.fill(beginValue);
+  assert(await button(calendars, "预览周期").isDisabled());
+  await ends.fill(endValue);
+  await calendars.getByText(/优先扣最早到期/).waitFor();
+  await write(
+    calendars,
+    button(calendars, "预览周期"),
+    "/budget-cycles/preview",
+  );
+  await shot(calendars, "overlap-preview");
+  await write(calendars, button(calendars, "保存周期"), "/budget-cycles");
+  await calendars.getByText(/周期已保存/).waitFor();
+  const windows = (await view()).windows;
+  assert.equal(windows.length, 2);
+  const short = windows.find((w) => Date.parse(w.end) === shortEnd);
+  assert.equal(Date.parse(short.start), shortStart);
+  // 日期库不再关联已发布的方案；选择日期只在新方案里执行。
+  assert.equal(await button(calendars, "用此周期新建方案").count(), 0);
+  await calendars.keyboard.press("Escape");
+  await button(calendars, "新建方案").click();
+  const choice = calendars
+    .getByRole("dialog")
+    .getByRole("combobox", { name: "额度周期（北京时间）" });
+  await choice.waitFor();
+  await choice.selectOption(short.start + "|" + short.end);
+  assert.equal(await choice.inputValue(), short.start + "|" + short.end);
+  await calendars.keyboard.press("Escape");
+  await calendars.reload();
+  await button(calendars, "English").click();
+  await periodDialog(calendars, true);
+  await button(calendars, "Create cycle").click();
+  await calendars.getByLabel("Starts at", { exact: true }).fill(beginValue);
+  await calendars.getByLabel("Ends at", { exact: true }).fill(endValue);
+  await calendars.getByText(/These dates already exist/).waitFor();
+  assert(await button(calendars, "Preview cycle").isEnabled());
+  await shot(calendars, "overlap-reuse-en");
+  ok("中英文周期页可预览、保存嵌套排期，拒绝空区间，创建方案带入完整起止时间");
+  const draft = {
+    organization_id: org,
+    studio: true,
+    title: "研发本期",
+    timezone: "Asia/Shanghai",
+    month: new Date(start + 28800000).toISOString().slice(0, 7),
+    opens_at: new Date(Date.now() - 3600000).toISOString(),
+    closes_at: cutoff,
+    period_start: from,
+    period_end: until,
+    options: [
+      { id: "A", label: "代码助手", amount_usd: null },
+      { id: "B", label: "文档整理", amount_usd: null },
+    ],
+    default_option_id: "A",
+    revision: 0,
+    team_ids: [teams.dev],
+    user_ids: [ids.dev, ids.late],
+  };
+  const base = (
+    await api("admin", "/monthly-forms", {
+      ...draft,
+      plan_id: plans.dev,
+      approvals: { change: { template: flow } },
+    })
+  ).form;
+  assert(base.linked && base.automatic && base.default_option_id === "A");
+  await api(
+    "hr",
+    "/monthly-forms/" + base.id + "/publish",
+    { revision: base.revision },
+    "POST",
+    true,
+  );
+  await admin.reload();
+  await inspectPlan(admin, "研发本期");
+  await button(admin, "核对并发布").click();
+  const dialog = admin.getByRole("dialog");
+  await dialog.getByText(/自动发放.*未填写.*A.*叠加/).waitFor();
+  await write(admin, button(dialog, "确认发布"), "/publish");
+  ok("无发放权限不可发布额度表，管理员预览默认项后直接发布，无发放审批");
+  const member = await pageAs("dev");
+  await member.getByRole("radio", { name: /B ·/ }).check();
+  await write(member, button(member, "保存选择"), "/response");
+  await member.getByText(/已保存选择.*自动发放/).waitFor();
+  await member.reload();
+  await member
+    .getByRole("status")
+    .filter({ hasText: "已选择" })
+    .filter({ hasText: "网关与报销" })
+    .waitFor();
+  assert.equal(
+    await member.getByRole("link", { name: "预算管理", exact: true }).count(),
+    0,
+  );
+  assert.equal(await button(member, "查看发放记录").count(), 0);
+  // publish 以同一时间段和独立名单发布另一份计划或问卷，返回表单编号，验收库整体销毁。
+  async function publish(title, team, user, plan, window) {
+    const f = (
+      await api("admin", "/monthly-forms", {
+        ...draft,
+        ...(window
+          ? {
+              period_start: window.start,
+              period_end: window.end,
+              month: new Date(Date.parse(window.start) + 28800000)
+                .toISOString()
+                .slice(0, 7),
+            }
+          : {}),
+        title,
+        team_ids: [teams[team]],
+        user_ids: [ids[user]],
+        plan_id: plan,
+      })
+    ).form;
+    await api("admin", "/monthly-forms/" + f.id + "/publish", {
+      revision: f.revision,
+    });
+    return f.id;
+  }
+  const extra = await publish("研发专项", "dev", "dev", plans.ops);
+  const ops = await publish("运营零额默认", "ops", "ops", plans.ops);
+  const survey = await publish("独立问卷", "ops", "ops", undefined);
+  // 专项用不同的正金额默认项，运营表保留未填的零额度选项。
+  const plus = await publish("研发补充", "dev", "dev", plans.dev);
+  const bonus = await publish("短期叠加", "dev", "late", plans.dev, short);
+  const person = await pageAs("ops", "monthly-forms", 398);
+  await chooseSubmission(person, survey);
+  await person.getByRole("radio", { name: /文档整理/ }).check();
+  await write(person, button(person, "保存选择"), "/response");
+  await person.getByText(/这份问卷不影响额度/).waitFor();
+  await shot(person, "auto-survey");
+  const before = await view();
+  assert(Date.now() < Date.parse(cutoff), "创建与填写耗时超过窗口");
+  assert.equal(before.history.length, 0);
+  assert.equal(before.tickets.length, 0);
+  await act(
+    "admin",
+    "submit",
+    { kind: "batch", team: teams.dev, form: base.id, reason: "旧批次审批" },
+    true,
+  );
+  await act(
+    "admin",
+    "submit",
+    { kind: "archive", team: teams.ops, form: survey, reason: "旧归档审批" },
+    true,
+  );
+  await act(
+    "admin",
+    "confirm",
+    {
+      tokens: [before.rows.find((r) => r.form === base.id).token],
+      reason: "手动发放",
+    },
+    true,
+  );
+  await admin.reload();
+  await inspectPlan(admin, "研发本期");
+  await button(admin, "查看发放记录").click();
+  await admin
+    .getByText(/自动发放，未填用默认项/)
+    .first()
+    .waitFor();
+  assert.equal(await button(admin, "批量预检").count(), 0);
+  await shot(admin, "auto-schedule");
+  ok(
+    "员工填写并刷新，移动端独立问卷不发放，截止前零发放，接口拒绝手工确认和两种旧审批",
+  );
+  const access = await pageAs("admin", "platform-permissions");
+  await button(access, "审批模板").click();
+  const trigger = access.getByRole("combobox", { name: "申请类型" });
+  await trigger.waitFor();
+  assert.deepEqual(
+    (await trigger.getByRole("option").allTextContents()).map((x) => x.trim()),
+    ["个人提额", "团队提额", "方案改选"],
+  );
+  await button(access, "新建审批模板").click();
+  assert(
+    !/金额达到|报销说明有变化|试算增加金额|抄送/.test(
+      await access.locator("main").first().innerText(),
+    ),
+  );
+  await shot(access, "auto-template");
+  await button(access, "English").click();
+  await access.getByText("Review path preview", { exact: true }).waitFor();
+  assert.equal(
+    await access.getByText(/Copy timing|Notify recipients|^CC$/i).count(),
+    0,
+  );
+  await shot(access, "auto-template-en");
+  ok("审批绑定只剩三项，模板无金额与报销分支，中英文切换无翻译键泄漏");
+  await sleep(Math.max(0, Date.parse(cutoff) + 300 - Date.now()));
+  if (Date.now() < start) {
+    const waiting = await view();
+    assert.equal(waiting.history.length, 0);
+    assert(
+      waiting.rows
+        .filter((r) => r.linked)
+        .every((r) => r.state === "scheduled"),
+    );
+    await sleep(start - Date.now() + 900);
+  }
+  // 等网关自有任务轮询，无人工确认、改时钟或写库。多次读取得到相同发放结果。
+  let state;
+  for (let i = 0; i < 25; i++) {
+    state = await view();
+    if (state.history.length >= 5) break;
+    await sleep(900);
+  }
+  assert.equal(state.history.length, 5);
+  assert.equal(state.tickets.length, 0);
+  assert(
+    state.history.every((h) => h.state === "applied" && h.actor === "system"),
+    JSON.stringify(state.history.map((h) => [h.state, h.detail])),
+  );
+  assert.equal(state.history.filter((h) => h.reason === "default").length, 4);
+  assert.equal(
+    state.history.find((h) => h.form === base.id && h.user === ids.dev).amount,
+    500,
+  );
+  assert.equal(state.history.find((h) => h.form === extra).amount, 0);
+  assert.equal(state.history.find((h) => h.form === ops).amount, 0);
+  assert.equal(state.history.find((h) => h.form === plus).amount, 1000);
+  assert(!state.history.some((h) => h.form === survey));
+  assert(state.rows.some((r) => r.form === survey && r.state === "archived"));
+  /** 通过组织台账核对指定成员唯一额度周期的上限，不向网关写入额外数据。 */
+  async function total(who) {
+    const rows = (
+      await api("admin", "/budget-cycles/periods?organization_id=" + org)
+    ).periods.filter((p) => p.user_id === ids[who]);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].status, "active");
+    return rows[0].total_budget;
+  }
+  assert.equal(await total("dev"), 1500);
+  assert.equal(await total("late"), 1000);
+  assert.equal(await total("ops"), 0);
+  await button(admin, "刷新状态").click();
+  await admin
+    .getByText("系统自动发放", { exact: false })
+    .first()
+    .waitFor({ state: "attached" });
+  await shot(admin, "auto-results");
+  await admin.keyboard.press("Escape");
+  await button(admin, "English").click();
+  if ((await button(admin, "Back to plans").count()) === 0)
+    await inspectPlan(admin, "研发本期", true);
+  await button(admin, "View grant history").click();
+  await admin.getByRole("combobox", { name: "Record type" }).waitFor();
+  await shot(admin, "auto-results-en");
+  ok(
+    "跨真实时间边界，三人五条回执，员工选择 500 加 0 加 1000，未填按 1000 或 0，问卷零发放",
+  );
+  await member.reload();
+  await chooseSubmission(member, base.id);
+  await member.getByText("申请改选或提高额度", { exact: true }).click();
+  await member.getByRole("combobox", { name: /改为/ }).selectOption("C");
+  await member.getByLabel("操作说明（必填）").fill("调整为仅报销");
+  await write(member, button(member, "提交申请"), "/cycle-studio");
+  const incoming = (await view("dev")).tickets.find((t) => t.kind === "change");
+  assert(
+    incoming &&
+      !(await view("reader")).tickets.some((t) => t.id === incoming.id),
+  );
+  await act(
+    "reader",
+    "approve",
+    { id: incoming.id, version: 1, reason: "只读角色不能审批" },
+    true,
+  );
+  assert.equal(await total("dev"), 1500);
+  const lead = await pageAs("lead");
+  await quotaNavigation(lead, "申请与审批");
+  await lead
+    .getByLabel("操作说明（必填）")
+    .filter({ visible: true })
+    .fill("本期可改");
+  assert.equal(await lead.getByText(/抄送/).count(), 0);
+  await shot(lead, "approvals-pending");
+  await lead.setViewportSize({ width: 390, height: 844 });
+  await shot(lead, "approvals-mobile");
+  await lead.setViewportSize({ width: 1440, height: 980 });
+  await write(lead, button(lead, "批准"), "/cycle-studio", "approve");
+  assert.equal(await total("dev"), 1500);
+  const final = await pageAs("final");
+  await quotaNavigation(final, "申请与审批");
+  await final
+    .getByLabel("操作说明（必填）")
+    .filter({ visible: true })
+    .fill("同意本期改选");
+  await write(final, button(final, "批准"), "/cycle-studio");
+  assert.equal(await total("dev"), 1000);
+  await act(
+    "dev",
+    "submit",
+    { kind: "change", form: base.id, option: "A", reason: "重复改选" },
+    true,
+  );
+  ok("降额改选需双人会签，查看填报不能表决，只改这一张，保留叠加额度");
+  const inc = await act("dev", "submit", {
+    kind: "increase",
+    form: plus,
+    amount: 1,
+    reason: "申请一美元",
+  });
+  assert.equal(await total("dev"), 1000);
+  await final.reload();
+  await final
+    .getByLabel("操作说明（必填）")
+    .filter({ visible: true })
+    .fill("未提供用途");
+  await write(final, button(final, "拒绝"), "/cycle-studio");
+  assert.equal(
+    (await view("dev")).tickets.find((t) => t.id === inc.id).state,
+    "rejected",
+  );
+  assert.equal(await total("dev"), 1000);
+  const again = await act("dev", "submit", {
+    kind: "increase",
+    form: plus,
+    amount: 1,
+    reason: "补充用途",
+  });
+  await act("final", "approve", {
+    id: again.id,
+    version: 1,
+    reason: "同意个人提额",
+  });
+  assert.equal(await total("dev"), 1001);
+  ok("个人提额一美元仍需审批，拒绝无变化，另提通过后增加一次");
+  const old = (await view("lead")).pools.find(
+    (p) => p.team === teams.dev,
+  ).extra;
+  await quotaNavigation(lead, "团队额度池");
+  await lead.getByRole("button", { name: /研发团队/ }).click();
+  await button(lead, "申请团队提额").click();
+  await lead.getByRole("spinbutton", { name: /申请增加金额/ }).fill("1");
+  await lead
+    .getByLabel("申请理由（必填）")
+    .filter({ visible: true })
+    .fill("本期团队增加一美元");
+  await write(lead, button(lead, "提交申请"), "/cycle-studio", "submit");
+  const pending = (await view("final")).tickets.find(
+    (t) => t.kind === "department" && t.state === "pending",
+  );
+  assert(pending);
+  assert.equal(
+    (await view("lead")).pools.find((p) => p.team === teams.dev).extra,
+    old,
+  );
+  await act("final", "approve", {
+    id: pending.id,
+    version: pending.revision,
+    reason: "批准团队提额",
+  });
+  assert.equal(
+    (await view("lead")).pools.find((p) => p.team === teams.dev).extra,
+    old + 1,
+  );
+  assert.equal(await total("dev"), 1001);
+  assert.equal((await view()).history.length, 5);
+  ok("团队一美元申请也须审批，批准只改当期团队池，自动发放记录不重放");
+  // 只向配置中固定的本机模型替身请求。由真实网关鉴权和计费，临时密钥随空白验收库回收。
+  for (const who of ["dev", "ops"]) {
+    const issued = await api(who, "/key/generate", {
+      team_id: teams[who],
+      key_alias: "auto-" + who,
+    });
+    tokens.probe = issued.key || issued.token;
+    const res = await api(
+      "probe",
+      "/v1/chat/completions",
+      {
+        model: "gpt-4o-mini",
+        messages: [{ role: "user", content: "Check this test allowance." }],
+        max_tokens: 16,
+      },
+      "POST",
+      who === "ops",
+    );
+    if (who === "ops") assert.equal(res, 403);
+    else assert.equal(res.choices[0].message.content, expectedLocalReply);
+  }
+  ok("真实密钥请求，非零额度可调用本地模型替身，零额度网关拒绝");
+  // waitLedger 以真实时间轮询两份个人台账，校验发放、计费和到期，无管理写入；超时时只报告状态与金额。
+  async function waitLedger(phase, check) {
+    let rows = [];
+    for (let n = 0; n < 30; n++) {
+      rows = (
+        await api("admin", "/budget-cycles/periods?organization_id=" + org)
+      ).periods.filter((p) => p.user_id === ids.late);
+      const rapid = rows.find((p) => Date.parse(p.end_at) === shortEnd);
+      const normal = rows.find(
+        (p) => Date.parse(p.end_at) === Date.parse(until),
+      );
+      if (rapid && normal && check(rapid, normal)) return { rapid, normal };
+      await sleep(500);
+    }
+    assert.fail(
+      phase + JSON.stringify(rows.map((r) => [r.status, r.spend, r.requests])),
+    );
+  }
+  // probe 使用同一把测试密钥经真实网关调用计价替身。传不同阶段的英文提示避免复用零费用缓存，失败抛错，数据随验收库销毁。
+  async function probe(prompt) {
+    const answer = await api("probe", "/v1/chat/completions", {
+      model: "gpt-4o-mini",
+      messages: [{ role: "user", content: prompt }],
+      max_tokens: 16,
+    });
+    assert.equal(answer.choices[0].message.content, expectedLocalReply);
+  }
+  await sleep(Math.max(0, shortStart - Date.now() + 300));
+  await waitLedger(
+    "短周期未生效",
+    (a, b) => a.status === "active" && b.status === "active",
+  );
+  const issued = await api("late", "/key/generate", {
+    team_id: teams.dev,
+    key_alias: "nested-test",
+  });
+  tokens.probe = issued.key || issued.token;
+  const wallet = await pageAs("late");
+  await chooseSubmission(wallet, bonus);
+  await wallet.getByText("2 个生效周期合计可用").waitFor();
+  assert.equal((await view("late")).balance.available, 2000);
+  await probe("Check overlapping allowances.");
+  const charged = await waitLedger(
+    "未优先扣短期",
+    (a, b) => a.spend > 0 && a.requests === 1 && b.spend === 0,
+  );
+  const current = (await view("late")).balance;
+  assert.equal(current.available, 2000 - charged.rapid.spend);
+  assert.equal(current.first_amount, 1000 - charged.rapid.spend);
+  await wallet.reload();
+  await wallet.getByText(/优先扣除/).waitFor();
+  await shot(wallet, "overlap-live");
+  ok(
+    "两个不同截止时间的周期叠加为 2000，网关首笔只扣先到期的短期，员工汇总与台账一致",
+  );
+  // 两段额度确实同时生效后，重新打开管理员日历，避免对未加载或尚未生效的旧页面作否定断言。
+  const schedule = await pageAs("admin");
+  await periodDialog(schedule);
+  await button(schedule, "修改日期").first().waitFor();
+  assert.equal(await schedule.getByText("本期", { exact: true }).count(), 0);
+  assert(await button(schedule, "新建周期").isEnabled());
+  await schedule.keyboard.press("Escape");
+  await button(schedule, "English").click();
+  await periodDialog(schedule, true);
+  await button(schedule, "Edit dates").first().waitFor();
+  assert.equal(await schedule.getByText("Current", { exact: true }).count(), 0);
+  assert(await button(schedule, "Create cycle").isEnabled());
+  await shot(schedule, "calendar-active-en");
+  ok(
+    "双周期同时有效时，中英文周期模板页均不列本期，保留独立日期模板的新建和编辑入口",
+  );
+  await sleep(Math.max(0, shortEnd - Date.now() + 300));
+  await probe("Check the surviving allowance after expiry.");
+  const expired = await waitLedger(
+    "到期后未正确切换",
+    (a, b) =>
+      a.status === "closed" &&
+      b.status === "active" &&
+      b.requests === 1 &&
+      b.spend > 0,
+  );
+  assert.equal(expired.rapid.spend, charged.rapid.spend);
+  assert.equal(expired.normal.total_budget, 1000);
+  assert.equal((await view("late")).balance, undefined);
+  await wallet.reload();
+  await chooseSubmission(wallet, base.id);
+  await wallet.getByText("申请改选或提高额度", { exact: true }).waitFor();
+  assert.equal(await wallet.getByText(/个生效周期合计可用/).count(), 0);
+  await shot(wallet, "overlap-expired");
+  assert.equal((await view()).history.length, 6);
+  ok(
+    "真实等到短期结束，同一把密钥继续使用长期，短期历史和六张发放回执均不重放",
+  );
+
+  // 研发长期额度仍有效时，另建空团队预设固定金额。仅在本验收库操作，先核对配置响应，再刷新确认仍未生效。
+  const emptyTeam = (
+    await api("admin", "/team/new", {
+      organization_id: org,
+      team_alias: "未发放团队",
+    })
+  ).team_id;
+  const pendingPool = await pageAs(
+    "admin",
+    "teams?organization_id=" + org + "&pool=" + emptyTeam,
+  );
+  await button(pendingPool, "设置基础方案").click();
+  const poolDialog = pendingPool.getByRole("dialog", { name: /设置基础方案/ });
+  await poolDialog.getByRole("radio", { name: /每期固定/ }).check();
+  await poolDialog.getByLabel("每期基础额度（美元）").fill("400");
+  await poolDialog.getByLabel("变更原因（必填）").fill("仅预设新团队金额");
+  await poolDialog.getByText(/当前团队预算暂不改变/).waitFor();
+  await write(
+    pendingPool,
+    button(poolDialog, "确认变更上限"),
+    "/cycle-studio",
+    "pool_policy",
+  );
+  await poolDialog.waitFor({ state: "hidden" });
+  await pendingPool.reload();
+  await pendingPool.getByText(/已设每期上限 \$400，周期开始后生效/).waitFor();
+  const pendingPolicy = (await view()).pools.find((p) => p.team === emptyTeam);
+  assert.equal(pendingPolicy.fixed, 400);
+  assert.equal(pendingPolicy.active, false);
+  ok("同组织其他团队有生效额度时，新团队的固定额度只保存配置，不提前生效");
+}
+
+/** 将绝对毫秒转成北京时间的编辑控件值。浏览器时区故意不同，不使用本机时区，秒位为零时遵守 datetime-local 规范。 */
+function editorDate(ms) {
+  return new Date(ms + 28800000).toISOString().slice(0, 19).replace(/:00$/, "");
+}
+/** 从方案新建窗口填写标题、人员、日期和选项。首份额度方案在同一草稿里新增周期，下一份复用。先查真实发布前状态，确认后返回表单编号。
+ * 本函数仅供空白验收库使用；预览与发布之间检查草稿不可见及授权边界，测试结束随整个临时库销毁。 */
+async function publishFromPlans(
+  page,
+  { title, team, person, flow, plan, start, end, createPeriod = false, roster },
+) {
+  const editor = page.getByRole("dialog", { name: "新建方案", exact: true });
+  await button(page, "新建方案").click();
+  await editor.getByLabel("问题标题", { exact: true }).fill(title);
+  if (!plan)
+    await editor.getByRole("radio", { name: "仅收集", exact: true }).check();
+  await editor
+    .getByLabel("截止时间", { exact: true })
+    .fill(editorDate(start - 7000));
+  if (plan) {
+    if (createPeriod) {
+      assert(await button(editor, "核对并发布").isDisabled());
+      await button(editor, "管理周期").click();
+      const nested = page.getByRole("dialog", {
+        name: "管理周期",
+        exact: true,
+      });
+      await button(nested, "新建周期").click();
+      await nested
+        .getByLabel("生效时间", { exact: true })
+        .fill(editorDate(start));
+      await nested
+        .getByLabel("结束时间", { exact: true })
+        .fill(editorDate(end));
+      await write(page, button(nested, "预览周期"), "/budget-cycles/preview");
+      await write(page, button(nested, "保存周期"), "/budget-cycles");
+      await editor.getByLabel("问题标题", { exact: true }).waitFor();
+      assert.equal(
+        await editor.getByLabel("问题标题", { exact: true }).inputValue(),
+        title,
+      );
+    }
+    const periods = editor.getByRole("combobox", {
+      name: "额度周期（北京时间）",
+      exact: true,
+    });
+    if (!createPeriod) await periods.selectOption({ index: 1 });
+    await periods.waitFor();
+    await periods.getByRole("option").nth(1).waitFor({ state: "attached" });
+    for (let n = 0; n < 40 && !(await periods.inputValue()).includes("|"); n++)
+      await sleep(100);
+    assert.deepEqual((await periods.inputValue()).split("|").map(Date.parse), [
+      start,
+      end,
+    ]);
+    await editor
+      .getByRole("combobox", { name: "选择选项组", exact: true })
+      .selectOption(plan);
+  } else {
+    await editor.getByLabel("选项 1", { exact: true }).fill("文本整理");
+    await editor.getByLabel("选项 2", { exact: true }).fill("代码检查");
+  }
+  if (roster) {
+    await editor
+      .getByRole("combobox", { name: "选择人员名单", exact: true })
+      .selectOption({ label: roster });
+    assert(
+      await editor
+        .getByRole("checkbox", { name: "研发团队", exact: true })
+        .isChecked(),
+    );
+  } else {
+    await editor.getByRole("radio", { name: "指定团队", exact: true }).check();
+    await editor
+      .getByRole("checkbox", {
+        name: team === "dev" ? "研发团队" : "运营团队",
+        exact: true,
+      })
+      .check();
+    await editor.getByRole("radio", { name: "指定成员", exact: true }).check();
+    await editor
+      .getByRole("checkbox", { name: new RegExp(person + "@v2") })
+      .check();
+  }
+  if (flow)
+    await editor
+      .getByRole("combobox", { name: "方案改选", exact: true })
+      .selectOption(flow);
+  if (!plan)
+    assert.equal(
+      await editor
+        .getByRole("combobox", { name: "方案改选", exact: true })
+        .count(),
+      0,
+    );
+  await button(editor, "核对并发布").scrollIntoViewIfNeeded();
+  if (createPeriod) await shot(page, "editor-linked");
+  const draft = (
+    await write(page, button(editor, "核对并发布"), "/monthly-forms")
+  ).form;
+  assert.equal(draft.status, "draft");
+  const review = page.getByRole("dialog", {
+    name: "核对发布内容",
+    exact: true,
+  });
+  // 最后一步应让操作者分清何时填报、何时用额。独立问卷不得显示占位周期或自动发放承诺。
+  await review.getByText("填报窗口（北京时间）", { exact: true }).waitFor();
+  assert.equal(
+    await review.getByText("额度生效周期（北京时间）", { exact: true }).count(),
+    Number(!!plan),
+  );
+  assert.equal(
+    await review.getByText(/周期开始时自动发放/).count(),
+    Number(!!plan),
+  );
+  await review
+    .getByText(roster ? "预计覆盖 3 人" : "预计覆盖 1 人", { exact: true })
+    .click();
+  await review.getByText(accounts[person].email, { exact: true }).waitFor();
+  const detail = (await api("admin", "/monthly-forms/" + draft.id)).form;
+  assert.equal(detail.status, "draft");
+  assert.deepEqual(detail.team_ids, [teams[team]]);
+  assert.deepEqual(detail.user_ids ?? [], roster ? [] : [ids[person]]);
+  assert(
+    detail.default_option_id &&
+      detail.options.some((o) => o.id === detail.default_option_id),
+    "两类方案在发布前都应指定有效的默认选项",
+  );
+  assert.equal(detail.title, title);
+  assert.equal(!!detail.linked, !!plan);
+  assert.equal(
+    (
+      await api(person, "/monthly-forms?mine=true&organization_id=" + org)
+    ).forms.some((f) => f.id === draft.id),
+    false,
+  );
+  if (createPeriod) await shot(page, "review-linked");
+  await write(page, button(review, "确认发布"), "/publish");
+  await review.waitFor({ state: "hidden" });
+  const live = (await api("admin", "/monthly-forms/" + draft.id)).form;
+  assert.equal(live.status, "published");
+  assert.equal(!!live.automatic, !!plan);
+  if (plan) {
+    assert.equal(Date.parse(live.period_start), start);
+    await page.getByRole("heading", { name: title, exact: true }).waitFor();
+    await page
+      .locator("dl")
+      .getByText("按期自动发放", { exact: true })
+      .waitFor();
+  }
+  assert.equal(await page.getByText(/旧方案 · 人工确认发放/).count(), 0);
+  await button(page, "返回方案列表").click();
+  await button(page, "新建方案").waitFor();
+  return live.id;
+}
+
+/** 在本机空白组织的方案窗口创建一组可复用的额度选项，并检查返回原稿、自动选中和取消未发布。
+ * 参数为管理员浏览器，保存的模板只在本次隔离数据库有效，结束后随测试库清理。 */
+async function createOptionsInsidePlan(page) {
+  await button(page, "新建方案").click();
+  const editor = page.getByRole("dialog", { name: "新建方案", exact: true });
+  await editor.getByLabel("问题标题", { exact: true }).fill("临时核对选项");
+  await button(editor, "管理选项").click();
+  const library = page.getByRole("dialog", { name: "管理选项", exact: true });
+  await button(library, "新建选项组").click();
+  const save = button(library, "保存选项组");
+  assert(await save.isDisabled());
+  await library
+    .getByRole("textbox", { name: "选项组名称", exact: true })
+    .fill("设计团队额度");
+  for (const [index, name] of ["绘图辅助", "仅报销"].entries()) {
+    await library
+      .getByRole("textbox", { name: "方案名称 " + (index + 1), exact: true })
+      .fill(name);
+    await library
+      .getByRole("spinbutton", { name: "网关额度（美元）", exact: true })
+      .nth(index)
+      .fill(index === 0 ? "90" : "0");
+  }
+  const created = await write(page, save, "/cycle-studio");
+  assert(created.id);
+  await library.waitFor({ state: "hidden" });
+  const options = editor.getByRole("combobox", {
+    name: "选择选项组",
+    exact: true,
+  });
+  await options
+    .getByRole("option", { name: /设计团队额度/ })
+    .waitFor({ state: "attached" });
+  assert.equal(await options.inputValue(), created.id);
+  assert.equal(
+    await editor.getByLabel("问题标题", { exact: true }).inputValue(),
+    "临时核对选项",
+  );
+  await button(editor, "取消").click();
+  await editor.waitFor({ state: "hidden" });
+  assert.equal(
+    (await api("admin", "/monthly-forms?organization_id=" + org)).forms.length,
+    0,
+  );
+  ok(
+    "新建方案时增加额度选项，空值拦截，保存后自动选中并保留标题。取消草稿只保留选项，无误发布",
+  );
+}
+
+/** 在隔离验收组织中核对员工任务切换、经办人、组织、团队与项目的实际跳转及结果。必须由空白测试库驱动，真实登录、授权和到期发放，无外部调用。
+ * 候选身份与发放均由 seed 和后台路由产生；退出浏览器及临时库销毁分别由外层及本机验收脚本负责。 */
+async function taskEntryChecks() {
+  const { plans, flow } = await seed();
+  const page = await pageAs("admin");
+  assert.equal(
+    await page.getByRole("link", { name: "月度填报", exact: true }).count(),
+    0,
+  );
+  await quotaNavigation(page, "预算管理");
+  await button(page, "新建方案").waitFor();
+  await shot(page, "plan-empty");
+  await createOptionsInsidePlan(page);
+  const start = Math.ceil((Date.now() + 65000) / 1000) * 1000,
+    end = start + 86400000;
+  const primary = await publishFromPlans(page, {
+    title: "研发工具额度",
+    team: "dev",
+    person: "dev",
+    plan: plans.dev,
+    flow,
+    createPeriod: true,
+    start,
+    end,
+  });
+  const secondary = await publishFromPlans(page, {
+    title: "运营工具额度",
+    team: "ops",
+    person: "ops",
+    plan: plans.ops,
+    start,
+    end,
+  });
+  const survey = await publishFromPlans(page, {
+    title: "团队工具意向",
+    team: "dev",
+    person: "dev",
+    start,
+    end,
+  });
+  for (const name of ["研发工具额度", "运营工具额度", "团队工具意向"]) {
+    const card = page.getByRole("button", { name: new RegExp(name) });
+    await card.getByText("填写中", { exact: true }).waitFor({ timeout: 4000 });
+  }
+  await shot(page, "plan-index");
+  const state = await view();
+  assert.equal(state.windows.length, 1);
+  assert(
+    state.links.some(
+      (rule) =>
+        rule.scope === "form:" + primary &&
+        rule.trigger === "change" &&
+        rule.template === flow,
+    ),
+  );
+  assert.equal(state.history.length, 0);
+  ok(
+    "从侧栏新建方案，内建周期并复用，两个团队和独立问卷均按实际名单预览后发布，改选流程归属正确",
+  );
+  const dev = await pageAs("dev"),
+    ops = await pageAs("ops", "monthly-forms", 390);
+  assert.deepEqual(
+    new Set(
+      (
+        await api("dev", "/monthly-forms?mine=true&organization_id=" + org)
+      ).forms.map((f) => f.id),
+    ),
+    new Set([primary, survey]),
+  );
+  await chooseSubmission(dev, primary);
+  await dev.getByText("按期自动发放", { exact: true }).waitFor();
+  assert.equal(await dev.getByText(/旧方案 · 人工确认发放/).count(), 0);
+  await dev.getByRole("radio", { name: /B ·/ }).check();
+  await write(dev, button(dev, "保存选择"), "/response");
+  await dev.getByText(/已保存选择.*自动发放/).waitFor();
+  assert.equal(new URL(dev.url()).searchParams.get("form_id"), primary);
+  await dev.reload();
+  await dev
+    .getByRole("status")
+    .filter({ hasText: "已选择" })
+    .filter({ hasText: "网关与报销" })
+    .waitFor();
+  await dev
+    .getByRole("region", { name: "研发工具额度" })
+    .getByText("已填写", { exact: true })
+    .waitFor();
+  await shot(dev, "employee-choice");
+  const scopes = (await api("dev", "/monthly-forms/context?view=navigation"))
+    .organizations;
+  assert(scopes.some((scope) => scope.id === org));
+  assert(scopes.every((scope) => !("members" in scope) && !("teams" in scope)));
+  await button(dev, "我的额度明细").click();
+  const ledger = dev.getByRole("dialog", { name: "我的额度明细", exact: true });
+  await ledger.waitFor();
+  await ledger.getByText(/加载中/).waitFor({ state: "hidden" });
+  assert.equal(await button(ledger, "导出周期报表").count(), 0);
+  assert.equal(await ledger.getByText(accounts.ops.email).count(), 0);
+  await dev.keyboard.press("Escape");
+  await ledger.waitFor({ state: "hidden" });
+  // 老组织仍保留个人额度明细。两项任务共用一个切换区，不再有第二组跳转按钮。
+  const tasks = dev.getByRole("navigation", { name: "填报任务", exact: true });
+  assert.equal(await tasks.getByRole("button").count(), 2);
+  assert.equal(await tasks.getByRole("combobox").count(), 0);
+  const answered = tasks.getByRole("button", { name: /研发工具额度.*已填写/ });
+  assert.equal(await answered.getAttribute("aria-current"), "page");
+  const pending = tasks.getByRole("button", { name: /团队工具意向.*待我填写/ });
+  await pending.waitFor();
+  const desktop = dev.viewportSize();
+  await dev.setViewportSize({ width: 375, height: 850 });
+  await shot(dev, "tasks-phone");
+  await button(dev, "English").click();
+  const englishTasks = dev.getByRole("navigation", { name: "Submission task" });
+  await englishTasks
+    .getByRole("button", { name: /研发工具额度.*Submitted/ })
+    .waitFor();
+  await englishTasks
+    .getByRole("button", { name: /团队工具意向.*To do/ })
+    .waitFor();
+  await shot(dev, "tasks-phone-en");
+  await button(dev, "中文").click();
+  await dev.setViewportSize(desktop);
+  await pending.press("Enter");
+  await dev.getByRole("radio", { name: /代码检查/ }).waitFor();
+  assert.equal(new URL(dev.url()).searchParams.get("form_id"), survey);
+  assert.equal(await pending.getAttribute("aria-current"), "page");
+  ok(
+    "本人任务切换支持中英文、手机宽度和键盘操作，保留答卷、访问地址与旧版额度明细",
+  );
+  await dev.getByRole("radio", { name: /代码检查/ }).check();
+  await write(dev, button(dev, "保存选择"), "/response");
+  await dev.getByText(/这份问卷不影响额度/).waitFor();
+  await ops.getByRole("radio", { name: /B ·/ }).waitFor();
+  assert.equal(await ops.getByRole("radio", { name: /A ·/ }).count(), 0);
+  await shot(ops, "employee-mobile");
+  await api("dev", "/monthly-forms/" + secondary, undefined, "GET", true);
+  for (const denied of [
+    "quota-plans",
+    "teams?pool=" + teams.dev,
+    "platform-permissions",
+  ]) {
+    await dev.goto(url + "/ui/" + denied);
+    await dev
+      .getByText("你没有当前组织的管理权限。", { exact: true })
+      .waitFor();
+    assert.equal(
+      await dev.getByRole("button", { name: "新建方案" }).count(),
+      0,
+    );
+  }
+  ok(
+    "员工端仅见自己的方案，运营端没有研发选项。选择已保存，问卷只记录答复，员工直达管理页和跨团队接口均拒绝",
+  );
+  const hr = await pageAs("hr");
+  await quotaNavigation(hr, "预算管理");
+  await hr.getByRole("button", { name: /研发工具额度/ }).waitFor();
+  assert.equal(
+    await hr.getByRole("button", { name: /运营工具额度/ }).count(),
+    0,
+  );
+  await inspectPlan(hr, "研发工具额度");
+  await hr.getByText("员工填报情况", { exact: true }).waitFor();
+  assert.equal(await button(hr, "查看发放记录").count(), 0);
+  assert.equal(await button(hr, "导出选择表（.xlsx）").count(), 0);
+  await shot(hr, "hr-entry");
+  const finance = await pageAs("finance");
+  await inspectPlan(finance, "研发工具额度");
+  const download = finance.waitForEvent("download");
+  await button(finance, "导出选择表（.xlsx）").click();
+  assert((await download).suggestedFilename().endsWith(".xlsx"));
+  assert.equal(await button(finance, "代改选项").count(), 0);
+  assert.equal(await finance.getByText(accounts.dev.email).count(), 0);
+  await shot(finance, "finance-entry");
+  const lead = await pageAs("lead");
+  await lead.goto(
+    url + "/ui/teams?pool=" + teams.ops + "&organization_id=" + org,
+  );
+  await lead.getByText("你没有当前组织的管理权限。", { exact: true }).waitFor();
+  assert.equal(await lead.getByText("研发团队", { exact: true }).count(), 0);
+  await button(lead, "全部团队").click();
+  await lead.getByRole("button", { name: /研发团队/ }).waitFor();
+  assert.equal(await lead.getByRole("button", { name: /运营团队/ }).count(), 0);
+  ok(
+    "人事受研发团队限制，财务按授权下载实际工作簿，负责人无权链接不回退其他团队，也不能查看运营团队池",
+  );
+  const project = (
+    await api("admin", "/project/new", {
+      project_alias: "自动化工具项目",
+      team_id: teams.dev,
+      max_budget: 120,
+    })
+  ).project_id;
+  assert(project);
+  await page.goto(url + "/ui/organizations?org=" + org);
+  const orgPlans = page
+    .getByRole("link", { name: "预算管理", exact: true })
+    .filter({ visible: true });
+  await page.locator("a[href*='quota-plans?organization_id=']").waitFor();
+  assert.equal(await orgPlans.count(), 2);
+  assert.equal(
+    await orgPlans.last().getAttribute("href"),
+    "/ui/quota-plans?organization_id=" + org,
+  );
+  const accessLink = page
+    .getByRole("link", { name: "权限与审批", exact: true })
+    .filter({ visible: true })
+    .last();
+  assert.equal(
+    await accessLink.getAttribute("href"),
+    "/ui/platform-permissions?organization_id=" + org,
+  );
+  await shot(page, "organization-plan");
+  await accessLink.click();
+  await button(page, "角色与授权").waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("organization_id"), org);
+  await page.goBack();
+  await orgPlans.last().waitFor();
+
+  await orgPlans.last().click();
+  await inspectPlan(page, "研发工具额度");
+  assert.equal(new URL(page.url()).searchParams.get("form_id"), primary);
+  await page.reload();
+  await page
+    .getByRole("heading", { name: "研发工具额度", exact: true })
+    .waitFor();
+  await page.goBack();
+  await button(page, "新建方案").waitFor();
+  await page.goto(url + "/ui/teams?team=" + teams.dev);
+  const pool = page
+    .getByRole("main")
+    .getByRole("link", { name: "团队额度池", exact: true });
+  // 团队页加载完也有同名面包屑。用员工入口限定侧栏，避免将两处导航误判为页面故障。
+  await page
+    .getByRole("navigation")
+    .filter({ has: page.getByRole("link", { name: "我的填报", exact: true }) })
+    .getByRole("link", { name: "团队", exact: true })
+    .waitFor();
+  await pool.waitFor();
+  assert.equal(
+    await pool.getAttribute("href"),
+    "/ui/teams?organization_id=" + org + "&pool=" + teams.dev,
+  );
+  await shot(page, "team-overview");
+  await pool.click();
+  await page.getByRole("combobox", { name: "团队", exact: true }).waitFor();
+  await page.goto(url + "/ui/projects?project=" + project);
+  const projectPool = page.getByRole("link", {
+    name: "查看所属团队额度池",
+    exact: true,
+  });
+  await projectPool.waitFor();
+  assert.equal(
+    await projectPool.getAttribute("href"),
+    "/ui/teams?organization_id=" + org + "&pool=" + teams.dev,
+  );
+  await shot(page, "project-plan");
+  await projectPool.click();
+  await page.getByRole("combobox", { name: "团队", exact: true }).waitFor();
+  await page.goto(url + "/ui/api-keys");
+  await page.getByText("额度与限流说明", { exact: true }).first().click();
+  await page.getByRole("link", { name: /^查看我的方案与额度/ }).click();
+  await page.getByRole("heading", { name: "我的填报", exact: true }).waitFor();
+  ok(
+    "组织概览可到当前组织的方案，团队及项目可打开所属团队池，虚拟密钥的说明引导本人进入填报",
+  );
+  await sleep(Math.max(0, start - Date.now() + 600));
+  for (let n = 0; n < 30 && (await view()).history.length < 2; n++)
+    await sleep(500);
+  const posted = await view();
+  assert.deepEqual(
+    posted.history.map((r) => [r.form, r.amount, r.state]).sort(),
+    [
+      [primary, 500, "applied"],
+      [secondary, 0, "applied"],
+    ].sort(),
+  );
+  await page.goto(url + "/ui/users?user=" + ids.dev);
+  await button(page, "查看成员方案").click();
+  const dialog = page.getByRole("dialog").last();
+  await dialog.getByText("研发工具额度", { exact: true }).waitFor();
+  assert.equal(
+    await dialog.getByText("运营工具额度", { exact: true }).count(),
+    0,
+  );
+  assert.equal(
+    await dialog.getByText("团队工具意向", { exact: true }).count(),
+    0,
+  );
+  await shot(page, "member-plan");
+  await dialog.getByRole("link", { name: "查看详情" }).click();
+  await page
+    .getByRole("heading", { name: "研发工具额度", exact: true })
+    .waitFor();
+  await button(page, "查看发放记录").click();
+  const records = page.getByRole("dialog").last();
+  await records.getByText(/已生效 1 人/).waitFor();
+  assert.equal(await records.getByText(/运营工具额度/).count(), 0);
+  const kinds = records.getByRole("combobox", { name: "记录类型" });
+  await kinds.selectOption("increase");
+  await kinds.selectOption("");
+  await records.getByText(/已生效 1 人/).waitFor();
+  assert.equal(await records.getByText(/运营工具额度/).count(), 0);
+  await shot(page, "plan-history");
+  await page.keyboard.press("Escape");
+  await page.goto(
+    url + "/ui/teams?organization_id=" + org + "&pool=" + teams.dev,
+  );
+  await page.getByRole("link", { name: "研发工具额度", exact: true }).waitFor();
+  await shot(page, "pool-results");
+  ok(
+    "实际等到生效，研发按 B 发 500，运营按未填默认项发 0，问卷无发放，成员、团队和发放记录均能追溯对应的方案",
+  );
+}
+
+/** 在空白验收库验证人员、选项与日期只复制一次。通过页面真实增删改，写接口与已发布对象相互核对。
+ * 参数是管理员页面与研发名单名称，所有创建内容只在本轮隔离库，失败由外层保留诊断并回收测试库。 */
+async function reviseAndRemovePresets(page, roster) {
+  /** 按可访问名称请求删除当前管理弹窗内的目标，验证取消不会执行，再明确确认并等候真实写入。 */
+  async function remove(dialog, name, action) {
+    const trigger = dialog.getByRole("button", { name });
+    await trigger.click();
+    const confirm = page.getByRole("alertdialog");
+    await button(confirm, "取消").click();
+    await trigger.click();
+    await write(page, button(confirm, "确认删除"), "/cycle-studio", action);
+    await trigger.waitFor({ state: "hidden" });
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+  }
+  const dialog = page.getByRole("dialog");
+  await button(page, "管理人员").click();
+  await remove(dialog, "删除「" + roster + "」", "remove_template");
+  await button(page, "管理选项").click();
+  await dialog.getByRole("searchbox").fill("研发通用");
+  await button(dialog, "编辑").click();
+  await dialog.getByLabel("选项组名称").fill("研发新选项");
+  await dialog
+    .getByRole("spinbutton", { name: "网关额度（美元）", exact: true })
+    .first()
+    .fill("800");
+  await write(page, button(dialog, "保存选项组"), "/cycle-studio", "template");
+  await dialog.getByRole("searchbox").fill("");
+  await dialog.getByText("研发新选项", { exact: true }).waitFor();
+  await dialog
+    .getByRole("columnheader", { name: "个人额度" })
+    .first()
+    .waitFor();
+  await dialog
+    .getByRole("columnheader", { name: "团队额外额度" })
+    .first()
+    .waitFor();
+  await dialog.getByRole("row", { name: /公司网关.*800.*500/ }).waitFor();
+  const changed = (await view()).templates.find((t) => t.name === "研发新选项");
+  assert.equal(changed.spec.options[0].pool_usd, 1300, "个人额度改为 800 后，团队额外额度仍为 500");
+  await shot(page, "option-groups");
+  await remove(dialog, "删除「研发新选项」", "remove_template");
+  await button(page, "管理周期").click();
+  await button(dialog, "修改日期").click();
+  await dialog
+    .getByLabel("结束时间", { exact: true })
+    .fill(editorDate(Date.now() + 86400000 * 4));
+  await write(page, button(dialog, "预览周期"), "/budget-cycles/preview");
+  await write(page, button(dialog, "保存周期"), "/budget-cycles");
+  await button(dialog, "修改日期").waitFor();
+  await shot(page, "period-editable");
+  await remove(dialog, /^删除「/, "remove_window");
+  const state = await view();
+  assert.equal((state.presets ?? []).length, 0);
+  assert(
+    !state.templates.some((t) =>
+      ["研发通用", "研发新选项", roster].includes(t.name),
+    ),
+  );
+}
+
+/** 在本轮空白验收组织新增一位完整研发账号并登录。参数为测试代号，在内存中保存登录身份，
+ * 不发送邀请，不连接真实目录，随验收库清理。 */
+async function joinResearch(code) {
+  const email = code + "@v2.example.invalid",
+    password = randomBytes(15).toString("base64url");
+  accounts[code] = { email, password, name: code };
+  ids[code] = (
+    await api("admin", "/user/new", {
+      user_alias: code,
+      user_email: email,
+      password,
+      user_role: "internal_user",
+      team_id: teams.dev,
+    })
+  ).user_id;
+  await auth(code);
+}
+
+/** 验证真实页面下授权、模板复用、代改以及整团队新人。前置为空白测试库和本地网关。
+ * 数据随本轮验收库回收，等待真实时间验证原周期原单价，固定名单不扩员，未填不伪造答卷。 */
+async function studioUXChecks() {
+  const { plans, flow } = await seed();
+  const lead = await pageAs("lead");
+  await quotaNavigation(lead, "团队额度池");
+  await lead.getByText(/有方案生效并计入团队额度后/).waitFor();
+  assert(await button(lead, "申请团队提额").isDisabled());
+  assert.equal(await lead.getByText("运营团队", { exact: true }).count(), 0);
+  await shot(lead, "pool-empty");
+  const admin = await pageAs("admin", "quota-plans");
+  // 独立验证另一团队的累计上限，不干扰研发方案的生效边界。
+  await admin.goto(
+    url + "/ui/teams?organization_id=" + org + "&pool=" + teams.ops,
+  );
+  await button(admin, "设置基础方案").click();
+  const settings = admin.getByRole("dialog", { name: /设置基础方案/ });
+  await settings.getByRole("radio", { name: /累计上限/ }).check();
+  await settings.getByRole("checkbox", { name: /不设团队累计上限/ }).uncheck();
+  await settings
+    .getByRole("spinbutton", { name: "累计上限（美元）" })
+    .fill("1234");
+  await settings.getByLabel("变更原因（必填）").fill("保留运营团队累计上限");
+  await shot(admin, "pool-ceiling");
+  await write(
+    admin,
+    button(settings, "确认变更上限"),
+    "/cycle-studio",
+    "pool_policy",
+  );
+  await settings.waitFor({ state: "hidden" });
+  await admin.reload();
+  await admin.getByText("$1,234", { exact: true }).first().waitFor();
+  assert.equal(
+    (await view()).pool_options.find((p) => p.team === teams.ops).limit,
+    1234,
+  );
+  await api(
+    "admin",
+    "/team/update",
+    { team_id: teams.ops, max_budget: 13 },
+    "POST",
+    true,
+  );
+  assert.equal(
+    (await view()).pool_options.find((p) => p.team === teams.ops).limit,
+    1234,
+  );
+  await shot(admin, "pool-cumulative");
+  ok(
+    "管理员在团队额度池单独设置运营累计上限为 1234，刷新后已保存，团队更新接口不能另设上限",
+  );
+  await quotaNavigation(admin, "预算管理");
+  await button(admin, "管理人员").click();
+  const people = admin.getByRole("dialog", { name: "管理人员" });
+  await button(people, "新建名单").click();
+  await people.getByLabel("名单名称", { exact: true }).fill("研发测试");
+  assert(await button(people, "保存名单").isDisabled());
+  await people.getByRole("checkbox", { name: "研发团队", exact: true }).check();
+  await write(admin, button(people, "保存名单"), "/cycle-studio", "template");
+  await button(people, "编辑").click();
+  const roster = "研发全员";
+  await people.getByLabel("名单名称", { exact: true }).fill(roster);
+  await shot(admin, "people-editor");
+  await write(admin, button(people, "保存名单"), "/cycle-studio", "template");
+  await people.getByText(roster, { exact: true }).waitFor();
+  await admin.keyboard.press("Escape");
+  ok(
+    "空团队的负责人能看见提额条件，不能越权看其他团队。管理员新建、编辑全员名单成功",
+  );
+  const start = Math.ceil((Date.now() + 68000) / 1000) * 1000,
+    end = start + 86400000;
+  const title = "研发全员福利";
+  const form = await publishFromPlans(admin, {
+    title,
+    team: "dev",
+    person: "dev",
+    roster,
+    plan: plans.dev,
+    flow,
+    start,
+    end,
+    createPeriod: true,
+  });
+  const fixed = await publishFromPlans(admin, {
+    title: "个人工具意向",
+    team: "dev",
+    person: "dev",
+    start,
+    end,
+  });
+  await reviseAndRemovePresets(admin, roster);
+  /** 按方案编号读取发布快照。对比模板删改前后日期和金额，不修改方案。 */
+  const getForm = async (id) =>
+    (await api("admin", "/monthly-forms/" + id)).form;
+  const snapshot = await getForm(form);
+  assert.equal(Date.parse(snapshot.period_end), end);
+  assert.equal(snapshot.options.find((o) => o.id === "A").amount_usd, 1000);
+  assert.deepEqual(snapshot.team_ids, [teams.dev]);
+  ok(
+    "发布两类方案后修改并删除人员、周期和选项模板，取消操作有效，已发布方案保留原名单、金额与日期",
+  );
+  const entries = "/monthly-forms/" + form + "/entries";
+  const reader = await pageAs("reader");
+  await inspectPlan(reader, title);
+  await reader
+    .getByText(accounts.dev.email, { exact: false })
+    .first()
+    .waitFor();
+  assert.equal(
+    await reader
+      .getByRole("button", { name: /代改选项|导出|新建方案/ })
+      .count(),
+    0,
+  );
+  await shot(reader, "read-only");
+  // 首个团队的创建者 admin 是真实团队成员，整队方案一并覆盖。
+  assert.equal((await api("reader", entries)).entries.length, 3);
+  assert.equal(
+    await api(
+      "reader",
+      entries + "/" + ids.dev,
+      { option_id: "B", revision: 0, reason: "只读不可代改" },
+      "PUT",
+      true,
+    ),
+    403,
+  );
+  const hr = await pageAs("hr");
+  await inspectPlan(hr, title);
+  await button(hr.getByRole("row", { name: /dev@v2/ }), "代改选项").click();
+  const edit = hr.getByRole("dialog", { name: /代改选项/ });
+  await edit.getByRole("combobox", { name: /更改为/ }).selectOption("B");
+  await edit.getByLabel("代改原因").fill("临时选择报销");
+  await shot(hr, "correct-dialog");
+  await write(hr, button(edit, "保存代改"), "/entries/" + ids.dev);
+  /** 按合成员工代号查管理员可见的答卷来源及有效选项；未入组时返回空值。 */
+  const entry = async (who) =>
+    (await api("admin", entries)).entries.find((e) => e.user_id === ids[who]);
+  assert.equal((await entry("dev")).source, "supplement");
+  const dev = await pageAs("dev");
+  await chooseSubmission(dev, form);
+  await dev.getByRole("radio", { name: /A ·/ }).check();
+  await write(dev, button(dev, "保存选择"), "/response");
+  assert.equal((await entry("dev")).source, "self");
+  assert.equal((await entry("dev")).option_id, "A");
+  ok(
+    "团队只读者能查本团队填报，无导出或代改权限。人事代改后，员工仍能自行重选并覆盖",
+  );
+  await joinResearch("before");
+  /** 按身份读取员工实际可见的已发布方案编号，验证固定名单不因入组而扩大。 */
+  const mine = async (who) =>
+    (
+      await api(who, "/monthly-forms?mine=true&organization_id=" + org)
+    ).forms.map((f) => f.id);
+  assert.deepEqual(await mine("before"), [form]);
+  const newcomer = await pageAs("before", "monthly-forms", 390);
+  await newcomer.getByRole("radio", { name: /B ·/ }).check();
+  assert.equal(
+    await newcomer.getByRole("navigation", { name: "填报任务" }).count(),
+    0,
+    "只有一个方案时不应重复显示任务选择框",
+  );
+  await write(newcomer, button(newcomer, "保存选择"), "/response");
+  await newcomer
+    .getByText(/已保存选择/)
+    .first()
+    .waitFor();
+  await shot(newcomer, "newcomer-mobile");
+  assert.equal((await entry("before")).option_id, "B");
+  assert.equal((await view()).history.length, 0);
+  ok(
+    "截止前入组的新人直接用手机填写唯一任务，不进入指定人员的问卷，保存选择未提前发放",
+  );
+  await sleep(Math.max(0, start - Date.now() + 500));
+  await joinResearch("after");
+  /** 从授权管理员的周期接口读取个人额度，供入组和定时发放后的轮询核对。 */
+  const periods = async () =>
+    (await api("admin", "/budget-cycles/periods?organization_id=" + org))
+      .periods;
+  let rows = [];
+  for (let i = 0; i < 25; i++) {
+    rows = await periods();
+    if (rows.filter((p) => p.status === "active").length === 5) break;
+    await sleep(500);
+  }
+  for (const [code, amount] of [
+    ["before", 500],
+    ["after", 1000],
+    ["dev", 1000],
+    ["late", 1000],
+  ]) {
+    const active = rows.filter(
+      (p) => p.status === "active" && p.user_id === ids[code],
+    );
+    assert.equal(active.length, 1, "每位团队成员只有一笔生效额度 " + code);
+    assert.equal(active[0].total_budget, amount);
+    assert.equal(Date.parse(active[0].end_at), end);
+  }
+  assert.deepEqual(await mine("after"), [form]);
+  const after = await entry("after");
+  assert.equal(after.source, "unfilled");
+  assert.equal(after.effective_option_id, "A");
+  assert.equal(
+    (await api("admin", "/monthly-forms/" + fixed + "/entries")).entries.length,
+    1,
+  );
+  assert.equal((await view()).history.length, 5);
+  await lead.reload();
+  await lead.getByRole("button", { name: /研发团队/ }).click();
+  await button(lead, "申请团队提额").click();
+  await lead.getByRole("dialog", { name: "申请团队提额" }).waitFor();
+  await shot(lead, "team-raise");
+  await lead.keyboard.press("Escape");
+  await lead
+    .getByText(title, { exact: true })
+    .filter({ visible: true })
+    .first()
+    .waitFor();
+  await shot(lead, "pool-read");
+  ok(
+    "生效后入组只按默认选项补发一次足额 1000。原到期日不变，提交与默认来源分开，负责人可直接发起提额",
+  );
+  // 同一个研发团队，独立申请权不能被扩大为查看实时余额或历史消费。此处使用未参与额度审批的合成账号。
+  await grant("只可申请团队提额", ["pool.request"], ["reader"], [teams.dev]);
+  const minimal = await view("reader");
+  assert.deepEqual(minimal.pools, []);
+  assert.equal(minimal.pool_options, undefined);
+  assert.deepEqual(minimal.pool_requests, [
+    { team: teams.dev, name: "研发团队", request_block: "" },
+  ]);
+  assert.equal(
+    await act("reader", "pool_history", { team: teams.dev, version: 30 }, true),
+    403,
+  );
+  await reader.reload();
+  await quotaNavigation(reader, "团队额度池");
+  await reader.getByText(/查看余额和明细需另行授权/).waitFor();
+  assert.equal(await reader.getByText("可分配", { exact: true }).count(), 0);
+  assert.equal(await button(reader, "设置基础方案").count(), 0);
+  await button(reader, "申请团队提额").click();
+  await reader.getByRole("dialog", { name: "申请团队提额" }).waitFor();
+  await shot(reader, "pool-request-only");
+  ok(
+    "仅提额权限可以发起申请，团队用量、余额、来源及历史趋势均不可见，趋势接口拒绝访问",
+  );
+}
+
+/** 升级夹具只运行在空白本机验收 schema，前置阶段连接上一版网关，经旧版接口创建未设默认项的问卷及抄送模板。
+ * 复核阶段用新版网关与同一库完成一次补设，检查员工原答、未填口径与权限。两段结束后由外层清理库，不保留员工口令。 */
+async function upgradeSurveyCheck(phase) {
+  const title = "工具意向调查";
+  if (phase === "prepare") {
+    await seed();
+    const begin = Date.now() + 86400000;
+    const data = await api("admin", "/monthly-forms", {
+      organization_id: org,
+      studio: true,
+      title,
+      timezone: "Asia/Shanghai",
+      opens_at: new Date(Date.now() - 3600000).toISOString(),
+      closes_at: new Date(begin - 60000).toISOString(),
+      month: new Date(begin + 28800000).toISOString().slice(0, 7),
+      period_start: new Date(begin).toISOString(),
+      period_end: new Date(begin + 86400000).toISOString(),
+      options: [
+        { id: "A", label: "代码助手" },
+        { id: "B", label: "文档整理" },
+      ],
+      default_option_id: "",
+      revision: 0,
+      team_ids: [teams.dev],
+      user_ids: [ids.dev, ids.late],
+    });
+    const path = "/monthly-forms/" + data.form.id;
+    await api("admin", path + "/publish", { revision: data.form.revision });
+    await api(
+      "dev",
+      path + "/response",
+      { revision: 0, option_id: "B" },
+      "PUT",
+    );
+    await act("admin", "template", {
+      kind: "flow",
+      name: "升级审批",
+      spec: {
+        steps: [
+          {
+            name: "确认",
+            mode: "single",
+            reviewers: [ids.final],
+            cc: [ids.reader],
+            notify: "finish",
+          },
+        ],
+      },
+    });
+    assert.equal((await api("admin", path)).form.default_option_id, "");
+    ok(
+      "上一版网关已用真实接口创建一名已填、一名未填的旧问卷，并保存含抄送人的审批模板",
+    );
+    return;
+  }
+  assert.equal(phase, "verify");
+  await auth("admin");
+  const orgs = (await api("admin", "/monthly-forms/context")).organizations;
+  assert.equal(orgs.length, 1);
+  org = orgs[0].id;
+  const state = await view();
+  const flow = state.templates.find((t) => t.name === "升级审批");
+  assert(flow?.spec.steps[0].reviewers.length === 1);
+  assert.equal(Object.hasOwn(flow.spec.steps[0], "cc"), false);
+  assert.equal(Object.hasOwn(flow.spec.steps[0], "notify"), false);
+  const all = (
+    await api("admin", "/monthly-forms?organization_id=" + org + "&mine=false")
+  ).forms;
+  assert.equal(all.length, 1);
+  const path = "/monthly-forms/" + all[0].id;
+  const page = await pageAs("admin", "quota-plans");
+  await inspectPlan(page, title);
+  await page.getByRole("button", { name: "代改选项" }).first().waitFor();
+  assert.equal(
+    await page.getByText(/^未设(?:置)?默认项$/).count(),
+    1,
+    "旧问卷缺少默认项时，已加载的进度区不应重复提示",
+  );
+  await button(page, "设置默认选项").click();
+  const dialog = page.getByRole("dialog", { name: /设置默认选项/ });
+  await dialog.getByLabel("操作原因").fill("为历史问卷选择默认项");
+  assert(await button(dialog, "设置默认选项").isDisabled());
+  await dialog.getByRole("radio", { name: "代码助手" }).check();
+  await shot(page, "assign-default");
+  await write(page, button(dialog, "设置默认选项"), "/lifecycle");
+  await dialog.waitFor({ state: "hidden" });
+  await page.reload();
+  await page.getByRole("heading", { name: title }).waitFor();
+  await page.getByText(/未填时默认采用/).waitFor();
+  assert.equal(await button(page, "设置默认选项").count(), 0);
+  const entries = (await api("admin", path + "/entries")).entries;
+  assert.equal(entries.length, 2);
+  assert.equal(entries.find((e) => e.source === "self").option_id, "B");
+  assert.equal(
+    entries.find((e) => e.source === "unfilled").effective_option_id,
+    "A",
+  );
+  assert.equal((await view()).history.length, 0);
+  await shot(page, "survey-fixed");
+  await button(page, "English").click();
+  await page.getByRole("button", { name: "Close now" }).waitFor();
+  await page.getByText("代码助手", { exact: true }).first().waitFor();
+  await shot(page, "survey-en");
+  ok(
+    "原版升级后保留审批人、移除抄送。管理员在旧问卷补设默认 A，原答 B 与一位未填均保留，不产生额度，切换英文不改题目",
+  );
+}
+
 /** 启动浏览器，失败时只在本机记录脱敏路径和测试页面；finally 始终退出浏览器。 */
 (async () => {
   browser = await chromium.launch({ headless: true });
   try {
-    if (process.env.STUDIO_ACTIONS) await completeTaskChecks();
+    // 自然月用例沿用同一浏览器、合成账号和测试库保护。只在隔离自动化启动时开放写入，统一收尾。
+    if (automatic && process.env.STUDIO_MONTHLY_CREDITS) {
+      const seeded = await seed();
+      await require("./monthly-credits.cjs")({
+        ...seeded,
+        api,
+        act,
+        view,
+        pageAs,
+        button,
+        write,
+        ok,
+        shot,
+        sleep,
+        editorDate,
+        joinResearch,
+        org,
+        teams,
+        ids,
+        accounts,
+        grant,
+        url,
+        tokens,
+        expectedLocalReply,
+      });
+    } else if (automatic && process.env.STUDIO_UPGRADE)
+      await upgradeSurveyCheck(process.env.STUDIO_UPGRADE);
+    else if (automatic && process.env.STUDIO_UX === "yes")
+      await studioUXChecks();
+    else if (automatic && process.env.STUDIO_ENTRYPOINTS === "yes")
+      await taskEntryChecks();
+    else if (automatic) await automaticIssueChecks();
+    else if (process.env.STUDIO_ACTIONS) await completeTaskChecks();
     else if (process.env.STUDIO_VERIFY === "yes") await verifyExperience();
     else await run();
   } catch (e) {
@@ -2295,7 +3886,9 @@ async function completeTaskChecks() {
       String(e.message).slice(0, 510),
       e.stack
         ?.split("\n")
-        .filter((x) => x.includes("monthly-studio"))
+        .filter(
+          (x) => x.includes("monthly-studio") || x.includes("monthly-credits"),
+        )
         .slice(-3),
     );
     for (const ctx of browser.contexts()) {

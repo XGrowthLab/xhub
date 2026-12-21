@@ -8,7 +8,7 @@ import AdjustmentDialog from "./AdjustmentDialog";
 import ReleaseDialog from "./ReleaseDialog";
 import BudgetCycleSettings from "./Settings";
 import PeriodTable, { statusKey } from "./PeriodTable";
-import { periodWindows } from "./Overview";
+import { periodWindows, personalPeriods } from "./Overview";
 import { reportWindow } from "./Export";
 import { BudgetCycleError, BudgetCycleIssues } from "./Feedback";
 import FormCycleReuse from "./FormCycleReuse";
@@ -604,4 +604,44 @@ it("requires an explicit edit before resuming a scheduled stop", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Keep scheduled stop" }));
   expect(screen.queryByRole("button", { name: "Save cycle settings" })).not.toBeInTheDocument();
   expect(api.save).not.toHaveBeenCalled();
+});
+
+/** 兼任管理员的本人账本仅展示同组织本人已有记录，去掉可操作标志且不改管理缓存，缺失身份时返回空，无外部状态。 */
+it("makes a read-only personal subset without mutating administration data", () => {
+  const sample = period({ can_release: true });
+  const rows = [sample, period({ user_id: "other" }), period({ organization_id: "elsewhere" })];
+  expect(personalPeriods(rows, "org", "u1")).toEqual([{ ...sample, can_release: false, can_adjust: false }]);
+  expect(sample.can_adjust).toBe(true);
+  expect(personalPeriods(rows, "org", "")).toEqual([]);
+  expect(personalPeriods(rows, "", "u1")).toEqual([]);
+});
+
+/** 个人入口同时隔离当期、历史、授权名单、导出和团队设置。测试用管理员视图，卸载后清除缓存。 */
+it("does not surface administrator functions or other members' period dates under My submissions", async () => {
+  api.view.mockResolvedValue(
+    view({ periods: [period(), period({ id: "secret", name: "Hidden user", user_id: "u2" })] }),
+  );
+  api.periods.mockResolvedValue({
+    periods: [period({ id: "prior", status: "closed", user_id: "u2", start_at: "2080-01-01T00:00:00Z" })],
+  });
+  show(
+    <BudgetCyclesPanel
+      personal
+      canExport
+      task="overview"
+      accessToken="session"
+      organizationID="org"
+      currentUserID="u1"
+    />,
+  );
+  expect(await screen.findByText("My current period")).toBeVisible();
+  await waitFor(() => expect(api.periods).toHaveBeenCalled());
+  expect(screen.queryByText(/Hidden user|2080|Accessible member periods/)).not.toBeInTheDocument();
+  expect(screen.getAllByRole("option")).toHaveLength(1);
+  expect(
+    screen.queryByRole("button", { name: /Export period report|Adjust this period|Release/ }),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByRole("tab", { name: "Cycle settings" })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Refresh balances" }));
+  await waitFor(() => expect(api.view).toHaveBeenCalledTimes(2));
 });

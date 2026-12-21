@@ -56,6 +56,8 @@ const BulkBudgetForm: React.FC<BulkEditUserModalProps> = ({
   const [mode, setMode] = useState("");
   const [resetDay, setResetDay] = useState("");
   const resetId = useId();
+  // 批量编辑只支持旧预算模型，包含月度账号时整单禁用，不静默略过被选中的人。
+  const monthly = selectedUsers.some((u) => u.monthly_credits);
   const [budget, setBudget] = useState("");
   const [error, setError] = useState("");
   const allId = useId(),
@@ -68,6 +70,7 @@ const BulkBudgetForm: React.FC<BulkEditUserModalProps> = ({
     if (loading) return;
     if (
       !accessToken ||
+      monthly ||
       (!updateAllUsers && selectedUsers.length === 0) ||
       (!mode && resetDay === "") ||
       (mode === "set" && (budget.trim() === "" || !Number.isFinite(Number(budget)) || Number(budget) < 0))
@@ -122,8 +125,10 @@ const BulkBudgetForm: React.FC<BulkEditUserModalProps> = ({
               : t("pages.users.bulkEditCount", { count: selectedUsers.length })}
           </DialogTitle>
         </DialogHeader>
-        <p className="text-sm text-muted-foreground">{t("pages.users.bulkBudgetHelp")}</p>
-        {allowAllUsers && (
+        <p className="text-sm text-muted-foreground">
+          {t(monthly ? "monthlyForms.studio.credits.bulkOff" : "pages.users.bulkBudgetHelp")}
+        </p>
+        {allowAllUsers && !monthly && (
           <div className="space-y-2">
             <div className="flex items-center gap-2">
               <Checkbox
@@ -159,12 +164,16 @@ const BulkBudgetForm: React.FC<BulkEditUserModalProps> = ({
                       <TableCell>{user.user_email || t("pages.users.noEmail")}</TableCell>
                       <TableCell className="break-all text-xs">{user.user_id}</TableCell>
                       <TableCell>
-                        <MoneyCell
-                          value={user.max_budget}
-                          decimals={2}
-                          emptyText={t("pages.users.unlimited")}
-                          showZero
-                        />
+                        {user.monthly_credits ? (
+                          t("monthlyForms.studio.credits.monthly")
+                        ) : (
+                          <MoneyCell
+                            value={user.max_budget}
+                            decimals={2}
+                            emptyText={t("pages.users.unlimited")}
+                            showZero
+                          />
+                        )}
                       </TableCell>
                     </TableRow>
                   ))}
@@ -175,48 +184,54 @@ const BulkBudgetForm: React.FC<BulkEditUserModalProps> = ({
         )}
         {/* 由表单统一校验，避免浏览器原生错误语言与控制台当前语言不一致。 */}
         <form noValidate onSubmit={submit} className="space-y-4">
-          <div className="space-y-2">
-            <label htmlFor={modeId} className="text-sm font-medium">
-              {t("pages.users.bulkBudgetAction")}
-            </label>
-            <select
-              id={modeId}
-              value={mode}
-              disabled={loading}
-              onChange={(event) => {
-                setMode(event.target.value);
-                setError("");
-              }}
-              className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-            >
-              <option value="">{t("pages.users.bulkBudgetKeep")}</option>
-              <option value="set">{t("pages.users.bulkBudgetSet")}</option>
-              <option value="clear">{t("pages.users.bulkBudgetClear")}</option>
-            </select>
-          </div>
-          <div className="space-y-2">
-            <label htmlFor={resetId}>{t("userBudgetReset.label")}</label>
-            <UserBudgetReset id={resetId} value={resetDay} onChange={setResetDay} allowKeep disabled={loading} />
-            <p className="text-sm text-muted-foreground">{t("userBudgetReset.help")}</p>
-          </div>
-          {mode === "set" && (
-            <div className="space-y-2">
-              <label htmlFor={budgetId} className="text-sm font-medium">
-                {t("pages.users.maxBudget")}
-              </label>
-              <Input
-                id={budgetId}
-                type="number"
-                min={0}
-                step="any"
-                value={budget}
-                disabled={loading}
-                onChange={(event) => setBudget(event.target.value)}
-              />
-              <p className="text-xs text-muted-foreground">{t("pages.users.bulkBudgetZeroHelp")}</p>
-            </div>
+          {!monthly && (
+            <>
+              <div className="space-y-2">
+                <label htmlFor={modeId} className="text-sm font-medium">
+                  {t("pages.users.bulkBudgetAction")}
+                </label>
+                <select
+                  id={modeId}
+                  value={mode}
+                  disabled={loading}
+                  onChange={(event) => {
+                    setMode(event.target.value);
+                    setError("");
+                  }}
+                  className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                >
+                  <option value="">{t("pages.users.bulkBudgetKeep")}</option>
+                  <option value="set">{t("pages.users.bulkBudgetSet")}</option>
+                  <option value="clear">{t("pages.users.bulkBudgetClear")}</option>
+                </select>
+              </div>
+              <div className="space-y-2">
+                <label htmlFor={resetId}>{t("userBudgetReset.label")}</label>
+                <UserBudgetReset id={resetId} value={resetDay} onChange={setResetDay} allowKeep disabled={loading} />
+                <p className="text-sm text-muted-foreground">{t("userBudgetReset.help")}</p>
+              </div>
+              {mode === "set" && (
+                <div className="space-y-2">
+                  <label htmlFor={budgetId} className="text-sm font-medium">
+                    {t("pages.users.maxBudget")}
+                  </label>
+                  <Input
+                    id={budgetId}
+                    type="number"
+                    min={0}
+                    step="any"
+                    value={budget}
+                    disabled={loading}
+                    onChange={(event) => setBudget(event.target.value)}
+                  />
+                  <p className="text-xs text-muted-foreground">{t("pages.users.bulkBudgetZeroHelp")}</p>
+                </div>
+              )}
+              {mode === "clear" && (
+                <p className="text-sm text-muted-foreground">{t("pages.users.bulkBudgetClearHelp")}</p>
+              )}
+            </>
           )}
-          {mode === "clear" && <p className="text-sm text-muted-foreground">{t("pages.users.bulkBudgetClearHelp")}</p>}
           {error && (
             <p role="alert" className="text-sm text-destructive">
               {error}
@@ -226,9 +241,14 @@ const BulkBudgetForm: React.FC<BulkEditUserModalProps> = ({
             <Button type="button" variant="outline" disabled={loading} onClick={onCancel}>
               {t("Cancel")}
             </Button>
-            <Button type="submit" disabled={loading || (!mode && resetDay === "") || (!updateAllUsers && selectedUsers.length === 0)}>
-              {t(loading ? "pages.users.saving" : "pages.users.saveChanges")}
-            </Button>
+            {!monthly && (
+              <Button
+                type="submit"
+                disabled={loading || (!mode && resetDay === "") || (!updateAllUsers && selectedUsers.length === 0)}
+              >
+                {t(loading ? "pages.users.saving" : "pages.users.saveChanges")}
+              </Button>
+            )}
           </div>
         </form>
       </DialogContent>

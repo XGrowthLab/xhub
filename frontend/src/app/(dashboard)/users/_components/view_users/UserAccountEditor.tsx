@@ -14,7 +14,7 @@ import { useT } from "@/i18n";
 import { EnterpriseIdentityFields, useEnterpriseConnections } from "@/components/EnterpriseIdentityFields";
 
 /** 管理员账户编辑表单。参数 user 为已加载账户、accessToken 为会话、onSaved/onCancel 为保存/取消回调；返回表单。
- * 供用户详情调用，仅提交后台支持的字段；预算留空共享唯一团队余额，无团队时留空不限额，填写预算限制个人累计消费。
+ * 月度账号由额度池管理，编辑资料不得回传旧上限或重置日。非月度账号仍可设置个人预算。
  * 月度日期0不刷新，1至31为北京时间日期；分钟上限留空继承上级，失败保留输入，提交期间禁止重复操作。
  */
 export default function UserAccountEditor({ user, accessToken, onSaved, onCancel }: {
@@ -43,15 +43,32 @@ export default function UserAccountEditor({ user, accessToken, onSaved, onCancel
     event.preventDefault();
     if (saving) return;
     if (!user.sso_binding_managed && Boolean(connectionID.trim()) !== Boolean(externalID.trim())) {
-      toast.error(t("enterpriseUserIdentity.pairRequired")); return;
+      toast.error(t("enterpriseUserIdentity.pairRequired"));
+      return;
     }
-    if (role !== "user" && connectionID) { toast.error(t("enterpriseUserIdentity.roleError")); return; }
+    if (role !== "user" && connectionID) {
+      toast.error(t("enterpriseUserIdentity.roleError"));
+      return;
+    }
     setSaving(true);
     try {
-      const update: Record<string, unknown> = { user_id: user.user_id, user_email: email.trim(), user_alias: alias,
-        budget_reset_day: Number(resetDay), user_role: role, max_budget: budget === "" ? null : Number(budget), rpm_limit: rpm === "" ? null : Number(rpm), tpm_limit: tpm === "" ? null : Number(tpm), blocked,
+      const update: Record<string, unknown> = {
+        user_id: user.user_id,
+        user_email: email.trim(),
+        user_alias: alias,
+        ...(!user.monthly_credits && {
+          budget_reset_day: Number(resetDay),
+          max_budget: budget === "" ? null : Number(budget),
+        }),
+        user_role: role,
+        rpm_limit: rpm === "" ? null : Number(rpm),
+        tpm_limit: tpm === "" ? null : Number(tpm),
+        blocked,
       };
-      if (!user.sso_binding_managed && (connectionID !== (user.sso_connection_id ?? "") || externalID !== (user.sso_external_id ?? ""))) {
+      if (
+        !user.sso_binding_managed &&
+        (connectionID !== (user.sso_connection_id ?? "") || externalID !== (user.sso_external_id ?? ""))
+      ) {
         update.sso_connection_id = connectionID;
         update.sso_external_id = externalID;
       }
@@ -65,48 +82,133 @@ export default function UserAccountEditor({ user, accessToken, onSaved, onCancel
     }
   };
 
-  return <form onSubmit={save}>
-    <fieldset disabled={saving} className="min-w-0 space-y-4">
-      <DirectoryFormSection section="identity">
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field><FieldLabel htmlFor="edit-user-email">{t("pages.users.email")}</FieldLabel>
-            <Input id="edit-user-email" type="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></Field>
-          <Field><FieldLabel htmlFor="edit-user-alias">{t("pages.users.alias")}</FieldLabel>
-            <Input id="edit-user-alias" value={alias} onChange={(event) => setAlias(event.target.value)} /></Field>
-        </div>
-        <Field><FieldLabel htmlFor="edit-user-role">{t("pages.users.role")}</FieldLabel>
-          <Select items={roles} value={role} onValueChange={(value) => value && setRole(value as IamRole)} disabled={saving}>
-            <SelectTrigger id="edit-user-role" aria-label={t("pages.users.role")}><SelectValue /></SelectTrigger>
-            <SelectContent>{roles.map((item) => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}</SelectContent>
-          </Select></Field>
-        <Field orientation="horizontal"><Checkbox id="edit-user-blocked" checked={blocked} onCheckedChange={(value) => setBlocked(value === true)} />
-          <FieldLabel htmlFor="edit-user-blocked">{t("Blocked")}</FieldLabel></Field>
-        <EnterpriseIdentityFields connections={enterprise.connections} connectionID={connectionID} externalID={externalID}
-          onConnectionChange={(value) => { setConnectionID(value); if (!value) setExternalID(""); }} onExternalChange={setExternalID}
-          managed={user.sso_binding_managed} loading={enterprise.loading} error={enterprise.error} />
-      </DirectoryFormSection>
-      <DirectoryFormSection section="limits">
-        <div className="grid items-start gap-4 sm:grid-cols-2">
-          <Field><FieldLabel htmlFor="edit-user-budget">{t("pages.users.maxBudget")}</FieldLabel>
-            <Input id="edit-user-budget" type="number" min="0" step="0.01" aria-describedby="edit-user-budget-help" placeholder={t(user.teams?.length ? "quotaGuide.blank" : "pages.users.unlimited")} value={budget} onChange={(event) => setBudget(event.target.value)} />
+  return (
+    <form onSubmit={save}>
+      <fieldset disabled={saving} className="min-w-0 space-y-4">
+        <DirectoryFormSection section="identity">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field>
+              <FieldLabel htmlFor="edit-user-email">{t("pages.users.email")}</FieldLabel>
+              <Input
+                id="edit-user-email"
+                type="email"
+                required
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="edit-user-alias">{t("pages.users.alias")}</FieldLabel>
+              <Input id="edit-user-alias" value={alias} onChange={(event) => setAlias(event.target.value)} />
+            </Field>
+          </div>
+          <Field>
+            <FieldLabel htmlFor="edit-user-role">{t("pages.users.role")}</FieldLabel>
+            <Select
+              items={roles}
+              value={role}
+              onValueChange={(value) => value && setRole(value as IamRole)}
+              disabled={saving}
+            >
+              <SelectTrigger id="edit-user-role" aria-label={t("pages.users.role")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {roles.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </Field>
-          <Field><FieldLabel htmlFor="edit-user-reset-day">{t("userBudgetReset.label")}</FieldLabel>
-            <UserBudgetReset id="edit-user-reset-day" value={resetDay} onChange={setResetDay} disabled={saving} />
-            <p className="text-sm text-muted-foreground">{t("userBudgetReset.help")}</p></Field>
-          <Field><FieldLabel htmlFor="edit-user-rpm">{t("Requests per minute Limit (RPM)")}</FieldLabel>
-            <Input id="edit-user-rpm" type="number" min="0" max="2147483647" step="1" placeholder={t("quotaGuide.rateBlank")} value={rpm} onChange={(event) => setRpm(event.target.value)} /></Field>
-          <Field><FieldLabel htmlFor="edit-user-tpm">{t("Tokens per minute Limit (TPM)")}</FieldLabel>
-            <Input id="edit-user-tpm" type="number" min="0" max="2147483647" step="1" placeholder={t("quotaGuide.rateBlank")} value={tpm} onChange={(event) => setTpm(event.target.value)} /></Field>
+          <Field orientation="horizontal">
+            <Checkbox
+              id="edit-user-blocked"
+              checked={blocked}
+              onCheckedChange={(value) => setBlocked(value === true)}
+            />
+            <FieldLabel htmlFor="edit-user-blocked">{t("Blocked")}</FieldLabel>
+          </Field>
+          <EnterpriseIdentityFields
+            connections={enterprise.connections}
+            connectionID={connectionID}
+            externalID={externalID}
+            onConnectionChange={(value) => {
+              setConnectionID(value);
+              if (!value) setExternalID("");
+            }}
+            onExternalChange={setExternalID}
+            managed={user.sso_binding_managed}
+            loading={enterprise.loading}
+            error={enterprise.error}
+          />
+        </DirectoryFormSection>
+        <DirectoryFormSection section="limits">
+          <div className="grid items-start gap-4 sm:grid-cols-2">
+            {!user.monthly_credits && (
+              <>
+                <Field>
+                  <FieldLabel htmlFor="edit-user-budget">{t("pages.users.maxBudget")}</FieldLabel>
+                  <Input
+                    id="edit-user-budget"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    aria-describedby="edit-user-budget-help"
+                    placeholder={t(user.teams?.length ? "quotaGuide.blank" : "pages.users.unlimited")}
+                    value={budget}
+                    onChange={(event) => setBudget(event.target.value)}
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="edit-user-reset-day">{t("userBudgetReset.label")}</FieldLabel>
+                  <UserBudgetReset id="edit-user-reset-day" value={resetDay} onChange={setResetDay} disabled={saving} />
+                  <p className="text-sm text-muted-foreground">{t("userBudgetReset.help")}</p>
+                </Field>
+              </>
+            )}
+            <Field>
+              <FieldLabel htmlFor="edit-user-rpm">{t("Requests per minute Limit (RPM)")}</FieldLabel>
+              <Input
+                id="edit-user-rpm"
+                type="number"
+                min="0"
+                max="2147483647"
+                step="1"
+                placeholder={t("quotaGuide.rateBlank")}
+                value={rpm}
+                onChange={(event) => setRpm(event.target.value)}
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="edit-user-tpm">{t("Tokens per minute Limit (TPM)")}</FieldLabel>
+              <Input
+                id="edit-user-tpm"
+                type="number"
+                min="0"
+                max="2147483647"
+                step="1"
+                placeholder={t("quotaGuide.rateBlank")}
+                value={tpm}
+                onChange={(event) => setTpm(event.target.value)}
+              />
+            </Field>
+          </div>
+          <HelpDisclosure title={t("directoryForm.limitHelp")}>
+            {!user.monthly_credits && <p id="edit-user-budget-help">{t("quotaGuide.personalBillingHelp")}</p>}
+            <p>{t("quotaGuide.rates")}</p>
+          </HelpDisclosure>
+        </DirectoryFormSection>
+        <div className="mt-5 flex flex-wrap justify-end gap-2 border-t pt-4">
+          <Button type="button" variant="secondary" onClick={onCancel}>
+            {t("common.cancel")}
+          </Button>
+          <Button type="submit" aria-busy={saving}>
+            {t("pages.users.saveChanges")}
+          </Button>
         </div>
-        <HelpDisclosure title={t("directoryForm.limitHelp")}>
-          <p id="edit-user-budget-help">{t("quotaGuide.personalBillingHelp")}</p>
-          <p>{t("quotaGuide.rates")}</p>
-        </HelpDisclosure>
-      </DirectoryFormSection>
-      <div className="mt-5 flex flex-wrap justify-end gap-2 border-t pt-4">
-        <Button type="button" variant="secondary" onClick={onCancel}>{t("common.cancel")}</Button>
-        <Button type="submit" aria-busy={saving}>{t("pages.users.saveChanges")}</Button>
-      </div>
-    </fieldset>
-  </form>;
+      </fieldset>
+    </form>
+  );
 }

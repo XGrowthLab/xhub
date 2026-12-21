@@ -222,7 +222,7 @@ func (db *DB) SaveBudgetCycle(ctx context.Context, by Actor, org string, input B
 		if err != nil {
 			return err
 		}
-		if !a.Admin {
+		if !a.Admin || a.Monthly {
 			return monthlyError("monthly_forbidden", "budget_cycle")
 		}
 		preview, err := budgetCyclePreview(s, org, in, now)
@@ -335,7 +335,7 @@ func (db *DB) SaveBudgetCycle(ctx context.Context, by Actor, org string, input B
 				return err
 			}
 		}
-		return writeAudit(s, by, Audit{Action: "budget_cycle.configure", ObjectType: "organization", ObjectID: org, Detail: map[string]any{"revision": p.Revision, "enabled": p.Enabled, "stop_after": p.StopAfter, "effective_at": preview.EffectiveAt, "manual_end": in.ManualEnd, "replaced_start": in.ReplaceStart, "user_count": len(p.UserIDs), "parent_budgets_unchanged": true}})
+		return writeAudit(s, by, Audit{Action: "budget_cycle.configure", ObjectType: "organization", ObjectID: org, Detail: map[string]any{"revision": p.Revision, "enabled": p.Enabled, "stop_after": p.StopAfter, "effective_at": preview.EffectiveAt, "manual_end": in.ManualEnd, "replaced_start": in.ReplaceStart, "replaced_end": in.ReplaceEnd, "user_count": len(p.UserIDs), "parent_budgets_unchanged": true}})
 	})
 	if err != nil {
 		return nil, err

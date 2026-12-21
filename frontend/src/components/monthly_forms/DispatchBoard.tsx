@@ -56,6 +56,10 @@ export function answerDelta(entry: MonthlyEntry | undefined, form: MonthlyForm, 
 
 /** 将服务端阻断代码限定为有对应文案的原因，未识别值使用通用核查提示，防止显示内部字段。 */
 export function issueReason(code?: string) {
+  if (code === "monthly_forbidden") return "whyPublisher";
+  if (["budget_cycle_allocation", "budget_cycle_budget", "quota_exceeded"].includes(code ?? "")) return "whyBudget";
+  if (["monthly_cycle_member", "budget_cycle_ownership"].includes(code ?? "")) return "why_team";
+  if (code === "monthly_cycle_mismatch") return "why_period";
   return code && ["review", "default", "period", "team", "member", "cycle_waiting", "empty"].includes(code)
     ? "why_" + code
     : "why_failure";
@@ -102,8 +106,7 @@ export function grantState(r: Dispatch) {
 /** 计算当前预检分组，手动期次未填者沿用已配置默认项，失败单独重试，不随成功记录一起重放。 */
 export function segment(r: Dispatch) {
   if (r.batch_review === "pending") return "pending";
-  if (r.batch_review === "failed") return "blockedGroup";
-  if (rowOperation(r) === "submitBatch") return "batchGroup";
+  if (r.batch_review === "failed" || r.batch_review === "required") return "blockedGroup";
   if (["ready", "waiting"].includes(r.state)) return r.confirm ? "eligible" : "cannotIssue";
   if (["blocked", "failed"].includes(r.state)) return "blockedGroup";
   if (r.state === "warning") return "warning";
@@ -207,10 +210,7 @@ export function DispatchBoard({
   const byChoice = scoped.filter((r) => !choice || r.option === choice);
   const rows = byChoice.filter((r) => !filter || filter === segment(r));
   const eligible = rows.filter((r) => rowOperation(r));
-  const next =
-    eligible.find((r) => rowOperation(r) === "verify") ??
-    eligible.find((r) => rowOperation(r) === "submitBatch") ??
-    eligible[0];
+  const next = eligible.find((r) => rowOperation(r) === "verify") ?? eligible[0];
   const operation = rowOperation(eligible.find((r) => picked.includes(r.token)) ?? next ?? ({} as Dispatch));
   const whole = !!all[0]?.whole && operation === "confirm";
   const scopeBlocked = all.some((r) => r.partial);
@@ -220,13 +220,8 @@ export function DispatchBoard({
   const noteOptional = operation === "confirm";
   const note = reason.trim() || (noteOptional ? translate("standardIssue") : "");
 
-  const reference = eligible.find((r) => picked.includes(r.token)) ?? next;
-  const available = eligible.filter(
-    (r) =>
-      rowOperation(r) === operation &&
-      (operation !== "submitBatch" || (r.form === reference?.form && r.team === reference?.team)),
-  );
-  const needsCheck = operation === "confirm" || operation === "submitBatch";
+  const available = eligible.filter((r) => rowOperation(r) === operation);
+  const needsCheck = operation === "confirm";
   const tokens = tokensFor(available, uniform ? available.map((r) => r.token) : picked, operation);
   const selectedTokens = new Set(tokens);
   const selection = available.filter((r) => selectedTokens.has(r.token));
@@ -244,7 +239,6 @@ export function DispatchBoard({
   let timing = "futureIssue";
   if (due) {
     timing = "lateIssue";
-    if (operation === "submitBatch") timing = "lateReview";
     if (operation === "retry") timing = "lateRetry";
   }
   const [expires, setExpires] = useState(0);
@@ -300,17 +294,14 @@ export function DispatchBoard({
   async function commit(action: string) {
     if (!tokens.length || !note || !canProceed) return;
     const requestedAt = new Date().getTime();
-    if (action === "confirm" || action === "submitBatch") {
+    if (action === "confirm") {
       if (!ready || requestedAt >= expires || (!due && requestedAt >= Date.parse(start))) {
         setPreview("");
         void refresh();
         return;
       }
     }
-    const request =
-      action === "submitBatch"
-        ? { action: "submit", kind: "batch", form: reference.form, team: reference.team, tokens, reason }
-        : { action, tokens, reason: note };
+    const request = { action, tokens, reason: note };
     if (await send(request)) {
       if (action === "preflight") {
         setPreview(key);
@@ -654,7 +645,7 @@ export function DispatchBoard({
                   </p>
                   {ready && (
                     <p role="status" className="text-sm font-medium text-emerald-700 dark:text-emerald-400">
-                      {translate(operation === "submitBatch" ? "passedReview" : "passed", {
+                      {translate("passed", {
                         n: tokens.length,
                         amount: money(total),
                       })}
@@ -698,7 +689,6 @@ export function DispatchBoard({
                   </Button>
                 )}
               </div>
-              {operation === "submitBatch" && <p className={hint}>{translate("batchExplanation")}</p>}
             </div>
           )}
         </>

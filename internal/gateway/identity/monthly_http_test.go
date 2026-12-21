@@ -180,39 +180,52 @@ func TestMonthlyErrorLocalization(t *testing.T) {
 	}
 }
 
-// TestMonthlyWorkbookSnapshot 验证真实 XLSX 保存原始员工输入、中文/英文标题、零用量与精确费用；全部在内存解析，无外部文件。
+// TestMonthlyWorkbookSnapshot 验证真实 XLSX 保存原始员工输入、中文/英文标题、零用量与精确费用。
+// 使用历史报表和月度扣款报表的合成快照，核对表头、时间和扣款归属，全部在内存解析，无外部文件。
 func TestMonthlyWorkbookSnapshot(t *testing.T) {
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	amount := 1000.0
 	report := &iam.MonthlyExport{ID: "export-example", FormID: "form-example", Kind: "usage", Version: 2, CreatedAt: now, PeriodStart: now.Add(-time.Hour), PeriodEnd: now,
 		Rows: []iam.MonthlyExportRow{{MonthlyEntry: iam.MonthlyEntry{UserID: "member", Name: "原名不翻译", Email: "member@example.com", TeamName: "Original team", OptionLabel: "原始选项", AmountUSD: &amount, Source: "supplement", UpdatedAt: &now, Reason: "Original reason"}, UsageTeamName: "Historical team", Requests: 3, PromptTokens: 10, CompletionTokens: 2, CostUSD: 0.12345678}, {MonthlyEntry: iam.MonthlyEntry{UserID: "zero", Source: "unfilled"}}}}
-	for _, locale := range []string{"en", "zh-CN"} {
-		w := httptest.NewRecorder()
-		r := httptest.NewRequest("GET", "/?locale="+locale, nil)
-		writeMonthlyWorkbook(w, r, report)
-		if w.Code != 200 || w.Header().Get("X-Export-Version") != "2" || w.Header().Get("X-Export-ID") != report.ID || w.Header().Get("Cache-Control") != "private, no-store" {
-			t.Fatalf("文件下载响应不正确: %d %v", w.Code, w.Header())
+	for _, monthly := range []bool{false, true} {
+		note, team := "usage_note", "usage_team"
+		if monthly {
+			report.Form.Studio = true
+			report.Form.QuotaMonth = "2026-12"
+			report.CycleReport = &iam.BudgetCycleReport{Periods: []iam.BudgetCyclePeriod{{ID: "source", StartAt: report.PeriodStart, EndAt: report.PeriodEnd, Status: "active"}}, RangeStart: report.PeriodStart, RangeEnd: report.PeriodEnd}
+			note, team = "credit_usage_note", "credit_usage_team"
 		}
-		zipper, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var content string
-		for _, file := range zipper.File {
-			r, err := file.Open()
+		for _, locale := range []string{"en", "zh-CN"} {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest("GET", "/?locale="+locale, nil)
+			writeMonthlyWorkbook(w, r, report)
+			if w.Code != 200 || w.Header().Get("X-Export-Version") != "2" || w.Header().Get("X-Export-ID") != report.ID || w.Header().Get("Cache-Control") != "private, no-store" {
+				t.Fatalf("文件下载响应不正确: %d %v", w.Code, w.Header())
+			}
+			zipper, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
 			if err != nil {
 				t.Fatal(err)
 			}
-			data, err := io.ReadAll(r)
-			r.Close()
-			if err != nil {
-				t.Fatal(err)
+			var content string
+			for _, file := range zipper.File {
+				r, err := file.Open()
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err := io.ReadAll(r)
+				r.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				content += string(data)
 			}
-			content += string(data)
-		}
-		for _, want := range []string{"原名不翻译", "原始选项", "Historical team", "0.12345678", "zero", monthlyText(locale, "requests"), monthlyText(locale, "usage_note")} {
-			if !strings.Contains(content, want) {
-				t.Fatalf("%s 报表遗漏 %q", locale, want)
+			for _, want := range []string{"原名不翻译", "原始选项", "Historical team", "0.12345678", "zero", monthlyText(locale, "requests"), monthlyText(locale, note), monthlyText(locale, team)} {
+				if !strings.Contains(content, want) {
+					t.Fatalf("%s 报表遗漏 %q", locale, want)
+				}
+			}
+			if monthly && (strings.Count(content, monthlyText(locale, team)) < 2 || strings.Contains(content, monthlyText(locale, "cycle_export_note")) || !strings.Contains(content, "20:00:00+08:00")) {
+				t.Fatalf("%s 自然月主附表应统一扣款团队与北京时间", locale)
 			}
 		}
 	}
@@ -238,5 +251,53 @@ func TestMonthlySheetResponse(t *testing.T) {
 	report.Form.Studio = false
 	if x := monthlySheetEntry(&report, entry); x.Source != entry.Source || x.AmountUSD == nil {
 		t.Fatal("历史快照被更改")
+	}
+}
+
+// TestMonthlyReviewDiagnostic 检查同一节点错误在中英文响应中的结构、旧状态码和只读 message 摘要。
+// 使用模拟写入器覆盖多人、匿名席位和非审批错误，不访问网络或数据库，无需清理。
+func TestMonthlyReviewDiagnostic(t *testing.T) {
+	for _, tc := range []struct {
+		code   string
+		status int
+		step   iam.ReviewStepProblem
+		zh, en string
+	}{
+		{"quota_approval_no_approver", 409, iam.ReviewStepProblem{Mode: "single", Matched: 2}, "单人审批", "exactly one"},
+		{"quota_approval_no_approver", 409, iam.ReviewStepProblem{Mode: "all", Matched: 1}, "至少需要 2 人", "at least two"},
+		{"quota_approval_no_approver", 409, iam.ReviewStepProblem{Mode: "single", ExcludedSelf: true}, "只匹配到申请人", "only the applicant"},
+		{"quota_approval_no_approver", 409, iam.ReviewStepProblem{Invalid: []iam.ReviewerProblem{{Position: 1, Name: "Sam", Reason: "missing_permission"}}}, "办理分派的审批", "Review assigned requests"},
+		{"quota_approval_no_approver", 409, iam.ReviewStepProblem{Invalid: []iam.ReviewerProblem{{Position: 2, Reason: "inactive"}}}, "第 2 位审批人", "Reviewer 2"},
+		{"quota_approval_no_approver", 409, iam.ReviewStepProblem{Invalid: []iam.ReviewerProblem{{Position: 1, Name: "Sam", Reason: "expired"}}}, "授权已到期", "expired"},
+		{"quota_approval_self_review", 403, iam.ReviewStepProblem{Invalid: []iam.ReviewerProblem{{Position: 1, Name: "Sam", Reason: "self"}}}, "不允许自审", "cannot self-review"},
+	} {
+		tc.step.Step, tc.step.Name = 3, "Check 100% 检查"
+		path := &iam.ReviewPathProblems{FlowName: "Original", Steps: []iam.ReviewStepProblem{tc.step}}
+		for locale, want := range map[string]string{"zh-CN": tc.zh, "en": tc.en} {
+			r := httptest.NewRequest("POST", "/cycle-studio?locale="+locale, nil)
+			w := httptest.NewRecorder()
+			monthlyFailure(w, r, &iam.MonthlyError{Code: tc.code, Field: "reviewers", ReviewPath: path})
+			var got struct {
+				Error struct {
+					Code, Param, Message string
+					ReviewPath           *iam.ReviewPathProblems `json:"review_path"`
+				}
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			e := got.Error
+			if w.Code != tc.status || e.Code != tc.code || e.Param != "reviewers" || e.ReviewPath == nil || len(e.ReviewPath.Steps) != 1 || e.ReviewPath.Steps[0].Step != 3 || !strings.Contains(e.Message, tc.step.Name) || !strings.Contains(e.Message, want) || strings.Contains(e.Message, "%!") {
+				t.Fatalf("审批路径诊断未按 %s 暴露原节点、稳定错误和原因 %s", locale, w.Body.String())
+			}
+		}
+	}
+	for _, e := range []*iam.MonthlyError{{Code: "monthly_forbidden", Field: "reviewers"}, {Code: "quota_approval_no_approver", Field: "steps"}} {
+		e.ReviewPath = &iam.ReviewPathProblems{FlowName: "Hidden", Steps: []iam.ReviewStepProblem{{Name: "Secret"}}}
+		w := httptest.NewRecorder()
+		monthlyFailure(w, httptest.NewRequest("POST", "/cycle-studio", nil), e)
+		if strings.Contains(w.Body.String(), "review_path") || strings.Contains(w.Body.String(), "Secret") {
+			t.Fatal("未授权及非人员错误不得返回审批名单")
+		}
 	}
 }

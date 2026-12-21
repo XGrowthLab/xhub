@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -648,4 +649,39 @@ func TestMonthlyVisibleFormMetadata(t *testing.T) {
 	if err != nil || alice.ParticipantCount != 1 || !slices.Equal(alice.UserIDs, []string{f.alice.ID}) || alice.MyEntry == nil || !alice.MyEntry.CanSubmit {
 		t.Fatalf("普通成员可见名单或本人操作错误: %+v %v", alice, err)
 	}
+}
+
+// TestMonthlyNavigation 授予财务单团队建表权后比较完整上下文及侧栏范围，覆盖管理员、无效凭据与停用身份。
+// 前置两个隔离组织。侧栏不得加载候选成员或团队，完整上下文仍可选人。全部数据随测试 schema 回收。
+func TestMonthlyNavigation(t *testing.T) {
+	f := newMonthlyFixture(t)
+	ctx := t.Context()
+	monthlyGrantFixture(t, f, []MonthlyGrant{{Action: "form.write", TeamIDs: []string{f.team.ID}}})
+	person := Actor{ID: f.finance.ID, Kind: "session"}
+	for _, actor := range []Actor{f.admin, person} {
+		full, err := f.db.MonthlyContext(ctx, actor)
+		if err != nil || len(full.Organizations) == 0 {
+			t.Fatalf("未能读取组织授权和候选名单: %v", err)
+		}
+		light, err := f.db.MonthlyNavigation(ctx, actor)
+		if err != nil || len(light.Organizations) != len(full.Organizations) {
+			t.Fatalf("侧栏丢失了有权访问的组织: %v", err)
+		}
+		for i, org := range light.Organizations {
+			want := full.Organizations[i]
+			if len(org.Teams) != 0 || len(org.Members) != 0 || org.ID != want.ID || org.CanManageRoles != want.CanManageRoles || !reflect.DeepEqual(org.Permissions, want.Permissions) {
+				t.Fatalf("导航越界返回名单或改变动作范围: %s", org.ID)
+			}
+		}
+	}
+	for _, actor := range []Actor{{ID: f.finance.ID, Kind: "key"}, {Kind: "session"}} {
+		_, err := f.db.MonthlyNavigation(ctx, actor)
+		monthlyAssertError(t, err, "monthly_forbidden", "actor")
+	}
+	status := StatusDisabled
+	if _, err := f.db.AdminUpdateUser(ctx, f.admin, f.finance.ID, UserUpdate{Status: &status}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.db.MonthlyNavigation(ctx, person)
+	monthlyAssertError(t, err, "monthly_forbidden", "actor")
 }

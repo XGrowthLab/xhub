@@ -250,7 +250,7 @@ func (db *DB) ReconcileBudgetReservation(ctx context.Context, by Actor, id strin
 }
 
 // applyReconciliationCost 仅累计人工核实的尝试费用；参数为已锁定hold、原调用事件及非负增量。
-// 对账事务调用；保留原始价格和token，日汇总/监控不增加调用次数，组织消费按请求原周期处理。
+// 对账事务使用原请求 ID 拆分新增费用，保留原始价格和token，日汇总/监控不增加调用次数，组织消费按请求原周期处理。
 func applyReconciliationCost(s *xorm.Session, h BudgetReservation, e UsageEvent, delta float64) error {
 	if delta == 0 {
 		return nil
@@ -258,7 +258,7 @@ func applyReconciliationCost(s *xorm.Session, h BudgetReservation, e UsageEvent,
 	if _, err := s.Exec("UPDATE usage_events SET cost = cost + ? WHERE request_id = ?", delta, e.RequestID); err != nil {
 		return err
 	}
-	r := UsageRecord{TS: e.TS, KeyID: h.KeyID, UserID: h.UserID, TeamID: h.TeamID, ProjectID: h.ProjectID, OrganizationID: h.OrgID, OwnerType: e.OwnerType, Model: e.Model, Supplier: e.Supplier, UpstreamModel: e.UpstreamModel, Cost: delta}
+	r := UsageRecord{RequestID: e.RequestID, TS: e.TS, KeyID: h.KeyID, UserID: h.UserID, TeamID: h.TeamID, ProjectID: h.ProjectID, OrganizationID: h.OrgID, OwnerType: e.OwnerType, Model: e.Model, Supplier: e.Supplier, UpstreamModel: e.UpstreamModel, Cost: delta}
 	_, err := s.Exec(`INSERT INTO usage_daily(day,organization_id,team_id,project_id,user_id,key_id,owner_type,model,requests,prompt_tokens,completion_tokens,cost) VALUES (?,?,?,?,?,?,?,?,0,0,0,?) ON CONFLICT(day,organization_id,team_id,project_id,user_id,key_id,owner_type,model) DO UPDATE SET cost=usage_daily.cost+EXCLUDED.cost`, day(r.TS), r.OrganizationID, r.TeamID, r.ProjectID, r.UserID, r.KeyID, ownerType(r), r.Model, delta)
 	if err != nil {
 		return err

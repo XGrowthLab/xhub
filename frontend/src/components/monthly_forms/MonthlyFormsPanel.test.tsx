@@ -5,7 +5,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { I18nProvider, useI18n } from "@/i18n";
 import { ApiError } from "@/lib/http/client";
 import MonthlyRoles from "./MonthlyRoles";
-import MonthlyFormsPanel, { employeeTasks, initialMonthlyTask } from "./MonthlyFormsPanel";
+import MonthlyFormsPanel, { employeeTasks } from "./MonthlyFormsPanel";
+import { visibleTasks } from "./SubmissionTasks";
+import { availableScopes, type QuotaArea } from "./quotaAccess";
 import { PlanOptions } from "./TeamPlans";
 import { monthlyActions, type MonthlyDetail, type MonthlyForm, type MonthlyOrganization } from "./types";
 
@@ -60,6 +62,25 @@ function fixtureForm(patch: Partial<MonthlyForm> = {}): MonthlyForm {
   };
 }
 
+/** 为本人任务列表和详情提供一致的初始未填答卷。无需参数，每次返回独立对象，不请求接口或写入缓存。 */
+function fixtureEntry(): NonNullable<MonthlyDetail["my_entry"]> {
+  return {
+    form_id: "form-1",
+    user_id: "member-1",
+    name: "Employee One",
+    email: "one@example.com",
+    team_id: "team-a",
+    team_name: "Research",
+    option_id: "",
+    effective_option_id: "company",
+    source: "unfilled",
+    revision: 0,
+    updated_at: null,
+    can_submit: true,
+    can_supplement: false,
+  };
+}
+
 /** 构造授权上下文；管理员只影响本期动作目录，测试结束统一清理查询缓存。 */
 function fixtureOrganization(admin = false): MonthlyOrganization {
   return {
@@ -86,7 +107,7 @@ function LanguageControls() {
 
 const clients: QueryClient[] = [];
 /** 使用真实 QueryClient 和 i18n 渲染页面；参数为初始语言，返回 testing-library 句柄，缓存由 afterEach 清理。 */
-function show(locale: "en" | "zh-CN" = "zh-CN", roles = false) {
+function show(locale: "en" | "zh-CN" = "zh-CN", roles = false, area: QuotaArea = "mine", search?: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   clients.push(client);
   return render(
@@ -96,7 +117,7 @@ function show(locale: "en" | "zh-CN" = "zh-CN", roles = false) {
         {roles ? (
           <MonthlyRoles organization={fixtureOrganization(true)} accessToken="session" />
         ) : (
-          <MonthlyFormsPanel accessToken="session" />
+          <MonthlyFormsPanel accessToken="session" area={area} initialSearch={search} />
         )}
       </I18nProvider>
     </QueryClientProvider>,
@@ -127,21 +148,7 @@ beforeEach(() => {
   api.forms.mockResolvedValue({ forms: [fixtureForm()] });
   api.detail.mockResolvedValue({
     form: fixtureForm(),
-    my_entry: {
-      form_id: "form-1",
-      user_id: "member-1",
-      name: "Employee One",
-      email: "one@example.com",
-      team_id: "team-a",
-      team_name: "Research",
-      option_id: "",
-      effective_option_id: "company",
-      source: "unfilled",
-      revision: 0,
-      updated_at: null,
-      can_submit: true,
-      can_supplement: false,
-    },
+    my_entry: fixtureEntry(),
     permissions: [],
   } satisfies MonthlyDetail);
   api.respond.mockResolvedValue({ entry: {} });
@@ -153,22 +160,28 @@ afterEach(() => {
   clients.splice(0).forEach((client) => client.clear());
 });
 
-/** 验证员工中英文主导航、完整填报和用户文案保持原样。模拟员工权限，公共钩子卸载并清除缓存，真实接口由 E2E 覆盖。 */
+/** 验证中英文单一任务直接填报，不重复显示任务导航或下拉框；保留员工原题和说明。模拟员工权限，公共钩子卸载并清除缓存，真实接口由 E2E 覆盖。 */
 it.each(["zh-CN", "en"] as const)("submits a real choice without translating custom content in %s", async (locale) => {
   show(locale);
-  const label = locale === "en" ? "Monthly forms" : "月度填报";
-  expect(await screen.findByRole("tablist", { name: label })).toBeVisible();
-  expect(screen.getByRole("tab", { name: locale === "en" ? "My submissions" : "我的填报" })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  expect(await screen.findByRole("heading", { name: locale === "en" ? "My submissions" : "我的填报" })).toBeVisible();
+  expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+  expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
   await userEvent.click(await screen.findByRole("radio", { name: "报销 Reimbursement", exact: true }));
+  expect(
+    screen.queryByRole("combobox", { name: locale === "en" ? "Submission task" : "填报任务" }),
+  ).not.toBeInTheDocument();
   await userEvent.click(
     screen.getByRole("button", { name: locale === "en" ? "Save choice" : "保存选择", exact: true }),
   );
   await waitFor(() => expect(api.respond).toHaveBeenCalledWith("session", "form-1", "reimburse", 0));
   expect(screen.getByText("原始说明 keep unchanged")).toBeVisible();
-  const money = new Intl.NumberFormat(locale, { style: "currency", currency: "USD" });
+  const money = new Intl.NumberFormat(locale, {
+    style: "currency",
+    currency: "USD",
+    currencyDisplay: "narrowSymbol",
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 4,
+  });
   expect(screen.getByText(money.format(1000))).toBeVisible();
   expect(
     screen.queryByRole("tab", { name: locale === "en" ? "Information collection" : "信息收集" }),
@@ -176,18 +189,20 @@ it.each(["zh-CN", "en"] as const)("submits a real choice without translating cus
   expect(screen.queryByRole("button", { name: locale === "en" ? "Create form" : "新建表单" })).not.toBeInTheDocument();
 });
 
-/** 给定同一组织不同授权，检查各角色入口；无授权退回个人页，不根据名字推断。仅使用内存夹具。 */
-it("chooses the first task by scope without granting access", () => {
+/** 按入口校验授权。申请、审批和流程管理不能读取方案，导出和团队授权不串用。仅内存断言，无需清理。 */
+it("partitions plan and team access independently", () => {
   const org = fixtureOrganization();
-  expect(initialMonthlyTask()).toBe("mine");
-  expect(initialMonthlyTask({ ...org, permissions: ["quota.request"] })).toBe("mine");
-  expect(initialMonthlyTask({ ...org, permissions: ["quota.review", "entry.read"] })).toBe("approvals");
-  expect(initialMonthlyTask({ ...org, permissions: ["usage.export"] })).toBe("collection");
-  expect(initialMonthlyTask({ ...org, permissions: ["entry.supplement"] })).toBe("collection");
-  expect(initialMonthlyTask({ ...org, permissions: ["cycle.confirm"] })).toBe("grants");
-  expect(initialMonthlyTask(fixtureOrganization(true))).toBe("collection");
+  expect(availableScopes([org], "mine")).toEqual([org]);
+  expect(availableScopes([org], "approvals")).toEqual([org]);
+  expect(
+    availableScopes([{ ...org, permissions: ["quota.request", "quota.review", "workflow.manage"] }], "plans"),
+  ).toEqual([]);
+  expect(availableScopes([{ ...org, permissions: ["cycle.confirm", "entry.read"] }], "pools")).toEqual([]);
+  for (const permissions of [["usage.export"], ["entry.supplement"], ["cycle.confirm"]] as const) {
+    expect(availableScopes([{ ...org, permissions: [...permissions] }], "plans")).toHaveLength(1);
+  }
 });
-/** 模拟下期开放与本期申请并存，只允许进入本人有效关联期。重叠截止时优先额度表，过期或作废表从候选移除。 */
+/** 验证填报时间与可申请周期的边界不混用，仅检查内存中的个人任务集合。 */
 it("separates open surveys from current applications at the exact period boundary", () => {
   const open = fixtureForm({ studio: true, linked: true });
   const current = {
@@ -206,7 +221,7 @@ it("separates open surveys from current applications at the exact period boundar
   expect(tasks.period).toBe(current);
   expect(employeeTasks([current], Date.parse(current.period_end)).period).toBeUndefined();
 });
-/** 在无门槛、零额度和未提供金额并存时展示团队方案，切换语言后仍保留原始凭证说明。组件由 afterEach 卸载。 */
+/** 团队方案展示个人额度与团队额外额度，零和未提供金额分开展示，切换语言后保留原始凭证说明。组件由 afterEach 卸载。 */
 it("renders the default, receipts and zero separately from a missing value", async () => {
   render(
     <I18nProvider initialLocale="zh-CN">
@@ -214,6 +229,7 @@ it("renders the default, receipts and zero separately from a missing value", asy
       <PlanOptions
         defaultID="free"
         options={[
+          { id: "paid", label: "Gateway", amount_usd: 1000, pool_usd: 1500 },
           { id: "free", label: "C only", amount_usd: 0, reimbursement_text: "Receipt 原文" },
           { id: "na", label: "No amount", amount_usd: null },
         ]}
@@ -224,6 +240,9 @@ it("renders the default, receipts and zero separately from a missing value", asy
   expect(screen.getByText("$0")).toBeVisible();
   expect(screen.getByText("—")).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "English" }));
+  expect(screen.getByText("Extra team credits")).toBeVisible();
+  expect(screen.getByText("$500")).toBeVisible();
+  expect(screen.queryByText("$1,500")).not.toBeInTheDocument();
   expect(screen.getByText(/Receipt 原文/)).toBeVisible();
   expect(screen.queryByText("默认项")).not.toBeInTheDocument();
 });
@@ -244,12 +263,16 @@ it.each([true, false])("separates saved choices from grants for linked=%s", asyn
   const option = await screen.findByRole("radio", { name: "公司 Gateway" });
   expect(option).not.toBeChecked();
   expect(screen.getByText("暂未提交")).toBeVisible();
+  expect(screen.queryByText("按期自动发放")).not.toBeInTheDocument();
+  if (linked) expect(screen.getByText("旧方案 · 人工确认发放")).toBeVisible();
+  else expect(screen.queryByText(/人工确认发放/)).not.toBeInTheDocument();
   await userEvent.click(option);
   expect(screen.getByText("新选择尚未保存")).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "保存选择" }));
   expect(await screen.findByText(linked ? /当前额度未变/ : /这份问卷不影响额度/)).toBeVisible();
   expect(screen.getByRole("button", { name: "保存选择" })).toBeDisabled();
   await userEvent.click(screen.getByRole("button", { name: "English" }));
+  if (linked) expect(screen.getByText(/Existing plan · manual confirmation/)).toBeVisible();
   expect(await screen.findByText(linked ? /current limit is unchanged/ : /does not affect your limit/)).toBeVisible();
 });
 
@@ -282,7 +305,7 @@ it("locks an expired form instead of trusting a stale submission capability", as
     permissions: [],
   }));
   show();
-  expect(await screen.findByText("表单已截止。如需更正，请联系有补录权限的人员。")).toBeVisible();
+  expect(await screen.findByText("填报已截止。如需调整，请联系方案管理员。")).toBeVisible();
   expect(screen.getByRole("radio", { name: "公司 Gateway", exact: true })).toBeDisabled();
   expect(screen.queryByRole("button", { name: "保存选择" })).not.toBeInTheDocument();
   expect(api.respond).not.toHaveBeenCalled();
@@ -293,7 +316,7 @@ it("locks an expired form instead of trusting a stale submission capability", as
 it("shows the organization empty state without querying forms or showing creation actions", async () => {
   api.context.mockResolvedValue({ organizations: [] });
   show();
-  expect(await screen.findByText("你尚未加入可使用月度填报的组织。")).toBeVisible();
+  expect(await screen.findByText("你还没有可用的组织。")).toBeVisible();
   expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "新建表单" })).not.toBeInTheDocument();
   expect(api.forms).not.toHaveBeenCalled();
@@ -307,11 +330,10 @@ it("creates a draft and publishes it only after explicit confirmation", async ()
   api.detail.mockResolvedValue({ form: draft, my_entry: null, permissions: monthlyActions });
   api.saveForm.mockResolvedValue({ form: draft });
   api.publish.mockResolvedValue({ form: { ...draft, status: "published" } });
-  show();
-  await userEvent.click(await screen.findByRole("tab", { name: "信息收集", exact: true }));
-  expect(await screen.findByText(/先保存草稿/)).toBeVisible();
-  await userEvent.click(screen.getByRole("button", { name: "新建表单", exact: true }));
-  const dialog = screen.getByRole("dialog", { name: "新建表单" });
+  show("zh-CN", false, "plans");
+  await userEvent.click(await screen.findByRole("button", { name: "新建方案", exact: true }));
+  const dialog = screen.getByRole("dialog", { name: "新建方案" });
+  await userEvent.click(within(dialog).getByRole("radio", { name: "仅收集" }));
   fireEvent.change(within(dialog).getByLabelText("问题标题"), { target: { value: "原文 Custom request" } });
   expect(within(dialog).queryByLabelText("时区", { exact: true })).not.toBeInTheDocument();
   const query = within(dialog).getByRole("searchbox");
@@ -342,11 +364,11 @@ it("creates a draft and publishes it only after explicit confirmation", async ()
     ),
   );
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-  await userEvent.click(screen.getByRole("button", { name: "发布表单", exact: true }));
+  await userEvent.click(await screen.findByRole("button", { name: "核对并发布", exact: true }));
   expect(api.publish).not.toHaveBeenCalled();
   await userEvent.click(
-    within(screen.getByRole("dialog", { name: "发布本期表单？" })).getByRole("button", {
-      name: "发布表单",
+    within(screen.getByRole("dialog", { name: "核对发布内容" })).getByRole("button", {
+      name: "确认发布",
       exact: true,
     }),
   );
@@ -376,15 +398,14 @@ it("requires a reason before recording a correction", async () => {
     ],
   });
   api.supplement.mockResolvedValue({ entry: {} });
-  show();
-  await userEvent.click(await screen.findByRole("tab", { name: "信息收集" }));
-  await userEvent.click(await screen.findByRole("button", { name: "补录", exact: true }));
-  const dialog = screen.getByRole("dialog", { name: "为 Employee One 补录" });
-  await userEvent.click(within(dialog).getByRole("button", { name: "保存补录" }));
+  show("zh-CN", false, "plans", "form_id=form-1");
+  await userEvent.click(await screen.findByRole("button", { name: "代改选项", exact: true }));
+  const dialog = screen.getByRole("dialog", { name: "为 Employee One 代改选项" });
+  await userEvent.click(within(dialog).getByRole("button", { name: "保存代改" }));
   expect(api.supplement).not.toHaveBeenCalled();
   await userEvent.selectOptions(within(dialog).getByLabelText("最终选择"), "reimburse");
-  await userEvent.type(within(dialog).getByLabelText("补录原因"), "HR confirmed / 已确认");
-  await userEvent.click(within(dialog).getByRole("button", { name: "保存补录" }));
+  await userEvent.type(within(dialog).getByLabelText("代改原因"), "HR confirmed / 已确认");
+  await userEvent.click(within(dialog).getByRole("button", { name: "保存代改" }));
   await waitFor(() =>
     expect(api.supplement).toHaveBeenCalledWith("session", "form-1", "member-1", {
       option_id: "reimburse",
@@ -493,8 +514,7 @@ it("gates each export separately and never downloads a failed report", async () 
     .mockRejectedValueOnce(
       new ApiError("denied", 403, { error: { code: "monthly_forbidden", param: "entry.export" } }),
     );
-  show("en");
-  await userEvent.click(await screen.findByRole("tab", { name: "Information collection" }));
+  show("en", false, "plans", "form_id=form-1");
   const exportButton = await screen.findByRole("button", { name: "Export choices (.xlsx)" });
   expect(screen.queryByRole("button", { name: "Export usage (.xlsx)" })).not.toBeInTheDocument();
   expect(api.entries).not.toHaveBeenCalled();
@@ -512,7 +532,7 @@ it("recovers a failed context request through the retry control", async () => {
   api.context.mockRejectedValueOnce(new ApiError("failed", 500, { error: { code: "monthly_internal" } }));
   show("en");
   expect(await screen.findByText("The request failed. Please retry or contact your administrator.")).toBeVisible();
-  expect(screen.queryByText("You do not belong to an organization with monthly forms.")).not.toBeInTheDocument();
+  expect(screen.queryByText("No organizations available.")).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByRole("radio", { name: "公司 Gateway", exact: true })).toBeVisible();
   expect(api.context).toHaveBeenCalledTimes(2);
@@ -525,8 +545,7 @@ it("edits all draft fields and keeps the draft intact after a rejected save", as
   api.forms.mockResolvedValue({ forms: [draft] });
   api.detail.mockResolvedValue({ form: draft, my_entry: null, permissions: monthlyActions });
   api.saveForm.mockRejectedValue(new ApiError("conflict", 409, { error: { code: "monthly_conflict" } }));
-  show("en");
-  await userEvent.click(await screen.findByRole("tab", { name: "Information collection" }));
+  show("en", false, "plans", "form_id=form-1");
   await userEvent.click(await screen.findByRole("button", { name: "Edit draft" }));
   const dialog = screen.getByRole("dialog", { name: "Edit draft" });
   fireEvent.change(within(dialog).getByLabelText("Question title"), { target: { value: "Revised 自定义" } });
@@ -591,10 +610,9 @@ it("starts a delegated writer inside the allowed team scope", async () => {
   };
   api.context.mockResolvedValue({ organizations: [organization] });
   api.saveForm.mockResolvedValue({ form: fixtureForm({ status: "draft" }) });
-  show("en");
-  await userEvent.click(await screen.findByRole("tab", { name: "Information collection" }));
-  await userEvent.click(screen.getByRole("button", { name: "Create form" }));
-  const dialog = screen.getByRole("dialog", { name: "Create form" });
+  show("en", false, "plans");
+  await userEvent.click(await screen.findByRole("button", { name: "New plan" }));
+  const dialog = screen.getByRole("dialog", { name: "New plan" });
   expect(within(dialog).getByRole("radio", { name: "All teams in this organization" })).toBeDisabled();
   expect(within(dialog).getByRole("checkbox", { name: "Research" })).toBeChecked();
   expect(within(dialog).queryByRole("checkbox", { name: "Sales" })).not.toBeInTheDocument();
@@ -608,7 +626,7 @@ it("starts a delegated writer inside the allowed team scope", async () => {
 it("omits the ledger on an empty personal list", async () => {
   api.forms.mockResolvedValue({ forms: [] });
   show("en");
-  await screen.findByRole("tab", { name: "My submissions" });
+  await screen.findByRole("heading", { name: "My submissions" });
   await waitFor(() => expect(api.forms).toHaveBeenCalled());
   expect(screen.queryByRole("button", { name: "Allowance ledger" })).not.toBeInTheDocument();
   expect(cycleAPI.view).not.toHaveBeenCalled();
@@ -631,8 +649,7 @@ it("reuses the saved organization period inside the form editor", async () => {
     policy: { enabled: true, schedule: { timezone: "Asia/Shanghai" } },
   });
   cycleAPI.preview.mockResolvedValue({ effective_at: "2099-03-14T16:00:00Z", next_end: "2099-04-14T16:00:00Z" });
-  show("en");
-  await userEvent.click(await screen.findByRole("tab", { name: "Information collection" }));
+  show("en", false, "plans", "form_id=form-1");
   await userEvent.click(await screen.findByRole("button", { name: "Edit draft" }));
   const dialog = screen.getByRole("dialog", { name: "Edit draft" });
   fireEvent.change(within(dialog).getByLabelText("Question title"), { target: { value: "Original 原文" } });
@@ -673,8 +690,7 @@ it("locks form writes while organization dates are being reused", async () => {
         finish = resolve;
       }),
   );
-  show("en");
-  await userEvent.click(await screen.findByRole("tab", { name: "Information collection" }));
+  show("en", false, "plans", "form_id=form-1");
   await userEvent.click(await screen.findByRole("button", { name: "Edit draft" }));
   const dialog = screen.getByRole("dialog", { name: "Edit draft" });
   await userEvent.click(within(dialog).getByRole("button", { name: "Use next organization period" }));
@@ -688,14 +704,15 @@ it("locks form writes while organization dates are being reused", async () => {
 /** 只获审批动作的成员不显示收表管理；入口独立请求审批范围，中文英文同步，测试清理QueryClient。 */
 it("exposes approvals without granting collection management", async () => {
   api.context.mockResolvedValue({ organizations: [{ ...fixtureOrganization(), permissions: ["quota.request"] }] });
-  show("en");
-  await userEvent.click(await screen.findByRole("tab", { name: "Requests & approvals" }));
+  show("en", false, "approvals");
+  expect(await screen.findByRole("heading", { name: "Requests & approvals" })).toBeVisible();
+  expect(api.forms).not.toHaveBeenCalled();
   expect(screen.queryByRole("tab", { name: "Information collection" })).not.toBeInTheDocument();
   expect(screen.queryByText(/The legacy workflow is off/)).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Previous quota requests/ })).not.toBeInTheDocument();
   expect(quotaAPI.context).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "中文" }));
-  expect(screen.getByRole("tab", { name: "申请与审批" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("heading", { name: "申请与审批" })).toBeVisible();
 });
 
 /** 通知深链只能选择已授权组织，详情请求须重新验权；非法资源显示错误而不加载其他申请内容。 */
@@ -708,21 +725,245 @@ it("opens only the linked authorized approval resource", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("Your account cannot perform this action");
 });
 
-/** 有收集权限且列表已加载时，快速来回切换只保留当前可操作面板。
- * 装饰选中条不能成为额外标签，切换不产生写入；每例卸载后销毁本地查询缓存。 */
-it("keeps one accessible panel and one active tab after repeated navigation", async () => {
+/** 反复从列表进入同一方案，检查授权列表与选定方案不混合展示，保留已有筛选。缓存按例清理。 */
+it("returns to the same filtered list after repeated plan visits", async () => {
   api.context.mockResolvedValue({ organizations: [fixtureOrganization(true)] });
-  show("zh-CN");
-  const nav = await screen.findByRole("tablist", { name: "月度填报" });
-  const own = within(nav).getByRole("tab", { name: "我的填报" });
-  const collect = within(nav).getByRole("tab", { name: "信息收集" });
-  for (const target of [collect, own, collect]) {
-    fireEvent.click(target);
-    expect(within(nav).getAllByRole("tab", { selected: true })).toEqual([target]);
-    expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
-    expect(screen.getByRole("tabpanel")).toHaveAccessibleName(target.textContent!);
+  api.detail.mockResolvedValue({ form: fixtureForm(), permissions: monthlyActions, my_entry: null });
+  show("zh-CN", false, "plans");
+  const search = await screen.findByRole("searchbox", { name: /搜索方案/ });
+  fireEvent.change(search, { target: { value: "自定义" } });
+  for (let i = 0; i < 3; i++) {
+    fireEvent.click(screen.getByRole("button", { name: /自定义 AI benefit/ }));
+    expect(await screen.findByRole("heading", { name: "自定义 AI benefit" })).toBeVisible();
+    expect(screen.queryByRole("searchbox", { name: /搜索方案/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "返回方案列表" }));
+    expect(search).toBeVisible();
+    expect(search).toHaveValue("自定义");
   }
-  expect(await screen.findByRole("combobox", { name: "表单期次" })).toHaveValue("form-1");
-  expect(api.respond).not.toHaveBeenCalled();
+  expect(api.forms.mock.calls.every((r) => r[2] === false)).toBe(true);
+});
+
+/** 发布遇到修订冲突时关闭旧的确认并重新读取名单，用户再次核对后才能按新修订发布。隔离模拟读写，公共清理移除缓存。 */
+it("requires a fresh audience review after the draft revision has changed", async () => {
+  const draft = fixtureForm({ status: "draft", team_ids: ["team-a"], revision: 4 });
+  const newer = { ...draft, revision: 5, title: "方案修订后" };
+  const published = { ...newer, status: "published" as const };
+  api.context.mockResolvedValue({ organizations: [fixtureOrganization(true)] });
+  let live = draft;
+  api.forms.mockImplementation(async () => ({ forms: [live] }));
+  api.detail.mockImplementation(async () => ({ form: live, permissions: monthlyActions, my_entry: null }));
+  api.publish
+    .mockImplementationOnce(async () => {
+      live = newer;
+      throw new ApiError("conflict", 409, {});
+    })
+    .mockImplementationOnce(async () => {
+      live = published;
+      return { form: published };
+    });
+  show("zh-CN", false, "plans", "form_id=form-1");
+  await userEvent.click(await screen.findByRole("button", { name: "核对并发布" }));
+  await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "确认发布" }));
+  expect(api.publish).toHaveBeenCalledWith("session", "form-1", 4);
+  expect(await screen.findByRole("heading", { name: "方案修订后" })).toBeVisible();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(await screen.findByRole("alert")).toHaveTextContent("数据已被其他操作更新");
+  expect(api.publish).toHaveBeenCalledTimes(1);
+  await userEvent.click(screen.getByRole("button", { name: "核对并发布" }));
+  const fresh = screen.getByRole("dialog");
+  expect(within(fresh).getByRole("heading", { name: "方案修订后" })).toBeVisible();
+  await userEvent.click(within(fresh).getByRole("button", { name: "确认发布" }));
+  await waitFor(() => expect(api.publish).toHaveBeenLastCalledWith("session", "form-1", 5));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+/** 预览无成员的自动方案必须明确拒绝发布；已废弃的人工确认说法不能混入自动发放。仅模拟读取，无后台写入。 */
+it("blocks an empty audience and keeps automatic issue separate from approval", async () => {
+  const f = fixtureForm({
+    status: "draft",
+    studio: true,
+    linked: true,
+    automatic: true,
+    preview: [],
+    template_id: "T",
+  });
+  api.context.mockResolvedValue({ organizations: [fixtureOrganization(true)] });
+  api.forms.mockResolvedValue({ forms: [f] });
+  api.detail.mockResolvedValue({ form: f, permissions: monthlyActions, my_entry: null });
+  show("zh-CN", false, "plans", "form_id=form-1");
+  await userEvent.click(await screen.findByRole("button", { name: "核对并发布" }));
+  const review = screen.getByRole("dialog");
+  expect(within(review).getByText(/周期开始时自动发放/)).toBeVisible();
+  expect(within(review).getByText("填报窗口（北京时间）")).toBeVisible();
+  expect(within(review).getByText("额度生效周期（北京时间）")).toBeVisible();
+  expect(within(review).getByText(/2020年1月1日 08:00 — 2099年1月1日 08:00/)).toBeVisible();
+  expect(within(review).queryByText(/确认后生效/)).not.toBeInTheDocument();
+  expect(within(review).getByRole("alert")).toHaveTextContent("名单中没有可参与的成员");
+  expect(within(review).getByRole("button", { name: "确认发布" })).toBeDisabled();
   expect(api.publish).not.toHaveBeenCalled();
+});
+
+/** 发布服务暂不可用时原始错误与名单保留在同一弹窗，需显式重试才再发一次。使用本地替身，公共清理撤销模拟。 */
+it("retains the preview across transient publication failures", async () => {
+  const form = fixtureForm({ status: "draft" });
+  api.context.mockResolvedValue({ organizations: [fixtureOrganization(true)] });
+  api.forms.mockResolvedValue({ forms: [form] });
+  api.detail.mockResolvedValue({ form, permissions: monthlyActions, my_entry: null });
+  api.publish
+    .mockRejectedValueOnce(new ApiError("offline", 503, {}))
+    .mockResolvedValueOnce({ form: { ...form, status: "published" } });
+  show("zh-CN", false, "plans", "form_id=form-1");
+  await userEvent.click(await screen.findByRole("button", { name: "核对并发布" }));
+  const dialog = screen.getByRole("dialog");
+  await userEvent.click(within(dialog).getByRole("button", { name: "确认发布" }));
+  expect(await within(dialog).findByRole("alert")).toBeVisible();
+  expect(api.publish).toHaveBeenCalledTimes(1);
+  await userEvent.click(within(dialog).getByRole("button", { name: "确认发布" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(api.publish).toHaveBeenCalledTimes(2);
+});
+
+/** 模拟失效书签下只剩一份有权任务，禁止自动替换或请求越权详情；员工主动切换后才读取。缓存由公共钩子清理。 */
+it("requires an explicit choice when a single available plan does not match the bookmark", async () => {
+  show("zh-CN", false, "mine", "form_id=absent");
+  const selector = await screen.findByRole("navigation", { name: "填报任务" });
+  const available = within(selector).getByRole("button", { name: /AI benefit/ });
+  expect(available).not.toHaveAttribute("aria-current");
+  expect(api.detail).not.toHaveBeenCalled();
+  await userEvent.click(available);
+  expect(await screen.findByRole("radio", { name: "报销 Reimbursement" })).toBeVisible();
+  expect(screen.queryByRole("navigation", { name: "填报任务" })).not.toBeInTheDocument();
+  expect(api.detail).toHaveBeenCalledWith("session", "form-1");
+});
+
+/** 校验本人列表中优先显示当前、待填和生效方案。伪造范围外书签或重复目标时按有权列表补足，不更改原数组，无持久数据。 */
+it("keeps current, pending and active shortcuts in list order without introducing unknown tasks", () => {
+  const forms = ["a", "b", "c", "d", "e"].map((id) => fixtureForm({ id }));
+  const [first, second, third, fourth, last] = forms;
+  const now = Date.parse("2026-12-20");
+  const selected = { forms, now, selected: last, pending: third, period: fourth };
+  const badLink = { forms, now, selected: fixtureForm({ id: "absent" }), pending: last, period: last };
+  expect(visibleTasks(selected)).toEqual([third, fourth, last]);
+  expect(visibleTasks(badLink)).toEqual([first, second, last]);
+  expect(visibleTasks({ forms: [], now, selected: first })).toEqual([]);
+  expect(forms.map((f) => f.id)).toEqual(["a", "b", "c", "d", "e"]);
+});
+
+/** 同一人有两份任务。校验键盘可在任务间切换、抹去重复用途标签、未提交不触发写入，详情覆盖滞后的列表进度。公共钩子销毁缓存。 */
+it("switches the two tasks with the keyboard and uses fresh detail progress without posting a choice", async () => {
+  const open = fixtureForm({ studio: true, linked: true });
+  const survey = fixtureForm({ studio: true, id: "survey", title: "AI 工具意向 · 仅收集" });
+  const user = userEvent.setup();
+  const entry = fixtureEntry();
+  api.forms.mockResolvedValue({
+    forms: [
+      { ...open, my_entry: entry },
+      { ...survey, my_entry: { ...entry, form_id: "survey" } },
+    ],
+  });
+  api.detail.mockImplementation(async (_, id) => ({
+    form: id === open.id ? open : survey,
+    permissions: [],
+    my_entry: {
+      ...entry,
+      form_id: id,
+      source: id === open.id ? "self" : "unfilled",
+      option_id: id === open.id ? "company" : "",
+    },
+  }));
+  show();
+  const region = within(await screen.findByRole("navigation", { name: "填报任务" }));
+  expect(region.queryByRole("combobox")).not.toBeInTheDocument();
+  expect(await region.findByRole("button", { name: /AI benefit.*已填写/ })).toHaveAttribute("aria-current", "page");
+  const task = region.getByRole("button", { name: /AI 工具意向.*待我填写/ });
+  expect(task).not.toHaveTextContent("· 仅收集");
+  task.focus();
+  await user.keyboard("{Enter}");
+  expect(await screen.findByRole("heading", { name: survey.title })).toBeVisible();
+  expect(task).toHaveAttribute("aria-current", "page");
+  expect(api.respond).not.toHaveBeenCalled();
+});
+
+/** 超过三份任务时保留全部列表。检查秒级截止、可见待办和中英文进度，未填默认不计作已交，公共钩子清理查询缓存。 */
+it("keeps all tasks accessible beyond three and localizes the status without changing titles", async () => {
+  const entry: NonNullable<MonthlyDetail["my_entry"]> = {
+    form_id: "form-1",
+    user_id: "u",
+    name: "u",
+    email: "u@example.invalid",
+    team_id: "a",
+    team_name: "A",
+    option_id: "company",
+    effective_option_id: "company",
+    source: "self",
+    revision: 1,
+    updated_at: null,
+    can_submit: true,
+  };
+  const form = fixtureForm({ studio: true, my_entry: entry, closes_at: "2098-12-31T15:58:37Z" });
+  const list = [
+    form,
+    ...(["unfilled", "unfilled", "supplement"] as const).map((source, index) => ({
+      ...form,
+      id: String(index),
+      title: index === 2 ? "Task 2 · 仅收集" : "Task " + index,
+      my_entry: { ...entry, form_id: String(index), source },
+    })),
+  ];
+  api.forms.mockResolvedValue({ forms: list });
+  api.detail.mockImplementation(async (_, id) => {
+    const selected = list.find((f) => f.id === id)!;
+    return { form: selected, my_entry: selected.my_entry, permissions: [] };
+  });
+  show();
+  expect(await screen.findByRole("option", { name: /AI benefit.*已填写/ })).toBeInTheDocument();
+  expect(screen.getAllByRole("option", { name: /待我填写/ })).toHaveLength(2);
+  expect(screen.getByRole("option", { name: "Task 2（2099-01，已代改）" })).toBeInTheDocument();
+  expect(await screen.findByText(/23:58:37/)).toBeVisible();
+  const tasks = within(screen.getByRole("navigation", { name: "填报任务" }));
+  expect(tasks.getAllByRole("button")).toHaveLength(3);
+  const selector = tasks.getByRole("combobox", { name: "填报任务" });
+  expect(selector).toHaveDisplayValue("全部任务（4）");
+  await userEvent.click(tasks.getByRole("button", { name: /Task 0.*待我填写/ }));
+  expect(tasks.getByRole("button", { name: /Task 0.*待我填写/ })).toHaveAttribute("aria-current", "page");
+  await userEvent.selectOptions(selector, "2");
+  expect(tasks.getByRole("button", { name: /Task 2.*已代改/ })).toHaveAttribute("aria-current", "page");
+  expect(api.respond).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByText("English"));
+  expect(tasks.getByRole("combobox", { name: "Submission task" })).toHaveDisplayValue("All tasks (4)");
+  expect(screen.getByRole("option", { name: /Task 0.*To do/ })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: /Task 2 · 仅收集/ })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: /AI benefit.*Submitted/ })).toBeInTheDocument();
+});
+
+/** 浏览器后退必须丢弃发布确认，前进不能带回上一份名单。模拟历史事件，未向服务器发出发布请求，监听器由卸载清理。 */
+it("drops open publish confirmations when using browser history", async () => {
+  const draft = fixtureForm({ status: "draft", revision: 2 });
+  api.context.mockResolvedValue({ organizations: [fixtureOrganization(true)] });
+  api.forms.mockResolvedValue({ forms: [draft] });
+  api.detail.mockResolvedValue({ form: draft, permissions: monthlyActions, my_entry: null });
+  show("zh-CN", false, "plans", "form_id=form-1");
+  await userEvent.click(await screen.findByRole("button", { name: "核对并发布" }));
+  expect(screen.getByRole("dialog")).toBeVisible();
+  fireEvent(window, new PopStateEvent("popstate"));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(api.publish).not.toHaveBeenCalled();
+});
+
+/** 验证仅收集草稿的默认项不能清空，删除后至少保留一个可用选项。通过编辑弹窗操作，取消时不写库，测试缓存自行清理。 */
+it("keeps the last survey choice as the required default", async () => {
+  const draft = fixtureForm({ status: "draft", studio: true, linked: false, default_option_id: "company" });
+  api.context.mockResolvedValue({ organizations: [fixtureOrganization(true)] });
+  api.forms.mockResolvedValue({ forms: [draft] });
+  api.detail.mockResolvedValue({ form: draft, my_entry: null, permissions: monthlyActions });
+  show("en", false, "plans", "form_id=form-1");
+  await userEvent.click(await screen.findByRole("button", { name: "Edit draft" }));
+  const dialog = within(screen.getByRole("dialog", { name: "Edit draft" }));
+  const remove = dialog.getByRole("button", { name: "Remove option 1" });
+  await userEvent.click(remove);
+  expect(dialog.getByRole("button", { name: "Remove option 1" })).toBeDisabled();
+  expect(dialog.getByRole("radio", { name: "Use option 1 as default" })).toBeChecked();
+  expect(dialog.queryByRole("radio", { name: /no default/i })).not.toBeInTheDocument();
+  await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+  expect(api.saveForm).not.toHaveBeenCalled();
 });

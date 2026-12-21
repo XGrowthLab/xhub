@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"io"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -176,12 +177,19 @@ func monthlyWorkbookText(t *testing.T, raw []byte) string {
 // raw 为真实 XLSX 响应；返回完整数据行。仅内存解包，格式错误立即失败并关闭 ZIP 读取器。
 func monthlyWorkbookData(t *testing.T, raw []byte) []map[string]string {
 	t.Helper()
+	return monthlyWorkbookSheet(t, raw, "xl/worksheets/sheet2.xml")
+}
+
+// monthlyWorkbookSheet 从内存中的 XLSX 按工作表路径解出列名和行，供交叉核对主表和附表。
+// 前置为真实下载结果；文件缺失、行结构错误或无数据时测试失败，读取器在返回时关闭。
+func monthlyWorkbookSheet(t *testing.T, raw []byte, path string) []map[string]string {
+	t.Helper()
 	z, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, file := range z.File {
-		if file.Name != "xl/worksheets/sheet2.xml" {
+		if file.Name != path {
 			continue
 		}
 		r, err := file.Open()
@@ -457,7 +465,7 @@ func TestMonthlyFormsRejectInvalidContract(t *testing.T) {
 	monthlyAssertError(t, r, 403, "monthly_forbidden")
 }
 
-// TestMonthlyReviewCollections 用私有库验证收集中代填被拒、截止后更正、重复保存保护和筛选导出范围，harness 回收全部记录。
+// TestMonthlyReviewCollections 用私有库验证收集中代改和本人重填、截止后更正、重复保存保护和筛选导出范围，harness 回收全部记录。
 func TestMonthlyReviewCollections(t *testing.T) {
 	f := newMonthlyFixture(t)
 	b := monthlyFormBody(f.org, false)
@@ -469,16 +477,23 @@ func TestMonthlyReviewCollections(t *testing.T) {
 	h := f.h
 	url := path + "/entries/" + f.worker.id
 	payload := map[string]any{"option_id": "gateway", "reason": "correction", "revision": 0}
-	monthlyAssertError(t, h.do("PUT", url, f.admin, payload), 409, "monthly_supplement_closed")
+	monthlyAssertError(t, h.do("PUT", url, f.silent.session, payload), 403, "monthly_forbidden")
 	// 填写中只导出一位员工，验证 XLSX 本体也没有带出同团队的另一位及未生效的默认选择。
 	filter := map[string]any{"user_ids": []string{f.worker.id}}
 	text := monthlyWorkbookText(t, h.ok("POST", path+"/export?kind=choices&locale=en", f.admin, filter).body)
 	if !strings.Contains(text, f.worker.email) || strings.Contains(text, f.silent.email) || strings.Contains(text, "Company gateway") || !strings.Contains(text, "No response") {
 		t.Fatal("筛选导出错误包含其他员工或把未提交的默认项计入答卷")
 	}
-	h.ok("POST", path+"/lifecycle", f.admin, map[string]any{"action": "close", "reason": "review", "revision": 2})
 	h.ok("PUT", url, f.admin, payload)
-	payload["revision"] = 1
+	monthlyAssertError(t, h.do("PUT", path+"/response", f.worker.session, map[string]any{"option_id": "reimbursement", "revision": 0}), 409, "monthly_conflict")
+	reply := h.ok("PUT", path+"/response", f.worker.session, map[string]any{"option_id": "reimbursement", "revision": 1}).json()["entry"].(map[string]any)
+	if reply["source"] != "self" || reply["option_id"] != "reimbursement" {
+		t.Fatalf("代改后员工未能重新选择: %#v", reply)
+	}
+	h.ok("POST", path+"/lifecycle", f.admin, map[string]any{"action": "close", "reason": "review", "revision": 2})
+	payload["revision"] = 2
+	h.ok("PUT", url, f.admin, payload)
+	payload["revision"] = 3
 	if h.do("PUT", url, f.admin, payload).status != 409 {
 		t.Fatal("相同选项不应重置核对")
 	}
@@ -498,7 +513,7 @@ func TestMonthlyReviewCollections(t *testing.T) {
 	}
 }
 
-// TestMonthlyReviewUnanswered 通过真实路由核对无默认项的独立问卷。允许空白归档但不能替员工选择或产生额度，样本由隔离库统一清理。
+// TestMonthlyReviewUnanswered 通过真实路由验证问卷需设默认项，未填不算提交且不产生额度，样本由隔离库统一清理。
 func TestMonthlyReviewUnanswered(t *testing.T) {
 	f := newMonthlyFixture(t)
 	body := monthlyFormBody(f.org, true)
@@ -506,21 +521,100 @@ func TestMonthlyReviewUnanswered(t *testing.T) {
 	body["team_ids"] = []string{f.team}
 	body["user_ids"] = []string{f.worker.id}
 	body["default_option_id"] = ""
+	draft := f.h.ok("POST", "/monthly-forms", f.admin, body).json()["form"].(map[string]any)
+	resp := f.h.do("POST", "/monthly-forms/"+strField(draft, "id")+"/publish", f.admin, map[string]any{"revision": draft["revision"]})
+	if resp.status != 400 || !strings.Contains(resp.text(), "default_option_id") {
+		t.Fatalf("无默认项的问卷不得发布: %s", resp.describe())
+	}
+	body["default_option_id"] = "gateway"
 	id, _ := monthlyCreatePublished(t, f, body)
 	path := "/cycle-studio?organization_id=" + f.org
-	row := listField(f.h.ok("GET", path, f.admin, nil).json(), "rows")[0]
-	if row["state"] != "warning" || row["option"] != "" {
-		t.Fatal("仅收集问卷的未填项应可核对，且不应推定选项")
-	}
-	f.h.ok("POST", "/cycle-studio", f.admin, map[string]any{"organization_id": f.org, "action": "verify", "tokens": []string{strField(row, "token")}, "receipt": "archive-no-default", "reason": "keep unanswered"})
 	out := f.h.ok("GET", path, f.admin, nil).json()
-	row = listField(out, "rows")[0]
-	if row["state"] != "archived" || row["option"] != "" || row["source"] != "unfilled" || len(listField(out, "history")) != 0 {
-		t.Fatal("空白归档被改选或发放")
+	row := listField(out, "rows")[0]
+	if row["state"] != "archived" || row["option"] != "gateway" || row["source"] != "unfilled" || len(listField(out, "history")) != 0 {
+		t.Fatal("问卷默认答案、未填标记或发放记录异常")
 	}
 	f.h.ok("PUT", "/monthly-forms/"+id+"/entries/"+f.worker.id, f.admin, map[string]any{"option_id": "gateway", "reason": "correction", "revision": 0})
 	newRow := listField(f.h.ok("GET", path, f.admin, nil).json(), "rows")[0]
-	if newRow["state"] != "warning" || newRow["source"] != "supplement" {
-		t.Fatal("补录后应重新核对该成员")
+	if newRow["state"] != "archived" || newRow["source"] != "supplement" {
+		t.Fatal("补录独立问卷不得触发审批")
+	}
+}
+
+// TestMonthlyNavigationScope 从真实组织和会话读取侧栏，核对授权下发、回收、名单隔离、参数错误和缓存策略。
+// 使用私有 schema 的财务员工和两组织管理员，与旧版完整上下文比较，结束时由回归夹具销毁全部记录。
+func TestMonthlyNavigationScope(t *testing.T) {
+	f := newMonthlyFixture(t)
+	h := f.h
+	const path = "/monthly-forms/context?view=navigation"
+	// 读取一个用户的侧栏，所有组织都只能返回授权字段，禁止附带候选人和团队目录。
+	read := func(session string) []map[string]any {
+		t.Helper()
+		r := h.ok(http.MethodGet, path, session, nil)
+		if r.headers.Get("Cache-Control") != "private, no-store" || strings.Contains(r.text(), `"members"`) || strings.Contains(r.text(), `"teams"`) {
+			t.Fatalf("导航请求不应返回名单或被共享缓存: %s", r.describe())
+		}
+		return listField(r.json(), "organizations")
+	}
+	if len(read(f.admin)) != 2 {
+		t.Fatal("管理员导航缺失组织")
+	}
+	if rows := read(f.finance.session); len(rows) != 1 || rows[0]["id"] != f.org || len(listField(rows[0], "grants")) != 0 {
+		t.Fatal("普通账号导航出现其他组织或额外授权")
+	}
+	role := h.ok(http.MethodPost, "/monthly-roles", f.admin, map[string]any{
+		"organization_id": f.org, "name": "Plan operators", "grants": []any{map[string]any{"action": "form.write", "team_ids": []string{f.team}}},
+	}).json()["role"].(map[string]any)
+	binding := "/monthly-roles/" + strField(role, "id") + "/members"
+	assigned := h.ok(http.MethodPut, binding, f.admin, map[string]any{"organization_id": f.org, "user_ids": []string{f.finance.id}, "revision": role["revision"]}).json()["role"].(map[string]any)
+	perms := listField(read(f.finance.session)[0], "grants")
+	if len(perms) != 1 || perms[0]["action"] != "form.write" || !reflect.DeepEqual(perms[0]["team_ids"], []any{f.team}) {
+		t.Fatalf("侧栏未保留团队授权边界: %+v", perms)
+	}
+	full := listField(h.ok(http.MethodGet, "/monthly-forms/context", f.finance.session, nil).json(), "organizations")[0]
+	if len(listField(full, "members")) == 0 || len(listField(full, "teams")) != 1 {
+		t.Fatal("旧版上下文仍应返回授权团队和建表名单")
+	}
+	h.ok(http.MethodPut, binding, f.admin, map[string]any{"organization_id": f.org, "user_ids": []string{}, "revision": assigned["revision"]})
+	if len(listField(read(f.finance.session)[0], "grants")) != 0 {
+		t.Fatal("收回成员后导航仍有权限")
+	}
+	for _, suffix := range []string{"bad", "&view=navigation"} {
+		monthlyAssertError(t, h.do(http.MethodGet, path+suffix, f.admin, nil), http.StatusBadRequest, "monthly_invalid")
+	}
+}
+
+// TestMonthlySurveyDefaultRepair 构造已有答卷、缺少默认项的旧问卷。经真实接口检查权限、非法输入、
+// 重复提交、持久化和答卷来源，只有历史数据前置模拟旧版，全部测试记录由私有库清理。
+func TestMonthlySurveyDefaultRepair(t *testing.T) {
+	f := newMonthlyFixture(t)
+	b := monthlyFormBody(f.org, false)
+	b["studio"] = true
+	b["team_ids"] = []string{f.team}
+	id, form := monthlyCreatePublished(t, f, b)
+	h := f.h
+	base := "/monthly-forms/" + id
+	h.ok("PUT", base+"/response", f.worker.session, map[string]any{"option_id": "reimbursement", "revision": 0})
+	if _, err := h.db.Engine.Exec("UPDATE monthly_forms SET default_option_id='' WHERE id=? AND organization_id=?", id, f.org); err != nil {
+		t.Fatal(err)
+	}
+	path := base + "/lifecycle"
+	in := map[string]any{"action": "set_default", "revision": form["revision"], "reason": "Apply an explicit fallback", "default_option_id": "missing"}
+	monthlyAssertError(t, h.do("POST", path, f.worker.session, in), 403, "monthly_forbidden")
+	monthlyAssertError(t, h.do("POST", path, f.admin, in), 400, "monthly_invalid")
+	in["default_option_id"] = "gateway"
+	changed := h.ok("POST", path, f.admin, in).json()["form"].(map[string]any)
+	if changed["default_option_id"] != "gateway" {
+		t.Fatal("旧问卷未保存默认选项")
+	}
+	monthlyAssertError(t, h.do("POST", path, f.admin, in), 409, "monthly_conflict")
+	in["revision"] = changed["revision"]
+	in["default_option_id"] = "reimbursement"
+	monthlyAssertError(t, h.do("POST", path, f.admin, in), 409, "monthly_conflict")
+	rows := monthlyEntries(t, f, id, f.admin)
+	own := monthlyFindEntry(t, rows, f.worker.id)
+	other := monthlyFindEntry(t, rows, f.silent.id)
+	if own["source"] != "self" || own["effective_option_id"] != "reimbursement" || other["source"] != "unfilled" || other["effective_option_id"] != "gateway" || other["option_id"] != "" {
+		t.Fatal("补设默认项不应改写本人答卷或把空白计为已提交")
 	}
 }

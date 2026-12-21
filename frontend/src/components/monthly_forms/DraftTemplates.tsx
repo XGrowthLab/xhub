@@ -1,5 +1,4 @@
 "use client";
-import { wallInput } from "./zone";
 import { useState } from "react";
 import { UsersRound, BookmarkPlus, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -144,10 +143,15 @@ export function PeoplePresets({
   );
 }
 
+/** 根据工作区发放模式列出能由单个方案指定的审批。月度个人提额固定从当前团队申请；旧组织保留原方案级流程。 */
+export function planApprovalKinds(data?: Workspace) {
+  return data?.wallet ? ["change"] : ["increase", "change"];
+}
+
 /** 计算本次明确修改的表单审批关联。切换收集用途时排除不适用的动作，保留旧版本供后台并发检查。 */
 export function draftApprovals(linked: boolean, form: string, data: Workspace | undefined, choices: LinkChoice) {
   const changes: Record<string, { template: string; previous: string }> = {};
-  for (const kind of linked ? ["batch", "change", "increase"] : ["archive"]) {
+  for (const kind of linked ? planApprovalKinds(data) : []) {
     const previous = data?.links.find((l) => l.scope === "form:" + form && l.trigger === kind)?.template ?? "";
     if (choices[kind] !== undefined && choices[kind] !== previous)
       changes[kind] = { template: choices[kind], previous };
@@ -173,12 +177,13 @@ export function DraftFlows({
 }) {
   const { s } = useStudioText(),
     flows = latestTemplates(data.templates, "flow");
+  if (!linked) return null;
   return (
     <div className="space-y-3 rounded-xl border p-4">
       <h4 className="font-semibold">{s("formApprovals")}</h4>
-      <p className={hint}>{s(flows.length ? "approvalHelp" : "approvalEmpty")}</p>
+      {(!data.wallet || !flows.length) && <p className={hint}>{s(flows.length ? "approvalHelp" : "approvalEmpty")}</p>}
       <div className="grid gap-3">
-        {(linked ? ["batch", "change", "increase"] : ["archive"]).map((kind) => {
+        {planApprovalKinds(data).map((kind) => {
           const rules = data.links.filter((l) => l.trigger === kind);
           const prior = rules.find((l) => l.scope === "form:" + form)?.template ?? "";
           const exceptions = rules.filter(
@@ -186,7 +191,7 @@ export function DraftFlows({
           );
           const fromTeam = teams.length === 1 && exceptions.length === 1 ? exceptions[0] : undefined;
           const inherited = flows.find((t) => t.id === (fromTeam ?? rules.find((l) => l.scope === "org"))?.template);
-          let inheritLabel = s(["archive", "batch"].includes(kind) ? "noRule" : "noRequest");
+          let inheritLabel = s("noRequest");
           if (exceptions.length && !fromTeam) inheritLabel = s("multipleRules");
           else if (inherited) inheritLabel = s("useInherited", { name: inherited.name, version: inherited.version });
           return (
@@ -200,7 +205,7 @@ export function DraftFlows({
                 <option value="">{inheritLabel}</option>
                 {flows.map((t) => (
                   <option value={t.id} key={t.id}>
-                    {s("versionLabel", { name: t.name, version: t.version })}
+                    {t.name}
                   </option>
                 ))}
               </MonthlySelect>
@@ -212,7 +217,7 @@ export function DraftFlows({
   );
 }
 
-/** 将可复用方案拷贝为编辑器输入。只复制问题、选项、人员和填报时间，排期和审批引用另行校验，绝不复制表单 ID 或员工答卷。 */
+/** 将可复用方案拷贝为编辑器输入。只复制问题、选项和人员。收集期与生效期属于本次发布，排期和审批引用另行校验，绝不复制表单 ID 或员工答卷。 */
 export function copyBundle(preset: NonNullable<Template["spec"]["bundle"]>) {
   return {
     title: preset.title,
@@ -221,7 +226,5 @@ export function copyBundle(preset: NonNullable<Template["spec"]["bundle"]>) {
     user_ids: [...(preset.user_ids ?? [])],
     options: preset.options.map((o) => ({ ...o })),
     default_option_id: preset.default_option_id,
-    opens_at: wallInput(preset.opens_at, "Asia/Shanghai"),
-    closes_at: wallInput(preset.closes_at, "Asia/Shanghai"),
   };
 }

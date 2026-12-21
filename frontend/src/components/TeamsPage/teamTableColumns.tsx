@@ -218,14 +218,20 @@ export const getTeamTableColumns = ({
       header: t("Spend / Budget"),
       size: 200,
       enableSorting: false,
-      cell: ({ row }) => (
-        <SpendBudgetCell
-          spend={row.original.spend}
-          maxBudget={row.original.max_budget}
-          spendDecimals={2}
-          budgetDecimals={2}
-        />
-      ),
+      cell: ({ row }) =>
+        row.original.cycle_mode === "monthly" ? (
+          <span className="inline-flex flex-wrap items-center gap-2">
+            <span className="font-medium tabular-nums">{"$" + formatNumberWithCommas(row.original.spend ?? 0, 2)}</span>
+            <span className="rounded-md bg-muted px-2 py-1 text-xs">{t("monthlyForms.studio.credits.monthly")}</span>
+          </span>
+        ) : (
+          <SpendBudgetCell
+            spend={row.original.spend}
+            maxBudget={row.original.max_budget}
+            spendDecimals={2}
+            budgetDecimals={2}
+          />
+        ),
     },
     {
       id: "created_at",

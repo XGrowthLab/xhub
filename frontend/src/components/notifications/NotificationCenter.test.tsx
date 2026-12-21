@@ -325,7 +325,7 @@ it.each([
   expect(await screen.findByRole("heading", { name: title })).toBeVisible();
   expect(screen.getByRole("list")).toHaveTextContent(title);
   expect(screen.getByText(locale === "en" ? "1 message" : "共 1 条消息")).toBeVisible();
-  expect(screen.getByRole("link", { name: link })).toHaveAttribute("href", "/ui/monthly-forms?view=approvals&organization_id=org%2Fa&request_id=request%3Fx");
+  expect(screen.getByRole("link", { name: link })).toHaveAttribute("href", "/ui/quota-requests?view=approvals&organization_id=org%2Fa&request_id=request%3Fx");
   expect(screen.queryByText("PRIVATE_DO_NOT_RENDER")).not.toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "https://evil.test" })).not.toBeInTheDocument();
 });

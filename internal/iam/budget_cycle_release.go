@@ -54,7 +54,13 @@ func budgetCycleReleaseFlags(s *xorm.Session, by Actor, org string, rows []Budge
 			}
 		}
 	}
+	// 最新起点可能属于已经结束的短期。仍有生效或待处理长周期时，不提供退出托管操作，也不把历史短期标记为已停用。
 	seen = map[string]bool{}
+	for _, p := range rows {
+		if p.EndAt.After(now) {
+			seen[p.UserID] = true
+		}
+	}
 	for i := range rows {
 		p := &rows[i]
 		if seen[p.UserID] {
@@ -86,7 +92,7 @@ func (db *DB) ReleaseBudgetCycle(ctx context.Context, by Actor, org, userID stri
 		if err != nil {
 			return err
 		}
-		if !a.Admin {
+		if !a.Admin || a.Monthly {
 			return monthlyError("monthly_forbidden", "budget_cycle_release")
 		}
 		// 原组织管理员不能借退出操作修改已转到其他组织或无团队的个人额度；平台管理员仍有原全局权限。

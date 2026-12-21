@@ -5,7 +5,7 @@ import { translate } from "../src/i18n/translate";
 import { GATEWAY, UPSTREAM, MASTER, login, loginAdmin, sessionBearer, stableGoto } from "./helpers";
 
 /** 注册组织管理闭环；locale 为语言，无返回值。前置真实后台、隔离库与本地上游。
- * 验证双语周期标签、项目创建、周期刷新/修改/取消、组合搜索、角色只读和到期准入；finally 删除测试资源，运行器删 schema。 */
+ * 验证组织概览跳转授权时携带组织范围，以及双语预算周期、项目创建、组合搜索、角色只读和到期准入。finally 删除测试资源，运行器删 schema。 */
 export function registerOrganizationManagementScenario(locale: "en" | "zh-CN") {
  test("organization budgets filters and roles " + locale, async ({page},info) => {
   test.setTimeout(150000);
@@ -53,9 +53,22 @@ export function registerOrganizationManagementScenario(locale: "en" | "zh-CN") {
    await page.getByRole("button",{name:tr("Reset Filters"),exact:true}).click();
    await page.getByRole("button",{name:name,exact:true}).click();
    await expect(page).toHaveURL(new RegExp("org="+orgID));
-   // 真实组织详情与月度填报复用现有角色接口，验证管理员进入后能读取当前组织的权限范围。
-   await page.getByRole("tab",{name:tr("monthlyForms.orgAccess"),exact:true}).click();
-   await expect(page.getByText(tr("monthlyForms.accessHelp"),{exact:true})).toBeVisible();
+   // 侧栏和概览都有权限入口。仅使用概览里的链接，并核对目标地址和角色接口，防止跳转后回退到其他组织。
+   const overview = page.getByRole("tabpanel", { name: tr("Overview"), exact: true });
+   const access = overview.getByRole("link", { name: tr("monthlyForms.studio.platform"), exact: true });
+   await expect(access).toHaveAttribute("href", "/ui/platform-permissions?organization_id=" + orgID);
+   const [roles] = await Promise.all([
+     page.waitForResponse((response) => {
+       const target = new URL(response.url());
+       return response.request().method() === "GET" && target.pathname.endsWith("/monthly-roles") &&
+         target.searchParams.get("organization_id") === orgID;
+     }, { timeout: 15000 }),
+     access.click(),
+   ]);
+   expect(roles.status(), "当前组织的角色列表应加载成功").toBe(200);
+   await expect(page.getByText(tr("monthlyForms.roleHint"), { exact: true })).toBeVisible();
+   await page.goBack();
+   await expect(overview).toBeVisible();
    await page.getByRole("tab",{name:tr("Settings"),exact:true}).click();
    // 设置页用独立的字段名和字段值展示周期，概览仍可显示简写。
    await expect(settings.getByText(tr("Reset Budget"),{exact:true})).toBeVisible();

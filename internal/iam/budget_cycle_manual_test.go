@@ -62,7 +62,7 @@ func TestCycleStudioAudienceAndFlow(t *testing.T) {
 	if _, err = audienceScope(&monthlyAccess{}, TemplateSpec{}); err == nil {
 		t.Fatal("无权设置全组织")
 	}
-	if !draftApprovalMatches("archive", false) || draftApprovalMatches("archive", true) || draftApprovalMatches("batch", false) || !draftApprovalMatches("change", true) || draftApprovalMatches("pool", true) {
+	if draftApprovalMatches("archive", false) || draftApprovalMatches("batch", true) || !draftApprovalMatches("increase", true) || draftApprovalMatches("archive", true) || draftApprovalMatches("batch", false) || !draftApprovalMatches("change", true) || draftApprovalMatches("pool", true) {
 		t.Fatal("审批场景匹配错误")
 	}
 	if names := pathNames([]string{"one", "missing", "two"}, map[string]string{"two": "B", "one": "A", "third": "X"}); !slices.Equal(names, []string{"A", "B"}) {
@@ -70,7 +70,7 @@ func TestCycleStudioAudienceAndFlow(t *testing.T) {
 	}
 }
 
-// TestBudgetCycleWindowQueue 用内存区间验证相邻可建、重复冲突、未知编辑目标和版本隔离，无持久化副作用。
+// TestBudgetCycleWindowQueue 用内存区间验证相邻及重叠均可建、未知编辑目标和版本隔离，无持久化副作用。
 func TestBudgetCycleWindowQueue(t *testing.T) {
 	a := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	b := a.Add(time.Hour)
@@ -82,19 +82,30 @@ func TestBudgetCycleWindowQueue(t *testing.T) {
 		t.Fatalf("相邻周期冲突 %v", err)
 	}
 	input.ManualStart = &b
-	if _, err := validateWindowEdit(windows, input); err == nil {
-		t.Fatal("未阻止重叠")
+	if _, err := validateWindowEdit(windows, input); err != nil {
+		t.Fatal("不应阻止重叠")
 	}
 	input.AddWindow = false
 	input.ReplaceStart = &b
 	if target, err := validateWindowEdit(windows, input); err != nil || !target.Equal(b) {
 		t.Fatal("无法单独编辑第二期")
 	}
+	same := append(windows, CycleWindow{"org", b, d, 3})
+	if _, err := validateWindowEdit(same, input); err == nil {
+		t.Fatal("起点不唯一时不能盲改")
+	}
+	input.ReplaceEnd = &d
+	if _, err := validateWindowEdit(same, input); err != nil {
+		t.Fatal("应按起止时间精确定位")
+	}
 	input.ReplaceStart = &c
 	if _, err := validateWindowEdit(windows, input); err == nil {
 		t.Fatal("更新不存在的期次")
 	}
 	p := BudgetCyclePolicy{Enabled: true, Revision: 7, ManualEnd: &d}
+	if projectWindow(p, same, b).Enabled || projectWindow(p, same, b, d).Revision != 3 {
+		t.Fatal("同起点的期次被错误关联")
+	}
 	if q := projectWindow(p, windows, a); q.Revision != 1 || !q.ManualEnd.Equal(b) || p.Revision != 7 {
 		t.Fatal("投影污染其他期次")
 	}
@@ -115,5 +126,28 @@ func TestCycleStudioWholeAndReviewers(t *testing.T) {
 	}
 	if validReviewerCount("any", 1) || validReviewerCount("all", 1) || !validReviewerCount("single", 1) || !validReviewerCount("all", 2) || validReviewerCount("other", 2) {
 		t.Fatal("会签或签人数条件异常")
+	}
+}
+
+// TestBudgetCyclePersonalBalance 以本人、其他人、待发和已到期的内存台账验证叠加摘要、同日到期合计、超额和空结果；不写数据库。
+func TestBudgetCyclePersonalBalance(t *testing.T) {
+	now := time.Now()
+	first := now.Add(time.Hour)
+	p := BudgetCyclePeriod{UserID: "u", Status: "active", StartAt: now, EndAt: first, BaseBudget: 100, Spend: 25}
+	list := []BudgetCyclePeriod{p, p, p, p, p, p}
+	list[1].UserID = "v"
+	list[2].Status = "blocked"
+	list[3].EndAt = now
+	list[4].EndAt = first.Add(time.Hour)
+	if personalBalance(list[:4], "u", now) != nil || personalBalance(list, "", now) != nil {
+		t.Fatal("单期或匿名不应返回汇总")
+	}
+	result := personalBalance(list, "u", now)
+	if result == nil || result.Count != 3 || result.Available != 225 || result.FirstAmount != 150 || result.FirstEnd == nil || !first.Equal(*result.FirstEnd) {
+		t.Fatalf("最早到期余额计算错误 %+v", result)
+	}
+	list[0].Spend = 400
+	if personalBalance(list, "u", now).Available != 0 {
+		t.Fatal("超额时不应出现负余额")
 	}
 }

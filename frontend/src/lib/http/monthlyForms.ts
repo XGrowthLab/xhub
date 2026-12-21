@@ -6,6 +6,7 @@ import type {
   MonthlyForm,
   MonthlyOrganization,
   MonthlyRole,
+  QuotaScope,
 } from "@/components/monthly_forms/types";
 
 const client = createApiClient({ getBaseUrl: getRequestBaseUrl, getAuthHeaderName });
@@ -26,6 +27,7 @@ const listClient = createApiClient({ getBaseUrl: monthlyListBase, getAuthHeaderN
 type FormSaveInput = Omit<MonthlyForm, "id" | "status"> & {
   id?: string;
   plan_id?: string;
+  bundle_id?: string;
   draft_until?: string;
   approvals?: Record<string, { template: string; previous: string }>;
 };
@@ -35,7 +37,14 @@ type RoleSaveInput = Omit<MonthlyRole, "id" | "user_ids"> & { id?: string };
  * 保存接口调用；主动剔除 ID、状态和权限等只读字段，编辑时保留指定成员范围，不扩大参与人员。 */
 export function formInput(body: FormSaveInput) {
   return {
-    ...(body.plan_id ? { plan_id: body.plan_id, ...(body.draft_until ? { draft_until: body.draft_until } : {}) } : {}),
+    ...(body.quota_month ? { quota_month: body.quota_month } : {}),
+    ...(body.plan_id
+      ? {
+          plan_id: body.plan_id,
+          ...(body.bundle_id ? { bundle_id: body.bundle_id } : {}),
+          ...(body.draft_until ? { draft_until: body.draft_until } : {}),
+        }
+      : {}),
     ...(body.approvals && Object.keys(body.approvals).length ? { approvals: body.approvals } : {}),
     ...(body.studio !== undefined ? { studio: body.studio } : {}),
     ...(body.linked !== undefined ? { linked: body.linked } : {}),
@@ -96,6 +105,12 @@ export const monthlyAPI = {
   /** 同一操作的网络重试保留回执。业务冲突须重新加载后再生成回执。 */
   operate: (accessToken: string, body: Record<string, unknown>) =>
     client.post<{ id: string; count: number }>("/cycle-studio", { accessToken, body }),
+  /** 控制台侧栏仅取当前会话可访问的组织及授权，不加载员工名册。错误由调用方按无管理入口处理。 */
+  navigation: (accessToken: string) =>
+    client.get<{ organizations: QuotaScope[] }>("/monthly-forms/context", {
+      accessToken,
+      query: { view: "navigation" },
+    }),
   context: (accessToken: string) =>
     client.get<{ organizations: MonthlyOrganization[] }>("/monthly-forms/context", { accessToken }),
   forms: (accessToken: string, organization_id: string, mine: boolean) =>
@@ -117,9 +132,12 @@ export const monthlyAPI = {
       accessToken,
       body: { revision },
     }),
-  /** 提交单次发布状态变更，须显式给出原因和原版本。 */
-  lifecycle: (accessToken: string, id: string, body: { action: string; revision: number; reason: string }) =>
-    client.post<{ form: MonthlyForm }>(`/monthly-forms/${encodeURIComponent(id)}/lifecycle`, { accessToken, body }),
+  /** 按表单标识提交单次发布状态变更，须显式给出原因和原版本。仅旧问卷补设默认项带选项标识，返回最新表单。 */
+  lifecycle: (
+    accessToken: string,
+    id: string,
+    body: { action: string; revision: number; reason: string; default_option_id?: string },
+  ) => client.post<{ form: MonthlyForm }>(`/monthly-forms/${encodeURIComponent(id)}/lifecycle`, { accessToken, body }),
   /** 只有本人或组织管理员可获取逐人发放状态。 */
   benefits: (accessToken: string, id: string) =>
     client.get<import("@/components/monthly_forms/types").BenefitPlan>(

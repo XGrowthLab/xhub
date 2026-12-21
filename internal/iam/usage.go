@@ -500,10 +500,15 @@ func addScopeSpend(s *xorm.Session, r UsageRecord) error {
 			return mapErr(err)
 		}
 	}
+	// 单次与异步结算都复用原始事件身份，人工对账仅传入增量。
+	if r.UserID != "" && r.RequestID != "" {
+		_, err := s.Exec("SELECT xhub_charge_periods(e,CAST(? AS NUMERIC)) FROM usage_events e WHERE e.request_id=? AND EXISTS (SELECT 1 FROM budget_cycle_periods p WHERE p.user_id=e.user_id AND p.organization_id=e.organization_id AND p.start_at<=e.ts AND p.end_at>e.ts)", r.Cost, r.RequestID)
+		return err
+	}
 	return nil
 }
 
-// addBatchScopeSpend 将同一入账事务中新插入的有价事件按归属汇总，供 recordUsage 提交前更新五层消费。
+// addBatchScopeSpend 将同一入账事务中新插入的有价事件按归属汇总并逐笔分摊至个人周期，供 recordUsage 提交前更新五层消费。
 // ids 只含已通过核销、去重和预占检查的请求 ID，空集不访问数据库。按事件落库的 NUMERIC 计算，
 // 组织与用户逐笔按事件时间筛当前周期；同一事务的读者只能看到全部提交或全部回滚。任一 SQL 失败返回调用者回滚。
 func addBatchScopeSpend(s *xorm.Session, ids []string) error {
@@ -542,7 +547,10 @@ func addBatchScopeSpend(s *xorm.Session, ids []string) error {
 			return mapErr(err)
 		}
 	}
-	return nil
+	// 只传入本事务成功插入的事件；按原始时间和入库序稳定分摊，重复 flush 不会再次扣减。
+	args[0] = "SELECT xhub_charge_periods(e,e.cost) FROM usage_events e WHERE e.request_id IN (" + bind + ") AND EXISTS (SELECT 1 FROM budget_cycle_periods p WHERE p.user_id=e.user_id AND p.organization_id=e.organization_id AND p.start_at<=e.ts AND p.end_at>e.ts) ORDER BY e.ts,e.id"
+	_, err := s.Exec(args...)
+	return err
 }
 
 // stamp returns the event time in UTC, using now when the caller had none.

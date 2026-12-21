@@ -54,7 +54,15 @@ export function periodWindows(current: BudgetCyclePeriod[], history: BudgetCycle
   );
 }
 
-/** 个人当期额度、授权成员及历史；输入为已授权快照、当前身份、会话和刷新回调。
+/** 从服务端授权行挑选本人当前与历史额度，作为只读副本交给个人入口。没有可核验的用户与组织标识时返回空数组，不影响管理查询缓存。 */
+export function personalPeriods(rows: BudgetCyclePeriod[], organization: string, user?: string | null) {
+  if (!user || !organization) return [];
+  return rows
+    .filter((row) => row.organization_id === organization && row.user_id === user)
+    .map((row) => ({ ...row, can_adjust: false, can_release: false }));
+}
+
+/** 个人当期额度、授权成员及历史；输入为已授权快照、当前身份、会话和刷新回调。personal 模式下先过滤人员，再按起止时间分组。
  * 同一时段优先采用当前授权快照，onConfigure 只由管理员空态使用，不写入配置。
  * 只有本人进行中的周期显示余额卡，调整仍要求后台逐行授权，失败时不显示虚假成功。 */
 export default function BudgetCycleOverview({
@@ -64,6 +72,7 @@ export default function BudgetCycleOverview({
   accessToken,
   onRefresh,
   canExport,
+  personal = false,
   onConfigure,
   onPlans,
 }: {
@@ -73,6 +82,7 @@ export default function BudgetCycleOverview({
   accessToken: string;
   onRefresh: () => void;
   canExport?: boolean;
+  personal?: boolean;
   onConfigure?: () => void;
   onPlans?: (key: string) => void;
 }) {
@@ -88,10 +98,15 @@ export default function BudgetCycleOverview({
     retry: false,
   };
   const history = useQuery(historyOptions);
-  const periods = periodWindows(view.periods, history.data?.periods ?? []);
+  const currentRows = personal ? personalPeriods(view.periods, organizationID, currentUserID) : view.periods;
+  const historyRows = history.isError ? [] : history.data?.periods ?? [];
+  const periods = periodWindows(
+    currentRows,
+    personal ? personalPeriods(historyRows, organizationID, currentUserID) : historyRows,
+  );
   const selected = periods.find((p) => p.key === cycle) ?? periods[0];
   const live = selected?.current ?? true;
-  const loading = history.isPending && !view.periods.length;
+  const loading = history.isPending && !currentRows.length;
   /** 按选中的起止时间切换周期，关闭旧周期的提示与弹窗，不触发任何写入。 */
   function selectPeriod(key: string) {
     pickCycle(key);
@@ -140,14 +155,14 @@ export default function BudgetCycleOverview({
             </MonthlySelect>
           </label>
         )}
-        {selected && onPlans && (
+        {!personal && selected && onPlans && (
           <Button variant="outline" onClick={() => onPlans(selected.key)}>
             {t("monthlyForms.studio.viewPlans")}
             <ArrowRight aria-hidden size={15} />
           </Button>
         )}
         <span className="flex-1" />
-        {canExport && (
+        {!personal && canExport && (
           <BudgetCycleExport
             key={selected?.key ?? "custom"}
             accessToken={accessToken}
@@ -169,7 +184,7 @@ export default function BudgetCycleOverview({
             key={selected?.key}
             view={{ ...view, periods: subset }}
             currentUserID={currentUserID}
-            onConfigure={onConfigure}
+            onConfigure={personal ? undefined : onConfigure}
             onAdjust={setEditing}
             onRelease={setReleasing}
           />

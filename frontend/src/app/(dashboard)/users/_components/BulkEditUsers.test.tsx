@@ -49,6 +49,18 @@ for (const locale of ["en", "zh-CN"] as const)
     });
     const tr = (key: string) => translate(locale, key);
 
+    /** 双语混选月度和旧账号时仅显示名单和分配入口说明，不能提交旧的上限或刷新日。组件卸载后清空替身。 */
+    it("does not offer legacy budget settings for mixed monthly selections", () => {
+      const data = props();
+      const selectedUsers = data.selectedUsers.map((user, index) => ({ ...user, monthly_credits: index === 0 }));
+      renderWithProviders(<BulkEditUserModal {...data} selectedUsers={selectedUsers} />);
+      expect(screen.getByText(tr("monthlyForms.studio.credits.bulkOff"))).toBeVisible();
+      expect(screen.getByText(tr("monthlyForms.studio.credits.monthly"))).toBeVisible();
+      expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: tr("pages.users.saveChanges") })).not.toBeInTheDocument();
+      expect(request).not.toHaveBeenCalled();
+    });
+
     /** 验证初始不修改、范围说明及仅支持预算字段；无网络，清理由组件卸载完成。 */
     it("shows explicit budget-only actions and preserves original account text", () => {
       renderWithProviders(<BulkEditUserModal {...props()} />);

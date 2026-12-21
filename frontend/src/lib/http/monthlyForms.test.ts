@@ -96,6 +96,14 @@ it("sends revisions and organization scope on explicit mutations", async () => {
     url: "https://example.test/gw/monthly-forms/f%2Fa/publish",
     body: { revision: 3 },
   });
+  const fallback = {
+    action: "set_default",
+    revision: 4,
+    reason: "Default for missing responses",
+    default_option_id: "a",
+  };
+  await monthlyAPI.lifecycle("session", "f/a", fallback);
+  expect(lastRequest()).toMatchObject({ url: "https://example.test/gw/monthly-forms/f%2Fa/lifecycle", body: fallback });
   await monthlyAPI.respond("session", "f/a", "a", 2);
   expect(lastRequest()).toMatchObject({ body: { option_id: "a", revision: 2 } });
   await monthlyAPI.supplement("session", "f/a", "u/a", { option_id: "a", revision: 5, reason: "HR confirmed" });
@@ -165,6 +173,18 @@ it("preserves a real access denial without falling back to the page", async () =
   await expect(monthlyAPI.forms("session", "org", false)).rejects.toMatchObject({ status: 403 });
   expect(request).toHaveBeenCalledTimes(1);
   expect(lastRequest().url).toContain("/gw/monthly-forms?");
+});
+
+/** 侧栏请求只取登录者的授权范围，不带员工或组织猜测值；拒绝后不得退回全量上下文。每次测试清理 fetch。 */
+it("fetches lightweight navigation without falling back to the full organization directory", async () => {
+  await monthlyAPI.navigation("private-session");
+  const link = new URL(lastRequest().url);
+  expect(link.pathname).toMatch(/\/monthly-forms\/context$/);
+  expect(link.search).toBe("?view=navigation");
+  expect(lastRequest().url).not.toContain("private-session");
+  request.mockResolvedValueOnce(new Response("forbidden", { status: 403 }));
+  await expect(monthlyAPI.navigation("private-session")).rejects.toMatchObject({ status: 403 });
+  expect(request).toHaveBeenCalledTimes(2);
 });
 
 /** 验证只读接口保留组织和本人过滤，不把会话放入 URL；各接口返回 JSON 正常解析且不写数据。 */

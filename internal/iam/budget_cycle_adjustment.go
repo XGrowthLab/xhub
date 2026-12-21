@@ -21,6 +21,9 @@ func (db *DB) AdjustBudgetCycle(ctx context.Context, by Actor, org, periodID str
 		if err != nil {
 			return err
 		}
+		if a.Monthly {
+			return monthlyError("budget_cycle_managed", "period_id")
+		}
 		ok, err := s.ID(periodID).Get(&out)
 		if err != nil {
 			return err
@@ -90,7 +93,9 @@ func applyCheckedAdjustment(s *xorm.Session, by Actor, org string, period *Budge
 	if !budgetCycleAmount(total) {
 		return monthlyError("monthly_invalid", "amount")
 	}
-	if _, err := s.ID(period.UserID).Cols("max_budget").Update(&User{MaxBudget: &total}); err != nil {
+	// 调整只改变目标周期；合计值必须保留同一人其他所有有效期的上限。
+	if _, err := s.Exec(`UPDATE users SET max_budget=?+(SELECT COALESCE(SUM(base_budget+adjustment),0) FROM budget_cycle_periods
+ WHERE user_id=? AND organization_id=? AND id<>? AND status='active' AND start_at<=? AND end_at>?) WHERE id=?`, total, period.UserID, org, period.ID, now, now, period.UserID); err != nil {
 		return err
 	}
 	if err := validateQuotaLimit(s, "user", period.UserID, settledOnly); err != nil {

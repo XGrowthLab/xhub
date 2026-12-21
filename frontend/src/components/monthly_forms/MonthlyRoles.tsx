@@ -253,7 +253,7 @@ export default function MonthlyRoles({
                     .map((id) => memberNames.get(id))
                     .filter(Boolean)
                     .slice(0, 5)
-                    .join(" · ")}
+                    .join(" / ")}
                   {role.user_ids.length > 5 && " …"}
                 </p>
               )}
@@ -263,7 +263,7 @@ export default function MonthlyRoles({
                     <span>{t(`monthlyForms.permission.${grant.action.replace(".", "_")}`)}</span>
                     <span className="text-muted-foreground">
                       {grant.team_ids.length
-                        ? grant.team_ids.map((id) => teamNames.get(id) || t("budgetCycles.unknownTeam")).join(" · ")
+                        ? grant.team_ids.map((id) => teamNames.get(id) || t("budgetCycles.unknownTeam")).join(" / ")
                         : t("monthlyForms.allScope")}
                     </span>
                   </li>
@@ -493,8 +493,8 @@ export default function MonthlyRoles({
               <b>{t("monthlyForms.studio.reviewGrant")}</b>
               <p className="text-xs text-muted-foreground">{t("monthlyForms.studio.accessNote")}</p>
               {members.grants.map((g) => (
-                <p key={g.action} className="text-xs">
-                  {t("monthlyForms.permission." + g.action.replace(".", "_"))} ·{" "}
+                <p key={g.action} className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-sm">
+                  <span className="font-medium">{t("monthlyForms.permission." + g.action.replace(".", "_"))}</span>
                   {g.team_ids.length
                     ? organization.teams
                         .filter((t) => g.team_ids.includes(t.id))
@@ -506,7 +506,8 @@ export default function MonthlyRoles({
               {delta.length ? (
                 delta.map((d) => (
                   <p key={d.id} className="text-xs font-medium">
-                    {t("monthlyForms.studio." + d.type)} · {d.name || d.email}
+                    <span className="mr-2 rounded-md bg-muted px-2 py-1">{t("monthlyForms.studio." + d.type)}</span>
+                    <strong>{d.name || d.email}</strong>
                   </p>
                 ))
               ) : (

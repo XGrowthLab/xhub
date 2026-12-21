@@ -32,10 +32,21 @@ type CyclePool struct {
 	End         time.Time    `json:"end"`
 }
 
-// readCyclePool 以实际生效选项和个人周期为依据，使用去重周期编号计算本期可支配金额，不重复扣已用和预留。
+// readCyclePool 供额度池展示和保存时校验。按事务内的组织、团队和业务时间读取有效周期，返回按周期去重的额度快照。
+// 仅使用本团队的生效窗口。组织与团队不匹配时返回业务错误，存储故障原样上抛，不在读取时变更账本。
 func readCyclePool(s *xorm.Session, org, team string, now time.Time) (CyclePool, error) {
+	var scope Team
+	if ok, err := s.Where("id=? AND organization_id=?", team, org).Get(&scope); err != nil {
+		return CyclePool{}, err
+	} else if !ok {
+		return CyclePool{}, monthlyError("monthly_not_found", "team")
+	}
+	if scope.CycleMode == "monthly" {
+		return monthlyTeamPool(s, org, team, now)
+	}
 	p := CyclePool{Team: team}
 	var rows []struct {
+		Person  string
 		PID     string          `xorm:"'pid'"`
 		Options []MonthlyOption `xorm:"json"`
 		Choice  string
@@ -43,40 +54,50 @@ func readCyclePool(s *xorm.Session, org, team string, now time.Time) (CyclePool,
 		Begins  time.Time
 		Ends    time.Time
 	}
-	err := s.SQL(`SELECT p.id AS pid,f.options,a.option_id AS choice,p.base_budget+p.adjustment AS amount,p.start_at AS begins,p.end_at AS ends
+	err := s.SQL(`SELECT p.id AS pid,p.user_id AS person,f.options,a.option_id AS choice,p.base_budget+p.adjustment AS amount,p.start_at AS begins,p.end_at AS ends
  FROM budget_cycle_periods p JOIN monthly_awards a ON a.period_id=p.id AND a.user_id=p.user_id
  JOIN monthly_forms f ON f.id=a.form_id WHERE f.studio AND f.linked AND NOT f.voided AND a.applied_at IS NOT NULL
  AND p.status='active' AND p.organization_id=? AND p.team_id=? AND p.start_at<=? AND p.end_at>?`, org, team, now, now).Find(&rows)
 	if err != nil {
 		return p, err
 	}
+	people := map[string]bool{}
 	seen := map[string]bool{}
 	for _, r := range rows {
 		o := benefitOption(&MonthlyForm{Options: r.Options}, r.Choice)
-		if o.PoolUSD == nil || seen[r.PID] {
+		if o.PoolUSD == nil {
+			continue
+		}
+		// 同人多表逐项增加池上限，人数和已下发金额只按个人周期统计一次。
+		p.Base += *o.PoolUSD
+		if seen[r.PID] {
 			continue
 		}
 		seen[r.PID] = true
-		p.Start = r.Begins
-		p.End = r.Ends
-		p.Base += *o.PoolUSD
-		p.Count++
+		if p.Start.IsZero() || r.Begins.Before(p.Start) {
+			p.Start = r.Begins
+		}
+		if p.End.IsZero() || r.Ends.Before(p.End) {
+			p.End = r.Ends
+		}
+		if !people[r.Person] {
+			people[r.Person] = true
+			p.Count++
+		}
 		p.Assigned += r.Amount
 	}
 	p.Derived = p.Base
-	var owner Team
-	if ok, e := s.ID(team).Get(&owner); e != nil {
-		return p, e
-	} else if !ok || owner.OrganizationID != org {
-		return p, monthlyError("monthly_not_found", "team")
-	}
+	owner := scope
 	p.Mode, p.Version, p.Fixed, p.Original, p.TeamSpent = owner.CycleMode, owner.CycleVersion, owner.CycleFixed, owner.CycleOriginal, owner.Spend
 	if !isMonthlyTeam(p.Mode) {
 		p.Original = owner.MaxBudget
 	}
 	if p.Count == 0 {
 		var period BudgetCyclePeriod
-		ok, e := s.Where("organization_id=? AND start_at<=? AND end_at>?", org, now, now).Get(&period)
+		// 未计入额度池的个人周期也能确定窗口，范围与 syncManualPools 一致。
+		// 其他团队的窗口不能触发本团队提前切换上限，已关闭的周期也不再启用。
+		ok, e := s.Where("organization_id=? AND team_id=? AND status IN ('active','blocked') AND start_at<=? AND end_at>?", org, team, now, now).
+			Asc("end_at", "start_at").Get(&period)
 		if e != nil {
 			return p, e
 		}
@@ -86,16 +107,19 @@ func readCyclePool(s *xorm.Session, org, team string, now time.Time) (CyclePool,
 	}
 	p.Active = !p.Start.IsZero()
 	if p.Active {
-		if _, err = s.SQL("SELECT coalesce(sum(cost),0) FROM usage_events WHERE team_id=? AND organization_id=? AND ts>=? AND ts<?", team, org, p.Start, p.End).Get(&p.Used); err != nil {
+		// 周期团队同时承担无个人归属的调用，按团队真实投影展示，累计团队只统计有效个人周期。
+		if isMonthlyTeam(p.Mode) && owner.BudgetPeriodStart != nil {
+			p.Used = owner.Spend
+		} else if _, err = s.SQL("SELECT coalesce(sum(consumed),0) FROM budget_cycle_periods WHERE team_id=? AND organization_id=? AND status='active' AND start_at<=? AND end_at>?", team, org, now, now).Get(&p.Used); err != nil {
 			return p, err
 		}
-		if _, err = s.SQL("SELECT coalesce(sum(base_budget+adjustment),0) FROM budget_cycle_periods WHERE team_id=? AND organization_id=? AND status='active' AND start_at=? AND end_at=?", team, org, p.Start, p.End).Get(&p.Assigned); err != nil {
+		if _, err = s.SQL("SELECT coalesce(sum(base_budget+adjustment),0) FROM budget_cycle_periods WHERE team_id=? AND organization_id=? AND status='active' AND start_at<=? AND end_at>?", team, org, now, now).Get(&p.Assigned); err != nil {
 			return p, err
 		}
 	}
 	p.Fingerprint = quotaFingerprint("pool", team, []any{p.Start, p.Version, owner.MaxBudget, p.Assigned, p.Derived})
 	var extras []CycleTicket
-	if err = s.Where("org=? AND team=? AND kind='department' AND state='applied' AND start_at=? AND end_at=?", org, team, p.Start, p.End).Find(&extras); err != nil {
+	if err = s.Where("org=? AND team=? AND kind='department' AND state='applied' AND start_at<=? AND end_at>?", org, team, now, now).Find(&extras); err != nil {
 		return p, err
 	}
 	for _, x := range extras {
@@ -165,6 +189,10 @@ func activeAward(s *xorm.Session, org, form, user string, now time.Time) (*Month
 	if t.ID != p.TeamID {
 		return nil, nil, nil, nil, monthlyError("monthly_cycle_member", "team")
 	}
+	// 改选只检查目标期承担的消费，其他周期的花费不能阻止本期合法降额。
+	if _, err = s.SQL("SELECT consumed FROM budget_cycle_periods WHERE id=?", p.ID).Get(&p.Spend); err != nil {
+		return nil, nil, nil, nil, err
+	}
 	return &f, &a, &p, u, nil
 }
 
@@ -180,7 +208,7 @@ func archiveVersion(s *xorm.Session, f *MonthlyForm, team string) (string, error
 	return quotaFingerprint("archive", f.ID, entries), nil
 }
 
-// newCycleTicket 创建改选、个人提额、部门提额或信息归档申请。身份与金额按当前数据库重新解析，冻结模板与节点。
+// newCycleTicket 只创建改选、个人提额或团队提额申请。身份与金额按当前数据库重新解析，冻结模板与节点。
 func newCycleTicket(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time.Time) (*CycleTicket, error) {
 	t := &CycleTicket{ID: newID(), Org: in.Org, Team: in.Team, Requester: a.UserID, Kind: in.Kind, FormID: in.Form, Revision: 1, State: "pending", CreatedAt: now}
 	b := &t.Payload
@@ -190,44 +218,8 @@ func newCycleTicket(s *xorm.Session, a *monthlyAccess, in StudioCommand, now tim
 		return nil, err
 	}
 	b.Applicant = person.Name
-	reimburse := false
+	b.Monthly = a.Monthly
 	switch in.Kind {
-	case "batch":
-		// 只接受预检通过的单团队、单表单集合。重新在事务内验证令牌和预算，审批通过仍不能直接发放。
-		trial := in
-		trial.Action = "preflight"
-		checked, er := dispatchCommand(s, a, trial, now)
-		if er != nil {
-			return nil, er
-		}
-		if len(checked.selected) == 0 {
-			return nil, monthlyError("monthly_invalid", "tokens")
-		}
-		for _, r := range checked.selected {
-			if r.Form != t.FormID || r.Team != t.Team || r.BatchReview != "required" {
-				return nil, monthlyError("monthly_conflict", "batch")
-			}
-			b.Rows = append(b.Rows, r.proof)
-			b.Delta += r.Amount
-			b.Title = r.Title
-			b.Size++
-			t.StartAt = r.Start
-			t.EndAt = r.end
-		}
-	case "archive":
-		f, _, err := monthlyReadForm(s, Actor{ID: a.UserID, Kind: "session"}, in.Form)
-		if err != nil {
-			return nil, err
-		}
-		if f.OrganizationID != in.Org || f.Status != "published" || f.Voided || f.Linked || !f.Studio || now.Before(f.ClosesAt) || !a.allows("entry.verify", t.Team) {
-			return nil, monthlyError("monthly_forbidden", "archive")
-		}
-		b.Digest, err = archiveVersion(s, f, t.Team)
-		if err != nil {
-			return nil, err
-		}
-		t.StartAt = f.ClosesAt
-		t.EndAt = now.AddDate(0, 1, 0)
 	case "department":
 		if !a.allows("pool.request", in.Team) || in.Form != "" || in.Amount <= 0 {
 			return nil, monthlyError("monthly_forbidden", "pool.request")
@@ -236,15 +228,30 @@ func newCycleTicket(s *xorm.Session, a *monthlyAccess, in StudioCommand, now tim
 		if err != nil {
 			return nil, err
 		}
-		if pool.Mode == "cumulative" || pool.Count == 0 {
+		if pool.Mode == "monthly" {
+			if valid, e := s.Where("organization_id=? AND id=? AND status=?", t.Org, t.Team, StatusActive).Exist(new(Team)); e != nil {
+				return nil, e
+			} else if !valid {
+				return nil, monthlyError("monthly_not_found", "team")
+			}
+		} else if pool.Mode == "cumulative" || pool.Count == 0 {
 			return nil, monthlyError("budget_cycle_not_ready", "pool")
 		}
 		t.StartAt = pool.Start
 		t.EndAt = pool.End
 		b.Delta = in.Amount
-		b.Old = pool.Base + pool.Extra
+		// 月度团队申请只冻结本次增量。申请资格不授予查看团队余额的权限，提交时点的余额也不代表到账后的余额。
+		if pool.Mode != "monthly" {
+			b.Old = pool.Base + pool.Extra
+		}
 	case "change", "increase":
-		f, aw, p, u, err := activeAward(s, in.Org, in.Form, a.UserID, now)
+		if a.Monthly && in.Kind == "increase" {
+			if err := prepareCreditIncrease(s, a, in, t, now); err != nil {
+				return nil, err
+			}
+			break
+		}
+		f, aw, p, _, err := activeAward(s, in.Org, in.Form, a.UserID, now)
 		if err != nil {
 			return nil, err
 		}
@@ -274,18 +281,25 @@ func newCycleTicket(s *xorm.Session, a *monthlyAccess, in StudioCommand, now tim
 			}
 			b.Delta = *target.AmountUSD - *orig.AmountUSD
 			b.Target = in.Option
-			if u.Spend > b.Old+b.Delta+1e-9 {
+			if f.QuotaMonth != "" {
+				pool, e := readCyclePool(s, t.Org, t.Team, now)
+				if e != nil {
+					return nil, e
+				}
+				if e = checkCreditChange(s, p, orig, target, pool, now); e != nil {
+					return nil, e
+				}
+			} else if p.Spend > b.Old+b.Delta+1e-9 {
 				return nil, monthlyError("budget_cycle_allocation", "amount")
 			}
-			reimburse = orig.ReimbursementText != target.ReimbursementText || orig.Reimbursement != nil || target.Reimbursement != nil
 		}
 	default:
 		return nil, monthlyError("monthly_invalid", "kind")
 	}
 	b.Until = t.EndAt
 	b.Accepted = b.Delta
-	// 批次按已核实的行指纹判重，允许同一表单不重叠的批次同时送审。
-	if t.Kind != "batch" {
+	// 改选成功后同一表当期不再改选；三类申请均不能并发重复提交。
+	{
 		q := s.Where("org=? AND kind=? AND start_at=? AND team=? AND form_id=?", t.Org, t.Kind, t.StartAt, t.Team, t.FormID)
 		if t.Kind == "change" || t.Kind == "increase" {
 			q = q.And("requester=?", a.UserID)
@@ -311,7 +325,7 @@ func newCycleTicket(s *xorm.Session, a *monthlyAccess, in StudioCommand, now tim
 	if in.Template != "" && in.Template != flow.ID {
 		return nil, monthlyError("monthly_conflict", "template")
 	}
-	if err = resolveSteps(s, t, flow, reimburse); err != nil {
+	if err = resolveSteps(s, t, flow); err != nil {
 		return nil, err
 	}
 	return t, nil
@@ -357,6 +371,9 @@ func applyTicket(s *xorm.Session, by Actor, t *CycleTicket, now time.Time) error
 	if err != nil {
 		return err
 	}
+	if b.Monthly && (t.Kind == "department" || t.Kind == "increase") {
+		return creditTicketGrant(s, applicant, t, pool, now)
+	}
 	if t.Kind == "department" {
 		if !applicant.allows("pool.request", t.Team) || pool.Mode == "cumulative" || pool.Count == 0 || !pool.Start.Equal(t.StartAt) {
 			return monthlyError("monthly_forbidden", "pool.request")
@@ -387,7 +404,7 @@ func applyTicket(s *xorm.Session, by Actor, t *CycleTicket, now time.Time) error
 		}
 		return nil
 	}
-	f, aw, p, user, err := activeAward(s, t.Org, t.FormID, t.Requester, now)
+	f, aw, p, _, err := activeAward(s, t.Org, t.FormID, t.Requester, now)
 	if err != nil {
 		return err
 	}
@@ -405,6 +422,9 @@ func applyTicket(s *xorm.Session, by Actor, t *CycleTicket, now time.Time) error
 		if f.ChangeUntil != nil && !now.Before(*f.ChangeUntil) {
 			return monthlyError("quota_approval_expired", "until")
 		}
+		if f.QuotaMonth != "" {
+			return applyCreditChange(s, by, t, p, orig, target, pool, now)
+		}
 		if pool.Mode != "fixed" && pool.Mode != "cumulative" && orig.PoolUSD != nil && target.PoolUSD != nil {
 			poolDelta = *target.PoolUSD - *orig.PoolUSD
 		}
@@ -414,7 +434,7 @@ func applyTicket(s *xorm.Session, by Actor, t *CycleTicket, now time.Time) error
 	if pool.Mode != "cumulative" && orig.PoolUSD != nil && pool.Available+poolDelta+1e-9 < b.Accepted {
 		return monthlyError("budget_cycle_allocation", "pool")
 	}
-	if p.BaseBudget+p.Adjustment+b.Accepted+1e-9 < user.Spend {
+	if p.BaseBudget+p.Adjustment+b.Accepted+1e-9 < p.Spend {
 		return monthlyError("budget_cycle_allocation", "amount")
 	}
 	// 池增加时先扩大团队再调整个人，缩小时顺序相反；任何一步失败都由审批保存点回滚。
@@ -435,6 +455,12 @@ func applyTicket(s *xorm.Session, by Actor, t *CycleTicket, now time.Time) error
 		}
 	}
 	if change {
+		if pool.Mode == "monthly" {
+			// 自然月方案已由上方专用分支执行，只有切换前已发布的方案改选才会到达这里。
+			if err = recordCarriedCredits(s, t.Org); err != nil {
+				return err
+			}
+		}
 		_, err = s.Exec("UPDATE monthly_awards SET option_id=?,revision=revision+1,applied_at=?,decision_reason=? WHERE form_id=? AND user_id=?", b.Target, now, b.Reason, t.FormID, t.Requester)
 	}
 	return err

@@ -2,8 +2,9 @@ import React from "react";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi, test, expect, beforeEach } from "vitest";
-import { renderWithProviders } from "../../../tests/test-utils";
+import { renderWithProviders, testQueryClient } from "../../../tests/test-utils";
 import OrganizationInfoView from "./organization_view";
+import { monthlyAPI } from "@/lib/http/monthlyForms";
 import { useOrganization } from "@/app/(dashboard)/hooks/organizations/useOrganizations";
 import { I18nProvider, translate } from "@/i18n";
 
@@ -108,6 +109,79 @@ const mockOrg = {
 
 beforeEach(() => {
   mockUseOrganization.mockReset();
+});
+
+/** 在独立查询缓存中验证预警只按当前组织的授权加载，其他组织的管理权不能借用。
+ * 模拟只读导航与预警快照，无实际后台写入；结束后还原接口并卸载页面。 */
+test.each([true, false])("scopes alert settings to the current organization (admin %s)", async (admin) => {
+  const id = mockOrg.organization_id;
+  // 公共查询客户端会跨用例缓存。不同身份使用不同会话键，收尾只删除本例的导航与工作区缓存。
+  const token = admin ? "org-admin-session" : "team-reader-session";
+  mockUseOrganization.mockReturnValue({ data: { ...mockOrg, monthly_credits: true }, isLoading: false } as ReturnType<
+    typeof useOrganization
+  >);
+  const navigation = vi.spyOn(monthlyAPI, "navigation").mockResolvedValue({
+    organizations: [
+      { id: "elsewhere", name: "Elsewhere", permissions: [], monthly_credits: true, can_manage_roles: true },
+      {
+        id,
+        name: mockOrg.organization_alias,
+        permissions: ["pool.read"],
+        monthly_credits: true,
+        can_manage_roles: admin,
+      },
+    ],
+  });
+  const studio = vi.spyOn(monthlyAPI, "studio").mockResolvedValue({
+    rows: [],
+    tickets: [],
+    links: [],
+    templates: [],
+    pools: [],
+    history: [],
+    wallet: {
+      month: "2027-01",
+      ends: "2027-01-31T16:00:00Z",
+      admin,
+      system: false,
+      available: 0,
+      spent: 0,
+      mine: [],
+      totals: [{ month: "2027-01", added: 123, scheduled: 0 }],
+    },
+  });
+  try {
+    const page = renderWithProviders(
+      <I18nProvider initialLocale="en">
+        <OrganizationInfoView
+          organizationId={id}
+          onClose={() => {}}
+          accessToken={token}
+          is_org_admin={admin}
+          is_proxy_admin={false}
+          userModels={[]}
+          editOrg={false}
+        />
+      </I18nProvider>,
+    );
+    await screen.findByRole("link", { name: translate("en", "monthlyForms.studio.pools") });
+    const label = translate("en", "monthlyForms.studio.credits.monthlyWarning");
+    if (admin) {
+      const section = await screen.findByRole("region", { name: label });
+      expect(section).toHaveTextContent("$123");
+      expect(section).toHaveTextContent(translate("en", "monthlyForms.studio.credits.disabled"));
+      expect(studio).toHaveBeenCalledWith(token, id);
+    } else {
+      expect(screen.queryByRole("region", { name: label })).not.toBeInTheDocument();
+      expect(studio).not.toHaveBeenCalled();
+    }
+    page.unmount();
+  } finally {
+    testQueryClient.removeQueries({ queryKey: ["quota-navigation", token] });
+    testQueryClient.removeQueries({ queryKey: ["cycle-studio", token, id] });
+    navigation.mockRestore();
+    studio.mockRestore();
+  }
 });
 
 test("renders organization view after loading data", async () => {

@@ -52,15 +52,20 @@ const Harness = ({ createOrganization }: { createOrganization: (body: unknown) =
   );
 };
 
+/** 用可选创建接口挂载弹窗，返回接口桩和本例独立的缓存。模拟已有登录会话，测试结束由测试框架卸载。 */
 const renderDialog = (overrides?: { createOrganization?: Mock }) => {
   const createOrganization = overrides?.createOrganization ?? vi.fn().mockResolvedValue({});
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  for (const key of ["quota-navigation", "monthly-context"]) {
+    queryClient.setQueryData([key, "token"], { organizations: [] });
+    queryClient.setQueryData([key, "other"], { organizations: [] });
+  }
   render(
     <QueryClientProvider client={queryClient}>
       <Harness createOrganization={createOrganization} />
     </QueryClientProvider>,
   );
-  return { createOrganization };
+  return { createOrganization, queryClient };
 };
 
 describe("OrgCreateDialog", () => {
@@ -74,9 +79,10 @@ describe("OrgCreateDialog", () => {
     expect(createOrganization).not.toHaveBeenCalled();
   });
 
-  it("sends only alias and models for a minimal create and closes the dialog", async () => {
+  /** 用最少字段创建组织，验证提交内容、关闭行为和当前会话的两个授权缓存。其他会话不受影响，缓存随用例释放。 */
+  it("creates with minimal fields and refreshes only the active session's organization access", async () => {
     const user = userEvent.setup();
-    const { createOrganization } = renderDialog();
+    const { createOrganization, queryClient } = renderDialog();
 
     await user.type(screen.getByLabelText("Organization Name"), "new-org");
     await user.click(screen.getByRole("button", { name: "Create Organization" }));
@@ -84,6 +90,10 @@ describe("OrgCreateDialog", () => {
     await waitFor(() => expect(createOrganization).toHaveBeenCalledTimes(1));
     expect(createOrganization.mock.calls[0][0]).toStrictEqual({ organization_alias: "new-org", models: [] });
     await waitFor(() => expect(screen.queryByLabelText("Organization Name")).not.toBeInTheDocument());
+    for (const key of ["quota-navigation", "monthly-context"]) {
+      expect(queryClient.getQueryState([key, "token"])?.isInvalidated, key).toBe(true);
+      expect(queryClient.getQueryState([key, "other"])?.isInvalidated, key).toBe(false);
+    }
   });
 
   it("creates with a sub-cent max budget the browser would veto under a 0.01 step", async () => {
@@ -140,9 +150,10 @@ describe("OrgCreateDialog", () => {
     expect(createOrganization).not.toHaveBeenCalled();
   });
 
-  it("keeps the dialog open with the entered values when the create fails", async () => {
+  /** 模拟创建失败，确认输入和当前组织授权均未改变。测试只使用独立内存缓存，结束后自动卸载。 */
+  it("keeps the form and cached organization access when creation fails", async () => {
     const user = userEvent.setup();
-    const { createOrganization } = renderDialog({
+    const { createOrganization, queryClient } = renderDialog({
       createOrganization: vi.fn().mockRejectedValue(new Error("boom")),
     });
 
@@ -151,6 +162,9 @@ describe("OrgCreateDialog", () => {
 
     await waitFor(() => expect(createOrganization).toHaveBeenCalledTimes(1));
     expect(screen.getByLabelText("Organization Name")).toHaveValue("new-org");
+    for (const key of ["quota-navigation", "monthly-context"]) {
+      expect(queryClient.getQueryState([key, "token"])?.isInvalidated, key).toBe(false);
+    }
   });
 
   it("resets the form when the dialog is cancelled and reopened", async () => {

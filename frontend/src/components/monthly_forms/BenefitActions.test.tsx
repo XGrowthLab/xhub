@@ -67,13 +67,13 @@ afterEach(() => {
   clients.splice(0).forEach((c) => c.clear());
 });
 
-/** 预览仅取团队与成员交集，关闭须有理由及版本；失败保留输入后可重试。使用真实对话框，统一清理缓存。 */
+/** 预览只展示授权名单，团队额外金额不含个人份额。关闭时校验理由及版本，失败保留输入。真实对话框由公共钩子清理。 */
 it("scopes the preview and requires a reason before closing", async () => {
   api.lifecycle.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({});
   show(
     <>
       <AudiencePreview
-        form={form}
+        form={{ ...form, options: [{ ...form.options[0], pool_usd: 1300 }, form.options[1]] }}
         organization={{
           id: "org",
           name: "Example",
@@ -89,6 +89,10 @@ it("scopes the preview and requires a reason before closing", async () => {
       <LifecycleActions form={form} accessToken="session" now={Date.parse("2098-12-02")} refresh={props.refresh} />
     </>,
   );
+  expect(screen.getByText("Option preview")).toBeVisible();
+  expect(screen.getByText("Extra team credits")).toBeVisible();
+  expect(screen.getByText("$300")).toBeVisible();
+  expect(screen.queryByText("$1,300")).not.toBeInTheDocument();
   expect(screen.queryByText(/Bob/)).not.toBeInTheDocument();
   expect(screen.getByText(/Expected participants.*1/)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Return to draft" })).not.toBeInTheDocument();
@@ -307,4 +311,33 @@ it("links only known budget owners and preserves the review tab", () => {
   expect(screen.getByText("Missing")).toBeVisible();
   expect(screen.queryByRole("link", { name: /Missing/ })).not.toBeInTheDocument();
   expect(screen.getByRole("alert")).toHaveTextContent(/affected limit/);
+});
+
+/** 模拟缺默认项的历史纯问卷，验证显式授权、确认和提交字段。组件卸载由 afterEach 统一清理，不写业务库。 */
+it("offers a one-time fallback on an editable open survey with no default", async () => {
+  const survey = { ...form, studio: true, linked: false, default_option_id: "" };
+  const input = { accessToken: "session", now: Date.parse("2098-12-02"), refresh: props.refresh };
+  show(
+    <>
+      <LifecycleActions form={survey} {...input} />
+      <LifecycleActions form={{ ...survey, linked: true }} canEdit {...input} />
+      <LifecycleActions form={{ ...survey, default_option_id: "a" }} canEdit {...input} />
+      <LifecycleActions form={survey} canEdit {...input} />
+    </>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Set default option" }));
+  const d = within(await screen.findByRole("dialog"));
+  const save = d.getByRole("button", { name: "Set default option" });
+  fireEvent.change(d.getByRole("textbox"), { target: { value: "Survey fallback" } });
+  expect(save).toBeDisabled();
+  fireEvent.click(d.getByRole("radio", { name: "Hybrid" }));
+  fireEvent.click(save);
+  await waitFor(() => expect(props.refresh).toHaveBeenCalledOnce());
+  const repair = {
+    action: "set_default",
+    revision: 3,
+    reason: "Survey fallback",
+    default_option_id: "b",
+  };
+  expect(api.lifecycle).toHaveBeenCalledWith("session", "form", repair);
 });

@@ -181,7 +181,7 @@ func UserList(g Gate, w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// membershipsOf reads each user's team roles. A platform administrator's listing is the only caller, so a read failure is a real failure.
+// membershipsOf 为成员列表和详情补充授权内的团队、角色与额度管理方式；任何团队读取失败都会终止返回，避免将未知团队错作手填上限。
 // 参数 g（Gate）：带当前操作者的鉴权守卫。允许时返回 nil，拒绝时返回禁止或未找到；r（*http.Request）：入站 HTTP 请求；rows（[]iam.User）：从用量或目录读出的用户行。
 // 返回 map[string][]map[string]any（map[string][]map[string]any）：memberships的的字段表。缺键表示上游或库里没有这个字段；error（error）：失败原因。nil 表示这一步成功。
 // 调用：仅在 handlers.go 内使用
@@ -200,6 +200,7 @@ func membershipsOf(g Gate, r *http.Request, rows []iam.User) (map[string][]map[s
 				"team_alias":      t.Name,
 				"user_role":       t.Role,
 				"organization_id": t.OrganizationID,
+				"cycle_mode":      t.CycleMode,
 			})
 		}
 		out[rows[i].ID] = list
@@ -1184,8 +1185,10 @@ func teamRoster(g Gate, r *http.Request, p *auth.Principal, teamID string) []map
 	if err != nil {
 		return out
 	}
+	// 详情页和名册页按相同团队权限裁剪消费字段。
+	manage := g.Authorize(r, p, authz.ActionMemberWrite, authz.Object{Type: authz.ObjectMember, TeamID: teamID}) == nil
 	for i := range rows {
-		out = append(out, memberPublic(&rows[i]))
+		out = append(out, rosterMember(&rows[i], p.UserID, manage))
 	}
 	return out
 }
@@ -1760,16 +1763,17 @@ func AuditLog(g Gate, w http.ResponseWriter, r *http.Request) {
 
 // ---------- public shapes ----------
 
-// userPublic is the public JSON for an account. The password hash never appears; the field is not even carried on the bean the handler holds.
+// userPublic 为用户新增、更新、名册和详情返回公开字段；仅对已查询成员关系的快照标记额度模式，写操作的简略回执不推断模式。
 // 参数 u（*iam.User）：用户行，含邮箱、角色和状态；teams（[]map[string]any）：用户公开使用的map[string]any。
 // 返回 map[string]any（map[string]any）：用户公开的字段表。缺键表示上游或库里没有这个字段。
 // 调用：仅在 handlers.go 内使用
-// 测试：无直接单测
+// 测试：TestCreditAccountMode 和真实用户契约回归。
 func userPublic(u *iam.User, teams []map[string]any) map[string]any {
-	if teams == nil {
+	known := teams != nil
+	if !known {
 		teams = []map[string]any{}
 	}
-	return map[string]any{
+	out := map[string]any{
 		"user_id":          u.ID,
 		"user_email":       u.Email,
 		"user_alias":       u.Name,
@@ -1794,6 +1798,17 @@ func userPublic(u *iam.User, teams []map[string]any) map[string]any {
 		"budget_duration":  nil,
 		"metadata":         map[string]any{},
 	}
+	// 仅根据调用者有权看到的团队标识月度账号，不把无权查看的组织或额度发放明细带入目录。
+	if known {
+		out["monthly_credits"] = false
+		for _, t := range teams {
+			if t["cycle_mode"] == "monthly" {
+				out["monthly_credits"] = true
+				break
+			}
+		}
+	}
+	return out
 }
 
 // teamPublic is the public JSON for a team. The role is the caller's own.
@@ -1841,6 +1856,7 @@ func orgPublic(o *iam.Organization) map[string]any {
 	return map[string]any{
 		"organization_id":    o.ID,
 		"organization_alias": o.Name,
+		"monthly_credits":    o.MonthlyCredits,
 		"organization_name":  o.Name,
 		"status":             o.Status,
 		"max_budget":         budget,

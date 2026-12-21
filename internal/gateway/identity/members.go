@@ -44,10 +44,24 @@ func TeamMembers(g Gate, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := make([]map[string]any, 0, len(rows))
+	// 详情页和名册页按相同团队权限裁剪消费字段。
+	manage := g.Authorize(r, p, authz.ActionMemberWrite, authz.Object{Type: authz.ObjectMember, TeamID: teamID}) == nil
 	for i := range rows {
-		out = append(out, memberPublic(&rows[i]))
+		out = append(out, rosterMember(&rows[i], p.UserID, manage))
 	}
 	util.WriteJSON(w, 200, map[string]any{"team_id": teamID, "members": out, "team_memberships": out})
+}
+
+// rosterMember 按当前账号和团队管理权限裁剪名册字段，供列表与团队详情共用。普通成员仅查看自己的预算与用量，
+// 不能从兼容嵌套对象中取得同事的开支、速率和余额。只修改本次序列化结果，不修改数据库。
+func rosterMember(m *iam.Member, viewer string, manage bool) map[string]any {
+	row := memberPublic(m)
+	if !manage && (viewer == "" || m.UserID != viewer) {
+		for _, key := range []string{"max_budget", "spend", "rpm_limit", "tpm_limit", "litellm_budget_table"} {
+			delete(row, key)
+		}
+	}
+	return row
 }
 
 // memberPublic is the public JSON for one membership.

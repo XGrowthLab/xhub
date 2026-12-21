@@ -2,8 +2,9 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/i18n";
+import { ApiError } from "@/lib/http/client";
 import { translate, type Locale } from "@/i18n/translate";
-import StudioPanel from "./StudioPanel";
+import StudioPanel, { operationNotice } from "./StudioPanel";
 import type { Dispatch, Ticket, Workspace } from "./studio";
 import ManualCycle from "../budget_cycles/ManualCycle";
 import type { MonthlyForm, MonthlyOrganization } from "./types";
@@ -33,6 +34,7 @@ const org: MonthlyOrganization = {
   id: "org",
   name: "Example",
   permissions: ["cycle.confirm", "entry.read", "quota.review", "workflow.manage", "pool.read"],
+  grants: [{ action: "pool.read", team_ids: [] }],
   can_manage_roles: true,
   teams: [
     { id: "dev", name: "Engineering" },
@@ -74,7 +76,6 @@ const ticket: Ticket = {
   start,
   end,
   mine: false,
-  copied: false,
   can_vote: true,
   can_manage: false,
   requester: "Ada",
@@ -94,10 +95,6 @@ const ticket: Ticket = {
         mode: "single",
         lead: false,
         reviewers: ["Lee"],
-        cc: ["Jo"],
-        notify: "enter",
-        threshold: 0,
-        reimbursement: false,
       },
     ],
   },
@@ -221,16 +218,10 @@ it("does not allow a partial view to issue a whole form", async () => {
   expect(api.operate).not.toHaveBeenCalled();
 });
 
-/** 提额待审项必须填写原因且金额不超过申请，部分批准带上实际金额和版本。对同一收件箱切到抄送后不再允许表决。 */
-it("limits the first approval to the requested increase and keeps copied summaries read-only", async () => {
-  const copied = {
-    ...ticket,
-    id: "cc",
-    copied: true,
-    can_vote: false,
-    payload: { ...ticket.payload, steps: undefined },
-  };
-  const s = mountTask("approvals", { tickets: [ticket, copied] }, "zh-CN");
+/** 提额待审项必须填写原因且金额不超过申请，部分批准带上实际金额和版本。收件箱不提供抄送入口。 */
+it("limits the first approval to the requested increase and omits the retired copy inbox", async () => {
+  const s = mountTask("approvals", { tickets: [ticket] }, "zh-CN");
+  expect(screen.queryByRole("button", { name: "抄送" })).not.toBeInTheDocument();
   const approve = await screen.findByRole("button", { name: s("approve") });
   expect(approve).toBeDisabled();
   fireEvent.change(screen.getByLabelText(s("reason")), { target: { value: "Partial approval 原因" } });
@@ -251,14 +242,9 @@ it("limits the first approval to the requested increase and keeps copied summari
       }),
     ),
   );
-  const cc = screen.getByRole("button", { name: s("cc") });
-  await waitFor(() => expect(cc).toBeEnabled());
-  fireEvent.click(cc);
-  expect(screen.queryByRole("button", { name: s("approve") })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: s("reject") })).not.toBeInTheDocument();
 });
 
-/** 发放记录含失败、补发和个人提额。检查按类型和表单筛选不修改历史、不把抄送当成新的提额。 */
+/** 发放记录含失败、补发和个人提额。检查按类型和表单筛选不修改历史、不重复计算提额。 */
 it("keeps reissues and approved increases traceable without double counting", async () => {
   const entry = {
     batch: "failed-1",
@@ -290,8 +276,8 @@ it("keeps reissues and approved increases traceable without double counting", as
   expect(api.operate).not.toHaveBeenCalled();
 });
 
-/** 一个审批人不能完成会签。补全第二人和办结抄送后，验证模板提交的三类数据各自独立，不产生审批实例。 */
-it("requires a second signer and an explicit recipient before saving a countersignature", async () => {
+/** 一个审批人不能完成会签。补全第二人后，验证仅提交审批人及表决方式，不产生审批实例。 */
+it("requires a second signer and saves only the voters", async () => {
   const s = mountTask("flow", {});
   fireEvent.click(await screen.findByRole("button", { name: s("newflow") }));
   const save = screen.getByRole("button", { name: s("saveConfig") });
@@ -302,10 +288,6 @@ it("requires a second signer and an explicit recipient before saving a countersi
   fireEvent.click(group.getByRole("checkbox", { name: /Lee/ }));
   expect(save).toBeDisabled();
   fireEvent.click(group.getByRole("checkbox", { name: /Jo/ }));
-  expect(save).toBeEnabled();
-  fireEvent.change(screen.getByLabelText(s("notify")), { target: { value: "finish" } });
-  expect(save).toBeDisabled();
-  fireEvent.click(within(screen.getByRole("group", { name: s("cc") })).getByRole("checkbox", { name: /Ada/ }));
   expect(save).toBeEnabled();
   fireEvent.click(save);
   await waitFor(() =>
@@ -322,8 +304,6 @@ it("requires a second signer and an explicit recipient before saving a countersi
               name: "Finance review",
               mode: "all",
               reviewers: ["Lee", "Jo"],
-              cc: ["Ada"],
-              notify: "finish",
             }),
           ],
         },
@@ -497,8 +477,65 @@ it("recovers an inaccessible grant queue without accidentally issuing a request"
   expect(api.operate).not.toHaveBeenCalled();
 });
 
-/** 新组织用北京时间手动建期，重叠区间不能预览，变更结束时间废弃首次校验。保存请求需携带组织和版本且无人员。 */
-it("blocks overlapping windows and requires a fresh preview after an edit", async () => {
+/** 管理员已有两个生效区间，另有锁定和可编辑的未来期次。验证中英文列表省略本期，仍能判断与生效区间的重叠。
+ * 不合法的区间不得提交，取消时恢复原排期。网络用内存快照替代，afterEach 清理查询和组件。 */
+it.each(["zh-CN", "en"] as const)("shows only scheduled rows while retaining overlap checks in %s", async (locale) => {
+  const now = Date.now();
+  const activeStart = new Date(now - 86400000).toISOString();
+  const activeEnd = new Date(now + 4 * 86400000).toISOString();
+  const next = new Date(now + 7 * 86400000).toISOString();
+  const later = new Date(now + 14 * 86400000).toISOString();
+  const last = new Date(now + 21 * 86400000).toISOString();
+  cycle.view.mockResolvedValue({
+    can_manage: true,
+    periods: [
+      { start_at: activeStart, end_at: activeEnd },
+      { start_at: activeStart, end_at: new Date(now + 86400000).toISOString() },
+    ],
+  });
+  const schedule: Partial<Workspace> = {
+    next,
+    end: later,
+    windows: [
+      { start: next, end: later },
+      { start: later, end: last },
+    ],
+    rows: [{ ...baseRow, start: next, end: later }],
+  };
+  api.studio.mockResolvedValue(schedule);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  clients.add(client);
+  render(
+    <QueryClientProvider client={client}>
+      <I18nProvider initialLocale={locale}>
+        <ManualCycle accessToken="sample" org="org" onCollect={vi.fn()} />
+      </I18nProvider>
+    </QueryClientProvider>,
+  );
+  const s = (key: string) => translate(locale, "monthlyForms.studio." + key);
+  expect(await screen.findAllByRole("button", { name: s("manualEdit") })).toHaveLength(2);
+  expect(screen.queryByText(baseRow.title)).not.toBeInTheDocument();
+  expect(screen.queryByText(s("nowPeriod"))).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: s("composeForPeriod") })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: s("manualCreate") }));
+  const from = screen.getByLabelText(s("manualFrom"));
+  const to = screen.getByLabelText(s("manualTo"));
+  // 两天后只和正在生效的长周期重叠，不与列表里的未来周期相交。
+  fireEvent.change(from, { target: { value: new Date(now + 2 * 86400000).toISOString().slice(0, 16) } });
+  fireEvent.change(to, { target: { value: new Date(now + 3 * 86400000).toISOString().slice(0, 16) } });
+  expect(screen.getByText(s("overlapWindow"))).toBeVisible();
+  fireEvent.change(to, { target: { value: "" } });
+  expect(screen.getByRole("alert")).toHaveTextContent(s("manualInvalid"));
+  expect(screen.getByRole("button", { name: translate(locale, "budgetCycles.preview") })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: translate(locale, "monthlyForms.cancel") }));
+  expect(screen.queryByText(s("nowPeriod"))).not.toBeInTheDocument();
+  expect(screen.queryByText(baseRow.title)).not.toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: s("manualEdit") })).toHaveLength(2);
+  expect(cycle.save).not.toHaveBeenCalled();
+});
+
+/** 新组织用北京时间手动建期，重叠区间可预览并说明扣款顺序，变更结束时间废弃首次校验。保存请求需携带组织和版本且无人员。 */
+it("allows overlapping windows and requires a fresh preview after an edit", async () => {
   const a = "2030-01-31T16:00:00Z",
     b = "2030-02-28T16:00:00Z",
     c = "2030-03-31T16:00:00Z";
@@ -538,7 +575,7 @@ it("blocks overlapping windows and requires a fresh preview after an edit", asyn
   const preview = screen.getByRole("button", { name: translate("en", "budgetCycles.preview") });
   const save = screen.getByRole("button", { name: s("saveWindow") });
   fireEvent.change(from, { target: { value: "2030-02-28T23:59" } });
-  expect(preview).toBeDisabled();
+  expect(preview).toBeEnabled();
   expect(screen.getByText(s("overlapWindow"))).toBeVisible();
   fireEvent.change(from, { target: { value: "2030-03-01T00:00" } });
   fireEvent.click(preview);
@@ -566,7 +603,7 @@ it("blocks overlapping windows and requires a fresh preview after an edit", asyn
   expect(Date.parse(command.manual_end)).toBe(Date.parse(c) + 60000);
 });
 
-/** 表单级流程只允许关联同类表单。切换触发类型需清空旧范围和试算，保存时须使用最新版本并带上原关联。使用内存工作区，公共钩子清理。 */
+/** 表单级流程只允许关联同类表单。切换触发类型需清空旧范围，保存时须使用最新版本并带上原关联。使用内存工作区，公共钩子清理。 */
 it("links the latest matching approval flow without carrying the previous form to a different trigger", async () => {
   const steps = ticket.payload.steps!;
   const first = { id: "t1", kind: "flow", name: "Team review", version: 1, spec: { steps } };
@@ -575,7 +612,7 @@ it("links the latest matching approval flow without carrying the previous form t
     kind: "flow",
     name: "Extra review",
     version: 1,
-    spec: { steps: [{ ...steps[0], threshold: 25, reimbursement: true }] },
+    spec: { steps: [{ ...steps[0], name: "Review all changes" }] },
   };
   const form = { id: "f1", title: "Product", month: "2027-02", studio: true, linked: true } as MonthlyForm;
   const s = mountTask(
@@ -600,20 +637,21 @@ it("links the latest matching approval flow without carrying the previous form t
   expect(within(flow).getByText("Extra review")).toHaveValue("t3");
   fireEvent.change(scope, { target: { value: "form:f1" } });
   fireEvent.change(flow, { target: { value: "t3" } });
-  fireEvent.change(screen.getByLabelText(s("flowTrial")), { target: { value: "50" } });
-  fireEvent.click(screen.getByLabelText(s("trialExpense")));
+  expect(
+    within(trigger)
+      .getAllByRole("option")
+      .map((o) => o.getAttribute("value")),
+  ).toEqual(["increase", "department", "change"]);
   expect(screen.getByRole("button", { name: s("link") })).toBeEnabled();
-  fireEvent.change(trigger, { target: { value: "archive" } });
+  fireEvent.change(trigger, { target: { value: "department" } });
   expect(scope).toHaveValue("org");
   expect(flow).toHaveValue("");
-  expect(within(scope).getByText(/Office survey/)).toBeInTheDocument();
+  expect(within(scope).queryByText(/Office survey/)).not.toBeInTheDocument();
   expect(within(scope).queryByText(/Product/)).not.toBeInTheDocument();
   expect(api.operate).not.toHaveBeenCalled();
   fireEvent.change(trigger, { target: { value: "change" } });
   fireEvent.change(scope, { target: { value: "form:f1" } });
   fireEvent.change(flow, { target: { value: "t3" } });
-  expect(screen.getByLabelText(s("flowTrial"))).toHaveValue(0);
-  expect(screen.getByLabelText(s("trialExpense"))).not.toBeChecked();
   fireEvent.click(screen.getByRole("button", { name: s("link") }));
   await waitFor(() =>
     expect(api.operate).toHaveBeenCalledWith(
@@ -630,11 +668,11 @@ it("links the latest matching approval flow without carrying the previous form t
   );
 });
 
-/** 方案模板把网关金额、报销说明和计入池金额分开。验证空金额阻止保存、显式零额度可作默认项，新增再删除选项不更改默认项。每例卸载清理。 */
+/** 新建选项组时验证负数和空值拦截、每人合计和零额默认项，报销说明独立保存且删除新增项不影响默认项。每例卸载清理。 */
 it("keeps zero gateway amounts, pool contributions and expense descriptions distinct in a plan", async () => {
   const s = mountTask("plans", {}, "zh-CN");
   fireEvent.click(await screen.findByRole("button", { name: s("newplan") }));
-  fireEvent.change(screen.getByLabelText(s("name")), { target: { value: "Operations" } });
+  fireEvent.change(screen.getByLabelText(s("optionName")), { target: { value: "Operations" } });
   fireEvent.change(screen.getByLabelText(s("label") + " 1"), { target: { value: "Gateway" } });
   fireEvent.change(screen.getByLabelText(s("label") + " 2"), { target: { value: "Receipt only" } });
   const amounts = screen.getAllByLabelText(s("usd"));
@@ -642,13 +680,20 @@ it("keeps zero gateway amounts, pool contributions and expense descriptions dist
   fireEvent.change(amounts[1], { target: { value: "0" } });
   fireEvent.change(screen.getAllByLabelText(s("reimbursement_text"))[1], { target: { value: "Receipt required" } });
   fireEvent.click(screen.getAllByLabelText(s("def"))[1]);
-  const save = screen.getByRole("button", { name: s("saveConfig") });
+  const save = screen.getByRole("button", { name: s("saveOptions") });
   expect(save).toBeEnabled();
-  fireEvent.click(screen.getByLabelText(s("poolOpt")));
+  fireEvent.click(screen.getByLabelText(s("credits.extraTeam")));
   expect(save).toBeDisabled();
   const pools = screen.getAllByLabelText(s("poolAmount"));
-  fireEvent.change(pools[0], { target: { value: "500" } });
   fireEvent.change(pools[1], { target: { value: "0" } });
+  fireEvent.change(pools[0], { target: { value: "-1" } });
+  expect(screen.getByRole("alert")).toHaveTextContent(s("credits.poolBelow"));
+  expect(save).toBeDisabled();
+  fireEvent.change(pools[0], { target: { value: "1000000000000" } });
+  expect(screen.getByRole("alert")).toHaveTextContent(s("credits.totalExceeded"));
+  expect(save).toBeDisabled();
+  fireEvent.change(pools[0], { target: { value: "200" } });
+  expect(screen.getByText(s("credits.optionTotal", { amount: "$500" }))).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: s("addOption") }));
   expect(save).toBeDisabled();
   const remove = screen.getAllByRole("button", { name: s("remove") });
@@ -680,6 +725,27 @@ it("keeps zero gateway amounts, pool contributions and expense descriptions dist
       }),
     ),
   );
+});
+
+/** 用英文界面编辑旧合计，改个人金额应保留团队差额。取消勾选后界面隐藏差额且请求不携带草稿字段，公共钩子清理。 */
+it("keeps the extra stable while editing and clears it when switched off", async () => {
+  const options = [{ id: "A", label: "研发网关", amount_usd: 1000, pool_usd: 1500 }];
+  const s = mountTask("plans", {
+    templates: [{ id: "group", name: "Dev", version: 1, kind: "plan", spec: { default: "A", options } }],
+  });
+  fireEvent.click(await screen.findByRole("button", { name: s("editPreset") }));
+  const checkbox = screen.getByRole("checkbox", { name: "Add extra credits for the team to allocate" });
+  expect(checkbox).toBeChecked();
+  const extra = screen.getByLabelText("Extra team credits (USD)");
+  expect(extra).toHaveValue(500);
+  fireEvent.change(screen.getByLabelText(s("usd")), { target: { value: "800" } });
+  expect(extra).toHaveValue(500);
+  expect(screen.getByText("Personal and team total $1,300")).toBeVisible();
+  fireEvent.click(checkbox);
+  expect(screen.queryByLabelText(s("poolAmount"))).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: s("saveOptions") }));
+  await waitFor(() => expect(api.operate).toHaveBeenCalledTimes(1));
+  expect(api.operate.mock.calls[0][1].spec.options).toEqual([{ ...options[0], amount_usd: 800, pool_usd: null }]);
 });
 
 /** 有改派权但无投票权的管理员不可将请求交回申请人或当前审批人，必须说明原因并提交带版本的替换关系。只发往接口替身，公共钩子清理。 */
@@ -734,14 +800,24 @@ const issuedForm: MonthlyForm = {
 };
 const current = { ...baseRow, state: "applied", own: { total: 500, spend: 450 } };
 
-/** 员工只能为本人已发放的方案申请改选。覆盖降额小于已结算、试算只读、人员缺失时仅显示人数，以及正式提交引用已查看的流程。 */
+/** 以多期汇总和一张本期方案验证合计可用及优先扣款金额分开显示且保留本表额度。测试容器自动清理。 */
+it("keeps stacked credit separate from the selected form", async () => {
+  const balance = { count: 2, available: 125, first_end: "2030-01-01T00:00:00Z", first_amount: 75 };
+  mountTask("mine", { rows: [current], balance }, "zh-CN", { form: issuedForm, user: "Ada" });
+  expect(await screen.findByText("2 个生效周期合计可用")).toBeVisible();
+  expect(screen.getByText(/优先扣除.*75/)).toBeVisible();
+  expect(screen.getByText(/125/)).toBeVisible();
+});
+
+/** 员工只能为本人已发放的方案申请改选。覆盖已用金额拦截、试算只读、人员隐藏、旧预览失效与重新检查。
+ * 使用独立查询缓存，成功提交引用最后核验的流程，模拟接口与页面在测试后清空。 */
 it("separates personal preview from a change and blocks a limit below settled usage", async () => {
   api.preview.mockResolvedValue({
     id: "review",
     flow_name: "Manager review",
     path: [
       { name: "Budget", mode: "all", reviewers: 2, approver_names: ["Sensitive name"] },
-      { name: "Check", mode: "single", reviewers: 1, approver_names: ["Lee"], cc_names: ["Jo"], notify: "finish" },
+      { name: "Check", mode: "single", reviewers: 1, approver_names: ["Lee"] },
     ],
   });
   const s = mountTask("mine", { rows: [current] }, "en", { form: issuedForm, user: "Ada" });
@@ -760,13 +836,43 @@ it("separates personal preview from a change and blocks a limit below settled us
   expect(screen.getByText("Engineering use")).toBeInTheDocument();
   fireEvent.click(preview);
   await screen.findByText("Manager review");
-  expect(screen.getByText(/Jo/)).toBeInTheDocument();
   expect(screen.queryByText(/Sensitive name/)).not.toBeInTheDocument();
   expect(api.preview).toHaveBeenCalledWith(
     "sample",
     expect.objectContaining({ action: "preview", form: "f1", kind: "change", option: "A" }),
   );
   expect(api.operate).not.toHaveBeenCalled();
+  api.preview.mockRejectedValueOnce(
+    new ApiError("expired", 409, {
+      error: {
+        code: "quota_approval_no_approver",
+        param: "reviewers",
+        review_path: {
+          flow_name: "Manager review",
+          steps: [
+            {
+              step: 2,
+              name: "Check",
+              mode: "single",
+              source: "named",
+              matched: 1,
+              invalid: [{ position: 1, name: "Lee", reason: "expired" }],
+            },
+          ],
+        },
+      },
+    }),
+  );
+  fireEvent.click(preview);
+  expect(await screen.findByRole("alert")).toHaveTextContent(/Step 2.*Check.*Lee.*expired/);
+  expect(screen.queryByText("Budget")).not.toBeInTheDocument();
+  expect(send).toBeDisabled();
+  expect(preview).toBeEnabled();
+  fireEvent.click(send);
+  expect(api.operate).not.toHaveBeenCalled();
+  fireEvent.click(preview);
+  await waitFor(() => expect(send).toBeEnabled());
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   fireEvent.click(send);
   await waitFor(() =>
     expect(api.operate).toHaveBeenCalledWith(
@@ -903,58 +1009,55 @@ it("requires an explicit manual period before binding a plan with a Beijing chan
     },
     "en",
     {
+      permissions: ["cycle.confirm"],
       form: { ...issuedForm, status: "draft", linked: false, permissions: ["cycle.confirm"] },
     },
   );
+  fireEvent.click(await screen.findByText(s("addBinding")));
   const bind = await screen.findByRole("button", { name: s("bind") });
   fireEvent.change(screen.getByLabelText(s("plan")), { target: { value: "t" } });
   expect(bind).toBeDisabled();
-  fireEvent.change(screen.getByLabelText(s("periodRange")), { target: { value: b.start } });
+  fireEvent.change(screen.getByLabelText(s("periodRange")), { target: { value: b.start + "|" + b.end } });
   fireEvent.change(screen.getByLabelText(s("until")), { target: { value: "2030-02-20T18:00" } });
   expect(screen.getByText(/Receipt required/)).toBeInTheDocument();
   fireEvent.click(bind);
   await waitFor(() => expect(api.operate).toHaveBeenCalledTimes(1));
   const command = api.operate.mock.calls[0][1];
-  expect(command).toMatchObject({ action: "bind", form: "f1", start: b.start, template: "t", version: 4 });
+  expect(command).toMatchObject({ action: "bind", form: "f1", start: b.start, end: b.end, template: "t", version: 4 });
   expect(new Date(command.until).toISOString()).toBe("2030-02-20T10:00:00.000Z");
 });
 
-/** 已过开始时间的补录记录需要整团队送审，预检时应显示原始回答、切换理由后旧回执失效，送审动作不能调用确认。使用独立查询缓存。 */
-it("reviews a supplement against its original answer and invalidates a batch preview on reason change", async () => {
-  const row = { ...baseRow, whole: false, batch_review: "required", source: "supplement" };
-  api.entries.mockResolvedValue({
-    entries: [{ user_id: "Ada", option_id: "B", original_option: "A", source: "supplement", revision: 2 }],
-  });
-  const s = mountTask(
-    "grants",
-    { rows: [row, { ...row, user: "Lee", name: "Lee", team: "ops", team_name: "Operations", token: "ops" }] },
-    "en",
-    { forms: [issuedForm], org: { ...org, grants: [{ action: "entry.read", team_ids: ["dev"] }] } },
-  );
-  fireEvent.click(await screen.findByLabelText(s("pick", { person: "Ada" })));
-  expect(screen.getByLabelText(s("pick", { person: "Lee" }))).toBeDisabled();
-  expect(await screen.findByText(/Gateway A/)).toBeInTheDocument();
-  expect(api.entries).toHaveBeenCalledWith("sample", "f1");
-  const note = screen.getByLabelText(s("reason"));
-  const check = screen.getByRole("button", { name: s("preflight") });
-  expect(check).toBeDisabled();
-  fireEvent.change(note, { target: { value: "Check original" } });
-  fireEvent.click(check);
-  await screen.findByRole("button", { name: s("submitBatch") });
-  fireEvent.change(note, { target: { value: "Revised reason" } });
-  expect(screen.queryByRole("button", { name: s("submitBatch") })).not.toBeInTheDocument();
-  fireEvent.click(check);
-  fireEvent.click(await screen.findByRole("button", { name: s("submitBatch") }));
-  await waitFor(() => expect(api.operate).toHaveBeenCalledTimes(3));
-  expect(api.operate.mock.calls.map((c) => c[1].action)).toEqual(["preflight", "preflight", "submit"]);
-  expect(api.operate.mock.calls.at(-1)?.[1]).toMatchObject({
-    kind: "batch",
-    form: "f1",
-    team: "dev",
-    tokens: ["one"],
-    reason: "Revised reason",
-  });
-});
+/** 同时挂载自动表的待发、预算失败、成功回执，校验中英文来源与状态。无手工发放入口或写入，组件卸载清缓存。 */
+it.each(["en", "zh-CN"] as const)(
+  "shows scheduled and retrying automatic credit without manual controls in %s",
+  async (locale) => {
+    const row = { ...baseRow, automatic: true, state: "scheduled" };
+    const failed = { ...row, user: "Lee", name: "Lee", state: "failed" };
+    const done = { ...row, user: "Sam", name: "Sam", state: "applied" };
+    const s = mountTask(
+      "records",
+      {
+        rows: [row, failed, done],
+        history: [failed, done].map((r) => ({
+          ...r,
+          batch: "system-1",
+          actor: "system",
+          reason: "default",
+          updated_at: start,
+          created_at: start,
+          detail: "budget_cycle_allocation",
+        })),
+      },
+      locale,
+    );
+    expect(await screen.findByText(s("scheduled"))).toBeInTheDocument();
+    expect(screen.getByText(s("autoBlocked"))).toBeInTheDocument();
+    expect(screen.getByText(s("whyBudget"))).toBeInTheDocument();
+    expect(screen.getAllByText(s("unfilled"))).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: s("preflight") })).not.toBeInTheDocument();
+    expect(api.operate).not.toHaveBeenCalled();
+  },
+);
 
 /** 历史表中存在成功、失败、审批失败和收集中记录。验证翻页、团队、方案、原因、状态各自清除勾选，失败重试只传当前可重试的记录。 */
 it("retries only the matching failed rows after paging and narrowing the filters", async () => {
@@ -1024,10 +1127,12 @@ it("moves a linked draft to the explicitly chosen window without publishing", as
     },
     "en",
     {
+      permissions: ["cycle.confirm"],
       form: { ...issuedForm, status: "draft", permissions: ["cycle.confirm"], template_id: "tpl" },
     },
   );
-  fireEvent.change(await screen.findByLabelText(s("periodRange")), { target: { value: next.start } });
+  fireEvent.click(await screen.findByText(s("changeBinding")));
+  fireEvent.change(await screen.findByLabelText(s("periodRange")), { target: { value: next.start + "|" + next.end } });
   expect(api.operate).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: s("relinkDates") }));
   await waitFor(() =>
@@ -1161,8 +1266,8 @@ it("corrects a closed response with a revision and mandatory note but never issu
   expect(api.operate).not.toHaveBeenCalled();
 });
 
-/** 独立问卷按团队送审。即使当前只搜到一个人，也要显示完整团队与隐藏人数，改动理由需重新确认，未填保持空白。 */
-it("submits archive approval for the whole team after confirming the hidden unfilled count", async () => {
+/** 独立问卷截止后只保留答卷与补录，包含旧审批标记时也不再送审。组件内存由公共钩子清理。 */
+it("shows survey responses without archive approvals or credit controls", async () => {
   const row = { ...baseRow, linked: false, approval: true, confirm: false, state: "warning" };
   const s = mountTask(
     "collection",
@@ -1175,22 +1280,78 @@ it("submits archive approval for the whole team after confirming the hidden unfi
     },
   );
   fireEvent.change(await screen.findByLabelText(s("entrySearch")), { target: { value: "Ada" } });
-  expect(screen.getByText(s("archiveBlank"))).toBeInTheDocument();
-  expect(screen.getByText(s("archiveScope", { n: 2, missing: 1, hidden: 1 }))).toBeInTheDocument();
-  const note = screen.getByLabelText(s("reason"));
-  fireEvent.change(note, { target: { value: "Review" } });
-  fireEvent.click(screen.getByRole("button", { name: s("archive") }));
-  expect(screen.getByRole("button", { name: s("archiveConfirm") })).toBeInTheDocument();
-  fireEvent.change(note, { target: { value: "Final review" } });
-  expect(screen.queryByRole("button", { name: s("archiveConfirm") })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: s("archive") }));
+  expect(screen.queryByRole("button", { name: s("archive") })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: s("preflight") })).not.toBeInTheDocument();
   expect(api.operate).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: s("archiveConfirm") }));
-  await waitFor(() =>
-    expect(api.operate).toHaveBeenCalledWith(
-      "sample",
-      expect.objectContaining({ action: "submit", kind: "archive", form: "f1", team: "dev", reason: "Final review" }),
-    ),
+});
+
+/** 验证成功回执准确指出操作对象，缺失类型及个人审批不误报为团队上限已变动。纯函数无需清理。 */
+it("separates request receipts from completed configuration changes", () => {
+  expect(operationNotice({ action: "template", kind: "audience" })).toBe("audienceSaved");
+  expect(operationNotice({ action: "template", kind: "plan" })).toBe("groupSaved");
+  expect(operationNotice({ action: "template", kind: "flow" })).toBe("flowSaved");
+  expect(operationNotice({ action: "remove_template" })).toBe("presetDeleted");
+  expect(operationNotice({ action: "submit", kind: "department" })).toBe("teamSubmitted");
+  expect(operationNotice({ action: "pool_policy" })).toBe("ceilingSaved");
+  expect(operationNotice({ action: "submit", kind: "increase" })).toBe("credits.requestDone");
+  expect(operationNotice({ action: "grant" })).toBe("credits.assigned");
+  expect(operationNotice({ action: "set_warning" })).toBe("credits.warningSaved");
+  expect(operationNotice({ action: "enable_monthly" })).toBe("credits.activated");
+  expect(operationNotice({})).toBe("saved");
+});
+
+/** 只有团队申请权时，检查可发起和暂停两种入口，禁止看到金额或请求趋势。只替换网络响应，统一卸载工作区。 */
+it("offers increases without querying team balances or trends", async () => {
+  const s = mountTask(
+    "pools",
+    {
+      pool_requests: [
+        { team: "dev", name: "Engineering", request_block: "" },
+        { team: "ops", name: "Operations", request_block: "inactive" },
+      ],
+    },
+    "en",
+    {
+      org: { ...org, permissions: ["pool.request"], grants: [{ action: "pool.request", team_ids: [] }] },
+    },
   );
-  expect(api.entries).not.toHaveBeenCalled();
+  const choose = await screen.findByRole("combobox", { name: s("team") });
+  expect(screen.getByText(s("requestOnly"))).toBeVisible();
+  const request = screen.getByRole("button", { name: s("requestTeam") });
+  expect(request).toBeEnabled();
+  expect(screen.queryByText(s("trend_available"))).not.toBeInTheDocument();
+  fireEvent.change(choose, { target: { value: "ops" } });
+  // 切换团队会卸载旧对话框，以免误用上一团队的金额或备注。重新查找当前按钮。
+  expect(screen.getByRole("button", { name: s("requestTeam") })).toBeDisabled();
+  expect(screen.getByText(s("raiseNoPlan"))).toBeVisible();
+  expect(api.poolHistory).not.toHaveBeenCalled();
+});
+
+/** 空周期内只有固定配置，未生效不得标作可分配金额。空历史不显示趋势图，测试结束后清理查询。 */
+it("keeps a future ceiling distinct from spendable balance", async () => {
+  api.poolHistory.mockResolvedValue({ trend: [] });
+  const s = mountTask(
+    "pools",
+    {
+      pools: [
+        {
+          team: "dev",
+          name: "Engineering",
+          mode: "fixed",
+          active: false,
+          count: 0,
+          assigned: 0,
+          available: 300,
+          fixed: 300,
+          base: 300,
+          extra: 0,
+          end,
+        },
+      ],
+    },
+    "zh-CN",
+  );
+  expect(await screen.findByText(s("fixedPending", { n: "$300" }))).toBeVisible();
+  expect(screen.queryByText(s("trend_available"))).not.toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByText(s("poolTrend"))).not.toBeInTheDocument());
 });

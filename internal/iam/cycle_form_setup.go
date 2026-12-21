@@ -15,6 +15,17 @@ type DraftApproval struct {
 
 // configureDraft 在新建或编辑的同一事务内完成可选的方案和流程关联。按动作分别检查授权与版本，任一步失败均撤销草稿。
 func configureDraft(s *xorm.Session, a *monthlyAccess, f *MonthlyForm, in MonthlyFormInput, now time.Time) error {
+	// 禁止旧客户端在自然月组织绕过月份约束，同时保留历史已发布单据的只读访问。
+	if a.Monthly && f.QuotaMonth == "" && (f.Linked || in.PlanID != "") {
+		return monthlyError("monthly_invalid", "quota_month")
+	}
+	if f.QuotaMonth != "" {
+		if err := bindCreditMonth(s, a, f, in, now); err != nil {
+			return err
+		}
+		in.PlanID = ""
+		in.DraftUntil = nil
+	}
 	if in.PlanID == "" && len(in.Approvals) == 0 && in.DraftUntil == nil {
 		return nil
 	}
@@ -25,7 +36,7 @@ func configureDraft(s *xorm.Session, a *monthlyAccess, f *MonthlyForm, in Monthl
 		if f.Linked || !a.covers("cycle.confirm", f) {
 			return monthlyError("monthly_forbidden", "cycle.confirm")
 		}
-		p, err := policyForStart(s, f.OrganizationID, in.PeriodStart, now)
+		p, err := policyForStart(s, f.OrganizationID, in.PeriodStart, now, in.PeriodEnd)
 		if err != nil {
 			return err
 		}
@@ -36,7 +47,7 @@ func configureDraft(s *xorm.Session, a *monthlyAccess, f *MonthlyForm, in Monthl
 		if !end.Equal(in.PeriodEnd) {
 			return monthlyError("monthly_cycle_mismatch", "period_end")
 		}
-		_, err = templateCommand(s, a, StudioCommand{Action: "bind", Org: f.OrganizationID, Form: f.ID, Version: f.Revision, Template: in.PlanID, Start: &in.PeriodStart, Until: in.DraftUntil}, now)
+		_, err = templateCommand(s, a, StudioCommand{Action: "bind", Org: f.OrganizationID, Form: f.ID, Version: f.Revision, Template: in.PlanID, Previous: in.BundleID, Start: &in.PeriodStart, End: &in.PeriodEnd, Until: in.DraftUntil}, now)
 		if err != nil {
 			return err
 		}
@@ -69,12 +80,9 @@ func configureDraft(s *xorm.Session, a *monthlyAccess, f *MonthlyForm, in Monthl
 	return writeAudit(s, Actor{Kind: "session", ID: a.UserID}, Audit{Action: "monthly.form.configure", ObjectType: "monthly_form", ObjectID: f.ID, Detail: map[string]any{"plan": in.PlanID, "approvals": in.Approvals, "organization_id": f.OrganizationID}})
 }
 
-// draftApprovalMatches 返回草稿所属的触发场景，防止把归档与发放混用或将部门提额误绑到表单。
+// draftApprovalMatches 用于保存草稿和组合模板。仅关联额度的表可指定个人提额和改选审批，团队提额按团队或组织设置。
 func draftApprovalMatches(kind string, linked bool) bool {
-	if !linked {
-		return kind == "archive"
-	}
-	return kind == "batch" || kind == "increase" || kind == "change"
+	return linked && (kind == "increase" || kind == "change")
 }
 
 // audienceScope 校验人员模板结构与编辑范围。空名单表示按团队动态选人，空团队表示组织范围，必须拥有相应写权限。
@@ -115,10 +123,10 @@ func saveAudience(s *xorm.Session, a *monthlyAccess, in StudioCommand) (string, 
 	if err != nil {
 		return "", err
 	}
-	if last.Version != in.Version {
+	if !presetVersionMatches(last, in.Version) {
 		return "", monthlyError("monthly_conflict", "version")
 	}
-	if ok {
+	if ok && !last.Archived {
 		if _, err = audienceScope(a, last.Spec); err != nil {
 			return "", err
 		}
@@ -133,6 +141,11 @@ func filterAudiences(s *xorm.Session, a *monthlyAccess, v *CycleStudioView) erro
 	seen := map[string]bool{}
 	keep := v.Templates[:0]
 	for _, t := range v.Templates {
+		// 只过滤输出副本。历史方案中的归档和批次关联不再随新草稿复制，也不要求收表人有流程管理权。
+		if b := t.Spec.Bundle; b != nil {
+			delete(b.Approvals, "archive")
+			delete(b.Approvals, "batch")
+		}
 		if t.Kind == "bundle" {
 			key := "bundle:" + t.Name
 			if seen[key] {
@@ -168,18 +181,26 @@ func filterAudiences(s *xorm.Session, a *monthlyAccess, v *CycleStudioView) erro
 	return nil
 }
 
-// workflowNames 仅查询当前组织、已可见完整流程节点中的姓名。抄送摘要在上游已移除节点，禁止返回通讯录、邮箱或其他流程参与者。
+// workflowMember 限定被查询账号在本组织内。预览姓名与失效诊断共用该条件，不能借模板探测外部账号的状态。
+const workflowMember = `(EXISTS(SELECT 1 FROM organization_members m WHERE m.organization_id=? AND m.user_id=u.id) OR EXISTS(SELECT 1 FROM team_members m JOIN teams t ON m.team_id=t.id WHERE m.user_id=u.id AND t.organization_id=? AND t.status=?))`
+
+// workflowNames 仅查询当前组织、已可见流程节点中的在职姓名。传入已授权单据或预览路径，返回姓名表或查询错误。
+// 失败诊断同样不返回跨组织或停用账号的姓名，也不查询邮箱。
 func workflowNames(s *xorm.Session, org string, tickets []CycleTicket) (map[string]string, error) {
 	ids := map[string]bool{}
 	for _, t := range tickets {
 		for _, step := range t.Payload.Steps {
-			for _, list := range [][]string{step.Reviewers, step.CC} {
-				for _, id := range list {
-					ids[id] = true
-				}
+			for _, id := range step.Reviewers {
+				ids[id] = true
 			}
 		}
 	}
+	return workflowUserNames(s, org, ids)
+}
+
+// workflowUserNames 按已获准查看的审批人集合查询本组织有效姓名。输入当前事务、组织及去重编号，
+// 返回部分可见的姓名映射和数据库错误。空集合不查库，停用或已离开组织的人员保留空位。
+func workflowUserNames(s *xorm.Session, org string, ids map[string]bool) (map[string]string, error) {
 	out := map[string]string{}
 	if len(ids) == 0 {
 		return out, nil
@@ -189,7 +210,7 @@ func workflowNames(s *xorm.Session, org string, tickets []CycleTicket) (map[stri
 		users = append(users, id)
 	}
 	var rows []User
-	if err := s.Table("users").Alias("u").Select("u.id,u.name").In("u.id", users).Where("u.status=? AND (EXISTS(SELECT 1 FROM organization_members m WHERE m.organization_id=? AND m.user_id=u.id) OR EXISTS(SELECT 1 FROM team_members m JOIN teams t ON m.team_id=t.id WHERE m.user_id=u.id AND t.organization_id=? AND t.status=?))", StatusActive, org, org, StatusActive).Find(&rows); err != nil {
+	if err := s.Table("users").Alias("u").Select("u.id,u.name").In("u.id", users).Where("u.status=? AND "+workflowMember, StatusActive, org, org, StatusActive).Find(&rows); err != nil {
 		return nil, err
 	}
 	for _, r := range rows {

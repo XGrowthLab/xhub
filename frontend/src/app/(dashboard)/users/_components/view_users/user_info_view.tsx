@@ -1,3 +1,4 @@
+import { MemberPlans } from "@/components/monthly_forms/MemberPlans";
 import { DateCell } from "@/components/shared/table_cells/date_cell";
 import React, { useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -52,12 +53,13 @@ interface UserInfoViewProps {
   startInEditMode?: boolean;
 }
 
-/** Team info used for display in user detail view */
+/** 用户详情的团队归属。组织标识缺失时可显示名称，但不能用名称代替授权范围。 */
 interface TeamDisplayInfo {
   team_id: string;
   team_alias: string | null;
   user_role?: string | null;
   organization_alias?: string | null;
+  organization_id?: string | null;
 }
 
 const accountRoleLabel = (role: string | null | undefined): string => {
@@ -97,6 +99,7 @@ const organizationNames = async (accessToken: string): Promise<Map<string, strin
   return names;
 };
 
+/** 由会话和用户接口提供的团队列表补全组织标识，供详情页按团队核对方案入口。查询失败保留团队名，组织保持未知。 */
 const resolveInfoTeams = async (accessToken: string, infoTeams: unknown): Promise<TeamDisplayInfo[]> => {
   if (!Array.isArray(infoTeams) || infoTeams.length === 0) return [];
   return Promise.all(
@@ -106,6 +109,7 @@ const resolveInfoTeams = async (accessToken: string, infoTeams: unknown): Promis
           const teamData = await teamInfoCall(accessToken, item);
           return {
             team_id: item,
+            organization_id: teamData?.team_info?.organization_id ?? teamData?.organization_id ?? null,
             team_alias: teamData?.team_info?.team_alias || teamData?.team_alias || null,
             user_role: null,
             organization_alias: null,
@@ -117,6 +121,7 @@ const resolveInfoTeams = async (accessToken: string, infoTeams: unknown): Promis
       const team = item as Record<string, any>;
       return {
         team_id: String(team.team_id ?? ""),
+        organization_id: team.organization_id ?? null,
         team_alias: team.team_alias ?? null,
         user_role: team.user_role ?? null,
         organization_alias: team.organization_alias ?? null,
@@ -125,8 +130,7 @@ const resolveInfoTeams = async (accessToken: string, infoTeams: unknown): Promis
   );
 };
 
-// The user-info payload often carries an empty teams list. The team list for
-// this account is the membership, including which organization owns the team.
+/** 读取指定用户所属团队与组织。会话的团队目录是首选，接口不可用时用用户信息中的已知归属，绝不根据同名团队猜测组织。 */
 const loadUserTeams = async (accessToken: string, userId: string, infoTeams: unknown): Promise<TeamDisplayInfo[]> => {
   try {
     const rows = asTeamRows(await teamListCall(accessToken, null, userId));
@@ -134,6 +138,7 @@ const loadUserTeams = async (accessToken: string, userId: string, infoTeams: unk
       const orgs = await organizationNames(accessToken);
       return rows.map((team) => ({
         team_id: team.team_id,
+        organization_id: team.organization_id ?? null,
         team_alias: team.team_alias || team.team_id,
         user_role: team.user_role ?? null,
         organization_alias: orgs.get(team.organization_id) ?? team.organization_alias ?? null,
@@ -378,6 +383,7 @@ export default function UserInfoView({
     ? t(teamDetails.length === 0 ? "pages.users.unlimited" : "quotaGuide.blank")
     : `$${formatNumberWithCommas(userData.max_budget, 2)}`;
 
+  const spendingCaption = userData.max_budget == null ? budgetLabel : t("pages.users.spendOf", { limit: budgetLabel });
   const personalModels = userData.models?.length ? (
     <div className="flex flex-wrap gap-2">
       {userData.models.map((model) => (
@@ -451,8 +457,9 @@ export default function UserInfoView({
             <DirectoryPanel title={t("pages.users.spendUsd")}>
               <p className="text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{"$" + formatNumberWithCommas(userData.spend || 0, 2)}</p>
               <p className="mt-1 text-sm text-muted-foreground">
-                {userData.max_budget == null ? budgetLabel : t("pages.users.spendOf", { limit: budgetLabel })}
+                {userData.monthly_credits ? t("monthlyForms.studio.credits.monthly") : spendingCaption}
               </p>
+              <MemberPlans token={accessToken} key={userId} user={userId} teams={teamDetails} />
             </DirectoryPanel>
             <DirectoryPanel title={t("pages.users.personalModels")}>{personalModels}</DirectoryPanel>
 
@@ -512,14 +519,42 @@ export default function UserInfoView({
             </DirectoryPanel>
 
             <DirectoryPanel title={t("directoryForm.limits")}>
-              <DirectoryFacts fields={[
-                { label: t("pages.users.maxBudget"), value: userData.max_budget == null ? budgetLabel : "$" + formatNumberWithCommas(userData.max_budget, 4) },
-                { label: t("userBudgetReset.label"), value: budgetReset },
-                { label: t("Requests per minute Limit (RPM)"), value: userData.rpm_limit ?? t("quotaGuide.rateBlank") },
-                { label: t("Tokens per minute Limit (TPM)"), value: userData.tpm_limit ?? t("quotaGuide.rateBlank") },
-              ]} />
-              {userData.budget_reset_at && (
-                <p className="mt-3 text-xs text-muted-foreground">{t("userBudgetReset.next", { date: new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short" }).format(new Date(userData.budget_reset_at)) })}</p>
+              <DirectoryFacts
+                fields={[
+                  ...(userData.monthly_credits
+                    ? [
+                        {
+                          label: t("monthlyForms.studio.credits.budgetMode"),
+                          value: t("monthlyForms.studio.credits.monthlyAccount"),
+                        },
+                      ]
+                    : [
+                        {
+                          label: t("pages.users.maxBudget"),
+                          value:
+                            userData.max_budget == null
+                              ? budgetLabel
+                              : "$" + formatNumberWithCommas(userData.max_budget, 4),
+                        },
+                        { label: t("userBudgetReset.label"), value: budgetReset },
+                      ]),
+                  {
+                    label: t("Requests per minute Limit (RPM)"),
+                    value: userData.rpm_limit ?? t("quotaGuide.rateBlank"),
+                  },
+                  { label: t("Tokens per minute Limit (TPM)"), value: userData.tpm_limit ?? t("quotaGuide.rateBlank") },
+                ]}
+              />
+              {!userData.monthly_credits && userData.budget_reset_at && (
+                <p className="mt-3 text-xs text-muted-foreground">
+                  {t("userBudgetReset.next", {
+                    date: new Intl.DateTimeFormat("sv-SE", {
+                      timeZone: "Asia/Shanghai",
+                      dateStyle: "short",
+                      timeStyle: "short",
+                    }).format(new Date(userData.budget_reset_at)),
+                  })}
+                </p>
               )}
             </DirectoryPanel>
 

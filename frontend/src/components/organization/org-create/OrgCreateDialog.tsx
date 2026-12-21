@@ -35,7 +35,7 @@ interface OrgCreateDialogProps {
 }
 
 /** 组织创建弹窗：接收打开状态、会话及可选创建接口，返回表单；校验后提交固定预算周期、模型上限和元数据。
- * 管理页面调用，成功清空并关闭，失败保留用户输入，取消不写数据。 */
+ * 管理页面调用，成功后刷新组织列表和本会话的权限范围、清空表单并关闭，失败保留用户输入，取消不写数据。 */
 export const OrgCreateDialog = ({
   open,
   onOpenChange,
@@ -55,7 +55,10 @@ export const OrgCreateDialog = ({
     mutationFn: (body: OrgCreateBody) => createOrganization(body),
     onSuccess: () => {
       toast.success(t("Organization created successfully"));
-      queryClient.invalidateQueries({ queryKey: organizationKeys.all });
+      void queryClient.invalidateQueries({ queryKey: organizationKeys.all });
+      // 刚建的组织还不在本会话的导航和授权范围里，立即刷新，避免详情入口和权限页短暂指向旧组织。
+      void queryClient.invalidateQueries({ queryKey: ["quota-navigation", accessToken] });
+      void queryClient.invalidateQueries({ queryKey: ["monthly-context", accessToken] });
       closeAndReset();
     },
     onError: (error: unknown) =>

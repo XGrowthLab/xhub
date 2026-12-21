@@ -13,6 +13,7 @@ type BudgetCycleOverride struct {
 type BudgetCycleInput struct {
 	// 手工期次只接收一段绝对时间，名单和金额由已发布的关联表单提供。
 	AddWindow       bool                  `json:"add_window,omitempty"`
+	ReplaceEnd      *time.Time            `json:"replace_end,omitempty"`
 	ReplaceStart    *time.Time            `json:"replace_start,omitempty"`
 	ManualStart     *time.Time            `json:"manual_start,omitempty"`
 	ManualEnd       *time.Time            `json:"manual_end,omitempty"`
@@ -58,9 +59,11 @@ type budgetCycleEnrollment struct {
 // TableName 返回唯一成员托管表名，供xorm读取和写入使用，无副作用。
 func (budgetCycleEnrollment) TableName() string { return "budget_cycle_enrollments" }
 
-// BudgetCyclePeriod 保存不可变的人员、归属和起止快照；金额调整另有追加记录，Spend由原始账单时间汇总。
+// BudgetCyclePeriod 保存不可变的人员、归属和起止快照；金额调整另有追加记录，Spend 按账单的实际分摊汇总，Automatic 区分同期历史手工单。
 // Status为active/blocked/closed/stopped；CanAdjust由实时既有个人预算权限计算，不是持久授权。
 type BudgetCyclePeriod struct {
+	CreditRef        string    `xorm:"'credit_ref'" json:"-"` // 方案编号或直发流水，空值保留旧期次分组。
+	Automatic        bool      `xorm:"'automatic'" json:"automatic,omitempty"`
 	ID               string    `xorm:"pk 'id'" json:"id"`
 	OrganizationID   string    `xorm:"'organization_id'" json:"organization_id"`
 	UserID           string    `xorm:"'user_id'" json:"user_id"`

@@ -5,10 +5,12 @@ import (
 	"time"
 )
 
-// MonthlyError 提供稳定的错误码和字段，供月度填报 HTTP 层翻译；Message 只描述诊断，不包含账号或表单正文。
+// MonthlyError 通过稳定的错误码和字段供上层处理。仅在有权预览或提交申请时附带路径诊断，
+// 不把姓名、流程名称写入通用序列化或错误日志，由月度 HTTP 接口显式输出给申请人。
 type MonthlyError struct {
-	Code  string `json:"code"`
-	Field string `json:"field,omitempty"`
+	ReviewPath *ReviewPathProblems `json:"-"`
+	Code       string              `json:"code"`
+	Field      string              `json:"field,omitempty"`
 }
 
 // Error 实现 error 接口；返回机器可识别的错误码和字段，供日志和上层错误映射，无副作用。
@@ -33,6 +35,8 @@ type MonthlyGrant struct {
 
 // MonthlyFormInput 是新建或修改草稿的完整输入；所有时间为绝对时刻，Timezone 用于解释展示月份。
 type MonthlyFormInput struct {
+	QuotaMonth      string                   `json:"quota_month,omitempty"` // 选择自然月后由服务端计算实际发放和到期时间。
+	BundleID        string                   `json:"bundle_id,omitempty"`   // 仅复用时传入，验证选项快照来源，不在已发布表单建立依赖。
 	PlanID          string                   `json:"plan_id,omitempty"`
 	DraftUntil      *time.Time               `json:"draft_until,omitempty"`
 	Approvals       map[string]DraftApproval `json:"approvals,omitempty"`
@@ -60,6 +64,9 @@ type MonthlyClash struct {
 	Form   string `json:"form,omitempty"`
 }
 type MonthlyForm struct {
+	QuotaMonth       string          `xorm:"'quota_month'" json:"quota_month,omitempty"`
+	AutoPublisher    string          `xorm:"'auto_publisher'" json:"-"`
+	Automatic        bool            `xorm:"-" json:"automatic,omitempty"`
 	Preview          []MonthlyMember `xorm:"-" json:"preview,omitempty"`
 	Clashes          []MonthlyClash  `xorm:"-" json:"clashes,omitempty"`
 	Studio           bool            `json:"studio"`
@@ -164,6 +171,7 @@ type MonthlyMember struct {
 
 // MonthlyOrganizationContext 提供组织入口和按动作绑定的权限范围，供页面裁剪按钮与候选项。
 type MonthlyOrganizationContext struct {
+	MonthlyCredits bool            `json:"monthly_credits,omitempty"` // 来自本组织的实际账务模式，供页面区分旧排期与自然月。
 	ID             string          `json:"id"`
 	Name           string          `json:"name"`
 	Permissions    []MonthlyGrant  `json:"permissions"`
@@ -177,7 +185,7 @@ type MonthlyContext struct {
 	Organizations []MonthlyOrganizationContext `json:"organizations"`
 }
 
-// MonthlyExportRow 是导出快照的一行，身份和答卷沿用发布时快照，用量按调用时归属统计。
+// MonthlyExportRow 是导出快照的一行，身份和答卷沿用发布时快照，自然月用量按扣款来源统计，历史报表保留调用时归属。
 type MonthlyExportRow struct {
 	Change        string         `json:"change,omitempty"`
 	OriginalLabel string         `json:"original_label,omitempty"`

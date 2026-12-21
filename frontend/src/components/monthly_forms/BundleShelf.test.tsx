@@ -1,8 +1,10 @@
 import { it, expect } from "vitest";
+import { translate } from "@/i18n/translate";
 import { followingMonth, overlapsWindow } from "../budget_cycles/ManualCycle";
 import {
   calendarRanges,
   selectWindow,
+  windowKey,
   latestTemplates,
   currentFlows,
   outcomeCounts,
@@ -35,6 +37,11 @@ it("选择指定期次时不隐式改选其他期次", () => {
   expect(selectWindow(periods, mar)).toBeUndefined();
   expect(selectWindow(periods, "2028-02-01T08:00:00+08:00")).toEqual({ next: feb, end: mar });
   expect(calendarRanges()).toEqual([]);
+  const nested = [...periods, { start: jan, end: mar }];
+  expect(selectWindow(nested, jan)).toBeUndefined();
+  expect(selectWindow(nested, windowKey(jan, mar))).toEqual({ next: jan, end: mar });
+  expect(selectWindow(nested, windowKey(jan, mar) + "|bad")).toBeUndefined();
+  expect(overlapsWindow({ manual_start: jan, manual_end: feb } as BudgetCycleInput, nested, periods[0])).toBe(true);
 });
 
 /** 验证周期新增时月末建议日期与交叉区间边界，模拟修改原起点。纯函数无持久化。 */
@@ -42,12 +49,12 @@ it("允许首尾相接，排除被修改的旧区间", () => {
   expect(followingMonth("2028-01-31T08:30:00")).toBe("2028-02-29T08:30:00");
   expect(followingMonth("")).toBe("");
   const input = { manual_start: jan, manual_end: feb } as BudgetCycleInput;
-  expect(overlapsWindow(input, periods, "")).toBe(true);
-  expect(overlapsWindow(input, periods, jan)).toBe(false);
-  expect(overlapsWindow(null, periods, "")).toBe(false);
+  expect(overlapsWindow(input, periods)).toBe(true);
+  expect(overlapsWindow(input, periods, periods[0])).toBe(false);
+  expect(overlapsWindow(null, periods)).toBe(false);
 });
 
-/** 组合模板只读快照，经多个草稿复用后互不覆盖，保留用户原文、零额度和北京时间。无数据库操作。 */
+/** 组合模板只读快照，经多个草稿复用后互不覆盖，保留用户原文和零额度，不复制旧日期。无数据库操作。 */
 it("方案转换生成独立的表单选项和名单", () => {
   const b: Bundle = {
     title: "研发 Plan",
@@ -67,7 +74,9 @@ it("方案转换生成独立的表单选项和名单", () => {
   expect(b.user_ids).toEqual(["a"]);
   expect(b.options[0].label).toBe("Choice C");
   expect(copyBundle({ ...b, user_ids: undefined }).user_ids).toEqual([]);
-  expect(draft.opens_at).toContain("08:00");
+  expect(draft).not.toHaveProperty("opens_at");
+  expect(draft).not.toHaveProperty("closes_at");
+  expect(draft).not.toHaveProperty("period_start");
   expect(draft.options[0].amount_usd).toEqual(0);
 });
 
@@ -130,6 +139,11 @@ it("部门上限不混入其他期次或待确认成员", () => {
     sources: [row, { ...row, ...periods[1] }, { ...row, count: 0, pending: 1 }, { ...row, amount: undefined }],
   } as Workspace["pools"][number];
   expect(formContributions(pool)).toEqual([row]);
+  const overlapping = { ...row, start: jan, end: mar, active: true };
+  expect(formContributions({ ...pool, sources: [overlapping, { ...row, active: false }, row] })).toEqual([
+    overlapping,
+    row,
+  ]);
   expect(formContributions({ ...pool, sources: undefined })).toEqual([]);
 });
 
@@ -162,4 +176,12 @@ it("汇总表单并区分零额度、已达上限与无限额", () => {
   expect(capacityState({ ...p, available: -1 })).toBe("shortPool");
   expect(capacityState({ ...p, limit: null })).toBe("");
   expect(poolFormRows([])).toEqual([]);
+});
+
+/** 额度池超出上限时使用界面词条显示实际差额；与提交失败的错误码分开。中英文断言使用纯函数，无外部数据。 */
+it("translates a negative pool remainder in both languages", () => {
+  const key =
+    "monthlyForms.studio." + capacityState({ active: true, limit: 15, available: -5 } as Workspace["pools"][number]);
+  expect(translate("zh-CN", key, { n: "$5" })).toContain("超出团队上限 $5");
+  expect(translate("en", key, { n: "$5" })).toContain("Overallocated by $5");
 });

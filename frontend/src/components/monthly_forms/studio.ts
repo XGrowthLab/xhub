@@ -5,12 +5,16 @@ export type Step = {
   name: string;
   mode: string;
   lead: boolean;
+  org_admin?: boolean;
   reviewers: string[];
-  cc: string[];
-  notify: string;
-  threshold: number;
-  reimbursement: boolean;
 };
+/** 将节点的互斥角色映射到编辑器来源选项。传入已保存或编辑中的节点，返回组织、团队或指定人员。
+ * 历史模板可能没有组织标记，不回写模板；冲突配置留给后端拒绝，不能把动态角色当作固定人员。 */
+export function reviewerKind(step: Pick<Step, "org_admin" | "lead">) {
+  if (step.org_admin) return "org";
+  if (step.lead) return "team";
+  return "named";
+}
 /** 保存方案只存配置，不携带员工答卷、已生效金额及审批单。复用后向草稿接口重新验证权限。 */
 export type Bundle = Pick<
   MonthlyForm,
@@ -41,6 +45,7 @@ export type Template = {
   };
 };
 export type Dispatch = {
+  automatic?: boolean;
   whole?: boolean;
   partial?: boolean;
   auto_default?: boolean;
@@ -71,6 +76,7 @@ export type Dispatch = {
   approval: boolean;
 };
 export type Ticket = {
+  warning?: import("./credit").CreditNotice;
   requester?: string;
   start?: string;
   people?: Record<string, string>;
@@ -88,10 +94,10 @@ export type Ticket = {
   created_at: string;
   end: string;
   mine: boolean;
-  copied: boolean;
   can_vote: boolean;
   can_manage: boolean;
   payload: {
+    monthly?: boolean;
     size?: number;
     title?: string;
     template_name: string;
@@ -118,7 +124,11 @@ export type Ticket = {
   };
 };
 export type Workspace = {
+  wallet?: import("./credit").Wallet;
+  can_activate?: boolean;
+  balance?: { count: number; available: number; first_end?: string; first_amount: number };
   resources?: { team: string; name: string; models: string[] }[];
+  presets?: ScheduleRange[];
   windows?: ScheduleRange[];
   next?: string;
   end?: string;
@@ -137,9 +147,12 @@ export type Workspace = {
     detail: string;
     reason: string;
   }[];
+  // 单独有提额权的团队不会出现在额度快照中，申请入口只需要名称和不可申请的原因。
+  pool_requests?: { team: string; name: string; request_block: string }[];
   pool_options?: Workspace["pools"];
   pools: {
     sources?: Array<{
+      active?: boolean;
       form: string;
       title: string;
       start: string;
@@ -150,6 +163,7 @@ export type Workspace = {
       amount?: number;
       assigned: number;
       spent: number;
+      shared?: boolean;
     }>;
     mode?: string;
     version?: number;
@@ -182,8 +196,7 @@ export type RouteInfo = {
     mode: string;
     reviewers: number;
     approver_names?: string[];
-    cc_names?: string[];
-    notify?: string;
+    self?: boolean;
   }[];
 };
 export type Operations = {
@@ -208,17 +221,16 @@ export function reviewAmount(ticket: Ticket, part: string) {
   return Number.isFinite(value) && value > 0 && value <= ticket.payload.delta ? value : null;
 }
 
-/** 根据有权查看的成员表显示审批人和抄送人。未返回的成员只显示调用方提供的占位名，不用节点名或用户编号代替。 */
+/** 根据有权查看的成员表显示审批人。未返回的成员只显示调用方提供的占位名，不用节点名或用户编号代替。 */
 export function reviewerNames(org: MonthlyOrganization, ids: string[], fallback: string) {
   const people = new Map(org.members?.map((m) => [m.id, m.name]));
   return ids.map((id) => people.get(id) || fallback).join(" · ");
 }
 
-/** 从服务端可见单据中选入口。待投票优先，申请和抄送只在自己的范围内排队，空收件箱保留角色入口。 */
+/** 从服务端可见单据中选入口。待投票优先，本人未办结的申请其次，空收件箱保留角色入口。 */
 export function inboxStart(tickets: Ticket[], reviewer: boolean) {
   if (tickets.some((t) => t.can_vote)) return "vote";
   if (tickets.some((t) => t.mine && (t.state === "pending" || t.state === "failed"))) return "mine";
-  if (tickets.length && tickets.every((t) => t.copied && !t.payload.steps?.length)) return "cc";
   if (!tickets.length && reviewer) return "vote";
   return tickets.length && tickets.every((t) => t.mine) ? "mine" : "total";
 }
@@ -240,7 +252,7 @@ export function useStudioText() {
   return {
     locale,
     s: (key: string, params?: Record<string, string | number>) => t("monthlyForms.studio." + key, params),
-    date: (v?: string) => (v ? formatMonthlyDate(v, locale, "Asia/Shanghai") : "—"),
+    date: (v?: string) => (v ? formatMonthlyDate(v, locale, "Asia/Shanghai", new Date(v).getUTCSeconds() > 0) : "—"),
     money: (n: number) =>
       new Intl.NumberFormat(locale, {
         style: "currency",
@@ -255,12 +267,11 @@ export function useStudioText() {
 export function covers(org: MonthlyOrganization, action: string, team = "") {
   return org.grants?.some((g) => g.action === action && (!g.team_ids.length || g.team_ids.includes(team))) ?? false;
 }
-/** 按当前状态选择唯一操作。单独归档走审批时，禁止从界面绕过审批。 */
+/** 根据发放行返回历史表可执行的操作。自动表没有手工操作，也不能再发起批次审批。 */
 export function rowOperation(row: Dispatch) {
+  if (row.automatic) return "";
   if (row.state === "warning" && row.verify && !row.approval) return "verify";
-  if (row.batch_review === "pending" || row.batch_review === "failed") return "";
-  if (row.batch_review === "required" && row.confirm && ["waiting", "ready", "failed"].includes(row.state))
-    return "submitBatch";
+  if (row.batch_review && row.batch_review !== "approved") return "";
   if (row.confirm && ["ready", "waiting"].includes(row.state)) return "confirm";
   if (row.confirm && row.state === "failed") return "retry";
   return "";
@@ -268,7 +279,7 @@ export function rowOperation(row: Dispatch) {
 /** 返回筛选内允许提交的令牌，旧预检、未勾选、跨周期或不同动作的行均不纳入。 */
 export function tokensFor(rows: Dispatch[], picked: string[], operation: string) {
   const chosen = rows.filter((r) => picked.includes(r.token) && operation && rowOperation(r) === operation);
-  if (new Set(chosen.map((r) => r.start)).size > 1 || chosen.length > 1000) return [];
+  if (new Set(chosen.map((r) => windowKey(r.start, r.end))).size > 1 || chosen.length > 1000) return [];
   return chosen.map((r) => r.token);
 }
 /** 定位不可变版本，改名生成新模板，原名保存仅允许从当前最新版本递增。 */
@@ -284,11 +295,22 @@ export const hint = "text-sm leading-6 text-muted-foreground";
 export function calendarRanges(space?: Workspace): ScheduleRange[] {
   return space?.windows ?? (space?.next && space.end ? [{ start: space.next, end: space.end }] : []);
 }
-/** 选择已保存的时间。多期必须显式选择，已失效的期次不能静默回退到另一日期。 */
+/** 用完整起止时间标识下拉选项和草稿来源。历史记录无截止值时仅保留起点，不解析或更改原时区。 */
+export function windowKey(start: string, end?: string) {
+  return end ? start + "|" + end : start;
+}
+/** 依起止匹配已保存区间，等价时区允许复用。旧链接只给起点时须唯一命中，失效和歧义均留空请用户重选。 */
 export function selectWindow(list: ScheduleRange[], chosen: string) {
-  const fallback = list.length === 1 ? list[0] : undefined;
-  const hit = chosen ? list.find((w) => Date.parse(w.start) === Date.parse(chosen)) : fallback;
-  return hit ? { next: hit.start, end: hit.end } : undefined;
+  const parts = chosen.split("|");
+  if (parts.length > 2) return;
+  const matches = chosen
+    ? list.filter(
+        (w) =>
+          Date.parse(w.start) === Date.parse(parts[0]) &&
+          (parts.length === 1 || Date.parse(parts[1]) === Date.parse(w.end)),
+      )
+    : list;
+  return matches.length === 1 ? { next: matches[0].start, end: matches[0].end } : undefined;
 }
 /** 模板按名称取最新修订，原始列表仍用于查找历史关联与并发检测。 */
 export function latestTemplates(list: Template[], kind: string) {

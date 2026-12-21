@@ -2,7 +2,6 @@ package iam
 
 import (
 	"strings"
-	"time"
 	"xorm.io/xorm"
 )
 
@@ -22,8 +21,9 @@ func bundleScope(s *xorm.Session, a *monthlyAccess, b *MonthlyFormInput) error {
 	return validateMonthlyAudience(s, f)
 }
 
-// saveBundle 在工作区写锁内保存组合方案，校验选项版本、时间、名单和审批触发类型。保存方案不会创建草稿、登记门禁或发放额度。
-func saveBundle(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time.Time) (string, error) {
+// saveBundle 在工作区写锁内保存可复用选项、名单与审批。调用方传入操作者及模板命令，返回新版本标识或权限、字段冲突。
+// 普通收集时间仅用于兼容表单结构校验，模板不查询执行日历。正式草稿建立时重新校验当次的真实日期。
+func saveBundle(s *xorm.Session, a *monthlyAccess, in StudioCommand) (string, error) {
 	b := in.Spec.Bundle
 	name := strings.TrimSpace(in.Name)
 	if !quotaText(name, 80, true) {
@@ -33,23 +33,20 @@ func saveBundle(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time.Ti
 		return "", err
 	}
 	if b.PlanID != "" {
-		p, err := policyForStart(s, a.OrganizationID, b.PeriodStart, now)
-		if err != nil {
-			return "", err
-		}
-		end, err := plannedCycleEnd(p)
-		if err != nil {
-			return "", err
-		}
-		if !end.Equal(b.PeriodEnd) || (b.DraftUntil != nil && (b.DraftUntil.Before(b.PeriodStart) || b.DraftUntil.After(end))) {
-			return "", monthlyError("monthly_cycle_mismatch", "period_end")
-		}
+		// 按期方案的个人改选期限只属于当次发布，不继承前次失效时间。
+		b.DraftUntil = nil
 		var plan CycleTemplate
 		if ok, er := s.Where("org=? AND id=? AND kind='plan'", a.OrganizationID, b.PlanID).Get(&plan); er != nil {
 			return "", er
 		} else if !ok {
 			return "", monthlyError("monthly_not_found", "template")
 		}
+		if plan.Archived {
+			if err := allowSavedOptions(s, a, plan, b.BundleID); err != nil {
+				return "", err
+			}
+		}
+		b.BundleID = ""
 		b.Options, b.DefaultOptionID = plan.Spec.Options, plan.Spec.Default
 	} else if b.DraftUntil != nil {
 		return "", monthlyError("monthly_invalid", "template")

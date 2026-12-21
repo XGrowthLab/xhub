@@ -167,38 +167,42 @@ export const OrgSettingsForm = ({
           </FormField>
         </DirectoryFormSection>
         <DirectoryFormSection section="limits">
-          <p className="text-sm text-muted-foreground">
-            {t(canEditLimits ? "organizationBudget.periodHint" : "organizationBudget.readOnly")}
-          </p>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <FormField control={form.control} name="max_budget" label={t("Max Budget (USD)")}>
-              {({ ref, ...field }) => (
-                <Input {...field} ref={ref} disabled={!canEditLimits} type="number" step="any" min={0} />
-              )}
-            </FormField>
+          {!org.monthly_credits && (
+            <>
+              <p className="text-sm text-muted-foreground">
+                {t(canEditLimits ? "organizationBudget.periodHint" : "organizationBudget.readOnly")}
+              </p>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <FormField control={form.control} name="max_budget" label={t("Max Budget (USD)")}>
+                  {({ ref, ...field }) => (
+                    <Input {...field} ref={ref} disabled={!canEditLimits} type="number" step="any" min={0} />
+                  )}
+                </FormField>
 
-            <FormField control={form.control} name="budget_duration" label={t("Reset Budget")}>
-              {({ id, value, onChange, "aria-invalid": ariaInvalid, "aria-describedby": ariaDescribedBy }) => (
-                <Select
-                  items={BUDGET_DURATION_OPTIONS}
-                  disabled={!canEditLimits}
-                  value={value === "" ? NO_RESET : value}
-                  onValueChange={(selected) => onChange(selected === NO_RESET ? "" : selected)}
-                >
-                  <SelectTrigger id={id} aria-invalid={ariaInvalid} aria-describedby={ariaDescribedBy}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {BUDGET_DURATION_OPTIONS.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              )}
-            </FormField>
-          </div>
+                <FormField control={form.control} name="budget_duration" label={t("Reset Budget")}>
+                  {({ id, value, onChange, "aria-invalid": ariaInvalid, "aria-describedby": ariaDescribedBy }) => (
+                    <Select
+                      items={BUDGET_DURATION_OPTIONS}
+                      disabled={!canEditLimits}
+                      value={value === "" ? NO_RESET : value}
+                      onValueChange={(selected) => onChange(selected === NO_RESET ? "" : selected)}
+                    >
+                      <SelectTrigger id={id} aria-invalid={ariaInvalid} aria-describedby={ariaDescribedBy}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {BUDGET_DURATION_OPTIONS.map((option) => (
+                          <SelectItem key={option.value} value={option.value}>
+                            {option.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
+                </FormField>
+              </div>
+            </>
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField control={form.control} name="tpm_limit" label={t("Tokens per minute Limit (TPM)")}>
               {({ ref, ...field }) => (

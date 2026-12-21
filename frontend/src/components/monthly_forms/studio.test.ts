@@ -1,11 +1,12 @@
 import { describe, it, expect } from "vitest";
-import { collectionWindow, makeFormDraft } from "./formState";
+import { initializeCollection, collectionWindow, makeFormDraft } from "./formState";
 import {
   awaitingVotes,
   inboxStart,
   canChooseIncrease,
   reviewAmount,
   reviewerNames,
+  reviewerKind,
   type Ticket,
   covers,
   rowOperation,
@@ -16,7 +17,7 @@ import {
 } from "./studio";
 import { changedSteps } from "./FlowDifference";
 
-import { libraryPage, previewSteps } from "./TemplateLibrary";
+import { libraryPage } from "./TemplateLibrary";
 import { answerDelta, issueReason, byBatch, segment, grantSource, originalChoice } from "./DispatchBoard";
 import { rosterFor, answerSource, collectionState, responsesBySource } from "./CollectionRoster";
 import { grantForms, windowLabel } from "./StudioPanel";
@@ -25,16 +26,16 @@ import type { Operations } from "./studio";
 import type { MonthlyOrganization } from "./types";
 
 describe("cycle studio", () => {
-  /** 验证收件箱的首屏选择只依据后台授权的单据，自己的申请、抄送均不能伪装成待审批。数据全部为内存快照。 */
-  it("prioritizes actual votes then active requests and distinguishes read-only copies", () => {
+  /** 验证收件箱的首屏选择只依据后台授权的单据，自己的申请和已处理记录不能伪装成待审批。数据全部为内存快照。 */
+  it("prioritizes actual votes then active requests and keeps completed reviews separate", () => {
     const own = { state: "pending", mine: true, payload: {} } as Ticket;
-    const copy = { copied: true, payload: {} } as Ticket;
+    const past = { state: "applied", payload: {} } as Ticket;
     expect(inboxStart([], false)).toBe("total");
     expect(inboxStart([], true)).toBe("vote");
-    expect(inboxStart([copy], false)).toBe("cc");
-    expect(inboxStart([copy, own], true)).toBe("mine");
-    expect(inboxStart([copy, own, { ...copy, can_vote: true }], true)).toBe("vote");
-    expect(inboxStart([{ ...copy, copied: false }], true)).toBe("total");
+    expect(inboxStart([past], false)).toBe("total");
+    expect(inboxStart([past, own], true)).toBe("mine");
+    expect(inboxStart([past, own, { ...past, can_vote: true }], true)).toBe("vote");
+    expect(inboxStart([past], true)).toBe("total");
   });
   /** 构造会签代投和或签拒绝，验证按授权主体扣减已表决人员，改派、前一节点不影响当前待处理人。无需数据库清理。 */
   it("does not ask a principal who voted by proxy or declined to act twice", () => {
@@ -71,7 +72,7 @@ describe("cycle studio", () => {
     expect(issueReason("cycle_waiting")).toBe("why_cycle_waiting");
     expect(issueReason("raw log")).toBe("why_failure");
   });
-  /** 第一票同意前方可选择提额金额。只读抄送人、改选审批和后续会签人均不可改额，不写后台。 */
+  /** 第一票同意前方可选择提额金额。未获投票权的人、改选审批和后续会签人均不可改额，不写后台。 */
   it("locks partial increases on the first approval", () => {
     const draft = { kind: "increase", can_vote: true, payload: {} } as Ticket;
     expect(canChooseIncrease(draft)).toBe(true);
@@ -84,26 +85,22 @@ describe("cycle studio", () => {
       }),
     ).toBe(false);
   });
-  /** 比较审批路径的增删与条件变化。输入固定配置，切换预览不修改原审批快照。 */
-  it("flags reviewer, threshold, CC and step changes", () => {
+  /** 比较审批路径的增删、顺序与人员变化。输入固定配置，切换预览不修改原审批快照。 */
+  it("flags reviewer, name and step changes", () => {
     const first = {
       mode: "all",
       name: "First",
       reviewers: ["1", "2"],
-      cc: [],
-      notify: "enter",
-      threshold: 0,
       lead: false,
-      reimbursement: false,
     };
     expect(changedSteps([first], [{ ...first }])).toEqual([]);
     expect(changedSteps([first, first], [first])).toEqual([1]);
-    expect(changedSteps([first], [{ ...first, cc: ["2"] }, first])).toEqual([0, 1]);
+    expect(changedSteps([first], [{ ...first, reviewers: ["2"] }, first])).toEqual([0, 1]);
     expect(
       changedSteps(
         [first, first],
         [
-          { ...first, threshold: 42 },
+          { ...first, name: "Other" },
           { ...first, reviewers: ["2", "3"] },
         ],
       ),
@@ -144,17 +141,13 @@ describe("cycle studio", () => {
     ).toEqual({ n: 2, zero: 1, amount: 3, failed: 1 });
     expect(byBatch([]).n).toBe(0);
   });
-  /** 核实试算分支、阈值等号和无匹配路径，不改动任何模板版本。 */
-  it("applies conditional steps and distinguishes batch checks", () => {
-    const steps = [
-      { name: "A", threshold: 20, reimbursement: false },
-      { name: "B", threshold: 0, reimbursement: true },
-    ] as import("./studio").Step[];
-    expect(previewSteps(steps, 19, false)).toHaveLength(0);
-    expect(previewSteps(steps, 20, true)).toHaveLength(2);
-    expect(previewSteps(steps, -20, true)[0].name).toBe("B");
+  /** 以不同状态的自动行核对操作入口，阻止手动预检、确认或重发。历史表只允许处理已通过的历史申请。无持久化。 */
+  it("keeps automatic rows read-only during issuance and recovery", () => {
+    for (const state of ["scheduled", "warning", "ready", "failed", "waiting", "applied"]) {
+      expect(rowOperation({ automatic: true, confirm: true, verify: true, state } as Dispatch)).toBe("");
+    }
     const d = { confirm: true, state: "waiting", batch_review: "required" } as Dispatch;
-    expect(rowOperation(d)).toBe("submitBatch");
+    expect(rowOperation(d)).toBe("");
     expect(rowOperation({ ...d, batch_review: "pending" })).toBe("");
     expect(rowOperation({ ...d, batch_review: "approved" })).toBe("confirm");
   });
@@ -234,7 +227,7 @@ it("keeps unanswered defaults, blocked records and approval groups distinct", ()
   expect(rosterFor({ id: "F" } as MonthlyForm, [], [{ ...row, state: "expired" }])[0].actual).toBeUndefined();
   expect(segment({ ...row, state: "ready", confirm: false })).toBe("cannotIssue");
   expect(segment({ ...row, state: "ready", confirm: true, batch_review: "pending" })).toBe("pending");
-  expect(segment({ ...row, state: "ready", confirm: true, batch_review: "required" })).toBe("batchGroup");
+  expect(segment({ ...row, state: "ready", confirm: true, batch_review: "required" })).toBe("blockedGroup");
   expect(collectionState({ ...user, choice: undefined, dispatch: { ...row, state: "warning", linked: false } })).toBe(
     "noResponse",
   );
@@ -311,4 +304,25 @@ it("uses only visible member names in route summaries", () => {
   expect(reviewerNames(org, ["a", "unknown"], "-")).toBe("Ann · -");
   expect(reviewerNames({ ...org, members: undefined }, ["a"], "-")).toBe("-");
   expect(reviewerNames(org, [], "-")).toBe("");
+});
+
+/** 用跨北京月界的时刻验证新表收集日期独立于手工周期，并覆盖闰年、原始选项和非法时钟。只更改本地草稿。 */
+it("initializes collection dates separately from allowance windows", () => {
+  const now = new Date("2028-01-31T16:00:01Z");
+  const initial = makeFormDraft(now, { title: "春季 Plan", company: "Shared", reimbursement: "Personal" });
+  const start = initial.period_start;
+  initializeCollection(initial, now);
+  expect(initial.opens_at).toBe("2028-02-01T00:00:01");
+  expect(initial.closes_at).toBe("2028-02-29T23:59");
+  expect(initial.period_start).toBe(start);
+  expect(initial.title).toBe("春季 Plan");
+  expect(initial.options.every((o) => o.amount_usd == null)).toBe(true);
+  expect(() => initializeCollection(initial, new Date(NaN))).toThrow(RangeError);
+});
+
+/** 使用内存节点检查组织角色、旧版负责人、指定人员三种来源。无组织标记按旧规则解析，不调用接口，无需清理。 */
+it("distinguishes organization reviewers from team leads and a fixed list", () => {
+  expect(reviewerKind({ org_admin: true, lead: false })).toBe("org");
+  expect(reviewerKind({ lead: true })).toBe("team");
+  expect(reviewerKind({ lead: false })).toBe("named");
 });

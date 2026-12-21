@@ -193,7 +193,13 @@ export default function TeamMemberTab({
       onAddMember={() => setIsAddMemberModalVisible(true)}
       roleColumnTitle={t("Team Role")}
       roleTooltip={t("This role applies only to this team and is independent from the user's proxy-level role.")}
-      extraColumns={hasMemberBudgets ? extraColumns : []}
+      extraColumns={
+        hasMemberBudgets
+          ? extraColumns.filter(
+              (col) => teamData.team_info.cycle_mode !== "monthly" || !["spend", "budget"].includes(col.key),
+            )
+          : []
+      }
       showDeleteForMember={() =>
         isProxyAdmin || (canEditTeam && !isUserTeamAdmin) || (isUserTeamAdmin && !disableTeamAdminDeleteTeamUser)
       }

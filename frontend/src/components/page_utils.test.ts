@@ -40,10 +40,10 @@ describe("Page Utils - LeftNav Sync", () => {
       setActiveLocale("en");
     }
   });
-  /** 月度填报的页面设置使用实际双语说明而非未翻译键；前置真实导航及词典，验证标签和说明后恢复英文运行时。 */
+  /** 个人填报的页面设置使用实际双语说明而非未翻译键；前置真实导航及词典，验证标签和说明后恢复英文运行时。 */
   it.each([
-    ["en", "Monthly forms", "Collect monthly choices and export submissions and usage reports"],
-    ["zh-CN", "月度填报", "按月收集员工选择，导出填报与用量报表"],
+    ["en", "My submissions", "Choose a plan, check your allowance and request a change"],
+    ["zh-CN", "我的填报", "选择已分配的方案，查看个人额度并申请调整"],
   ] as const)("localizes the monthly forms page metadata in %s", (locale, label, description) => {
     setActiveLocale(locale);
     try {

@@ -1,4 +1,5 @@
 "use client";
+import { ChoiceName, displayChoices } from "./PlanPresentation";
 import { useState } from "react";
 import { useI18n } from "@/i18n";
 
@@ -6,28 +7,37 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MonthlySelect } from "./MonthlyControls";
 import { wallISO } from "./zone";
-import { calendarRanges, selectWindow, useStudioText, box, column, hint, type Operations } from "./studio";
+import { calendarRanges, selectWindow, windowKey, useStudioText, box, column, hint, type Operations } from "./studio";
 import type { MonthlyForm } from "./types";
 
+import { canOpenPools } from "./quotaAccess";
 import { draftRisks } from "./dispatchChecks";
+import { teamColumn } from "./teamExtra";
 /** 以已发布表单或模板快照展示真实选项。金额缺失、金额为零、默认项各自独立，备注和报销要求保留原文。
- * 总览与关联草稿共用；不将报销上限并入网关额度，也不修改表单。
+ * 总览与关联草稿按选项组口径展示团队额外金额，历史不足额组仍显示计入总额；不将报销上限并入网关额度，也不修改表单。
  */
 export function PlanOptions({ options, defaultID }: { options: MonthlyForm["options"]; defaultID?: string }) {
   const { s: translate, money } = useStudioText();
   const { t } = useI18n();
+  const labels = displayChoices(options);
+  const team = teamColumn(options);
   const showAmounts = options.some((o) => o.amount_usd != null);
+  // 简短问卷保持紧凑。若有金额或说明，整组选项采用相同宽度，便于比较。
+  const hasDetails = options.some((o) => {
+    const hasReimbursement = o.reimbursement_text || o.reimbursement_usd != null;
+    return o.note || hasReimbursement || o.pool_usd != null;
+  });
   return (
-    <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-2">
-      {options.map((o) => (
+    <ul className="flex flex-wrap gap-3">
+      {options.map((o, index) => (
         <li
           key={o.id}
-          className="grid grid-cols-[minmax(0,1fr)_auto] content-start items-start gap-x-3 gap-y-1.5 rounded-xl border bg-background/60 p-3 text-sm"
+          className={`grid min-w-0 max-w-full grid-cols-[minmax(0,1fr)_auto] content-start items-start gap-x-3 gap-y-1.5 rounded-xl border bg-background p-3 text-sm ${showAmounts || hasDetails ? "w-full sm:w-[min(100%,20rem)]" : "w-fit"}`}
         >
           <div className="flex flex-wrap items-center gap-1.5 break-words [overflow-wrap:anywhere]">
-            <span className="font-medium">{o.label}</span>
+            <ChoiceName choice={labels[index]} />
             {o.id === defaultID && (
-              <span className="rounded-md bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">
+              <span className="rounded-md bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">
                 {translate("def")}
               </span>
             )}
@@ -35,9 +45,10 @@ export function PlanOptions({ options, defaultID }: { options: MonthlyForm["opti
           {showAmounts && (
             <span className="font-semibold tabular-nums">{o.amount_usd == null ? "—" : money(o.amount_usd)}</span>
           )}
-          {o.pool_usd != null && (
-            <span className="col-span-2 text-xs text-muted-foreground">
-              {translate("schemeContribution", { value: money(o.pool_usd) })}
+          {team.values[index] != null && (
+            <span className="col-span-2 flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
+              {translate(team.label)}
+              <span className="font-medium tabular-nums text-foreground">{money(team.values[index])}</span>
             </span>
           )}
           {(o.note || o.reimbursement_text || o.reimbursement_usd != null) && (
@@ -48,14 +59,15 @@ export function PlanOptions({ options, defaultID }: { options: MonthlyForm["opti
               )}
               {o.reimbursement_text && (
                 <p>
-                  {translate("reimbursement_text")} · {o.reimbursement_text}
+                  <span className="mr-2 font-medium">{translate("reimbursement_text")}</span>
+                  {o.reimbursement_text}
                 </p>
               )}
             </div>
           )}
         </li>
       ))}
-      {!defaultID && <li className="col-span-full py-1 text-xs text-muted-foreground">{translate("noDef")}</li>}
+      {!defaultID && <li className="w-full text-xs text-muted-foreground">{translate("noDef")}</li>}
     </ul>
   );
 }
@@ -71,7 +83,45 @@ export function draftDatesChanged(form: MonthlyForm, next?: string, end?: string
   );
 }
 
-/** 只在信息收集的当前草稿绑定版本。使用组织周期边界，选人和表单归属不在此重复配置。 */
+/** 为草稿和发布复核显示团队容量不足的估算。使用当前授权数据、实际预览人员及选项，缺失数据不推断。
+ * 仅有相应团队权限且提供回调时展示核对入口。提醒不代替实际发放时的校验。 */
+export function DraftCapacity({
+  org,
+  form,
+  data,
+  options = form.options,
+  review,
+}: Pick<Operations, "org"> & {
+  form: MonthlyForm;
+  data: Pick<Operations["data"], "pools" | "pool_options">;
+  options?: MonthlyForm["options"];
+  review?: (team: string) => void;
+}) {
+  const { s: translate, money } = useStudioText();
+  const warnings = draftRisks(org, form, options, [...data.pools, ...(data.pool_options ?? [])]);
+  return (
+    <>
+      {warnings.map((item) => (
+        <div
+          key={item.id}
+          role="alert"
+          className="flex flex-wrap gap-3 items-center justify-between rounded-lg bg-amber-500/10 p-3 text-sm text-amber-900 dark:text-amber-200"
+        >
+          <span className="flex-1 min-w-48">
+            {translate("planCapacity", { team: item.name, n: item.count, choice: item.choice, gap: money(item.gap) })}
+          </span>
+          {review && canOpenPools(org, item.id) && (
+            <Button type="button" size="sm" variant="outline" onClick={() => review(item.id)}>
+              {translate("checkPool")}
+            </Button>
+          )}
+        </div>
+      ))}
+    </>
+  );
+}
+
+/** 在草稿详情调整已有的关联，保留原有的独立收集转额度方案流程；对已绑定的草稿不重复选人。 */
 export function Binding({
   org,
   data: workspace,
@@ -79,20 +129,18 @@ export function Binding({
   send,
   review,
 }: Operations & { form: MonthlyForm; review?: (team: string) => void }) {
-  const { s: translate, date, money } = useStudioText();
+  const { s: translate, date } = useStudioText();
   const [tpl, setTpl] = useState(""),
     [until, setUntil] = useState("");
   const [range, pick] = useState("");
   const periods = calendarRanges(workspace);
-  const active = periods.find((p) => Date.parse(p.start) === Date.parse(target.period_start));
-  const selected = selectWindow(periods, range || (target.linked ? active?.start ?? "" : ""));
+  const selected = selectWindow(
+    periods,
+    range || (target.linked ? windowKey(target.period_start, target.period_end) : ""),
+  );
   const data = { ...workspace, next: selected?.next, end: selected?.end };
   const plans = data.templates.filter((t) => t.kind === "plan");
   const plan = plans.find((t) => t.id === tpl);
-  const warnings = draftRisks(org, target, target.linked ? target.options : plan?.spec.options ?? [], [
-    ...data.pools,
-    ...(data.pool_options ?? []),
-  ]);
   const changed = draftDatesChanged(target, data.next, data.end);
   const expiredLimit =
     changed &&
@@ -116,14 +164,14 @@ export function Binding({
         {periods.length ? (
           <MonthlySelect
             aria-label={translate("periodRange")}
-            value={data.next ?? ""}
+            value={selected ? windowKey(selected.next, selected.end) : ""}
             onChange={(e) => pick(e.target.value)}
           >
             <option value="" disabled>
               {translate("chooseWindow")}
             </option>
             {periods.map((w) => (
-              <option key={w.start} value={w.start}>
+              <option key={windowKey(w.start, w.end)} value={windowKey(w.start, w.end)}>
                 {date(w.start)} — {date(w.end)}
               </option>
             ))}
@@ -153,6 +201,7 @@ export function Binding({
                   action: "bind",
                   form: target.id,
                   start: data.next,
+                  end: data.end,
                   template: assigned.id,
                   version: target.revision,
                   until: target.change_until || null,
@@ -164,22 +213,9 @@ export function Binding({
           )}
         </div>
       )}
-      {warnings.map((item) => (
-        <div
-          key={item.id}
-          role="alert"
-          className="flex flex-wrap gap-3 items-center justify-between rounded-lg bg-amber-500/10 p-3 text-sm text-amber-900 dark:text-amber-200"
-        >
-          <span className="flex-1 min-w-48">
-            {translate("planCapacity", { team: item.name, n: item.count, choice: item.choice, gap: money(item.gap) })}
-          </span>
-          {review && (
-            <Button type="button" size="sm" variant="outline" onClick={() => review(item.id)}>
-              {translate("checkPool")}
-            </Button>
-          )}
-        </div>
-      ))}
+      {!target.linked && plan && (
+        <DraftCapacity org={org} form={target} data={workspace} review={review} options={plan.spec.options} />
+      )}
       <div className="grid items-end gap-3 sm:grid-cols-2">
         {!target.linked && (
           <>
@@ -208,6 +244,7 @@ export function Binding({
               action: target.linked ? "unbind" : "bind",
               form: target.id,
               start: target.linked ? undefined : data.next,
+              end: target.linked ? undefined : data.end,
               template: tpl,
               version: target.revision,
               until: until ? wallISO(until, "Asia/Shanghai") : null,

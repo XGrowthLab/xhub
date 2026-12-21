@@ -67,12 +67,8 @@ const labelWithHint = (label: string, hint: string): React.ReactNode => (
 const createdUserId = (response: { data?: { user_id?: string }; user_id?: string } | null | undefined): string =>
   response?.data?.user_id || response?.user_id || "";
 
-/** 新建个人入口；接收管理凭证与创建回调，渲染唯一团队和三项限额表单，一次请求原子创建并刷新列表；失败保留输入。 */
-export const CreateUserButton: React.FC<CreateuserProps> = ({
-  accessToken,
-  onUserCreated,
-  isEmbedded = false,
-}) => {
+/** 新建账户使用管理会话和创建回调，选择月度团队后不再提交手填上限。返回表单，原子创建后刷新列表，失败保留输入。 */
+export const CreateUserButton: React.FC<CreateuserProps> = ({ accessToken, onUserCreated, isEmbedded = false }) => {
   const t = useT();
   const queryClient = useQueryClient();
   const form = useForm<CreateUserFormValues>({ defaultValues: EMPTY_CREATE_USER_FORM });
@@ -82,6 +78,8 @@ export const CreateUserButton: React.FC<CreateuserProps> = ({
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const teamId = form.watch("team_id");
+  const [monthlyTeam, pickMonthlyTeam] = useState("");
+  const monthly = !!teamId && teamId === monthlyTeam;
   const unlimitedBudget = form.watch("unlimited_budget");
   const roles = accountRoles();
   const membershipRoles = teamRoles();
@@ -94,6 +92,8 @@ export const CreateUserButton: React.FC<CreateuserProps> = ({
 
   /** 校验表单后创建账户；参数为完整表单，无返回值，错误提示后保留输入，成功刷新列表并重置。 */
   const handleCreate = async (values: CreateUserFormValues) => {
+    // 用户可能在选团队前录入过上限，提交时按当前团队重新裁剪，切回原团队仍保留原输入。
+    if (monthly) values = { ...values, unlimited_budget: true, max_budget: "" };
     const problem = validateCreateUser(values);
     if (problem === "email") {
       toast.fromError(t("pages.users.userEmail"));
@@ -176,51 +176,69 @@ export const CreateUserButton: React.FC<CreateuserProps> = ({
           </Select>
         )}
       </FormField>
-      <FormField
-        control={form.control}
-        name="unlimited_budget"
-        label={labelWithHint(
-          t("Budget"),
-          t("quotaGuide.person"),
-        )}
-      >
-        {({ id, value, onChange }) => (
-          <div className="flex items-center gap-2">
-            <Switch id={id} checked={!value} onCheckedChange={(unlimited) => onChange(!unlimited)} />
-            <span className="text-sm text-muted-foreground">
-              {value ? t("quotaGuide.blank") : t("Set a ceiling")}
-            </span>
-          </div>
-        )}
-      </FormField>
-      {!unlimitedBudget ? (
+      {!monthly && (
+        <>
+          <FormField
+            control={form.control}
+            name="unlimited_budget"
+            label={labelWithHint(t("Budget"), t("quotaGuide.person"))}
+          >
+            {({ id, value, onChange }) => (
+              <div className="flex items-center gap-2">
+                <Switch id={id} checked={!value} onCheckedChange={(unlimited) => onChange(!unlimited)} />
+                <span className="text-sm text-muted-foreground">
+                  {value ? t("quotaGuide.blank") : t("Set a ceiling")}
+                </span>
+              </div>
+            )}
+          </FormField>
+          {!unlimitedBudget ? (
+            <FormField
+              control={form.control}
+              name="max_budget"
+              label={t("Budget in dollars")}
+              description={t("Zero or more. Enforcement takes effect on their next request.")}
+            >
+              {({ ref, value, ...control }) => (
+                <Input {...control} ref={ref} type="number" min="0" step="0.01" value={value ?? ""} />
+              )}
+            </FormField>
+          ) : null}
+        </>
+      )}
+      {identityRole === iamRoles.RoleUser ? (
+        <EnterpriseIdentityFields
+          connections={enterprise.connections}
+          connectionID={form.watch("sso_connection_id")}
+          externalID={form.watch("sso_external_id")}
+          onConnectionChange={(value) => {
+            form.setValue("sso_connection_id", value);
+            if (!value) form.setValue("sso_external_id", "");
+          }}
+          onExternalChange={(value) => form.setValue("sso_external_id", value)}
+          loading={enterprise.loading}
+          error={enterprise.error}
+        />
+      ) : null}
+      {(["rpm_limit", "tpm_limit"] as const).map((name) => (
         <FormField
+          key={name}
           control={form.control}
-          name="max_budget"
-          label={t("Budget in dollars")}
-          description={t("Zero or more. Enforcement takes effect on their next request.")}
+          name={name}
+          label={t(name === "rpm_limit" ? "Requests per minute Limit (RPM)" : "Tokens per minute Limit (TPM)")}
+          description={t("quotaGuide.rates")}
         >
           {({ ref, value, ...control }) => (
-            <Input {...control} ref={ref} type="number" min="0" step="0.01" value={value ?? ""} />
-          )}
-        </FormField>
-      ) : null}
-      {identityRole === iamRoles.RoleUser ? <EnterpriseIdentityFields
-        connections={enterprise.connections}
-        connectionID={form.watch("sso_connection_id")}
-        externalID={form.watch("sso_external_id")}
-        onConnectionChange={(value) => { form.setValue("sso_connection_id", value); if (!value) form.setValue("sso_external_id", ""); }}
-        onExternalChange={(value) => form.setValue("sso_external_id", value)}
-        loading={enterprise.loading}
-        error={enterprise.error}
-      /> : null}
-      {(["rpm_limit", "tpm_limit"] as const).map((name) => (
-        <FormField key={name} control={form.control} name={name}
-          label={t(name === "rpm_limit" ? "Requests per minute Limit (RPM)" : "Tokens per minute Limit (TPM)")}
-          description={t("quotaGuide.rates")}>
-          {({ ref, value, ...control }) => (
-            <Input {...control} ref={ref} type="number" min="0" max="2147483647" step="1"
-              value={value ?? ""} placeholder={t("quotaGuide.rateBlank")} />
+            <Input
+              {...control}
+              ref={ref}
+              type="number"
+              min="0"
+              max="2147483647"
+              step="1"
+              value={value ?? ""}
+              placeholder={t("quotaGuide.rateBlank")}
+            />
           )}
         </FormField>
       ))}
@@ -228,9 +246,18 @@ export const CreateUserButton: React.FC<CreateuserProps> = ({
         control={form.control}
         name="team_id"
         label={t("Add to a team")}
-        description={t("Optional. Leave empty and add them from the team page later. An organization administrator is chosen on the organization page.")}
+        description={t(
+          "Optional. Leave empty and add them from the team page later. An organization administrator is chosen on the organization page.",
+        )}
       >
-        {({ id, value, onChange }) => <TeamDropdown id={id} value={value} onChange={onChange} />}
+        {({ id, value, onChange }) => (
+          <TeamDropdown
+            id={id}
+            value={value}
+            onChange={onChange}
+            onTeamSelect={(team) => pickMonthlyTeam(team?.cycle_mode === "monthly" ? team.team_id : "")}
+          />
+        )}
       </FormField>
       {teamId ? (
         <FormField control={form.control} name="team_role" label={t("Role in this team")}>
