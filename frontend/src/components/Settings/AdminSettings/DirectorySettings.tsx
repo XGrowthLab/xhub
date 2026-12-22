@@ -13,12 +13,12 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { Archive, Copy, ShieldCheck, Inbox, Users, Trash2, Package } from "lucide-react";
+import { Archive, Copy, ShieldCheck, Inbox, Users, Trash2, Package, SlidersHorizontal } from "lucide-react";
 import SettingsSelect from "./SettingsSelect";
 import { useT } from "@/i18n";
 import { createDirectoryConnection, deleteDirectoryConnection, listDirectoryConnections, configureDirectoryConnection, listDirectoryOrganizations, listDirectoryTeams, enterprisePublicOrigin, type DirectoryOrganization, type DirectoryTeam, type DirectoryConnection } from "@/lib/http/directory";
 
-/** 展示独立 SSO、SCIM 与日志设置页签；真实集成状态、说明、新建及归属按需展开，无参数，返回可访问表单与状态。
+/** 展示 SSO、SCIM、日志、运行设置与版本更新页签；真实集成状态、说明、新建及归属按需展开，无参数，返回可访问表单与状态。
  * 管理员页面使用，创建凭据仅保留当前组件内存；离开页面清除，失败不自动重试写操作。
  */
 export default function DirectorySettings() {
@@ -34,7 +34,10 @@ export default function DirectorySettings() {
   const [rows, setRows] = useState<DirectoryConnection[]>([]);
   const [organizations, setOrganizations] = useState<DirectoryOrganization[]>([]);
   const [teams, setTeams] = useState<DirectoryTeam[]>([]);
-  const [publicURL, setPublicURL] = useState("");
+  // 公开地址只在用户打开配置弹窗后展示。在浏览器首次渲染时取 HTTPS 来源，避免挂载后覆盖输入。
+  const [publicURL, setPublicURL] = useState(() =>
+    typeof window !== "undefined" && window.location.protocol === "https:" ? window.location.origin : "",
+  );
   const publicOrigin = enterprisePublicOrigin(publicURL);
   const [organization, setOrganization] = useState("");
   const [name, setName] = useState("");
@@ -51,7 +54,6 @@ export default function DirectorySettings() {
     listDirectoryConnections().then((items) => { if (alive) setRows(items); }).catch(() => { if (alive) setError(true); });
     listDirectoryOrganizations().then((items) => { if (alive) setOrganizations(items); }).catch(() => { if (alive) setError(true); });
     listDirectoryTeams().then((items) => { if (alive) setTeams(items); }).catch(() => { if (alive) setError(true); });
-    setPublicURL(window.location.protocol === "https:" ? window.location.origin : "");
     return () => { alive = false; };
   }, []);
 
@@ -103,6 +105,19 @@ export default function DirectorySettings() {
     } catch {setDeleteError(true);} finally {setBusy(false);}
   }
 
+  /** 返回单点登录页签内容，不带参数。优先展示加载失败，其次为进行中，
+   * 请求完成后才展示空状态或已连接列表。切换设置页签时保留已有配置，不重新发起读取。 */
+  function renderSSO() {
+    if (ssoError) return <p role="alert">{t("enterprise.error")}</p>;
+    if (ssoLoading) return <p role="status">{t("enterprise.loadingConfiguration")}</p>;
+    return ssoRows.length === 0 ? <div className="rounded-xl border bg-card p-4 sm:p-5">
+      <div className="flex items-start gap-3"><ShieldCheck aria-hidden="true" className="mt-0.5 size-5 text-muted-foreground" /><div><h3 className="text-base font-semibold">{t("enterprise.ssoHeading")}</h3><p className="mt-1 text-sm text-muted-foreground">{t("enterprise.ssoDescription")}</p></div></div>
+      <div className="mt-6 flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-4 py-7 text-center"><Inbox aria-hidden="true" className="mb-2 size-10 text-muted-foreground/40" /><h4 className="text-lg font-semibold">{t("enterprise.ssoEmpty")}</h4><p className="max-w-xl text-sm text-muted-foreground">{t("enterprise.ssoEmptyHint")}</p><Button type="button" className="mt-2" onClick={() => setSSOSetup(true)}>{t("enterprise.configureSSO")}</Button></div></div> : <><header className="flex flex-wrap items-center justify-between gap-3">
+        <h3 className="text-sm font-semibold">{t("enterprise.ssoHeading")}</h3>
+        <Button size="sm" variant="outline" onClick={() => setSSOSetup(true)}>{t("enterprise.configureSSO")}</Button>
+      </header>{ssoRows.map((row) => <IntegrationOverview key={row.connection_id} id={row.connection_id} name={row.name} onDeleted={()=>setSSORows((items)=>items.filter((item)=>item.connection_id!==row.connection_id))} />)}</>;
+  }
+
   return <section aria-labelledby="directory-title">
     <h2 id="directory-title" className="sr-only">{t("directory.title")}</h2>
     <Tabs value={tab} onValueChange={(value) => setTab(String(value))} className="gap-6">
@@ -119,17 +134,12 @@ export default function DirectorySettings() {
       <div role="group" aria-label={t("enterprise.storageSection")} className="flex flex-wrap gap-1">
         <TabsTrigger value="logs" className="min-h-9 flex-none px-3"><Archive aria-hidden="true" />{t("enterprise.tabs.logs")}</TabsTrigger>
       </div>
-      <TabsTrigger value="runtime" className="min-h-9 flex-none px-3">{t("runtimeSettings.title")}</TabsTrigger>
+      <TabsTrigger value="runtime" className="min-h-9 flex-none px-3"><SlidersHorizontal aria-hidden="true" />{t("runtimeSettings.title")}</TabsTrigger>
       <TabsTrigger value="versions" className="min-h-9 flex-none px-3"><Package aria-hidden="true" />{t("versionUpdates.title")}</TabsTrigger>
     </TabsList>
     {/* 保留页签实例与归属快照；一次性凭据仅存在 SCIM 弹窗内存，关闭即清除。 */}
     <TabsContent value="sso" keepMounted className="space-y-4">
-      {ssoError ? <p role="alert">{t("enterprise.error")}</p> : ssoLoading ? <p role="status">{t("enterprise.loadingConfiguration")}</p> : ssoRows.length === 0 ? <div className="rounded-xl border bg-card p-4 sm:p-5">
-      <div className="flex items-start gap-3"><ShieldCheck aria-hidden="true" className="mt-0.5 size-5 text-muted-foreground" /><div><h3 className="text-base font-semibold">{t("enterprise.ssoHeading")}</h3><p className="mt-1 text-sm text-muted-foreground">{t("enterprise.ssoDescription")}</p></div></div>
-      <div className="mt-6 flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-4 py-7 text-center"><Inbox aria-hidden="true" className="mb-2 size-10 text-muted-foreground/40" /><h4 className="text-lg font-semibold">{t("enterprise.ssoEmpty")}</h4><p className="max-w-xl text-sm text-muted-foreground">{t("enterprise.ssoEmptyHint")}</p><Button type="button" className="mt-2" onClick={() => setSSOSetup(true)}>{t("enterprise.configureSSO")}</Button></div></div> : <><header className="flex flex-wrap items-center justify-between gap-3">
-        <h3 className="text-sm font-semibold">{t("enterprise.ssoHeading")}</h3>
-        <Button size="sm" variant="outline" onClick={() => setSSOSetup(true)}>{t("enterprise.configureSSO")}</Button>
-      </header>{ssoRows.map((row) => <IntegrationOverview key={row.connection_id} id={row.connection_id} name={row.name} onDeleted={()=>setSSORows((items)=>items.filter((item)=>item.connection_id!==row.connection_id))} />)}</>}
+      {renderSSO()}
     </TabsContent>
     <TabsContent value="scim" keepMounted className="rounded-xl border bg-card p-4 sm:p-5 [&_label]:flex [&_label]:flex-col [&_label]:gap-2 [&_label]:text-sm [&_summary]:cursor-pointer [&_summary]:text-sm [&_summary]:font-medium">
     <div className="mb-6 flex items-start gap-3"><Users aria-hidden="true" className="mt-1 size-5 text-muted-foreground" /><div><h3 className="text-lg font-semibold">{t("enterprise.scimHeading")}</h3><p className="mt-1 text-sm text-muted-foreground">{t("enterprise.scimBrief")}</p></div></div>

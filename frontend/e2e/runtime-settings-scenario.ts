@@ -5,7 +5,7 @@ import { translate, type Locale } from "../src/i18n/translate";
 import { CONSOLE_HTTP, GATEWAY, loginAdmin, sessionBearer, stableGoto } from "./helpers";
 
 /** 注册运行默认值的完整双语流程；locale 选择语言，无返回值。
- * 真实浏览器保存系统容量/超时、创建并编辑模板，真实网关向本地慢上游请求并持久化错误日志。
+ * 真实浏览器检查容量预览、窄屏与保存结果，创建并编辑模板，真实网关向本地慢上游请求并持久化错误日志。
  * 不伪造后台响应；finally 恢复原设置、删除密钥/模板/模型并关闭上游，运行器删除私有 schema。
  */
 export function registerRuntimeSettings(locale: Locale) {
@@ -138,13 +138,51 @@ export function registerRuntimeSettings(locale: Locale) {
         };
       };
       let region = await openSettings();
-      await expect(region.getByLabel(tr("runtimeSettings.capacity"), { exact: true })).toHaveValue("4096");
-      await region.getByLabel(tr("runtimeSettings.useStartup")).uncheck();
-      await region.getByLabel(tr("runtimeSettings.capacity"), { exact: true }).fill("2048");
-      await region.getByLabel(tr("runtimeSettings.useBuiltin")).uncheck();
+      /** 按启动配置生成预期空队列文案，参数为理论笔数；离线未启用实例只显示未生效，不改动夹具。 */
+      const slots = (count: number) =>
+        defaults.spool.available
+          ? translate(locale, "runtimeSettings.slots", { count })
+          : tr("runtimeSettings.inactive");
+      // 生效指标来自真实返回值，编辑中只更新预估，避免误认为已保存。
+      await expect(
+        region.getByText(translate(locale, "runtimeSettings.mib", { mib: 4096 }), { exact: true }),
+      ).toBeVisible();
+      await expect(region.getByText(slots(256), { exact: true })).toBeVisible();
+      const shots = process.env.E2E_SHOTS;
+      if (shots) await region.screenshot({ path: shots + "/runtime-" + locale + ".png", animations: "disabled" });
+      const startup = region.getByRole("switch", { name: tr("runtimeSettings.useStartup") });
+      await expect(startup).toBeChecked();
+      await startup.click();
+      const capacity = region.getByLabel(tr("runtimeSettings.capacity"), { exact: true });
+      await capacity.fill("15");
+      await expect(region.getByText(translate(locale, "runtimeSettings.invalidRange", { min: 16 }))).toBeVisible();
+      await capacity.fill("2048");
+      const preview = region.getByText(translate(locale, "runtimeSettings.preview", { count: 128 }));
+      if (defaults.spool.available) await expect(preview).toBeVisible();
+      else await expect(preview).toHaveCount(0);
+      await expect(region.getByText(slots(256), { exact: true })).toBeVisible();
+      const originalSize = page.viewportSize()!;
+      await page.setViewportSize({ width: 390, height: 2050 });
+      // 视口收窄时全局侧栏有收起动画，等正文回到稳定宽度后再检查溢出。
+      await expect
+        .poll(() =>
+          region.evaluate(
+            (el) =>
+              el.clientWidth >= 260 &&
+              el.scrollWidth <= el.clientWidth &&
+              el.getBoundingClientRect().right <= window.innerWidth,
+          ),
+        )
+        .toBe(true);
+      if (shots)
+        await region.screenshot({ path: shots + "/runtime-mobile-" + locale + ".png", animations: "disabled" });
+      await page.setViewportSize(originalSize);
+      await region.getByRole("switch", { name: tr("runtimeSettings.useBuiltin") }).click();
       await region.getByLabel(tr("runtimeSettings.timeout_seconds"), { exact: true }).fill("2");
       const saved = await save();
       expect(saved.spool).toMatchObject({ max_bytes: 2 ** 31, empty_capacity: 128, source: "system" });
+      await expect(region.getByText(slots(128), { exact: true })).toBeVisible();
+      await expect(region.getByText(translate(locale, "runtimeSettings.preview", { count: 128 }))).toHaveCount(0);
       region = await openSettings();
       await expect(region.getByLabel(tr("runtimeSettings.capacity"), { exact: true })).toHaveValue("2048");
       await expect(region.getByLabel(tr("runtimeSettings.timeout_seconds"), { exact: true })).toHaveValue("2");

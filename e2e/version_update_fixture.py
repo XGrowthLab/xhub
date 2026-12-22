@@ -161,7 +161,7 @@ def start_registry(directory, name, resources, deny_console):
 
 
 def main():
-    """运行真实 Compose 更新、仓库拒绝及双语 Playwright 流程；异常时只清理本次生成的资源。"""
+    """无参数运行真实 Compose 更新、发布说明、仓库拒绝及双语浏览器流程；返回退出码，异常时清理本次资源。"""
     for dependency in (REGISTRY, NGINX, "postgres:16", "redis:7-alpine"):
         image(dependency)
     with TemporaryDirectory(prefix="xhub-upd-", dir="/tmp") as local, ExitStack() as resources:
@@ -227,6 +227,18 @@ def main():
             print("Testing verified preloaded digests with the fixture registry offline", flush=True)
         ipc = directory / "ipc" / "updater.sock"
         state = directory / "state"
+        if check_denial:
+            # 离线清单不含 GitHub 正文。按执行器真实缓存格式预置上次检查结果，首屏验证说明与迁移拦截。
+            # 仅写入本轮临时目录，不改变待测镜像、执行器或网关响应；切换渠道后按正常流程清除候选。
+            state.mkdir(mode=0o700)
+            notes = ("## What's Changed\n"
+                     "* Improve billing accuracy by @tester in https://github.com/XGrowthLab/xhub/pull/429\n"
+                     "* Add monthly budgets by @tester in https://github.com/XGrowthLab/xhub/pull/431\n\n"
+                     "**Full Changelog**: https://github.com/XGrowthLab/xhub/compare/v0.1.0-beta.4...v0.1.0-beta.7")
+            write_json(state / "state.json", {
+                "stage": "idle", "channel": "beta", "checked_at": int(time.time()),
+                "checked": {"manifest": incompatible, "notes": notes},
+            })
         out = resources.enter_context((directory / "agent.log").open("w"))
         agent_args = [
             sys.executable, "-B", str(agent_path), "--compose", str(compose), "--project", project,
@@ -239,7 +251,7 @@ def main():
         wait_for(ipc.exists)
         args = sys.argv[1:] or ["bash", "scripts/e2e.sh", "version-update.test.ts"]
         env = {
-            **os.environ, "E2E_VERSION_UPDATE": "1", "XHUB_UPDATE_SOCKET": str(ipc), "E2E_VERSION_FEED": str(feed),
+            **os.environ, "E2E_VERSION_CACHED_NOTES": "1" if check_denial else "0", "E2E_VERSION_UPDATE": "1", "XHUB_UPDATE_SOCKET": str(ipc), "E2E_VERSION_FEED": str(feed),
             "E2E_VERSION_GATEWAY_URL": gateway_url, "E2E_VERSION_CONSOLE_URL": console_url,
             "E2E_VERSION_BASE": base["version"], "E2E_VERSION_TARGET": update["version"],
             "E2E_PORTABLE_CONSOLE": "1", "E2E_ENTERPRISE_FIXTURE": "0",

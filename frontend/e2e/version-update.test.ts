@@ -44,7 +44,7 @@ async function expectPullDenied(page: Page, feed: string, baseVersion: string) {
   await expect(alert).toBeHidden();
 }
 
-/** 真实浏览器经网关及 Unix 执行器切换渠道。验证拒绝拉取时旧服务保留，修复后可升级和回退，数据库标识不兼容时禁用。
+/** 真实浏览器经网关及 Unix 执行器切换渠道。验证缓存说明的安全链接、迁移拦截、窄屏布局和拒绝拉取时旧服务保留，修复后可升级和回退，数据库标识不兼容时禁用。
  * 更新后刷新并切换双语，检查两项运行镜像版本。动态清单由本地 Registry 提供。
  * 需要 version_update_fixture.py 运行；脚本负责回收 Compose、镜像和状态文件。
  */
@@ -62,6 +62,41 @@ test("version update switches both application images and restores a failed rele
   await page.getByRole("tab", { name: "版本更新", exact: true }).click();
   await expect(page.getByText(baseVersion, { exact: true })).toBeVisible();
   const feed = process.env.E2E_VERSION_FEED!;
+  if (process.env.E2E_VERSION_CACHED_NOTES === "1") {
+    // 启动后从执行器读取真实缓存。核对跨版本原因与可访问说明，切回正式版清除候选，不操作线上发布。
+    const panel = page.getByRole("tabpanel", { name: "版本更新" });
+    const update = panel.getByRole("button", { name: "立即更新" });
+    await expect(update).toBeDisabled();
+    await expect(update).toHaveAccessibleDescription(new RegExp(baseVersion + " 到 v0.1.0-beta.7 的数据库迁移"));
+    await panel.getByText("查看发布说明").click();
+    await expect(panel.getByRole("link", { name: "查看合并请求 #431" })).toHaveAttribute(
+      "href",
+      "https://github.com/XGrowthLab/xhub/pull/431",
+    );
+    await expect(panel.getByRole("link", { name: "查看完整变更" })).toBeVisible();
+    await expect(panel.getByText(/Improve billing accuracy/)).toBeVisible();
+    await expect(panel).not.toContainText("##");
+    await expectRunningVersions(page, baseVersion);
+    const shots = process.env.E2E_SHOTS;
+    if (shots) await panel.screenshot({ path: join(shots, "version-zh.png"), animations: "disabled" });
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: 390, height: 1560 });
+    // 视口收窄时全局侧栏有收起动画，等正文回到稳定宽度后再检查溢出。
+    await expect
+      .poll(() =>
+        panel.evaluate(
+          (el) =>
+            el.clientWidth >= 260 &&
+            el.scrollWidth <= el.clientWidth &&
+            el.getBoundingClientRect().right <= window.innerWidth,
+        ),
+      )
+      .toBe(true);
+    if (shots) await panel.screenshot({ path: join(shots, "version-mobile.png"), animations: "disabled" });
+    await page.setViewportSize(size);
+    await panel.getByRole("button", { name: "切换到正式版渠道" }).click();
+    await expect(panel.getByText("查看发布说明")).toHaveCount(0);
+  }
   await expect(page.getByText("正式版渠道", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "检查更新", exact: true }).click();
   await expect(page.getByText("当前渠道没有更新版本。")).toBeVisible();
@@ -132,8 +167,15 @@ test("version update switches both application images and restores a failed rele
   copyFileSync(join(dirname(feed), "incompatible.json"), feed);
   const check = page.getByRole("button", { name: "Check for updates", exact: true });
   await check.click();
-  await expect(page.getByRole("heading", { name: /Update to v0\.1\.0-beta\.7 available/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /New release v0\.1\.0-beta\.7/ })).toBeVisible();
   await expect(page.getByText(/Automatic migration has not been verified/)).toBeVisible();
+  await expect(page.getByRole("button", {name:"Update now"})).toHaveAccessibleDescription(/Back up the database/);
+  if (process.env.E2E_SHOTS) {
+    await page.getByRole("tabpanel", { name: "Version updates" }).screenshot({
+      path: join(process.env.E2E_SHOTS, "version-en.png"), animations: "disabled",
+    });
+  }
+  await expectRunningVersions(page, baseVersion);
   await expect(page.getByRole("button", { name: "Update now", exact: true })).toBeDisabled();
 
   copyFileSync(join(dirname(feed), "broken.json"), feed);

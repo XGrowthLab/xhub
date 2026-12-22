@@ -77,7 +77,9 @@ it("renders a blocked candidate without an actionable update", async () => {
   vi.mocked(versionUpdateStatus).mockResolvedValue(blocked);
   const user = userEvent.setup();
   render(<I18nProvider initialLocale="en"><VersionUpdates /></I18nProvider>);
-  expect(await screen.findByText(/Automatic migration has not been verified/)).toBeVisible();
+  expect(await screen.findByText(/Automatic migration has not been verified/)).toHaveTextContent("v0.1.0-beta.1 to v0.1.0-beta.2");
+  expect(screen.getByRole("heading", { name: /New release v0.1.0-beta.2/ })).toBeVisible();
+  expect(screen.getByText(/Back up the database/)).toBeVisible();
   expect(screen.getByRole("button", { name: "Update now" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Update now" })).toHaveAccessibleDescription(/Automatic migration has not been verified/);
   await user.click(screen.getByText("View release notes"));
@@ -86,7 +88,7 @@ it("renders a blocked candidate without an actionable update", async () => {
 
 /** 有运行构建且缺发布基线时，两种语言展示最新发布和真实限制，结束后卸载并停止轮询。 */
 it.each([
-  ["zh-CN", "渠道最新发布 v0.1.0-beta.2", "立即更新", /当前部署缺少可回退的发布版本/, /尚未验证这两个版本可以自动迁移/],
+  ["zh-CN", "渠道最新发布 v0.1.0-beta.2", "立即更新", /当前部署缺少可回退的发布版本/, /的数据库迁移/],
   ["en", "Latest channel release v0.1.0-beta.2", "Update now", /needs a release to roll back to/, /Automatic migration has not been verified/],
 ] as const)("shows the main commit and correct blocking reason in %s", async (...scenario) => {
   const [locale, heading, update, reason, wrongReason] = scenario;
@@ -184,4 +186,47 @@ it.each([
   await user.click(update);
   await user.click(screen.getByRole("button", { name: confirm }));
   expect(submitVersionUpdate).toHaveBeenCalledExactlyOnceWith("apply", { version: target.version, revision: target.revision });
+});
+
+/** 以双语候选版本验证 GitHub 默认发布说明的层级、原文和短链接。
+ * 危险协议、外站、图片和原始 HTML 均不加载；仅在本机展开，卸载即停止轮询。 */
+it.each([
+  ["zh-CN","查看发布说明","本次更新","查看合并请求 #431","查看完整变更"],
+  ["en","View release notes","What’s changed","View pull request #431","View full changelog"],
+] as const)("presents safe structured release notes in %s", async (...scenario) => {
+  const [locale, label, heading, pr, changelog] = scenario;
+  const url = "https://github.com/XGrowthLab/xhub";
+  const notes = [
+    "## What's Changed",
+    "* 修复 Usage **计费** by @tester in " + url + "/pull/431",
+    "* Preserve `code` exactly",
+    "",
+    "**Full Changelog**: " + url + "/compare/v0.1.0-beta.1...v0.1.0-beta.2",
+    "",
+    "[unsafe](javascript:alert) [outside](https://example.invalid) ![tracker](https://example.invalid/img)",
+    '<img src="https://example.invalid/evil"><script>alert(1)</script>',
+  ].join("\n");
+  vi.mocked(versionUpdateStatus).mockResolvedValue({...installed, candidate:{...target,notes}});
+  render(<I18nProvider initialLocale={locale}><VersionUpdates /></I18nProvider>);
+  await userEvent.setup().click(await screen.findByText(label));
+  expect(screen.getByRole("heading", {name:heading})).toBeVisible();
+  const rows = screen.getAllByRole("listitem");
+  expect(rows).toHaveLength(2);
+  expect(rows[0]).toHaveTextContent("修复 Usage 计费 @tester #431");
+  expect(rows[1]).toHaveTextContent("Preserve code exactly");
+  expect(screen.getByRole("link",{name:pr})).toHaveAttribute("href",url + "/pull/431");
+  expect(screen.getByRole("link",{name:changelog})).toHaveAttribute("rel","noopener noreferrer");
+  expect(screen.getAllByRole("link")).toHaveLength(2);
+  expect(screen.queryByRole("img", {hidden:true})).not.toBeInTheDocument();
+  expect(screen.queryByText("alert(1)")).not.toBeInTheDocument();
+  expect(rows[1]).not.toHaveTextContent(changelog);
+  expect(submitVersionUpdate).not.toHaveBeenCalled();
+});
+
+/** 无说明时验证不会出现空折叠控件，兼容版本保留原有更新入口。隔离组件测试，卸载并取消轮询。 */
+it("omits an empty disclosure and keeps compatible updates actionable", async () => {
+  vi.mocked(versionUpdateStatus).mockResolvedValue({...installed, candidate:{...target,notes:"  "}});
+  render(<I18nProvider initialLocale="zh-CN"><VersionUpdates /></I18nProvider>);
+  expect(await screen.findByRole("button",{name:"立即更新"})).toBeEnabled();
+  expect(screen.queryByText("查看发布说明")).not.toBeInTheDocument();
 });
