@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { loginAdmin, GATEWAY, sessionBearer, stableGoto } from "./helpers";
 
 /** 前置为隔离数据库、真实网关及管理员浏览器；创建独立组织和目录，不覆盖现有数据。
- * 验证页面创建凭据、启用、SCIM 用户创建/读取/停用和中英文切换；全部数据随隔离 schema 清理。
+ * 验证设置页签键盘导航、页面创建凭据、启用、SCIM 用户创建/读取/停用和中英文切换；全部数据随隔离 schema 清理。
  */
 export function registerDirectoryScenario(situation: "keyboard" | "sso-config" | "credential" | "discovery" | "user-update" | "revocation" | "assignment" | "archive-validation" | "archive-persistence" | "archive-schedule" | "locale-layout" | "delete" | "delete-cancel") {
  test("目录独立场景 " + situation, async ({ page }) => {
@@ -24,13 +24,16 @@ export function registerDirectoryScenario(situation: "keyboard" | "sso-config" |
   const section = page.getByRole("region", { name: "企业目录" });
   if (situation === "keyboard") {
   await expect(page.getByTestId("admin-settings-canvas")).toBeVisible();
-  // 与实际版本的四个配置页签对照。焦点从两端往返，验证标签与面板的关联。
+  // 与实际版本的五个配置页签对照。焦点从两端往返，验证标签与面板的关联。
   const tabs = section.getByRole("tablist", {name: "管理员设置"});
-  await expect(tabs.getByRole("tab")).toHaveCount(4);
+  await expect(tabs.getByRole("tab")).toHaveCount(5);
   await tabs.getByRole("tab", {name: "单点登录设置"}).focus();
   await page.keyboard.press("End");
   await expect(tabs.getByRole("tab", {name: "版本更新"})).toBeFocused();
   await expect(section.getByRole("tabpanel", {name: "版本更新"})).toBeVisible();
+  await page.keyboard.press("ArrowLeft");
+  await expect(tabs.getByRole("tab", { name: "运行设置" })).toBeFocused();
+  await expect(section.getByRole("tabpanel", { name: "运行设置" })).toBeVisible();
   await page.keyboard.press("Home");
   await expect(tabs.getByRole("tab", {name: "单点登录设置"})).toBeFocused();
   }

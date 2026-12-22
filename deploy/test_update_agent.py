@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from deploy.update_manifest import (
+    FIRST_MONTHLY_RELEASE, MONTHLY_CONTRACT, MONTHLY_SOURCE,
     BENEFIT_SOURCE, BENEFIT_CONTRACT, BEFORE_CYCLES, CYCLES_CONTRACT, CYCLE_SOURCES, database_transition,
     BASE_DATABASE_COMPATIBILITY, DATABASE_CONTRACT_FILES, LEGACY_DATABASE_COMPATIBILITY, MANIFEST_NAME,
     NAMESPACE, database_compatibility_key, database_contract_fingerprint, database_fingerprint, validate_manifest, version_key,
@@ -187,6 +188,49 @@ class UpdateTests(unittest.TestCase):
         self.apply()
         result = self.await_idle()
         self.assertEqual((result["current"], result["previous"]), (new["version"], None))
+
+    def test_monthly_upgrade_checks_both_releases(self):
+        """从官方 beta.15 清单检查直升与跳版。伪造来源、替换首发提交、未知结构和反向路径均须拒绝。
+        仅在内存中生成清单，测试夹具回收执行器临时目录。
+        """
+        version, revision, contract = MONTHLY_SOURCE
+        old = {**manifest(1), "version": version, "revision": revision, "database_compatibility": contract}
+        first = {**manifest(2), "version": FIRST_MONTHLY_RELEASE[0], "revision": FIRST_MONTHLY_RELEASE[1],
+                 "database_compatibility": MONTHLY_CONTRACT}
+        later = {**first, "version": "v0.1.0-beta.17", "revision": "b" * 40}
+        for target in (first, later):
+            self.assertEqual(database_transition(old, target), "expand")
+            self.assertEqual(database_transition(target, old), "blocked")
+            for change in ({"version": BENEFIT_SOURCE[0]}, {"revision": "e" * 40},
+                           {"database_compatibility": CYCLES_CONTRACT}):
+                self.assertEqual(database_transition({**old, **change}, target), "blocked", change)
+        for change in ({"version": version}, {"revision": "b" * 40}, {"database_compatibility": "e" * 64}):
+            self.assertEqual(database_transition(old, {**first, **change}), "blocked", change)
+        self.assertEqual(database_transition(first, later), "same")
+
+    def test_monthly_upgrade_retries_after_failed_health_check(self):
+        """模拟从 beta.15 直升月度台账版本，验证检查、健康失败恢复、重试和重启后禁止跨结构回滚。
+        仅替换夹具中的镜像和清单，临时状态由测试框架清理。
+        """
+        version, revision, contract = MONTHLY_SOURCE
+        self.base = {**manifest(1), "version": version, "revision": revision, "database_compatibility": contract}
+        self.next = {**manifest(2), "version": "v0.1.0-beta.17", "database_compatibility": MONTHLY_CONTRACT}
+        self.compose.running = self.base
+        save_json(self.source, self.next)
+        candidate = self.check()["candidate"]
+        self.assertTrue(candidate["compatible"] and candidate["database_expansion"])
+        self.compose.fail = self.next
+        self.apply()
+        self.assertEqual(self.await_idle()["error"], "rolled_back")
+        self.assertEqual(self.compose.running, self.base)
+        self.compose.fail = None
+        self.check()
+        self.apply()
+        self.assertEqual(self.await_idle()["stage"], "succeeded")
+        restarted = Agent(self.root, self.compose, self.releases)
+        self.assertEqual(restarted.status()["current"], self.next["version"])
+        self.assertIsNone(restarted.status()["previous"])
+        self.assertEqual(restarted.submit("rollback", {"actor": "admin", "version": version})[0], 409)
 
     def test_expansion_recovers_only_during_switch(self):
         """扩展升级失败恢复，成功后重启不再回退到缺少新规则的版本；伪造旧回退状态也被拒，目录自动删除。"""

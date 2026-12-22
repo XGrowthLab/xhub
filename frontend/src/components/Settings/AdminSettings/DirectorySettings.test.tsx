@@ -101,6 +101,18 @@ describe("DirectorySettings", () => {
     expect(screen.queryByText("database failure")).not.toBeInTheDocument();
   });
 
+  /** 模拟单点登录读取失败。错误页不提供虚假的空态配置，仍可切换到版本更新。
+   * 请求只使用本地模拟，afterEach 卸载组件并停止轮询。 */
+  it("单点登录读取失败时仍能打开版本更新", async () => {
+    vi.mocked(enterprise.listSSO).mockRejectedValueOnce(new Error("offline"));
+    vi.mocked(versionUpdateStatus).mockResolvedValue({ enabled: false });
+    render(<I18nProvider initialLocale="zh-CN"><DirectorySettings /></I18nProvider>);
+    expect(await screen.findByRole("alert")).toHaveTextContent(translate("zh-CN", "enterprise.error"));
+    expect(screen.queryByText("尚未配置单点登录")).not.toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole("tab", {name:"版本更新"}));
+    expect(await screen.findByText(translate("zh-CN","versionUpdates.disabled"))).toBeVisible();
+  });
+
   // 前置为无目录连接的中文页面；验证空态引导和配置按页签隔离，仅模拟接口，卸载清理组件。
   it("空态引导创建目录且配置按页签隔离", async () => {
     const user = userEvent.setup();
