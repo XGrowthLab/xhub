@@ -45,7 +45,7 @@ async function expectPullDenied(page: Page, feed: string, baseVersion: string) {
 }
 
 /** 真实浏览器经网关及 Unix 执行器切换渠道。验证缓存说明的安全链接、迁移拦截、窄屏布局和拒绝拉取时旧服务保留，修复后可升级和回退，数据库标识不兼容时禁用。
- * 更新后刷新并切换双语，检查两项运行镜像版本。动态清单由本地 Registry 提供。
+ * 扩展场景核对管理接口、备份确认、取消与实际切换的双语流程，确保不提供跨结构回退。动态清单由本地 Registry 提供。
  * 需要 version_update_fixture.py 运行；脚本负责回收 Compose、镜像和状态文件。
  */
 test("version update switches both application images and restores a failed release", async ({ page }) => {
@@ -113,6 +113,15 @@ test("version update switches both application images and restores a failed rele
     await page.getByRole("button", { name: "检查更新", exact: true }).click();
     const apply = page.getByRole("button", { name: "立即更新", exact: true });
     await expect(apply).toHaveAccessibleDescription(/自动补齐数据库结构/);
+    // 当前页必须与已校验的清单一致，避免只改按钮样式却仍被执行器拒绝。
+    const status = await page.request.get(GATEWAY + "/admin/version-update", {
+      headers: { Authorization: "Bearer " + await sessionBearer(page) },
+    });
+    expect(status.status()).toBe(200);
+    expect(await status.json()).toMatchObject({
+      current: baseVersion,
+      candidate: { version: process.env.E2E_VERSION_TARGET, compatible: true, database_expansion: true },
+    });
     await apply.click();
     await expect(page.getByRole("dialog")).toHaveAccessibleDescription(/备份/);
     await page.getByRole("button", { name: "取消", exact: true }).click();

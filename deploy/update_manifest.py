@@ -32,6 +32,11 @@ CYCLES_CONTRACT = "13c61d06b4338d4a05e9f8f85012930ac127fdd7ad47989d8823d1d69bdcd
 # 只接受正式发布的 beta.14 清单到逐项验证的新增列和空表，不把旧发布标成同结构。
 BENEFIT_SOURCE = ("v0.1.0-beta.14", "3e3163931fee77af0433955ffe8fef619a62bbba", CYCLES_CONTRACT)
 BENEFIT_CONTRACT = "d4eb1f148dd67d3451ccf73c596f72414e0a92c0a2b6872ed4d74f6338b32c55"
+# 正式 beta.15 仍使用每人同一开始时间唯一的旧周期表。月度台账迁移会替换约束并回填消费，
+# 不能把两种结构当作可双向切换的同一版本。首次发布同时固定提交，避免同名重打绕过核验。
+MONTHLY_SOURCE = ("v0.1.0-beta.15", "916a25c7baa29fda0c8d0c6d9272a305967aa5bd", BENEFIT_CONTRACT)
+MONTHLY_CONTRACT = "46dc1ba6035497328e8f5ba41786e597eafe209b694375ce08e37a3d2eaa8952"
+FIRST_MONTHLY_RELEASE = ("v0.1.0-beta.16", "8f3bdb3ca8b0b6a4f66e6bfc09e517481c0eaf1f")
 FIRST_CYCLE_RELEASE = ("v0.1.0-beta.12", "a0637fb9993b2c4190e87f9092b74baa668e7bb4")
 CYCLE_SOURCES = frozenset({
     ("v0.1.0-beta.10", "43627211ca36293145b00abc38d37b8c96f576fb", BEFORE_CYCLES),
@@ -118,12 +123,19 @@ def database_compatibility_key(manifest):
 
 
 def database_transition(current, target):
-    """按已验证的运行和候选清单返回同组、单向扩展或禁止。检查和切换共用，忽略发布说明和浏览器参数。"""
+    """供执行器检查、切换和中断恢复时使用。传入已验证的运行清单 current 和目标清单 target。
+    返回 same、expand 或 blocked；缺失清单和未审核的跨结构路径一律阻止，不修改数据库或清单。
+    """
     if not current or not target:
         return "blocked"
     if database_compatibility_key(current) == database_compatibility_key(target):
         return "same"
     source = (current["version"], current["revision"], current["database_compatibility"])
+    if source == MONTHLY_SOURCE and target["database_compatibility"] == MONTHLY_CONTRACT:
+        # 后续发布可以跳过 beta.16，但必须沿用其完整数据库指纹。镜像摘要和提交由执行器另行核对。
+        if (target["version"], target["revision"]) == FIRST_MONTHLY_RELEASE:
+            return "expand"
+        return "expand" if version_key(target["version"]) > version_key(FIRST_MONTHLY_RELEASE[0]) else "blocked"
     if source == BENEFIT_SOURCE and target["database_compatibility"] == BENEFIT_CONTRACT:
         return "expand" if version_key(target["version"]) > version_key(BENEFIT_SOURCE[0]) else "blocked"
     if source not in CYCLE_SOURCES or target["database_compatibility"] != CYCLES_CONTRACT:

@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from deploy.publish_release import Publisher
 from deploy.update_manifest import (
-    BENEFIT_SOURCE, BENEFIT_CONTRACT, BASE_DATABASE_COMPATIBILITY, CYCLE_SOURCES, CYCLES_CONTRACT, LEGACY_DATABASE_COMPATIBILITY, database_fingerprint,
+    MONTHLY_CONTRACT, MONTHLY_SOURCE,
+    BENEFIT_SOURCE, BASE_DATABASE_COMPATIBILITY, CYCLE_SOURCES, CYCLES_CONTRACT, LEGACY_DATABASE_COMPATIBILITY, database_fingerprint,
 )
 
 REGISTRY = os.environ.get("E2E_UPDATE_REGISTRY", "ghcr.io/distribution/distribution:3.0.0")
@@ -68,7 +69,9 @@ def endpoint(url):
 
 
 def make_release(directory, registry, variant, resources, update_compatibility):
-    """按 variant 创建实际镜像对，更新目标使用给定兼容标识，返回临时 Registry 中的摘要；由 resources 清理。"""
+    """供浏览器夹具在 directory 生成 variant 的发布清单，返回 registry 中可核对的两个镜像摘要和版本字段。
+    普通升级使用 update_compatibility，跨结构升级使用已审核的清单标识。摘要解析失败即终止，resources 回收镜像。
+    """
     release = f"v0.1.0-beta.{variant}"
     revision = str(variant) * 40
     compatibility = "b" * 64 if variant == 7 else update_compatibility
@@ -83,9 +86,12 @@ def make_release(directory, registry, variant, resources, update_compatibility):
     elif variant == 14:
         release, revision, compatibility = BENEFIT_SOURCE
     elif variant == 15:
-        revision, compatibility = "f" * 40, BENEFIT_CONTRACT
+        # 既是上一条升级路径的目标，也是月度台账的起点。不能把当前工作树的结构误作历史指纹。
+        release, revision, compatibility = MONTHLY_SOURCE
+    elif variant == 17:
+        revision, compatibility = "f" * 40, MONTHLY_CONTRACT
         if database_fingerprint(ROOT) != compatibility:
-            raise ValueError("unreviewed benefits migration")
+            raise ValueError("unreviewed monthly migration")
     images = {}
     for service in ("gateway", "console"):
         config = directory / "nginx.conf"
@@ -161,7 +167,9 @@ def start_registry(directory, name, resources, deny_console):
 
 
 def main():
-    """无参数运行真实 Compose 更新、发布说明、仓库拒绝及双语浏览器流程；返回退出码，异常时清理本次资源。"""
+    """由回归命令读取环境选择历史版本或月度升级，运行双语浏览器及真实 Compose 切换。
+    默认执行 Playwright，可从命令行替换测试命令。返回退出码，失败时输出执行器日志并回收临时资源。
+    """
     for dependency in (REGISTRY, NGINX, "postgres:16", "redis:7-alpine"):
         image(dependency)
     with TemporaryDirectory(prefix="xhub-upd-", dir="/tmp") as local, ExitStack() as resources:
@@ -175,15 +183,18 @@ def main():
                 (directory / script).write_text(run("git", "show", f"{BETA_THREE_REVISION}:deploy/{script}") + "\n")
             agent_path = directory / "update_agent.py"
         expansion = os.environ.get("E2E_VERSION_EXPANSION") == "1"
-        if expansion:
+        if expansion and os.environ.get("E2E_VERSION_MONTHLY") == "1":
+            base_variant = 15
+        elif expansion:
             base_variant = 14 if os.environ.get("E2E_VERSION_BENEFITS") == "1" else 11
+        target_variant = {11: 12, 14: 15, 15: 17}.get(base_variant, 5)
         project = "xhub-upd-" + secrets.token_hex(4)
         registry_name = project + "-registry"
         check_denial = base_variant == 4
         registry = start_registry(directory, registry_name, resources, check_denial)
         print("Preparing versioned Compose images in a private test registry", flush=True)
         base, update, broken, incompatible = [
-            make_release(directory, registry, v, resources, update_compatibility) for v in (base_variant, 15 if base_variant == 14 else 12 if expansion else 5, 6, 7)
+            make_release(directory, registry, v, resources, update_compatibility) for v in (base_variant, target_variant, 6, 7)
         ]
         # 在隔离 Registry 实测重跑发布重新发现同一摘要，GitHub 读写另由命令边界测试覆盖。
         publisher = Publisher("example/xhub", base["version"])
@@ -221,7 +232,7 @@ def main():
         console_url = "http://" + container_port(ids["console"], 80) + "/login"
         wait_for(lambda: endpoint(gateway_url) == base["version"] and endpoint(console_url) == base["version"])
 
-        if base_variant == 14:
+        if base_variant in (14, 15):
             # 正式清单已预装后停掉隔离仓库，证明两份镜像无需再次鉴权或下载即可完成扩展升级。
             run("docker", "stop", registry_name)
             print("Testing verified preloaded digests with the fixture registry offline", flush=True)
