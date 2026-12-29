@@ -76,7 +76,6 @@ export type Dispatch = {
   approval: boolean;
 };
 export type Ticket = {
-  warning?: import("./credit").CreditNotice;
   requester?: string;
   start?: string;
   people?: Record<string, string>;
@@ -151,6 +150,8 @@ export type Workspace = {
   pool_requests?: { team: string; name: string; request_block: string }[];
   pool_options?: Workspace["pools"];
   pools: {
+    plans?: import("./planScope").PlanBalance[];
+    unscoped?: number;
     sources?: Array<{
       active?: boolean;
       form: string;

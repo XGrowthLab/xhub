@@ -273,7 +273,7 @@ func MonthlyFormDetail(g Gate, w http.ResponseWriter, r *http.Request) {
 	util.WriteJSON(w, http.StatusOK, map[string]any{"form": form})
 }
 
-// MonthlyPublish 发布给定版本草稿并冻结参与者快照；输入 revision，重复/过期发布由领域返回冲突。
+// MonthlyPublish 发布给定版本草稿并冻结参与者快照；接收版本及可选的受众快照标识，名单或草稿已变化时返回冲突且不发布。
 // 仅处理当前表单，不发放额度，不改变任何账号或团队。
 func MonthlyPublish(g Gate, w http.ResponseWriter, r *http.Request) {
 	p, ok := monthlySession(g, w, r)
@@ -281,12 +281,13 @@ func MonthlyPublish(g Gate, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, ok := monthlyBody[struct {
-		Revision int64 `json:"revision"`
+		Revision    int64  `json:"revision"`
+		AudienceKey string `json:"audience_key"`
 	}](w, r)
 	if !ok {
 		return
 	}
-	form, err := g.Identity().PublishMonthlyForm(r.Context(), actorOf(p), r.PathValue("form_id"), body.Revision)
+	form, err := g.Identity().PublishMonthlyForm(r.Context(), actorOf(p), r.PathValue("form_id"), body.Revision, body.AudienceKey)
 	if err != nil {
 		monthlyFailure(w, r, err)
 		return

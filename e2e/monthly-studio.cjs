@@ -3849,7 +3849,8 @@ async function upgradeSurveyCheck(phase) {
     // 自然月用例沿用同一浏览器、合成账号和测试库保护。只在隔离自动化启动时开放写入，统一收尾。
     if (automatic && process.env.STUDIO_MONTHLY_CREDITS) {
       const seeded = await seed();
-      await require("./monthly-credits.cjs")({
+      const checkCredits = process.env.STUDIO_MONTHLY_CREDITS === "scope" ? require("./monthly-plan-scope.cjs") : require("./monthly-credits.cjs");
+      await checkCredits({
         ...seeded,
         api,
         act,
@@ -3887,7 +3888,7 @@ async function upgradeSurveyCheck(phase) {
       e.stack
         ?.split("\n")
         .filter(
-          (x) => x.includes("monthly-studio") || x.includes("monthly-credits"),
+          (x) => x.includes("monthly-studio") || x.includes("monthly-credits") || x.includes("monthly-plan-scope"),
         )
         .slice(-3),
     );

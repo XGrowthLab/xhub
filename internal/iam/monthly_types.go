@@ -35,26 +35,29 @@ type MonthlyGrant struct {
 
 // MonthlyFormInput 是新建或修改草稿的完整输入；所有时间为绝对时刻，Timezone 用于解释展示月份。
 type MonthlyFormInput struct {
-	QuotaMonth      string                   `json:"quota_month,omitempty"` // 选择自然月后由服务端计算实际发放和到期时间。
-	BundleID        string                   `json:"bundle_id,omitempty"`   // 仅复用时传入，验证选项快照来源，不在已发布表单建立依赖。
-	PlanID          string                   `json:"plan_id,omitempty"`
-	DraftUntil      *time.Time               `json:"draft_until,omitempty"`
-	Approvals       map[string]DraftApproval `json:"approvals,omitempty"`
-	Studio          bool                     `json:"studio"`
-	Linked          bool                     `json:"linked"`
-	Title           string                   `json:"title"`
-	Description     string                   `json:"description"`
-	Month           string                   `json:"month"`
-	Timezone        string                   `json:"timezone"`
-	OpensAt         time.Time                `json:"opens_at"`
-	ClosesAt        time.Time                `json:"closes_at"`
-	PeriodStart     time.Time                `json:"period_start"`
-	PeriodEnd       time.Time                `json:"period_end"`
-	Options         []MonthlyOption          `json:"options"`
-	DefaultOptionID string                   `json:"default_option_id"`
-	TeamIDs         []string                 `json:"team_ids"`
-	UserIDs         []string                 `json:"user_ids"`
-	Revision        int64                    `json:"revision"`
+	CustomWindow      bool                     `json:"custom_window,omitempty"`       // 明确选择自定义起止时才接受客户端提供的时间，兼容旧月份选择器。
+	AllowChange       bool                     `json:"allow_change,omitempty"`        // 仅适用于截止后的申请，填报期内直接修改答卷。
+	AllowZeroIncrease bool                     `json:"allow_zero_increase,omitempty"` // 依据本人选项配置的额度判断，余额用完不属于零额度选项。
+	QuotaMonth        string                   `json:"quota_month,omitempty"`         // 选择自然月后由服务端计算实际发放和到期时间。
+	BundleID          string                   `json:"bundle_id,omitempty"`           // 仅复用时传入，验证选项快照来源，不在已发布表单建立依赖。
+	PlanID            string                   `json:"plan_id,omitempty"`
+	DraftUntil        *time.Time               `json:"draft_until,omitempty"`
+	Approvals         map[string]DraftApproval `json:"approvals,omitempty"`
+	Studio            bool                     `json:"studio"`
+	Linked            bool                     `json:"linked"`
+	Title             string                   `json:"title"`
+	Description       string                   `json:"description"`
+	Month             string                   `json:"month"`
+	Timezone          string                   `json:"timezone"`
+	OpensAt           time.Time                `json:"opens_at"`
+	ClosesAt          time.Time                `json:"closes_at"`
+	PeriodStart       time.Time                `json:"period_start"`
+	PeriodEnd         time.Time                `json:"period_end"`
+	Options           []MonthlyOption          `json:"options"`
+	DefaultOptionID   string                   `json:"default_option_id"`
+	TeamIDs           []string                 `json:"team_ids"`
+	UserIDs           []string                 `json:"user_ids"`
+	Revision          int64                    `json:"revision"`
 }
 
 // MonthlyForm 保存草稿或已发布周期的不可变题目配置；Revision 防止旧页面覆盖草稿。
@@ -64,40 +67,45 @@ type MonthlyClash struct {
 	Form   string `json:"form,omitempty"`
 }
 type MonthlyForm struct {
-	QuotaMonth       string          `xorm:"'quota_month'" json:"quota_month,omitempty"`
-	AutoPublisher    string          `xorm:"'auto_publisher'" json:"-"`
-	Automatic        bool            `xorm:"-" json:"automatic,omitempty"`
-	Preview          []MonthlyMember `xorm:"-" json:"preview,omitempty"`
-	Clashes          []MonthlyClash  `xorm:"-" json:"clashes,omitempty"`
-	Studio           bool            `json:"studio"`
-	TemplateID       string          `xorm:"'template_id'" json:"template_id,omitempty"`
-	ChangeUntil      *time.Time      `xorm:"'change_until'" json:"change_until,omitempty"`
-	Voided           bool            `json:"voided"`
-	Linked           bool            `json:"linked"`
-	ID               string          `xorm:"pk 'id'" json:"id"`
-	OrganizationID   string          `xorm:"'organization_id'" json:"organization_id"`
-	Title            string          `json:"title"`
-	Description      string          `json:"description"`
-	Month            string          `json:"month"`
-	Timezone         string          `json:"timezone"`
-	OpensAt          time.Time       `xorm:"'opens_at'" json:"opens_at"`
-	ClosesAt         time.Time       `xorm:"'closes_at'" json:"closes_at"`
-	PeriodStart      time.Time       `xorm:"'period_start'" json:"period_start"`
-	PeriodEnd        time.Time       `xorm:"'period_end'" json:"period_end"`
-	Options          []MonthlyOption `xorm:"json 'options'" json:"options"`
-	DefaultOptionID  string          `xorm:"'default_option_id'" json:"default_option_id"`
-	TeamIDs          []string        `xorm:"json 'team_ids'" json:"team_ids"`
-	UserIDs          []string        `xorm:"json 'user_ids'" json:"user_ids"`
-	Status           string          `json:"status"`
-	Revision         int64           `json:"revision"`
-	PublishedAt      *time.Time      `xorm:"'published_at'" json:"published_at"`
-	CreatedAt        time.Time       `xorm:"created 'created_at'" json:"created_at"`
-	UpdatedAt        time.Time       `xorm:"updated 'updated_at'" json:"updated_at"`
-	State            string          `xorm:"-" json:"state"`
-	ParticipantCount int             `xorm:"-" json:"participant_count"`
-	AudienceLimited  bool            `xorm:"-" json:"audience_limited"`
-	MyEntry          *MonthlyEntry   `xorm:"-" json:"my_entry"`
-	Permissions      []string        `xorm:"-" json:"permissions"`
+	PlanScoped        bool            `xorm:"'plan_scoped'" json:"plan_scoped,omitempty"` // 新方案的额外额度仅允许本团队本次发放名单使用。
+	CustomWindow      bool            `xorm:"'custom_window'" json:"custom_window,omitempty"`
+	AllowChange       bool            `xorm:"'allow_change'" json:"allow_change,omitempty"`
+	AllowZeroIncrease bool            `xorm:"'allow_zero_increase'" json:"allow_zero_increase,omitempty"`
+	QuotaMonth        string          `xorm:"'quota_month'" json:"quota_month,omitempty"`
+	AutoPublisher     string          `xorm:"'auto_publisher'" json:"-"`
+	Automatic         bool            `xorm:"-" json:"automatic,omitempty"`
+	AudienceKey       string          `xorm:"-" json:"audience_key,omitempty"` // 发布预览的成员、团队快照标识，仅发给可发布的草稿读取者。
+	Preview           []MonthlyMember `xorm:"-" json:"preview,omitempty"`
+	Clashes           []MonthlyClash  `xorm:"-" json:"clashes,omitempty"`
+	Studio            bool            `json:"studio"`
+	TemplateID        string          `xorm:"'template_id'" json:"template_id,omitempty"`
+	ChangeUntil       *time.Time      `xorm:"'change_until'" json:"change_until,omitempty"`
+	Voided            bool            `json:"voided"`
+	Linked            bool            `json:"linked"`
+	ID                string          `xorm:"pk 'id'" json:"id"`
+	OrganizationID    string          `xorm:"'organization_id'" json:"organization_id"`
+	Title             string          `json:"title"`
+	Description       string          `json:"description"`
+	Month             string          `json:"month"`
+	Timezone          string          `json:"timezone"`
+	OpensAt           time.Time       `xorm:"'opens_at'" json:"opens_at"`
+	ClosesAt          time.Time       `xorm:"'closes_at'" json:"closes_at"`
+	PeriodStart       time.Time       `xorm:"'period_start'" json:"period_start"`
+	PeriodEnd         time.Time       `xorm:"'period_end'" json:"period_end"`
+	Options           []MonthlyOption `xorm:"json 'options'" json:"options"`
+	DefaultOptionID   string          `xorm:"'default_option_id'" json:"default_option_id"`
+	TeamIDs           []string        `xorm:"json 'team_ids'" json:"team_ids"`
+	UserIDs           []string        `xorm:"json 'user_ids'" json:"user_ids"`
+	Status            string          `json:"status"`
+	Revision          int64           `json:"revision"`
+	PublishedAt       *time.Time      `xorm:"'published_at'" json:"published_at"`
+	CreatedAt         time.Time       `xorm:"created 'created_at'" json:"created_at"`
+	UpdatedAt         time.Time       `xorm:"updated 'updated_at'" json:"updated_at"`
+	State             string          `xorm:"-" json:"state"`
+	ParticipantCount  int             `xorm:"-" json:"participant_count"`
+	AudienceLimited   bool            `xorm:"-" json:"audience_limited"`
+	MyEntry           *MonthlyEntry   `xorm:"-" json:"my_entry"`
+	Permissions       []string        `xorm:"-" json:"permissions"`
 }
 
 // TableName 返回月度表单表名；由 xorm 查询和写入调用，无参数、无副作用。

@@ -4,6 +4,10 @@ import { wallISO } from "./zone";
 /** 仅使用接口按操作与团队裁剪后的明细。无权查看的模块不会获得数据，不能将缺省字段解释为零余额。 */
 export interface CreditLine {
   id: string;
+  form?: string;
+  plan_scoped?: boolean;
+  plan_available?: number;
+  can_increase?: boolean;
   member?: string;
   name?: string;
   team?: string;
@@ -26,7 +30,6 @@ export interface Wallet {
   requestable?: number;
   available: number;
   spent: number;
-  warning?: number;
   totals?: { month: string; added: number; scheduled: number }[];
   system: boolean;
   admin: boolean;
@@ -34,12 +37,6 @@ export interface Wallet {
   records?: CreditLine[];
   recipients?: { id: string; name: string; team_id: string }[];
 }
-export interface CreditNotice {
-  threshold: number;
-  added: number;
-  delta: number;
-}
-
 const zone = "Asia/Shanghai";
 
 /** 根据后台自然月生成下月键，供快捷按钮与月末边界共用。非法格式或不可表示的年份返回空，不使用本地时区。 */
@@ -64,25 +61,6 @@ export function grantWindow(month: string, current: string, closes: string) {
 /** 将金额选项组复制为收集题，只带入文案。返回独立新数组，原选项的金额、报销和预算归属均不会提交。 */
 export function surveyOptions(options: MonthlyOption[]) {
   return options.map(({ id, label, note }) => ({ id, label, note, amount_usd: null }));
-}
-
-/** 按服务端的生效月份预估新增预警。仅用于新增发放，内部划转、无权查看、未开预警或未达阈值时均不展示。 */
-export function warningFor(wallet: Wallet | undefined, month: string, delta: number): CreditNotice | undefined {
-  const threshold = wallet?.warning;
-  if (
-    !threshold ||
-    !wallet?.totals ||
-    !followingMonth(month) ||
-    month < wallet.month ||
-    !Number.isFinite(delta) ||
-    delta <= 0
-  )
-    return;
-  const bucket = wallet.totals.find((t) => t.month === month);
-  // 同月已有预约会与本次一起生效，预警按预计累计额计算。实发汇总仍只取已生效数据。
-  const added = (bucket?.added ?? 0) + (bucket?.scheduled ?? 0);
-  if (added + delta + 1e-9 < threshold) return;
-  return { threshold, added, delta };
 }
 
 /** 以团队计入额减去已下发的个人额，估计改选后的团队缺口。不可得或同意后有结余均返回零，接口会重新校验。 */

@@ -16,7 +16,6 @@ type monthlyAccess struct {
 	OrganizationID string
 	System         bool
 	Monthly        bool
-	Warning        float64
 	Admin          bool
 	Grants         []MonthlyGrant
 }
@@ -43,7 +42,7 @@ func monthlyAccessFor(s *xorm.Session, by Actor, orgID string) (*monthlyAccess, 
 	if !found || org.Status != StatusActive {
 		return nil, monthlyError("monthly_not_found", "organization_id")
 	}
-	access := &monthlyAccess{UserID: by.ID, OrganizationID: orgID, Admin: u.Admin(), System: u.Admin(), Monthly: org.MonthlyCredits, Warning: org.MonthlyWarning, Grants: []MonthlyGrant{}}
+	access := &monthlyAccess{UserID: by.ID, OrganizationID: orgID, Admin: u.Admin(), System: u.Admin(), Monthly: org.MonthlyCredits, Grants: []MonthlyGrant{}}
 	if !access.Admin {
 		var member OrganizationMembership
 		found, err = s.Where("organization_id=? AND user_id=?", orgID, by.ID).Get(&member)
@@ -67,6 +66,20 @@ func monthlyAccessFor(s *xorm.Session, by Actor, orgID string) (*monthlyAccess, 
 			access.Grants = append(access.Grants, MonthlyGrant{Action: action, TeamIDs: []string{}})
 		}
 		return access, nil
+	}
+	// 团队负责人随任职获得本团队的查看和提额权限。个人提额审批只在命中审批节点时可办，
+	// 不复用通用审批或发放授权，以免接管其他事项、主动分配或列出团队成员的消费明细。
+	if access.Monthly {
+		var teams []string
+		if err = s.SQL(`SELECT m.team_id FROM team_members m JOIN teams t ON t.id=m.team_id
+			WHERE m.user_id=? AND m.role=? AND t.organization_id=? AND t.status=? ORDER BY m.team_id`, by.ID, TeamAdmin, orgID, StatusActive).Find(&teams); err != nil {
+			return nil, err
+		}
+		if len(teams) > 0 {
+			for _, action := range []string{"pool.read", "pool.request", "quota.increase.review"} {
+				access.Grants = append(access.Grants, MonthlyGrant{Action: action, TeamIDs: teams})
+			}
+		}
 	}
 	var roles []MonthlyRole
 	if err = s.SQL(`SELECT r.* FROM monthly_roles r JOIN monthly_role_assignments a ON a.role_id=r.id WHERE a.user_id=? AND r.organization_id=? AND (a.expires_at IS NULL OR a.expires_at>now()) AND (r.expires_at IS NULL OR r.expires_at>now()) ORDER BY r.id`, by.ID, orgID).Find(&roles); err != nil {

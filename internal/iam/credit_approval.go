@@ -7,7 +7,7 @@ import (
 	"xorm.io/xorm"
 )
 
-// prepareCreditIncrease 供个人提额的预览与提交复用。仅取当前所属团队的实时可分配余额，不依赖既有方案或领取记录。
+// prepareCreditIncrease 供个人提额的预览与提交复用。定向方案须已到账且仍属原团队，未指定方案只使用通用余额。
 // 传入当前用户、命令、单据与业务时刻。余额不足或身份变化不留单，成功创建的待办即为预留凭据。
 func prepareCreditIncrease(s *xorm.Session, a *monthlyAccess, in StudioCommand, t *CycleTicket, now time.Time) error {
 	_, team, err := budgetCycleUserTeam(s, a.UserID, a.OrganizationID)
@@ -17,27 +17,47 @@ func prepareCreditIncrease(s *xorm.Session, a *monthlyAccess, in StudioCommand, 
 	if in.Amount <= 0 || !a.allows("quota.request", team.ID) || in.Team != "" && in.Team != team.ID {
 		return monthlyError("monthly_forbidden", "quota.request")
 	}
-	// 月度提额只能走员工当前团队的流程，不能借用某张旧表指定其他审批人或绕过同月在审检查。
 	if in.Form != "" {
-		return monthlyError("monthly_invalid", "form")
+		f, aw, e := memberCreditPlan(s, t.Org, team.ID, in.Form, a.UserID, now)
+		if e != nil {
+			return e
+		}
+		t.Payload.Title, t.Payload.Original = f.Title, aw.OptionID
+	} else if allowed, e := commonRaiseAllowed(s, t.Org, team.ID, a.UserID, now); e != nil {
+		return e
+	} else if !allowed {
+		return monthlyError("monthly_forbidden", "form")
 	}
 	pool, err := readCyclePool(s, t.Org, team.ID, now)
 	if err != nil {
 		return err
 	}
-	if pool.Mode != "monthly" || in.Amount > pool.Available+1e-9 {
+	pool, err = selectCreditPool(pool, in.Form)
+	if err != nil {
+		return err
+	}
+	if in.Amount > pool.Available+1e-9 {
 		return monthlyError("credit_insufficient", "team")
 	}
 	t.Team, t.StartAt, t.EndAt = team.ID, pool.Start, pool.End
 	t.Payload.Delta = in.Amount
-	_, err = s.SQL("SELECT coalesce(sum(base_budget+adjustment-consumed),0) FROM budget_cycle_periods WHERE organization_id=? AND user_id=? AND start_at<=? AND end_at>? AND status='active'", t.Org, a.UserID, now, now).Get(&t.Payload.Old)
+	// 审批展示的原余额仅包含当前资金来源，不能混入重叠方案、原部门或已失效的入账。
+	_, err = s.SQL(`SELECT coalesce(sum(greatest(p.base_budget+p.adjustment-p.consumed,0)),0)
+		FROM budget_cycle_periods p JOIN monthly_credit_issues i ON i.period_id=p.id
+		LEFT JOIN monthly_forms f ON f.organization_id=i.org AND f.id=i.form_id
+		WHERE p.organization_id=? AND p.user_id=? AND p.team_id=? AND p.start_at<=? AND p.end_at>? AND p.status='active'
+		AND (CASE WHEN f.plan_scoped THEN f.id ELSE '' END)=?`, t.Org, a.UserID, t.Team, now, now, in.Form).Get(&t.Payload.Old)
 	return err
 }
 
-// creditTicketGrant 在最后一票后按原归属发放当月额度。组织批准团队提额直接新增，个人提额使用该单的既有预留。
+// creditTicketGrant 在最后一票后按申请原归属及原到期时间发放，跨月方案沿用实际结束时间。组织批准团队提额直接新增，个人提额使用该单的既有预留。
 // 传入实时申请权限和已批准单据，写入一次发放及扣款台账。重试失败单没有预留，必须重新核算余额。
 func creditTicketGrant(s *xorm.Session, a *monthlyAccess, t *CycleTicket, pool CyclePool, now time.Time) error {
-	if !a.Monthly || pool.Mode != "monthly" || !t.StartAt.Equal(pool.Start) || !t.EndAt.Equal(pool.End) || !now.Before(t.EndAt) {
+	pool, err := selectCreditPool(pool, t.FormID)
+	if err != nil {
+		return err
+	}
+	if !a.Monthly || !t.StartAt.Equal(pool.Start) || !t.EndAt.Equal(pool.End) || !now.Before(t.EndAt) {
 		return monthlyError("quota_approval_expired", "period")
 	}
 	if ok, err := s.Where("id=? AND organization_id=? AND status=?", t.Team, t.Org, StatusActive).Exist(new(Team)); err != nil {
@@ -46,7 +66,7 @@ func creditTicketGrant(s *xorm.Session, a *monthlyAccess, t *CycleTicket, pool C
 		return monthlyError("monthly_not_found", "team")
 	}
 	b := t.Payload
-	issue := creditIssue{ID: t.ID, Org: t.Org, Team: t.Team, Actor: t.Requester, Kind: t.Kind, Funding: "new", TeamAmount: b.Accepted, Reason: b.Reason, Starts: now.UTC().Truncate(time.Microsecond), Ends: t.EndAt}
+	issue := creditIssue{ID: t.ID, FormID: t.FormID, Org: t.Org, Team: t.Team, Actor: t.Requester, Kind: t.Kind, Funding: "new", TeamAmount: b.Accepted, Reason: b.Reason, Starts: now.UTC().Truncate(time.Microsecond), Ends: t.EndAt}
 	if t.Kind == "department" {
 		if !a.allows("pool.request", t.Team) {
 			return monthlyError("monthly_forbidden", "pool.request")
@@ -55,9 +75,22 @@ func creditTicketGrant(s *xorm.Session, a *monthlyAccess, t *CycleTicket, pool C
 		if !a.allows("quota.request", t.Team) {
 			return monthlyError("monthly_forbidden", "quota.request")
 		}
+		if t.FormID != "" {
+			_, aw, e := memberCreditPlan(s, t.Org, t.Team, t.FormID, t.Requester, now)
+			if e != nil {
+				return e
+			}
+			if aw.OptionID != b.Original {
+				return monthlyError("quota_approval_stale", "option")
+			}
+		} else if allowed, e := commonRaiseAllowed(s, t.Org, t.Team, t.Requester, now); e != nil {
+			return e
+		} else if !allowed {
+			return monthlyError("monthly_forbidden", "form")
+		}
 		// 外层最终决定尚未写回，数据库中的 pending 行已经从余额扣掉，只能把自己的预留加回一次。
 		own := 0.0
-		if _, err := s.SQL(`SELECT coalesce(sum((payload->>'delta')::numeric),0) FROM cycle_tickets WHERE id=? AND org=? AND team=? AND state='pending' AND end_at>?`, t.ID, t.Org, t.Team, now).Get(&own); err != nil {
+		if _, err := s.SQL(`SELECT coalesce(sum((payload->>'delta')::numeric),0) FROM cycle_tickets WHERE id=? AND org=? AND team=? AND form_id=? AND state='pending' AND end_at>?`, t.ID, t.Org, t.Team, t.FormID, now).Get(&own); err != nil {
 			return err
 		}
 		if b.Accepted > pool.Available+own+1e-9 {
@@ -102,7 +135,7 @@ func checkCreditChange(s *xorm.Session, p *BudgetCyclePeriod, orig, target Month
 			return err
 		}
 		if next+1e-9 < p.Spend+reserved {
-			return monthlyError("credit_personal_used", "option")
+			return monthlyError("credit_settling", "option")
 		}
 	}
 	if changeShortfall(pool.Available, orig, target) > 0 {

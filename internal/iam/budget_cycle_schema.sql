@@ -91,6 +91,11 @@ DROP INDEX IF EXISTS cycle_member_term;
 ALTER TABLE organizations ADD COLUMN IF NOT EXISTS monthly_credits BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE organizations ADD COLUMN IF NOT EXISTS monthly_warning NUMERIC NOT NULL DEFAULT 0;
 ALTER TABLE monthly_forms ADD COLUMN IF NOT EXISTS quota_month TEXT NOT NULL DEFAULT '';
+-- 已发布老表保留原月份余额与审批语义。新草稿由服务端标注按方案核算，两个自助开关分别授权。
+ALTER TABLE monthly_forms ADD COLUMN IF NOT EXISTS plan_scoped BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE monthly_forms ADD COLUMN IF NOT EXISTS custom_window BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE monthly_forms ADD COLUMN IF NOT EXISTS allow_change BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE monthly_forms ADD COLUMN IF NOT EXISTS allow_zero_increase BOOLEAN NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS monthly_credit_issues (
  id TEXT PRIMARY KEY, org TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
  team TEXT NOT NULL, member TEXT NOT NULL, actor TEXT NOT NULL, kind TEXT NOT NULL,
@@ -102,6 +107,7 @@ CREATE TABLE IF NOT EXISTS monthly_credit_issues (
 CREATE INDEX IF NOT EXISTS monthly_credit_team ON monthly_credit_issues(org,team,ends,starts);
 CREATE UNIQUE INDEX IF NOT EXISTS monthly_credit_period ON monthly_credit_issues(period_id) WHERE period_id<>'';
 CREATE INDEX IF NOT EXISTS monthly_credit_scheduled ON monthly_credit_issues(org,starts) WHERE state='scheduled';
+CREATE INDEX IF NOT EXISTS monthly_credit_plan ON monthly_credit_issues(org,team,form_id,ends) WHERE state='applied';
 CREATE INDEX IF NOT EXISTS monthly_credit_holds ON cycle_tickets(org,team,end_at) WHERE kind='increase' AND state='pending';
 CREATE INDEX IF NOT EXISTS cycle_user_live ON budget_cycle_periods(user_id, end_at) WHERE status='active';
 

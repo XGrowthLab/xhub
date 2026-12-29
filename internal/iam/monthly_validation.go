@@ -55,7 +55,7 @@ func validateMonthlyForm(in MonthlyFormInput) (*MonthlyForm, error) {
 	if in.OpensAt.IsZero() || in.ClosesAt.IsZero() || !in.OpensAt.Before(in.ClosesAt) {
 		return nil, monthlyError("monthly_invalid", "closes_at")
 	}
-	if in.PeriodStart.IsZero() || in.PeriodEnd.IsZero() || !in.PeriodStart.Before(in.PeriodEnd) || in.ClosesAt.After(in.PeriodStart) || in.PeriodEnd.Sub(in.PeriodStart) > 62*24*time.Hour || in.PeriodStart.In(loc).Format("2006-01") != in.Month {
+	if in.PeriodStart.IsZero() || in.PeriodEnd.IsZero() || !in.PeriodStart.Before(in.PeriodEnd) || in.ClosesAt.After(in.PeriodStart) || (!in.CustomWindow && in.PeriodEnd.Sub(in.PeriodStart) > 62*24*time.Hour) || in.PeriodStart.In(loc).Format("2006-01") != in.Month {
 		return nil, monthlyError("monthly_invalid", "period_start")
 	}
 	if len(in.Options) < 1 || len(in.Options) > 20 {

@@ -5,18 +5,16 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nProvider } from "@/i18n";
 import { translate, type Locale } from "@/i18n/translate";
 import { ApiError } from "@/lib/http/client";
-import { CreditWarning, MonthDates, IssueDates, CreditMonth } from "./CreditMonth";
+import { MonthDates, IssueDates, CreditMonth } from "./CreditMonth";
 import { TemplateLibrary } from "./TemplateLibrary";
-import { SourceList, TeamWallet, PersonalWallet, OrganizationWarning } from "./MonthlyWallet";
-import {
-  ActivateWallet,
-  IssueCredits,
-  RaiseRequest,
-  WarningSettings,
-  ReviewPath,
-  type WalletOps,
-} from "./CreditActions";
+import { SourceList, TeamWallet, PersonalWallet, OrganizationSummary } from "./MonthlyWallet";
+import { ActivateWallet, IssueCredits, RaiseRequest, ReviewPath, type WalletOps } from "./CreditActions";
 import type { CreditLine } from "./credit";
+import { GrantEstimate, GrantSwitches, GrantTiming } from "./PlanTerms";
+import { TeamPlanBalances } from "./TeamPlanBalances";
+import type { MonthlyForm } from "./types";
+import { SubmissionTasks } from "./SubmissionTasks";
+import { groupRoleGrants } from "./MonthlyRoles";
 
 const api = vi.hoisted(() => ({ preview: vi.fn() }));
 vi.mock("@/lib/http/monthlyForms", () => ({ monthlyAPI: api }));
@@ -54,7 +52,6 @@ function fixture(): WalletOps {
     admin: true,
     system: true,
     requestable: 20,
-    warning: 200,
     available: 65,
     spent: 15,
     totals: [{ month: "2027-01", added: 100, scheduled: 0 }],
@@ -167,7 +164,6 @@ it("separates future dates and shows no false threshold warning", () => {
         }}
       />
       <IssueDates start={starts} end={ends} />
-      <CreditWarning />
     </>,
   );
   expect(screen.getByText(t("closesAt"))).toBeVisible();
@@ -190,14 +186,14 @@ it("limits the personal card to own balances and supports refresh without a requ
   expect(ops.refresh).toHaveBeenCalledOnce();
 });
 
-/** 核对中英文团队剩余可分配额度与申请上限一致。员工填入超额时不查询审批人。真实限额过期导致提交被拒时，保留输入，改小后只带核验过的审批模板。预览模拟由公共钩子清理。 */
+/** 核对中英文可申请额度与申请上限一致。员工填入超额时不查询审批人。真实限额过期导致提交被拒时，保留输入，改小后只带核验过的审批模板。预览模拟由公共钩子清理。 */
 it.each(["zh-CN", "en"] as const)("keeps holds private and submits a valid request in %s", async (locale) => {
   const ops = fixture();
   const close = vi.fn();
   vi.mocked(ops.send).mockResolvedValueOnce(false);
   api.preview.mockResolvedValue(route);
   const t = show(<RaiseRequest ops={ops} close={close} />, locale);
-  const limit = locale === "zh-CN" ? "团队剩余可分配额度" : "Team credits left to allocate";
+  const limit = locale === "zh-CN" ? "可申请额度" : "Available to request";
   expect(screen.getByText(limit)).toBeVisible();
   expect(screen.getByText("$20")).toBeVisible();
   expect(screen.getByText(t("reviewAt"))).toBeVisible();
@@ -205,7 +201,7 @@ it.each(["zh-CN", "en"] as const)("keeps holds private and submits a valid reque
   const submit = screen.getByRole("button", { name: t("submit") });
   const input = screen.getByRole("spinbutton");
   fireEvent.change(input, { target: { value: "21" } });
-  expect(screen.getByRole("alert")).toHaveTextContent("$20");
+  expect(screen.getByRole("alert")).toHaveTextContent("$1");
   expect(submit).toBeDisabled();
   expect(api.preview).not.toHaveBeenCalled();
   fireEvent.change(input, { target: { value: "20" } });
@@ -291,8 +287,8 @@ it("restricts a delegated allocator to the assigned team, month and balance", as
   expect(close).toHaveBeenCalledOnce();
 });
 
-/** 平台管理员也只能选团队或个人。模拟向个人分配和次月团队预约，验证来源切换、预警及清除旧成员。统一卸载，无真实流水。 */
-it("warns for new issues only and never carries a member into a scheduled team issuance", async () => {
+/** 平台管理员也只能选团队或个人。模拟向个人分配和次月团队预约，验证来源切换、不再预警及清除旧成员。统一卸载，无真实流水。 */
+it("skips retired alerts and never carries a member into a scheduled team issuance", async () => {
   const ops = fixture();
   const t = show(<IssueCredits ops={ops} close={vi.fn()} />, "en");
   const target = within(screen.getByRole("group", { name: t("newTarget") }));
@@ -301,7 +297,7 @@ it("warns for new issues only and never carries a member into a scheduled team i
   await userEvent.click(screen.getByRole("button", { name: t("person") }));
   await userEvent.selectOptions(screen.getByRole("combobox", { name: t("member") }), "member");
   fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "100" } });
-  expect(screen.getByRole("status")).toHaveTextContent(t("warningTitle"));
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
   const funding = screen.getByRole("combobox", { name: t("funding") });
   expect(
     within(funding)
@@ -343,55 +339,29 @@ it("keeps organization settings and unscoped grants out of team wallets", () => 
   const t = show(<TeamWallet {...ops} />);
   expect(screen.getByText(t("noPool"))).toBeVisible();
   expect(screen.queryByRole("button", { name: t("direct") })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: t("setWarning") })).not.toBeInTheDocument();
   expect(screen.queryByText(t("monthTotal"))).not.toBeInTheDocument();
 });
 
-/** 覆盖两种语言下的预警概览和弹窗。月末预约不计入当月实发，达到预警值仍能修改阈值，模拟保存后统一卸载。 */
-it.each(["zh-CN", "en"] as const)(
-  "isolates the current month warning in the organization overview in %s",
-  async (locale) => {
-    const ops = fixture();
-    ops.wallet.warning = 100;
-    ops.wallet.totals?.unshift({ month: "2027-02", added: 500, scheduled: 25 });
-    const t = show(<OrganizationWarning {...ops} />, locale);
-    const section = screen.getByRole("region", { name: t("monthlyWarning") });
-    expect(section).toHaveTextContent(t("alerts"));
-    expect(section).toHaveTextContent("$100");
-    expect(section).not.toHaveTextContent("$500");
-    expect(section).not.toHaveTextContent("$25");
-    await userEvent.click(within(section).getByRole("button", { name: t("setWarning") }));
-    fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "250" } });
-    await userEvent.click(screen.getByRole("button", { name: t("save") }));
-    expect(ops.send).toHaveBeenCalledWith({ action: "set_warning", amount: 250 });
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  },
-);
-
-/** 组织授权被撤销或月份缺少数据时关闭设置入口，不能将缺失金额误显示为零。使用内存快照，统一卸载。 */
-it("requires fresh admin totals before exposing organization alert settings", () => {
+/** 在两种语言的组织信息页检查仅展示本月已生效金额。无权或无数据时不显示，收尾销毁测试树，不产生写入。 */
+it.each(["zh-CN", "en"] as const)("keeps a read-only organization total without alert actions in %s", (locale) => {
   const ops = fixture();
+  ops.wallet.totals = [
+    { month: "2027-01", added: 100, scheduled: 1000 },
+    { month: "2027-02", added: 300, scheduled: 0 },
+  ];
   const t = show(
     <>
-      <OrganizationWarning {...ops} wallet={{ ...ops.wallet, admin: false }} />
-      <OrganizationWarning {...ops} wallet={{ ...ops.wallet, totals: [] }} />
+      <OrganizationSummary {...ops} />
+      <OrganizationSummary {...ops} wallet={{ ...ops.wallet, admin: false }} />
+      <OrganizationSummary {...ops} wallet={{ ...ops.wallet, totals: [] }} />
     </>,
+    locale,
   );
-  expect(screen.queryByRole("region", { name: t("monthlyWarning") })).not.toBeInTheDocument();
+  expect(screen.getByText(t("monthTotal"))).toBeVisible();
+  expect(screen.getByText("$100")).toBeVisible();
+  expect(screen.queryByText("$300")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
   expect(ops.send).not.toHaveBeenCalled();
-});
-
-/** 阈值正数时可修改，清空不能保存；关闭时发送零，禁止在界面自动发放。模拟写入后卸载。 */
-it("turns off the notification threshold without issuing credits", async () => {
-  const ops = fixture(),
-    t = show(<WarningSettings ops={ops} close={vi.fn()} />);
-  const save = screen.getByRole("button", { name: t("save") });
-  fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "" } });
-  expect(save).toBeDisabled();
-  await userEvent.click(screen.getByRole("checkbox"));
-  expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
-  await userEvent.click(save);
-  expect(ops.send).toHaveBeenCalledWith({ action: "set_warning", amount: 0 });
 });
 
 /** 显式开户必须二次确认，后端拒绝时说明原因，保留原对话框可取消，不将内部字段带到界面。公共卸载清理。 */
@@ -421,7 +391,6 @@ it("shows scoped member usage and sources without exposing other controls", asyn
   const t = show(<TeamWallet {...ops} />);
   expect(screen.queryByRole("button", { name: t("direct") })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: t("requestTeam") })).not.toBeInTheDocument();
-  expect(screen.queryByText(t("monthlyWarning"))).not.toBeInTheDocument();
   await userEvent.selectOptions(screen.getByRole("combobox", { name: t("selectTeam") }), "ops");
   expect(screen.getByText(t("nothingUsed"))).toBeVisible();
   await userEvent.selectOptions(screen.getByRole("combobox", { name: t("selectTeam") }), "team");
@@ -494,12 +463,16 @@ it("shows the first real expiry of a carried plan alongside monthly credits", as
 });
 
 /** 在月度工作区装入一份真实形态的方案和模板。切换两个提额事项后不能按单份方案指定审批人。
- * 改选仍能覆盖组织规则，切换类型清除旧选择，不发送变更。测试只读内存数据，组件和缓存由公共收尾移除。 */
+ * 只为允许改选的新方案和旧表显示改选覆盖，切换类型清除旧选择，不发送变更。测试只读内存数据，组件和缓存由公共收尾移除。 */
 it("offers plan-level routing only for changes in a monthly organization", async () => {
   const ops = fixture();
   ops.forms = [
     { id: "f", title: "设计工具", studio: true, linked: true, month: "2027-04" } as WalletOps["forms"][number],
   ];
+  ops.forms.push(
+    { ...ops.forms[0], id: "enabled", title: "已允许调整", plan_scoped: true, allow_change: true },
+    { ...ops.forms[0], id: "locked", title: "已关闭调整", plan_scoped: true, allow_change: false },
+  );
   ops.data.templates = [
     {
       id: "r",
@@ -513,6 +486,8 @@ it("offers plan-level routing only for changes in a monthly organization", async
   expect(screen.getByText(t("flowMonthly"))).toBeVisible();
   const form = screen.getByRole("combobox", { name: "适用范围" });
   const trigger = screen.getByRole("combobox", { name: "申请类型" });
+  expect(within(form).getByRole("option", { name: /已允许调整/ })).toHaveValue("form:enabled");
+  expect(within(form).queryByRole("option", { name: /已关闭调整/ })).not.toBeInTheDocument();
   await userEvent.selectOptions(form, "form:f");
   expect(form).toHaveValue("form:f");
   for (const kind of ["increase", "department"]) {
@@ -521,4 +496,200 @@ it("offers plan-level routing only for changes in a monthly organization", async
     expect(within(form).queryByRole("option", { name: /设计工具/ })).not.toBeInTheDocument();
   }
   expect(ops.send).not.toHaveBeenCalled();
+});
+
+/** 新建方案的时间、申请开关和发布摘要共用同一组数据。切换语言后原选项、报销说明、用户名称不变，非法日期清楚显示。
+ * 入参为语言，操纵受控组件只核对回调参数。每例结束由统一钩子清理 DOM、查询与语言状态。 */
+it.each(["zh-CN", "en"] as const)(
+  "keeps plan timing, audience and independent switches clear in %s",
+  async (locale) => {
+    const { org } = fixture();
+    const choose = vi.fn(),
+      select = vi.fn();
+    const form = {
+      custom_window: true,
+      plan_scoped: true,
+      quota_month: "2027-01",
+      opens_at: "2026-12-01T01:00:00Z",
+      closes_at: starts,
+      period_start: starts,
+      period_end: ends,
+      options: [{ id: "B", label: "例会选项", amount_usd: 500, pool_usd: 1500 }],
+      default_option_id: "B",
+      allow_zero_increase: true,
+      allow_change: false,
+      preview: [
+        { id: "M", name: "User", email: "user@example.invalid", team_id: "team" },
+        { id: "V", name: "Jess", email: "v@example.invalid" },
+      ],
+    } as MonthlyForm;
+    const t = show(
+      <>
+        <GrantTiming
+          dates={{ custom: true, start: "2027-01-02T12:00", end: "" }}
+          current="2027-01"
+          month="2027-01"
+          chooseMonth={vi.fn()}
+          choose={choose}
+          invalid
+        />
+        <GrantSwitches
+          rules={{ zero: false, change: false }}
+          choose={select}
+          until=""
+          setUntil={vi.fn()}
+          invalid={false}
+        />
+        <GrantEstimate form={form} org={org} />
+        <MonthDates form={form} showRules />
+      </>,
+      locale,
+    );
+    expect(screen.getByText(t("dateError"))).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: t("wholeMonth") }));
+    expect(choose).toHaveBeenCalledWith(expect.objectContaining({ custom: false }));
+    const change = screen.getByRole("switch", { name: t("allowChange") }),
+      zero = screen.getByRole("switch", { name: t("allowZero") });
+    expect(change).not.toBeChecked();
+    expect(zero).not.toBeChecked();
+    await userEvent.click(zero);
+    expect(select).toHaveBeenLastCalledWith({ change: false, zero: true });
+    await userEvent.click(change);
+    expect(select).toHaveBeenLastCalledWith({ change: true, zero: false });
+    expect(screen.getByText(t("enabledRule"))).toBeVisible();
+    expect(screen.getByText(t("disabledRule"))).toBeVisible();
+    const table = within(screen.getByRole("region", { name: t("estimate") }));
+    expect(table.getByRole("alert")).toHaveTextContent("Jess");
+    expect(table.getByText("例会选项")).toBeVisible();
+    expect(table.getByRole("row", { name: /研发/ })).toHaveTextContent("$500$1,000$1,500");
+  },
+);
+
+/** 按团队余额展示最早到期和暂占，展开分项后只允许有申请权的特定团队，七份时能加载更多。双语言复用，统一卸载。 */
+it.each(["zh-CN", "en"] as const)("ties an expiry reminder to the authorized team and plan in %s", async (locale) => {
+  const ask = vi.fn();
+  const plans = Array.from({ length: 7 }, (_, i) => ({
+    team: i ? "ops" : "team",
+    name: i ? "运营" : "研发",
+    form: "plan-" + i,
+    title: "工具 " + i,
+    start: starts,
+    end: i ? "2027-03-01T00:00:00Z" : ends,
+    incoming: 1500,
+    assigned: 500,
+    used: 100,
+    unused: 400,
+    held: 300,
+    available: 700,
+  }));
+  const t = show(
+    <TeamPlanBalances plans={plans} now={Date.parse(starts)} common={10} requests={["team"]} onRequest={ask} />,
+    locale,
+  );
+  expect(screen.getByText("$1,400")).toBeVisible();
+  await userEvent.click(screen.getByText(t("soonest")));
+  expect(screen.getByText("$400")).toBeVisible();
+  expect(screen.getAllByText(t("onHold")).length).toBeGreaterThan(1);
+  expect(screen.queryByText("工具 6")).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: t("more") }));
+  expect(screen.getByText("工具 6")).toBeVisible();
+  const request = screen.getByRole("button", { name: /研发.*工具 0/ });
+  expect(request).toHaveTextContent(t("raiseThisPlan"));
+  await userEvent.click(request);
+  expect(ask).toHaveBeenCalledWith(expect.objectContaining({ team: "team", form: "plan-0" }));
+  expect(screen.queryByRole("button", { name: /运营/ })).not.toBeInTheDocument();
+});
+
+/** 本人申请必须使用选择的余额来源。切换目标清除旧金额，预览和提交均带表单标识，超出第二份额度时不得借用第一份。 */
+it("resets the amount and submits a scoped raise only after selecting a source", async () => {
+  const ops = fixture();
+  ops.wallet.mine = [
+    { ...line, kind: "plan", title: "工具", plan_available: 7, form: "grant", plan_scoped: true, can_increase: true },
+  ];
+  api.preview.mockResolvedValue(route);
+  const t = show(<RaiseRequest ops={ops} close={vi.fn()} />);
+  const pick = screen.getByRole("combobox", { name: t("planPicker") });
+  const amount = screen.getByRole("spinbutton");
+  expect(amount).toBeDisabled();
+  fireEvent.change(pick, { target: { value: "common" } });
+  fireEvent.change(amount, { target: { value: "18" } });
+  fireEvent.change(pick, { target: { value: "grant" } });
+  expect(amount).toHaveValue(null);
+  expect(amount).toHaveAttribute("max", "7");
+  fireEvent.change(amount, { target: { value: "18" } });
+  expect(screen.getByRole("alert")).toHaveTextContent("$11");
+  expect(ops.send).not.toHaveBeenCalled();
+  fireEvent.change(amount, { target: { value: "5" } });
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "增加测试额度" } });
+  const submit = screen.getByRole("button", { name: t("submit") });
+  await waitFor(() => expect(submit).toBeEnabled());
+  expect(api.preview).toHaveBeenLastCalledWith(
+    "session",
+    expect.objectContaining({ form: "grant", kind: "increase", amount: 5 }),
+  );
+  await userEvent.click(submit);
+  expect(ops.send).toHaveBeenCalledWith(
+    expect.objectContaining({ form: "grant", team: "team", amount: 5, reason: "增加测试额度" }),
+  );
+});
+
+/** 输入下拉框里已经撤销的来源，禁止静默切换至通用额度。用户界面反馈失效，预览不执行，无外部数据。 */
+it("blocks a stale plan and never silently falls back to general credits", () => {
+  const ops = fixture();
+  const t = show(<RaiseRequest ops={ops} initialForm="removed" close={vi.fn()} />);
+  expect(screen.getByRole("alert")).toHaveTextContent(t("staleSource"));
+  expect(screen.getByRole("button", { name: t("submit") })).toBeDisabled();
+  expect(api.preview).not.toHaveBeenCalled();
+});
+
+/** 两个定向方案共用同一个自然月。菜单只把已有本人真实入账的方案标记为已生效，不能依赖时间推断发放成功。 */
+it("distinguishes a verified receipt from a future custom start in the task picker", () => {
+  const a = {
+    id: "a",
+    title: "文档任务",
+    linked: true,
+    plan_scoped: true,
+    custom_window: true,
+    automatic: true,
+    status: "published",
+    opens_at: "2026-12-01T00:00:00Z",
+    closes_at: starts,
+    period_start: starts,
+    period_end: ends,
+  } as MonthlyForm;
+  const b = { ...a, id: "b", title: "翻译任务", period_start: "2027-01-09T20:00:00Z" };
+  const issued: CreditLine[] = [{ ...line, form: "a", kind: "plan", plan_scoped: true }];
+  const choose = vi.fn();
+  const t = show(
+    <SubmissionTasks
+      forms={[a, b]}
+      selected={a}
+      issued={issued}
+      choose={choose}
+      now={Date.parse("2027-01-08T09:00:00Z")}
+    />,
+  );
+  expect(screen.getByRole("button", { name: /文档任务/ })).toHaveTextContent(t("taskLive"));
+  const second = screen.getByRole("button", { name: /翻译任务/ });
+  expect(second).toHaveTextContent(t("taskWaiting"));
+  expect(second).toHaveTextContent("2027-01-10");
+  fireEvent.click(second);
+  expect(choose).toHaveBeenCalledWith("b");
+});
+
+/** 角色卡只有完全相同团队范围才合并操作，忽略顺序差别且原授权不能重排。无授权时列表留空，无需外部清理。 */
+it("combines equal action scopes without collapsing overlapping grants", () => {
+  const ids = ["ops", "dev"];
+  const result = groupRoleGrants([
+    { action: "pool.read", team_ids: ids },
+    { action: "pool.request", team_ids: ["dev", "ops"] },
+    { action: "form.read", team_ids: ["dev"] },
+    { action: "usage.export", team_ids: [] },
+  ]);
+  expect(result).toHaveLength(3);
+  expect(result[0].actions).toEqual(["pool.read", "pool.request"]);
+  expect(result[1].teams).toEqual(["dev"]);
+  expect(result[2].teams).toEqual([]);
+  expect(ids).toEqual(["ops", "dev"]);
+  expect(groupRoleGrants([])).toEqual([]);
 });

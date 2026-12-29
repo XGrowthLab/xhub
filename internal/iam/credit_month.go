@@ -8,7 +8,7 @@ import (
 // quotaZone 固定使用北京时间解释自然月，避免服务器时区、浏览器时区和跨年切换导致同一笔额度跨月。
 var quotaZone = time.FixedZone("Asia/Shanghai", 8*60*60)
 
-// creditMonth 根据业务时刻返回北京年月和对应的 UTC 半开区间。供预警、审批、迁移及工作台使用，不读系统时钟。
+// creditMonth 根据业务时刻返回北京年月和对应的 UTC 半开区间。供统计、审批、迁移及工作台使用，不读系统时钟。
 func creditMonth(now time.Time) (string, time.Time, time.Time) {
 	t := now.In(quotaZone)
 	start := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, quotaZone)
@@ -34,25 +34,40 @@ func creditWindow(month string, after, now time.Time) (time.Time, time.Time, err
 	return start, end, nil
 }
 
-// monthlyDraft 供草稿创建和修改入口规范化自然月。传入原请求及额度时钟，返回带独立日期快照的草稿。
-// 保留历史问卷和旧周期协议；客户不能通过指定任意日期或非上海时区改变自然月。
+// monthlyDraft 为草稿写入生成独立的额度时间与申请规则，输入请求和服务器时钟。
+// 旧请求使用月份快捷设置；自定义时间按北京时间的开始月归档，只有发放方案可使用开关。
 func monthlyDraft(in MonthlyFormInput, now time.Time) (*MonthlyForm, error) {
 	if in.QuotaMonth == "" {
+		if in.CustomWindow || in.AllowChange || in.AllowZeroIncrease {
+			return nil, monthlyError("monthly_invalid", "quota_month")
+		}
 		return validateMonthlyForm(in)
 	}
 	if !in.Studio || in.Linked || in.Timezone != "Asia/Shanghai" {
 		return nil, monthlyError("monthly_invalid", "quota_month")
 	}
-	start, end, err := creditWindow(in.QuotaMonth, in.ClosesAt, now)
-	if err != nil {
-		return nil, err
+	if in.CustomWindow {
+		in.PeriodStart = in.PeriodStart.UTC().Truncate(time.Microsecond)
+		in.PeriodEnd = in.PeriodEnd.UTC().Truncate(time.Microsecond)
+		// 截止和到账可同一时刻，到期不含结束点。沿用报表可导出的最大跨度，避免建成无法对账的方案。
+		if !in.PeriodStart.After(now) || validateBudgetCycleExportRange(in.PeriodStart, in.PeriodEnd) != nil || in.PeriodStart.In(quotaZone).Format("2006-01") != in.QuotaMonth {
+			return nil, monthlyError("monthly_invalid", "period_start")
+		}
+	} else {
+		start, end, err := creditWindow(in.QuotaMonth, in.ClosesAt, now)
+		if err != nil {
+			return nil, err
+		}
+		in.PeriodStart, in.PeriodEnd = start, end
 	}
-	in.Month, in.PeriodStart, in.PeriodEnd = in.QuotaMonth, start, end
+	in.Month = in.QuotaMonth
 	f, err := validateMonthlyForm(in)
 	if err != nil {
 		return nil, err
 	}
 	f.QuotaMonth = in.QuotaMonth
+	f.PlanScoped, f.CustomWindow = true, in.CustomWindow
+	f.AllowChange, f.AllowZeroIncrease = in.AllowChange, in.AllowZeroIncrease
 	return f, nil
 }
 
@@ -131,7 +146,7 @@ func bindCreditMonth(s *xorm.Session, a *monthlyAccess, f *MonthlyForm, in Month
 	if err := creditOptions(f.Options, f.DefaultOptionID); err != nil {
 		return err
 	}
-	if in.DraftUntil != nil && (in.DraftUntil.Before(f.PeriodStart) || in.DraftUntil.After(f.PeriodEnd)) {
+	if in.DraftUntil != nil && (!f.AllowChange || !in.DraftUntil.After(f.PeriodStart) || in.DraftUntil.After(f.PeriodEnd)) {
 		return monthlyError("monthly_invalid", "until")
 	}
 	f.Linked = true

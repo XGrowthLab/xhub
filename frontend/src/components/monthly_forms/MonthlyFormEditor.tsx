@@ -22,7 +22,8 @@ import { MonthlySelect, MonthlyErrorNotice } from "./MonthlyControls";
 import { copyBundle, DraftFlows, PeoplePresets, draftApprovals } from "./DraftTemplates";
 import { PlanResources } from "./PlanResources";
 import { DraftPeriod, DraftGroup } from "./DraftPeriod";
-import { CreditMonth, IssueDates } from "./CreditMonth";
+import { GrantTiming, GrantSwitches, type GrantDates, type GrantRules } from "./PlanTerms";
+import { customGrantWindow } from "./planScope";
 import { grantWindow, surveyOptions } from "./credit";
 import {
   currentFlows,
@@ -100,7 +101,16 @@ export default function MonthlyFormEditor({
       (direct && !form && !preset && organization.permissions.includes("cycle.confirm"))
     ),
   );
-  const [until, setUntil] = useState("");
+  const [until, setUntil] = useState(
+    form?.allow_change && form.change_until ? wallInput(form.change_until, "Asia/Shanghai") : "",
+  );
+  // 选项组只提供金额和选择项，不从其他发布复制开关，避免新名单意外获得改选或提额资格。
+  const [rules, setRules] = useState<GrantRules>({ change: !!form?.allow_change, zero: !!form?.allow_zero_increase });
+  const [dates, setDates] = useState<GrantDates>({
+    custom: !!form?.custom_window,
+    start: form?.custom_window ? wallInput(form.period_start, "Asia/Shanghai") : "",
+    end: form?.custom_window ? wallInput(form.period_end, "Asia/Shanghai") : "",
+  });
   const [approvals, setApprovals] = useState<Record<string, string>>(() =>
     Object.fromEntries(Object.entries(preset?.approvals ?? {}).map(([kind, r]) => [kind, r.template])),
   );
@@ -172,10 +182,27 @@ export default function MonthlyFormEditor({
     : covers(organization, "cycle.confirm");
   const ranges = calendarRanges(plans.data);
   const canUsePeriod = !saveBlueprint && (monthly || !bundleID || !!periodKey);
-  const windowForDraft = monthly
-    ? grantWindow(selectedMonth, currentMonth, draft.closes_at)
-    : selectWindow(ranges, periodKey);
+  // 自定义和整月以同一次发布为单位，旧组织仍按已有日历选择。
+  const grant = dates.custom
+    ? customGrantWindow(dates.start, dates.end, draft.closes_at, currentMonth)
+    : grantWindow(selectedMonth, currentMonth, draft.closes_at);
+  const windowForDraft = monthly ? grant : selectWindow(ranges, periodKey);
   const period = canUsePeriod ? windowForDraft : undefined;
+  /** 额度生效区间变更时接收日期草稿，仅首次选择自定义区间时从月份预填。更新编辑器、清除旧错误，无返回值，不提交。 */
+  function chooseDates(next: GrantDates) {
+    // 只在首次切换至自定义时带入现有时间，之后保留手工改动。
+    if (next.custom && !next.start && !next.end) {
+      const preset = grantWindow(selectedMonth || draft.closes_at.slice(0, 7), currentMonth, draft.closes_at);
+      if (preset)
+        next = {
+          ...next,
+          start: wallInput(preset.next, draft.timezone),
+          end: wallInput(preset.end, draft.timezone),
+        };
+    }
+    setDates(next);
+    setInvalid("");
+  }
   /** 新建表单切换用途。需要额度时去掉没有金额的问卷选项组，避免把未配置金额误当作零，保留原文。 */
   function switchPurpose(withCredits: boolean) {
     if (withCredits && plan?.spec.options?.some((o) => o.amount_usd == null)) choosePlan("");
@@ -207,6 +234,8 @@ export default function MonthlyFormEditor({
     choosePlan(b.plan_id ?? "");
     choosePeriod("");
     setMonth("");
+    setDates({ custom: false, start: "", end: "" });
+    setRules({ change: false, zero: false });
     setUntil("");
     setApprovals(Object.fromEntries(Object.entries(b.approvals ?? {}).map(([kind, r]) => [kind, r.template])));
     setInvalid("");
@@ -219,17 +248,24 @@ export default function MonthlyFormEditor({
   const incompleteWindow = !saveBlueprint && newLink && !readyPeriod;
   const invalidPlan = !canBind || !plan?.spec.default;
   const planMissing = incompleteWindow || (newLink && invalidPlan);
-  const limitTime = until ? wallISO(until, "Asia/Shanghai") : undefined;
+  const hasCutoff = !!until && (!monthly || rules.change);
+  const limitTime = hasCutoff ? wallISO(until, "Asia/Shanghai") : undefined;
   const invalidLimit =
     newLink &&
-    !!until &&
+    hasCutoff &&
     (!limitTime ||
       !period?.next ||
       !period?.end ||
-      Date.parse(limitTime) < Date.parse(period.next) ||
+      Date.parse(limitTime) <= Date.parse(period.next) ||
       Date.parse(limitTime) > Date.parse(period.end));
   const tooLate = monthly
-    ? !!(newLink && !saveBlueprint && selectedMonth && selectedMonth >= currentMonth && draft.closes_at && !readyPeriod)
+    ? !!(
+        newLink &&
+        !saveBlueprint &&
+        (dates.custom ? dates.start && dates.end : selectedMonth && selectedMonth >= currentMonth) &&
+        draft.closes_at &&
+        !readyPeriod
+      )
     : !!(
         newLink &&
         period?.next &&
@@ -300,9 +336,24 @@ export default function MonthlyFormEditor({
               draft_until: limitTime || undefined,
             }
           : {}),
-        approvals: draftApprovals(linked, form?.id ?? "", plans.data, activeFlows),
+        approvals: draftApprovals(
+          linked,
+          form?.id ?? "",
+          plans.data,
+          monthly && !rules.change && !saveBlueprint ? {} : activeFlows,
+        ),
         ...(draft.studio
-          ? { linked: false, quota_month: monthly && newLink && !saveBlueprint ? selectedMonth : undefined }
+          ? {
+              linked: false,
+              ...(monthly && newLink && !saveBlueprint
+                ? {
+                    quota_month: data.month,
+                    custom_window: dates.custom,
+                    allow_change: rules.change,
+                    allow_zero_increase: rules.zero,
+                  }
+                : {}),
+            }
           : {}),
         organization_id: organization.id,
         team_ids: specificTeams ? draft.team_ids : [],
@@ -345,7 +396,9 @@ export default function MonthlyFormEditor({
       : covers(organization, "form.publish")) &&
     (!linked || canBind);
   // 底栏只指出下一个未满足的要求，并能直接跳回对应区域。详细原因保留在原字段旁，授权和冲突仍以服务端为准。
-  const monthRequirement = tooLate ? "credits.startsLate" : "credits.pickMonth";
+  const dateHint = tooLate ? "credits.dateError" : "credits.pickDates";
+  const monthHint = tooLate ? "credits.startsLate" : "credits.pickMonth";
+  const monthRequirement = dates.custom ? dateHint : monthHint;
   const requirements = [
     { missing: saveBlueprint && !name.trim(), key: "completeName", section: "title" },
     { missing: draft.studio && plans.isError, key: "retryResources", section: "title" },
@@ -560,22 +613,18 @@ export default function MonthlyFormEditor({
           {draft.studio && (!linked || monthly) && (
             <div ref={scheduleFields} className="scroll-mt-4 space-y-4">
               {linked && !saveBlueprint && (
-                <>
-                  <CreditMonth
-                    current={currentMonth}
-                    value={selectedMonth}
-                    change={(value) => {
-                      setMonth(value);
-                      setInvalid("");
-                    }}
-                  />
-                  {tooLate && (
-                    <p role="alert" className="text-sm text-destructive">
-                      {s("credits.startsLate")}
-                    </p>
-                  )}
-                  {readyPeriod && <IssueDates start={readyPeriod.next} end={readyPeriod.end} />}
-                </>
+                <GrantTiming
+                  dates={dates}
+                  choose={chooseDates}
+                  month={selectedMonth}
+                  current={currentMonth}
+                  chooseMonth={(value) => {
+                    setMonth(value);
+                    setInvalid("");
+                  }}
+                  period={readyPeriod}
+                  invalid={tooLate}
+                />
               )}
               <DraftGroup
                 options={options}
@@ -590,6 +639,15 @@ export default function MonthlyFormEditor({
                 plan={plan}
                 customize={editSurveyChoices}
               />
+              {linked && !saveBlueprint && (
+                <GrantSwitches
+                  rules={rules}
+                  choose={setRules}
+                  until={until}
+                  setUntil={setUntil}
+                  invalid={invalidLimit}
+                />
+              )}
             </div>
           )}
           {draft.studio && linked && !monthly && (
@@ -651,16 +709,19 @@ export default function MonthlyFormEditor({
               setSearch={setSearch}
             />
           </fieldset>
-          {draft.studio && plans.data && organization.permissions.includes("workflow.manage") && (
-            <DraftFlows
-              data={plans.data}
-              form={form?.id ?? ""}
-              linked={linked}
-              teams={selectedTeams}
-              choices={activeFlows}
-              onChange={setApprovals}
-            />
-          )}
+          {draft.studio &&
+            plans.data &&
+            (!monthly || saveBlueprint || rules.change) &&
+            organization.permissions.includes("workflow.manage") && (
+              <DraftFlows
+                data={plans.data}
+                form={form?.id ?? ""}
+                linked={linked}
+                teams={selectedTeams}
+                choices={activeFlows}
+                onChange={setApprovals}
+              />
+            )}
           {draft.linked && !draft.studio && (
             <p className="rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-xs leading-5">
               {t("monthlyForms.enrollmentHint")}

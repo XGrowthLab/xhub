@@ -185,6 +185,8 @@ export const monthlyFormsEn = {
   roleName: "Role name",
   roleScope: "Scope for {action}",
   permissions: "Allowed actions",
+  searchRoles: "Search roles, people, teams or permissions",
+  roleNoMatch: "No matching roles",
   roleHint: "Each action has its own team scope. These roles do not grant platform, model, key or conversation access.",
   studio: {
     ...monthlySetup,
@@ -645,6 +647,7 @@ export const monthlyFormsEn = {
     failed: "Execution failed",
     pending: "Pending",
     rejected: "Rejected",
+    transferred: "Canceled · team changed",
     withdrawn: "Withdrawn",
     superseded: "Superseded",
     result: "My plan status",
@@ -709,6 +712,7 @@ export const monthlyFormsEn = {
     pool_read: "View team pools",
     workflow_manage: "Manage workflows and links",
     quota_request: "Submit own allowance requests",
+    quota_increase_review: "Review personal increases in your team",
     quota_review: "Review assigned requests",
     quota_configure: "Configure organization approval rules",
     quota_delegate: "Manage approval delegations",
@@ -757,23 +761,19 @@ export const monthlyFormsEn = {
   },
   errors: {
     credit_migration_busy: "Resolve in-flight usage, pending requests or recurring grants before switching.",
-    credit_insufficient: "The amount exceeds the available balance. Enter a smaller amount.",
-    credit_change_short: "This switch would exceed the team balance. Contact your team lead.",
-    credit_personal_used: "The new option cannot cover settled and in-flight charges for this grant.",
-    quota_approval_expired:
-      "The request period has ended. This increase cannot be applied to the next period; submit a new request.",
-    quota_approval_stale:
-      "The allowance, membership or authorization changed after submission. Withdraw and submit a new request using the current information.",
-    quota_approval_pending:
-      "An unresolved quota request already exists for this period. Complete or withdraw it first.",
-    quota_approval_not_pending:
-      "This request is no longer pending and cannot accept this action. Refresh its progress.",
+    credit_insufficient: "Not enough team credits. Ask your team administrator to request a team increase.",
+    credit_change_short: "Team balance too low. Ask your team administrator to request a team increase.",
+    credit_personal_used: "Choose an amount that covers what you have already spent on this plan.",
+    credit_settling: "Charges are being settled. Try again later.",
+    monthly_audience_conflict: "Participants or teams have changed. Review the list again.",
+    quota_approval_expired: "This period has ended. Submit a new request for the next period.",
+    quota_approval_stale: "Amount, team or access changed. Withdraw and resubmit with current details.",
+    quota_approval_pending: "Complete or withdraw the existing request for this period first.",
+    quota_approval_not_pending: "This request is no longer pending. Refresh to see its status.",
     staleCheck: "This batch changed or the check expired. Refresh the list and run preflight again.",
     workflowChanged: "The approval link changed. Preview the route again.",
-    workflowMissing:
-      "No approval template is linked to this scope. Ask an authorized administrator to link a workflow.",
-    revisionUpdated:
-      "The record changed. Your action was not submitted. Review the latest status and amounts before retrying.",
+    workflowMissing: "No workflow for this scope. Ask an administrator to link a template.",
+    revisionUpdated: "Request changed. Check status and amount before retrying.",
     selfExcluded: "This step does not allow self-review. Ask an administrator to change the reviewer.",
     noSteps: "This template has no approval steps. Ask an administrator to add one.",
     noReviewer: "The reviewers do not meet the workflow requirements. Ask an administrator to check the steps.",

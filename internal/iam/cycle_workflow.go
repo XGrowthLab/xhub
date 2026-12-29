@@ -65,7 +65,6 @@ type batchOutcome struct {
 
 // CycleTicket 记录冻结的审批节点和投票。展示字段按实时授权生成，不写入表。
 type CycleTicket struct {
-	Warning    *CreditNotice     `xorm:"-" json:"warning,omitempty"`
 	People     map[string]string `xorm:"-" json:"people,omitempty"`
 	Execution  *batchOutcome     `xorm:"-" json:"execution,omitempty"`
 	BeforePlan string            `xorm:"-" json:"before_plan,omitempty"`
@@ -171,7 +170,7 @@ func resolveSteps(s *xorm.Session, t *CycleTicket, flow CycleTemplate) error {
 			if !ok {
 				if id == t.Requester && !self {
 					reason = "self"
-				} else if _, denied := quotaReviewUser(s, t.Org, id, t.Team); denied != nil {
+				} else if denied := checkTicketReviewer(s, t, id); denied != nil {
 					reason, err = reviewDenial(s, t, id, denied)
 					if err != nil {
 						return err
@@ -231,7 +230,7 @@ func stepResult(b TicketBody) string {
 // ticketVoter 校验节点本人或单层代理，禁止同一实际操作者替多人完成会签。返回名义审批人和代理凭据。
 func ticketVoter(s *xorm.Session, a *monthlyAccess, t *CycleTicket, now time.Time) (string, string, error) {
 	b := t.Payload
-	if t.State != "pending" || !a.allows("quota.review", t.Team) || b.Index >= len(b.Steps) {
+	if t.State != "pending" || !creditReviewAllowed(a, t) || b.Index >= len(b.Steps) {
 		return "", "", nil
 	}
 	acted := map[string]bool{}
@@ -277,6 +276,10 @@ func ticketVoter(s *xorm.Session, a *monthlyAccess, t *CycleTicket, now time.Tim
 			}
 			continue
 		}
+		// 直属团队管理员只能处理本人的个人提额审批席位，其他事项和代理仍走完整的授权链。
+		if id == a.UserID && t.Kind == "increase" && t.Payload.Monthly && a.allows("quota.increase.review", t.Team) && !a.Admin {
+			return id, "", nil
+		}
 		delegate, err := quotaActingDelegation(s, Actor{Kind: "session", ID: a.UserID}, &QuotaApprovalRequest{OrganizationID: t.Org, UserID: t.Requester, TeamID: t.Team}, step, now)
 		if err == nil {
 			return id, delegate, nil
@@ -300,7 +303,7 @@ func ticketVisible(s *xorm.Session, a *monthlyAccess, t *CycleTicket, now time.T
 	t.CanManage = a.allows("quota.reassign", t.Team)
 	reviewer := false
 	for i, node := range b.Steps {
-		if i <= b.Index && slices.Contains(node.Reviewers, a.UserID) && a.allows("quota.review", t.Team) {
+		if i <= b.Index && slices.Contains(node.Reviewers, a.UserID) && creditReviewAllowed(a, t) {
 			reviewer = true
 		}
 	}
@@ -380,11 +383,6 @@ func ticketView(s *xorm.Session, a *monthlyAccess, now time.Time, v *CycleStudio
 			return err
 		}
 		if ok {
-			// 团队提额新增整笔额度。改选只按组织对该团队的新增计入额预警，避免把个人选项差额重复相加。
-			var added float64
-			if t.Kind == "department" {
-				added = t.Payload.Delta
-			}
 			if len(t.Payload.Steps) > 0 {
 				t.Execution = batchOutcomeFor(frozen, byProof, history)
 				if t.Kind == "change" {
@@ -399,19 +397,11 @@ func ticketView(s *xorm.Session, a *monthlyAccess, now time.Time, v *CycleStudio
 					t.BeforePlan, t.AfterPlan = orig.Label, target.Label
 					t.BeforeNote, t.AfterNote = orig.ReimbursementText, target.ReimbursementText
 					t.Payload.Title = f.Title
-					added = contribution(target) - contribution(orig)
 				}
 			}
 			// 旧快照可能保存了申请时的可分配额；单据可见性和余额授权各自独立。
 			if t.Payload.Monthly && t.Kind == "department" {
 				t.Payload.Old = 0
-			}
-			if t.Payload.Monthly && t.CanVote && added > 0 && a.Warning > 0 {
-				totals, e := organizationTotals(s, t.Org, now)
-				if e != nil {
-					return e
-				}
-				t.Warning = monthlyNotice(a.Warning, totals.Added, added)
 			}
 			v.Tickets = append(v.Tickets, t)
 		}
@@ -454,7 +444,7 @@ func ticketView(s *xorm.Session, a *monthlyAccess, now time.Time, v *CycleStudio
 		// 提额申请权只开放团队选择和发起操作，不能通过快照或趋势接口绕过团队额度查看权。
 		if allocate && !a.allows("pool.read", team.ID) {
 			// 只有发放权限的经办人需要校验可分配额，仍不取得总额、其他成员和用量。
-			v.Pools = append(v.Pools, CyclePool{Team: team.ID, Name: team.Name, Mode: "monthly", Available: pool.Available, Active: true, Start: pool.Start, End: pool.End})
+			v.Pools = append(v.Pools, CyclePool{Team: team.ID, Name: team.Name, Mode: "monthly", Available: pool.Unscoped, Unscoped: pool.Unscoped, Active: true, Start: pool.Start, End: pool.End})
 			continue
 		}
 		if !a.allows("pool.read", team.ID) {
@@ -543,7 +533,7 @@ func ticketCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time
 		}
 		// 先检查全部接手人的有效权限，再修改当前版本的快照。任一失败均不留下部分改派和票据。
 		for _, change := range changes {
-			if _, er = quotaReviewUser(s, t.Org, change.To, t.Team); er != nil {
+			if er = checkTicketReviewer(s, &t, change.To); er != nil {
 				return "", er
 			}
 		}

@@ -603,7 +603,7 @@ it("allows overlapping windows and requires a fresh preview after an edit", asyn
   expect(Date.parse(command.manual_end)).toBe(Date.parse(c) + 60000);
 });
 
-/** 表单级流程只允许关联同类表单。切换触发类型需清空旧范围，保存时须使用最新版本并带上原关联。使用内存工作区，公共钩子清理。 */
+/** 表单级流程只允许关联同类表单，并直接回显当前有效关联。切换触发类型需清空旧范围，保存时须使用最新版本并带上原关联。使用内存工作区，公共钩子清理。 */
 it("links the latest matching approval flow without carrying the previous form to a different trigger", async () => {
   const steps = ticket.payload.steps!;
   const first = { id: "t1", kind: "flow", name: "Team review", version: 1, spec: { steps } };
@@ -636,6 +636,8 @@ it("links the latest matching approval flow without carrying the previous form t
   expect(within(scope).queryByText(/Office survey|Withdrawn/)).not.toBeInTheDocument();
   expect(within(flow).getByText("Extra review")).toHaveValue("t3");
   fireEvent.change(scope, { target: { value: "form:f1" } });
+  expect(flow).toHaveValue("t1");
+  expect(screen.queryByRole("button", { name: s("link") })).not.toBeInTheDocument();
   fireEvent.change(flow, { target: { value: "t3" } });
   expect(
     within(trigger)
@@ -1295,7 +1297,6 @@ it("separates request receipts from completed configuration changes", () => {
   expect(operationNotice({ action: "pool_policy" })).toBe("ceilingSaved");
   expect(operationNotice({ action: "submit", kind: "increase" })).toBe("credits.requestDone");
   expect(operationNotice({ action: "grant" })).toBe("credits.assigned");
-  expect(operationNotice({ action: "set_warning" })).toBe("credits.warningSaved");
   expect(operationNotice({ action: "enable_monthly" })).toBe("credits.activated");
   expect(operationNotice({})).toBe("saved");
 });

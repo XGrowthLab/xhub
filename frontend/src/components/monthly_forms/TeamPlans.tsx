@@ -28,11 +28,17 @@ export function PlanOptions({ options, defaultID }: { options: MonthlyForm["opti
     return o.note || hasReimbursement || o.pool_usd != null;
   });
   return (
-    <ul className="flex flex-wrap gap-3">
+    <ul
+      className={
+        showAmounts || hasDetails
+          ? "grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr))]"
+          : "flex flex-wrap gap-3"
+      }
+    >
       {options.map((o, index) => (
         <li
           key={o.id}
-          className={`grid min-w-0 max-w-full grid-cols-[minmax(0,1fr)_auto] content-start items-start gap-x-3 gap-y-1.5 rounded-xl border bg-background p-3 text-sm ${showAmounts || hasDetails ? "w-full sm:w-[min(100%,20rem)]" : "w-fit"}`}
+          className={`grid min-w-0 max-w-full grid-cols-[minmax(0,1fr)_minmax(0,max-content)] content-start items-start gap-x-1.5 gap-y-1.5 rounded-xl border bg-background p-3 text-sm ${showAmounts || hasDetails ? "w-full" : "w-fit"}`}
         >
           <div className="flex flex-wrap items-center gap-1.5 break-words [overflow-wrap:anywhere]">
             <ChoiceName choice={labels[index]} />
@@ -43,7 +49,9 @@ export function PlanOptions({ options, defaultID }: { options: MonthlyForm["opti
             )}
           </div>
           {showAmounts && (
-            <span className="font-semibold tabular-nums">{o.amount_usd == null ? "—" : money(o.amount_usd)}</span>
+            <span className="text-right font-semibold tabular-nums [overflow-wrap:anywhere]">
+              {o.amount_usd == null ? "—" : money(o.amount_usd)}
+            </span>
           )}
           {team.values[index] != null && (
             <span className="col-span-2 flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground">

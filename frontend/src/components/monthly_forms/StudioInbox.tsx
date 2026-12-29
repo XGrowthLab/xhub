@@ -9,8 +9,8 @@ import { ChevronDown, Inbox as InboxIcon, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MonthlySelect } from "./MonthlyControls";
-import { ReviewPath } from "./CreditActions";
-import { CreditWarning } from "./CreditMonth";
+import { ReviewPath, RaiseRequest } from "./CreditActions";
+import { additions } from "./planScope";
 import { choiceGap } from "./credit";
 import { ChoiceName, displayChoices } from "./PlanPresentation";
 import { Status } from "./DispatchBoard";
@@ -33,15 +33,11 @@ import {
 import type { MonthlyForm } from "./types";
 
 /** 显示当前用户在该方案中的选择、已发额度与改选入口。使用工作区的原团队余额预判，不能把新团队的余额用于旧方案。
- * 月度提额在个人额度卡独立提交。预览失败后隐藏旧成功路径，重新预览通过后才能沿用模板，提交仍由后台核验。 */
-export function MyPlan({
-  form,
-  data,
-  user,
-  org,
-  send,
-  accessToken,
-}: Operations & { form: MonthlyForm; user?: string }) {
+ * 接收工作区、表单和本人编号，返回实际方案余额与允许的操作。提额按表单锁定，改选只变更原选项。
+ * 预览失败后隐藏旧成功路径，重新预览通过后才能沿用模板，提交仍由后台核验。 */
+export function MyPlan(ops: Operations & { form: MonthlyForm; user?: string }) {
+  const { form, data, user, org, send, accessToken } = ops;
+  const [raising, setRaising] = useState(false);
   const { s: translate, date, money } = useStudioText(),
     [kind, setKind] = useState("change"),
     [amount, setAmount] = useState(""),
@@ -65,6 +61,16 @@ export function MyPlan({
   });
   if (!r) return null;
   const monthly = !!data.wallet;
+  const line = data.wallet?.mine.find(
+    (item) => item.form === form.id && item.state === "applied" && item.kind === "plan",
+  );
+  const extra = additions(data.wallet, form.id);
+  const activeTeam = !!line && data.wallet?.team === r.team && line.team === r.team;
+  const canRaise = activeTeam && line.can_increase && r.state === "applied";
+  const canChange = !monthly || (form.options.length > 1 && (!form.plan_scoped || (activeTeam && form.allow_change)));
+  const submitting = data.tickets.some(
+    (t) => t.mine && t.kind === "increase" && t.form === form.id && ["pending", "failed"].includes(t.state),
+  );
   const codes = displayChoices(form.options);
   const choice = codes[form.options.findIndex((o) => o.id === r.option)];
   const balance = !monthly && r.own && r.state === "applied" ? data.balance : undefined;
@@ -78,7 +84,7 @@ export function MyPlan({
   const gap =
     kind === "change" && data.wallet?.team === r.team
       ? choiceGap(
-          data.wallet?.requestable,
+          form.plan_scoped ? line?.plan_available : data.wallet?.requestable,
           form.options.find((o) => o.id === r.option),
           selected,
         )
@@ -104,6 +110,8 @@ export function MyPlan({
       setAmount("");
     }
   }
+  // 已生效和过期的月度卡片已有状态与明细，其余状态才需要说明后续动作。
+  const showExplanation = !monthly || (r.state !== "applied" && r.state !== "expired");
   const effect = r.state === "applied" ? "currentTip" : "notEffective";
   let explanation = translate(form.linked ? effect : "noGrant");
   if (r.automatic && ["collecting", "scheduled"].includes(r.state))
@@ -145,27 +153,46 @@ export function MyPlan({
           <p className={hint}>{translate("thisCycle", { from: date(r.start), to: date(r.end) })}</p>
         </div>
       ) : (
-        (!monthly || r.state !== "applied") && <p className={hint}>{explanation}</p>
+        showExplanation && <p className={hint}>{explanation}</p>
       )}
       {r.state === "applied" && r.own && (
         <dl className="grid grid-cols-1 gap-2 rounded-xl bg-muted/40 p-4 sm:grid-cols-3">
           <div>
             <dt className={hint}>{translate(monthly ? "credits.newPlan" : "limitNow")}</dt>
-            <dd className="mt-1 text-xl font-semibold tabular-nums">{money(r.own.total)}</dd>
+            <dd className="mt-1 text-xl font-semibold tabular-nums">{money(r.own.total + extra.amount)}</dd>
+            {extra.amount > 0 && (
+              <p className={hint}>{translate("credits.summaryRaise", { amount: money(extra.amount) })}</p>
+            )}
           </div>
           <div>
             <dt className={hint}>{translate(monthly ? "credits.planSpend" : "settled")}</dt>
-            <dd className="mt-1 text-xl font-semibold tabular-nums">{money(r.own.spend)}</dd>
+            <dd className="mt-1 text-xl font-semibold tabular-nums">{money(r.own.spend + extra.spent)}</dd>
           </div>
           <div>
             <dt className={hint}>{translate(monthly ? "credits.planBalance" : "leftNow")}</dt>
             <dd className="mt-1 text-xl font-semibold tabular-nums text-primary">
-              {money(Math.max(0, r.own.total - r.own.spend))}
+              {money(Math.max(0, r.own.total - r.own.spend + extra.amount - extra.spent))}
             </dd>
           </div>
         </dl>
       )}
-      {r.state === "applied" && (!monthly || form.options.length > 1) && (
+      {monthly && r.state === "applied" && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {r.end && <p className={hint}>{translate("credits.planEnds", { date: date(r.end) })}</p>}
+          {canRaise &&
+            (submitting ? (
+              <span className="text-sm font-semibold text-primary">{translate("credits.reviewingRaise")}</span>
+            ) : (
+              <Button type="button" onClick={() => setRaising(true)}>
+                {translate("credits.planRequest")}
+              </Button>
+            ))}
+        </div>
+      )}
+      {raising && canRaise && data.wallet && (
+        <RaiseRequest ops={{ ...ops, wallet: data.wallet }} initialForm={form.id} close={() => setRaising(false)} />
+      )}
+      {r.state === "applied" && canChange && (
         <details>
           <summary className="inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 font-medium shadow-xs hover:bg-muted">
             <ChevronDown className="size-4" aria-hidden />
@@ -266,7 +293,9 @@ export function MyPlan({
               )}
               {over && (
                 <p role="alert" className="text-destructive">
-                  {translate(monthly ? "credits.spentBlock" : "overLimit")}
+                  {monthly && r.own
+                    ? translate("credits.spentBlock", { used: money(r.own.spend), gap: money(-(remaining ?? 0)) })
+                    : translate("overLimit")}
                 </p>
               )}
               {kind === "change" && selected && (
@@ -336,6 +365,8 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
     [
       "credit_insufficient",
       "credit_personal_used",
+      "credit_settling",
+      "monthly_audience_conflict",
       "credit_change_short",
       "quota_approval_stale",
       "quota_approval_expired",
@@ -351,7 +382,7 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
   const remaining = awaitingVotes(t);
   const visibleAssignees = remaining
     .map((id) => t.people?.[id] || reviewerNames(ops.org, [id], translate("hiddenReviewer")))
-    .join("、");
+    .join(translate("credits.separator"));
   const editable = canChooseIncrease(t);
   const approvalCount = b.votes?.filter((v) => v.action === "approve" && v.step === b.index).length ?? 0;
   // 团队申请独立于查余额授权，单据只展示申请金额；个人与方案继续列出申请时的前后对照。
@@ -376,7 +407,7 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
   return (
     <details
       open={expanded}
-      className="group/ticket min-w-0 rounded-xl border bg-card open:border-primary/30 open:shadow-sm"
+      className="monthly-ticket group/ticket min-w-0 rounded-xl border bg-card open:border-primary/30 open:shadow-sm"
     >
       <summary className="relative cursor-pointer list-none px-4 py-3 pr-9">
         <ChevronDown size={16} aria-hidden className="absolute right-3 top-5 text-muted-foreground" />
@@ -389,8 +420,13 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
             </span>
           )}
           <Status state={t.state === "approved" ? "decisionPassed" : t.state} />
-          <span className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">{date(t.created_at)}</span>
+          <span className="ml-auto flex items-center gap-2 text-sm tabular-nums text-muted-foreground">
+            {date(t.created_at)}
+          </span>
         </div>
+        {b.monthly && b.title && t.kind !== "batch" && (
+          <p className="mt-1.5 break-words text-sm font-medium text-muted-foreground">{b.title}</p>
+        )}
         {pending && node && (
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
             {t.can_vote && <span className="font-semibold text-primary">{translate("yourDecision")}</span>}
@@ -422,10 +458,12 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
           </p>
         )}
       </summary>
-      <div className="space-y-2 px-4 pb-4">
+      <div className="monthly-enter space-y-3 px-4 pb-4">
+        {t.state === "transferred" && (
+          <p className="rounded-lg bg-muted/60 px-3 py-2 text-sm">{translate("credits.released")}</p>
+        )}
         {b.steps && (
           <>
-            <CreditWarning notice={t.warning} />
             {showAmounts && (
               <div className="rounded-xl border border-primary/20 bg-primary/5 p-3">
                 <dl className="grid grid-cols-1 gap-2 min-[460px]:grid-cols-3">
@@ -694,7 +732,14 @@ export function Inbox(ops: Operations & { requestID?: string }) {
   const tickets = ops.data.tickets;
   // 只在自己的单据中处理提交回执。无权定位时按普通入口展示，不能从链接增加可见范围。
   const located = tickets.find((t) => t.mine && t.id === ops.requestID);
-  const tab = choice || (located ? "mine" : inboxStart(tickets, ops.org.permissions.includes("quota.review")));
+  const tab =
+    choice ||
+    (located
+      ? "mine"
+      : inboxStart(
+          tickets,
+          ops.org.permissions.some((p) => p === "quota.review" || p === "quota.increase.review"),
+        ));
   const voteCount = tickets.filter((t) => t.can_vote).length;
   const list = tickets.filter((t) => {
     if (tab === "vote") return t.can_vote;
@@ -706,7 +751,12 @@ export function Inbox(ops: Operations & { requestID?: string }) {
   return (
     <section className={box}>
       <div className="flex flex-wrap items-center gap-2">
-        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl border bg-muted/50 w-full sm:w-auto">
+        <div
+          role="group"
+          aria-label={translate("total")}
+          data-count="3"
+          className="monthly-segment monthly-switcher w-full sm:w-auto"
+        >
           {["vote", "mine", "total"].map((k) => (
             <Button
               size="sm"

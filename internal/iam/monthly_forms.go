@@ -74,7 +74,7 @@ func monthlyPreviewAudience(s *xorm.Session, f *MonthlyForm, a *monthlyAccess, n
 	if err != nil {
 		return err
 	}
-	// 预览和正式发布按同一个业务时钟排除当月已从原团队领过的转岗人员，不让预警高估人数。
+	// 预览和正式发布按同一个业务时钟排除当月已从原团队领过的转岗人员，避免预计额度高估人数。
 	if f.QuotaMonth != "" {
 		people, err = eligibleMonthMembers(s, f, people, now)
 		if err != nil {
@@ -82,6 +82,9 @@ func monthlyPreviewAudience(s *xorm.Session, f *MonthlyForm, a *monthlyAccess, n
 		}
 	}
 	f.Preview = people
+	if f.PlanScoped {
+		f.AudienceKey = quotaFingerprint("publish", f.ID, people)
+	}
 	if !f.Linked || len(people) == 0 {
 		return nil
 	}
@@ -229,8 +232,8 @@ func (db *DB) UpdateDraftMonthlyForm(ctx context.Context, by Actor, id string, i
 
 // PublishMonthlyForm 按发布时快照写入首批名单，选整团队的方案允许后续入组时追加成员。
 // 以当前操作者、草稿 ID 和已读版本在同一事务内验证默认项，未填者不写入虚构答卷。
-// revision 必须等于当前草稿版本；参与者超限、范围失效或审计失败均保持草稿，无半份名单。
-func (db *DB) PublishMonthlyForm(ctx context.Context, by Actor, id string, revision int64) (*MonthlyForm, error) {
+// revision 必须匹配草稿。浏览器传入名单预览标识时，调岗、扩员或移出后必须重新核对；旧调用仍按事务内名单发布。
+func (db *DB) PublishMonthlyForm(ctx context.Context, by Actor, id string, revision int64, audienceKey ...string) (*MonthlyForm, error) {
 	err := db.tx(ctx, func(s *xorm.Session) error {
 		f, a, err := monthlyReadForm(s, by, id)
 		if err != nil {
@@ -266,6 +269,10 @@ func (db *DB) PublishMonthlyForm(ctx context.Context, by Actor, id string, revis
 			if len(members) == 0 {
 				return monthlyError("monthly_invalid", "members")
 			}
+		}
+		// 保留未带预览标识的旧客户端兼容性。页面完成预览后只有确认时所见的同一批人员可以发布。
+		if f.PlanScoped && len(audienceKey) > 0 && audienceKey[0] != "" && audienceKey[0] != quotaFingerprint("publish", f.ID, members) {
+			return monthlyError("monthly_audience_conflict", "members")
 		}
 		if f.Linked {
 			if err = checkLinkedPeriod(s, f, members, db.BudgetCycleNow()); err != nil {

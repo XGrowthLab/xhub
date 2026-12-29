@@ -1,12 +1,14 @@
 "use client";
 import { useState } from "react";
-import { ChevronDown, Plus, RefreshCw, Send, SlidersHorizontal, WalletCards } from "lucide-react";
+import { ChevronDown, Plus, RefreshCw, Send, WalletCards } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MonthlySelect } from "./MonthlyControls";
 import { box, covers, hint, useStudioText } from "./studio";
 import { activeMembers, creditLineMonth, type CreditLine } from "./credit";
-import { RaiseRequest, IssueCredits, WarningSettings, type WalletOps } from "./CreditActions";
+
+import { TeamPlanBalances } from "./TeamPlanBalances";
+import { RaiseRequest, IssueCredits, type WalletOps } from "./CreditActions";
 
 const rowTitle = "flex flex-wrap items-center justify-between gap-3";
 const caption = "text-sm font-medium text-muted-foreground";
@@ -17,13 +19,19 @@ function CreditMetrics({ values }: { values: [string, string][] }) {
   const { s } = useStudioText();
 
   return (
-    <dl className="grid gap-3 sm:grid-cols-3">
+    <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3">
       {values.map(([key, value], i) => (
-        <div key={key} className={"min-w-0 rounded-xl px-4 py-3 " + (i === 0 ? "bg-primary/[.07]" : "bg-muted/40")}>
-          <dt className={caption}>{s("credits." + key)}</dt>
+        <div
+          key={key}
+          className={
+            "min-w-0 rounded-xl px-3 py-3 sm:px-4 last:col-span-2 sm:last:col-span-1 " +
+            (i === 0 ? "bg-primary/[.07]" : "bg-muted/40")
+          }
+        >
+          <dt className={caption}>{s(`credits.${key}`)}</dt>
           <dd
             role="definition"
-            aria-label={s("credits." + key)}
+            aria-label={s(`credits.${key}`)}
             className={
               "mt-1 break-words font-semibold tabular-nums " +
               (key === "until" || key === "expiresFirst" ? "text-base" : "text-xl") +
@@ -57,6 +65,9 @@ function SourceLine({ line: r, personal = false }: { line: CreditLine; personal?
       <div className={rowTitle}>
         <div className="flex flex-wrap items-center gap-2">
           <strong className="break-words">{title}</strong>
+          {r.plan_scoped && r.title && r.kind !== "plan" && (
+            <span className="text-sm text-muted-foreground">{s("credits." + r.kind)}</span>
+          )}
           <span className={r.state === "applied" ? badge : "rounded-md bg-muted px-2 py-1 text-xs font-medium"}>
             {s("credits." + r.state)}
           </span>
@@ -151,6 +162,8 @@ export function PersonalWallet(ops: WalletOps) {
   const { s, money, date } = useStudioText(),
     { wallet: w } = ops,
     [show, set] = useState(false);
+  // 只有定向额度时，从具体方案发起，避免在已关闭的零额方案上方仍看到全局申请按钮。
+  const canRequest = w.requestable != null && !!w.team;
   const current = w.mine.filter((line) => line.state === "applied" && line.personal > line.spent);
   const expires = current.reduce(
     (soonest, line) => (Date.parse(line.ends) < Date.parse(soonest) ? line.ends : soonest),
@@ -162,14 +175,13 @@ export function PersonalWallet(ops: WalletOps) {
         <h2 className="flex flex-wrap items-center gap-2 text-lg font-semibold">
           <WalletCards className="size-5 text-primary" aria-hidden />
           {s("credits.wallet")}
-          <span className={badge}>{w.month}</span>
         </h2>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" type="button" onClick={ops.refresh}>
             <RefreshCw aria-hidden />
             {s("credits.refresh")}
           </Button>
-          {w.requestable != null && (
+          {canRequest && (
             <Button type="button" onClick={() => set(true)}>
               <Plus aria-hidden />
               {s("credits.requestMine")}
@@ -196,7 +208,7 @@ export function PersonalWallet(ops: WalletOps) {
           <SourceList lines={w.mine} personal />
         </details>
       )}
-      {show && w.requestable != null && <RaiseRequest ops={ops} close={() => set(false)} />}
+      {show && canRequest && <RaiseRequest ops={ops} close={() => set(false)} />}
     </section>
   );
 }
@@ -234,13 +246,13 @@ function MemberUsage({ lines }: { lines: CreditLine[] }) {
                 <span className="col-span-2 grid grid-cols-3 gap-2 md:col-span-1">
                   {(
                     [
-                      ["granted", item.total],
-                      ["spent", item.spent],
-                      ["balance", Math.max(0, item.total - item.spent)],
+                      [s("credits.granted"), item.total],
+                      [s("credits.spent"), item.spent],
+                      [s("credits.balance"), Math.max(0, item.total - item.spent)],
                     ] as const
-                  ).map(([key, n]) => (
-                    <span key={key} className="min-w-0">
-                      <span className={caption}>{s("credits." + key)}</span>
+                  ).map(([label, n]) => (
+                    <span key={label} className="min-w-0">
+                      <span className={caption}>{label}</span>
                       <strong className="mt-1 block break-words tabular-nums">{money(n)}</strong>
                     </span>
                   ))}
@@ -259,49 +271,21 @@ function MemberUsage({ lines }: { lines: CreditLine[] }) {
   );
 }
 
-/** 只在组织概览展示月度预警。接收同一组织的工作区与写操作，按后端授权返回当月新增和预警值。
- * 缺少授权或当月数据时不显示设置。保存只改阈值，默认不展示无关的预约额及任何团队明细。 */
-export function OrganizationWarning(ops: WalletOps) {
-  const { wallet } = ops;
+/** 组织概览仅按组织授权展示当月新增金额。输入同一组织的工作区，无管理权或无统计时返回空，不提供写入操作。 */
+export function OrganizationSummary({ wallet }: WalletOps) {
   const { s, money } = useStudioText();
-  const [editing, edit] = useState(false);
   const totals = wallet.totals?.find((item) => item.month === wallet.month);
   if (!wallet.admin || !totals) return null;
   return (
-    <section className="mt-4 space-y-3 border-t pt-3" aria-label={s("credits.monthlyWarning")}>
-      <div className={rowTitle}>
-        <h3 className="flex flex-wrap items-center gap-2 text-sm font-semibold">
-          {s("credits.monthlyWarning")}
-          {!!wallet.warning && totals.added >= wallet.warning && (
-            <span className="rounded-md bg-amber-500/10 px-2 py-1 text-xs font-medium text-amber-900 dark:text-amber-200">
-              {s("credits.alerts")}
-            </span>
-          )}
-        </h3>
-        <Button type="button" size="sm" variant="outline" onClick={() => edit(true)}>
-          <SlidersHorizontal aria-hidden />
-          {s("credits.setWarning")}
-        </Button>
-      </div>
-      <dl className="grid grid-cols-2 gap-3">
-        <div>
-          <dt className={caption}>{s("credits.monthTotal")}</dt>
-          <dd className="mt-1 break-words font-semibold tabular-nums">{money(totals.added)}</dd>
-        </div>
-        <div>
-          <dt className={caption}>{s("credits.monthTotalNote")}</dt>
-          <dd className="mt-1 break-words font-semibold tabular-nums">
-            {wallet.warning ? money(wallet.warning) : s("credits.disabled")}
-          </dd>
-        </div>
-      </dl>
-      {editing && <WarningSettings ops={ops} close={() => edit(false)} />}
-    </section>
+    <dl className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+      <dt className={caption}>{s("credits.monthTotal")}</dt>
+      <dd className="font-semibold tabular-nums">{money(totals.added)}</dd>
+    </dl>
   );
 }
 
 /** 从团队列表或详情进入月度额度池。initialTeam 仅用作定位，权限由组织范围与后台快照共同决定。
- * 申请、分配和查看明细互相独立。无团队时不可发放；仅展示团队范围的金额，预警设置由组织概览承接。 */
+ * 申请、分配和查看明细互相独立。无团队时不可发放；仅展示团队范围的金额，定向方案按本团队、本次发布分别核算。 */
 export function TeamWallet(ops: WalletOps & { initialTeam?: string }) {
   const { org, data, wallet: w } = ops,
     { s, money } = useStudioText();
@@ -319,20 +303,26 @@ export function TeamWallet(ops: WalletOps & { initialTeam?: string }) {
   const chosen = current?.team ?? "";
   const selected = teams.filter((p) => !chosen || chosen === p.team);
   const requests = selected.filter((t) => covers(org, "pool.request", t.team));
+  const [target, setTarget] = useState<{ team: string; form: string } | null>(null);
   const allocate = w.admin ? org.teams.length > 0 : selected.some((t) => covers(org, "pool.allocate", t.team));
   const pools = data.pools.filter((p) => !chosen || chosen === p.team);
   const read = pools.length > 0 && pools.every((p) => covers(org, "pool.read", p.team));
   // “全部团队”只汇总有团队归属的记录，旧版无团队的组织入账留在原始账本中。
   const allowed = (w.records ?? []).filter((r) => r.team && (!chosen || chosen === r.team));
   const canSeeRecords = chosen ? covers(org, "cycle.read", chosen) : org.permissions.includes("cycle.read");
-  const close = () => show("");
+  const plans = pools.flatMap((p) =>
+    covers(org, "pool.read", p.team) ? (p.plans ?? []).map((plan) => ({ ...plan, team: p.team, name: p.name })) : [],
+  );
+  const close = () => {
+    show("");
+    setTarget(null);
+  };
   return (
     <>
       <section className={box} aria-label={s("credits.teamWallet")}>
         <div className={rowTitle}>
           <h2 className="flex flex-wrap items-center gap-2 text-lg font-semibold">
             {teams.length === 1 && current ? current.name : s("credits.monthRollup")}
-            <span className={badge}>{w.month}</span>
           </h2>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             {teams.length > 1 && (
@@ -372,6 +362,19 @@ export function TeamWallet(ops: WalletOps & { initialTeam?: string }) {
             ]}
           />
         )}
+        {plans.length > 0 && (
+          <TeamPlanBalances
+            key={chosen}
+            plans={plans}
+            now={data.observedAt}
+            requests={requests.map((r) => r.team)}
+            common={pools.reduce((sum, p) => sum + (covers(org, "pool.read", p.team) ? p.unscoped ?? 0 : 0), 0)}
+            onRequest={(plan) => {
+              setTarget(plan);
+              show("request");
+            }}
+          />
+        )}
         {!teams.length && <p className={hint}>{s("credits.noPool")}</p>}
         {(!chosen || !read) && pools.length > 0 && (
           <div className="divide-y">
@@ -409,7 +412,7 @@ export function TeamWallet(ops: WalletOps & { initialTeam?: string }) {
           <div
             aria-label={s("credits.selectMetrics")}
             role="group"
-            className="flex w-fit flex-wrap gap-1 rounded-xl border bg-muted/40 p-1"
+            className="monthly-segment flex w-fit flex-wrap gap-1 rounded-xl border bg-muted/40 p-1"
           >
             {["byMember", "records"].map((k) => (
               <Button
@@ -433,7 +436,13 @@ export function TeamWallet(ops: WalletOps & { initialTeam?: string }) {
       )}
       {action === "grant" && allocate && <IssueCredits ops={ops} initial={chosen} close={close} />}
       {action === "request" && !!requests.length && (
-        <RaiseRequest ops={ops} teams={requests} initial={chosen} close={close} />
+        <RaiseRequest
+          ops={ops}
+          teams={target ? requests.filter((t) => t.team === target.team) : requests}
+          initial={target?.team || chosen}
+          initialForm={target?.form}
+          close={close}
+        />
       )}
     </>
   );

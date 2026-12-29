@@ -92,7 +92,8 @@ function People({
     </div>
   );
 }
-/** 编辑节点名称、审批人与通过方式，保存动作只创建新版本，不影响已提交单据。 */
+/** 编辑一个节点。用组织名册和所选来源展示审批人，向父级回传增量，切换动态身份时清空旧指定人员。
+ * 仅维护本次编辑，不改动已提交单据。窄屏按列排布，表单不会因选择单人或会签而错位。 */
 function StepEditor({
   step,
   org,
@@ -105,7 +106,7 @@ function StepEditor({
   const { s: translate } = useStudioText();
   return (
     <>
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid items-end gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr))]">
         <label className={column}>
           {translate("node")}
           <Input required maxLength={80} value={step.name} onChange={(e) => onEdit({ name: e.target.value })} />
@@ -227,6 +228,8 @@ export function TemplateLibrary({
     plan = kind === "plan";
   const canGrant = covers(org, "cycle.confirm") || org.can_manage_roles;
   const [money, monetary] = useState(canGrant && !survey);
+  // 问卷只保存备注，额度选项额外保存报销说明，两项分别使用其本地化标签。
+  const notes = money ? (["note", "reimbursement_text"] as const) : (["note"] as const);
   const list = latestTemplates(data.templates, kind).filter(
     (item) => !plan || canGrant || item.spec.options?.every((o) => o.amount_usd == null),
   );
@@ -287,21 +290,23 @@ export function TemplateLibrary({
           (!st.lead && !st.org_admin && (st.mode === "single" ? st.reviewers.length !== 1 : st.reviewers.length < 2)),
       );
   return (
-    <section className={box}>
+    <section className={box + " @container"}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="flex items-center gap-2 text-base font-semibold">
           {plan ? <Layers size={19} className="text-primary" /> : <Route size={19} className="text-primary" />}
           {translate(plan ? "savedOptions" : "flowStepOne")}
-          <span className="text-xs text-muted-foreground">{list.length}</span>
+          <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">
+            {list.length}
+          </span>
         </h3>
         {!editing && (
-          <Button variant={plan ? "default" : "outline"} size="sm" onClick={() => begin()}>
+          <Button size="sm" onClick={() => begin()}>
             <Plus size={16} />
             {translate("new" + kind)}
           </Button>
         )}
       </div>
-      {!plan && <p className={hint}>{translate("flowTip")}</p>}
+      {!plan && !list.length && !editing && <p className={hint}>{translate("flowTip")}</p>}
       {plan && drafts.length > 0 && (
         <label className={column}>
           {translate("import")}
@@ -363,11 +368,11 @@ export function TemplateLibrary({
               {translate("emptySearch")}
             </p>
           )}
-          <div className="grid gap-3 md:grid-cols-2">
+          <div className="grid items-start gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,21rem),1fr))]">
             {slice.items.map((t) => (
-              <div key={t.id} className="min-w-0 rounded-xl border bg-muted/15 p-3">
-                <div className="flex items-center gap-2">
-                  <b className="min-w-0 flex-1 break-words">{t.name}</b>
+              <div key={t.id} className="monthly-card min-w-0 rounded-xl border bg-background p-3.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <b className="min-w-0 flex-1 basis-20 [overflow-wrap:anywhere]">{t.name}</b>
                   <Button size="sm" variant={plan ? "outline" : "ghost"} onClick={() => begin(t)}>
                     {translate(plan ? "editPreset" : "editFlow")}
                   </Button>
@@ -386,9 +391,16 @@ export function TemplateLibrary({
                 ) : (
                   <p className={hint}>
                     {t.spec.steps?.map((node, index) => (
-                      <span key={index} className="mt-2 flex flex-wrap items-center gap-2">
-                        <span className="font-medium text-foreground">{node.name}</span>
-                        <span className="rounded-md bg-muted px-2 py-1 text-xs">{translate(node.mode)}</span>
+                      <span key={index} className="mt-2 flex min-w-0 flex-wrap items-center gap-1.5">
+                        <span className="grid size-5 shrink-0 place-items-center rounded-full bg-primary/10 text-xs font-medium tabular-nums text-primary">
+                          {index + 1}
+                        </span>
+                        <span className="min-w-0 flex-1 basis-[4.5rem] font-medium text-foreground [overflow-wrap:anywhere]">
+                          {node.name}
+                        </span>
+                        <span className="ml-auto max-w-full rounded-md bg-muted px-1.5 py-1 text-center text-xs">
+                          {translate(node.mode)}
+                        </span>
                       </span>
                     ))}
                   </p>
@@ -399,7 +411,7 @@ export function TemplateLibrary({
         </>
       )}
       {editing && (
-        <form className="space-y-4 rounded-xl border border-primary/30 p-4" onSubmit={saveTemplate}>
+        <form className="monthly-enter min-w-0 space-y-4" onSubmit={saveTemplate}>
           <label className={column}>
             {translate(plan ? "optionName" : "name")}
             <Input required autoFocus value={name} maxLength={80} onChange={(e) => rename(e.target.value)} />
@@ -416,7 +428,7 @@ export function TemplateLibrary({
                 <div
                   role="group"
                   aria-label={translate("credits.choicePurpose")}
-                  className="flex flex-wrap gap-1 rounded-xl bg-muted/50 p-1"
+                  className="monthly-segment flex flex-wrap gap-1 rounded-xl bg-muted/50 p-1"
                 >
                   {[false, true].map((flag) => (
                     <Button
@@ -449,7 +461,10 @@ export function TemplateLibrary({
                 const patch = (v: Partial<OptionDraft>) =>
                   setOptions(options.map((x) => (x.id === o.id ? { ...o, ...v } : x)));
                 return (
-                  <div key={o.id} className="grid items-start gap-3 rounded-xl bg-muted/40 p-3 sm:grid-cols-2 lg:grid-cols-3">
+                  <div
+                    key={o.id}
+                    className="grid items-start gap-3 rounded-xl bg-muted/40 p-3 sm:grid-cols-2 lg:grid-cols-3"
+                  >
                     <label className={column}>
                       {translate("label")} {i + 1}
                       <Input required value={o.label} onChange={(e) => patch({ label: e.target.value })} />
@@ -492,14 +507,12 @@ export function TemplateLibrary({
                         )}
                       </div>
                     )}
-                    {(["note", "reimbursement_text"] as const)
-                      .filter((k) => money || k === "note")
-                      .map((k) => (
-                        <label key={k} className={column}>
-                          {translate(k)}
-                          <Input value={o[k] ?? ""} maxLength={300} onChange={(e) => patch({ [k]: e.target.value })} />
-                        </label>
-                      ))}
+                    {notes.map((k) => (
+                      <label key={k} className={column}>
+                        {translate(k)}
+                        <Input value={o[k] ?? ""} maxLength={300} onChange={(e) => patch({ [k]: e.target.value })} />
+                      </label>
+                    ))}
                     <div className="flex items-center gap-3 self-end">
                       <label>
                         <input
@@ -534,15 +547,17 @@ export function TemplateLibrary({
           ) : (
             <>
               {steps.map((st, i) => (
-                <section className="space-y-4 rounded-xl border p-4" key={i}>
-                  <div className="flex items-center gap-2 border-b pb-3">
-                    <h4 className="flex items-center gap-2 font-semibold">
-                      <span className="grid size-6 place-items-center rounded-full bg-primary/10 text-primary tabular-nums">
+                <section
+                  className="monthly-enter min-w-0 space-y-4 rounded-xl border bg-muted/[.18] p-3 @xl:p-4"
+                  key={i}
+                >
+                  <div className="flex min-w-0 flex-wrap items-center gap-2 border-b pb-3">
+                    <h4 className="flex min-w-0 flex-1 basis-[6rem] items-center gap-2 font-semibold [overflow-wrap:anywhere]">
+                      <span className="grid size-6 shrink-0 place-items-center rounded-full bg-primary/10 text-primary tabular-nums">
                         {i + 1}
                       </span>
                       {st.name.trim() || translate("step")}
                     </h4>
-                    <span className="ml-auto rounded-md px-2 py-1 text-xs bg-muted">{translate(st.mode)}</span>
                     <Button
                       type="button"
                       size="sm"
@@ -572,7 +587,7 @@ export function TemplateLibrary({
           )}
           {!plan && <FlowPreview org={org} steps={steps} />}
           {invalid && <p className={hint}>{translate(plan ? "missingChoice" : "missingStep")}</p>}
-          <div className="flex justify-end gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
             <Button type="button" variant="ghost" onClick={() => edit(false)}>
               {translate("cancel")}
             </Button>
@@ -586,24 +601,36 @@ export function TemplateLibrary({
     </section>
   );
 }
-/** 按实际执行顺序预览所有节点，输入已选流程与组织名册。提交时由服务器校验人员资格，预览无写操作。 */
-function FlowPreview({ org, steps: visible }: { org: Operations["org"]; steps: Step[] }) {
+/** 按执行顺序预览节点。传入流程与授权名册，已有核对标题时隐藏重复标题。
+ * 返回按容器宽度适配的有序步骤，动态审批人由服务器在提交时解析，预览不写入。 */
+function FlowPreview({
+  org,
+  steps: visible,
+  titled = false,
+}: {
+  org: Operations["org"];
+  steps: Step[];
+  titled?: boolean;
+}) {
   const { s: translate } = useStudioText();
   return (
-    <div className="space-y-3 rounded-lg bg-muted/40 p-3">
-      <b>{translate("flowPreview")}</b>
-      <ol className="grid gap-3 sm:grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))]">
+    <div className="monthly-enter min-w-0 space-y-3">
+      {!titled && <b>{translate("flowPreview")}</b>}
+      <ol className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr))]">
         {visible.map((step, i) => (
-          <li key={i} className="rounded-xl border bg-card p-4 min-w-0 space-y-3 break-words [overflow-wrap:anywhere]">
+          <li
+            key={i}
+            className="min-w-0 space-y-3 break-words rounded-xl border border-primary/15 bg-primary/[.035] p-4 [overflow-wrap:anywhere]"
+          >
             <div className="flex flex-wrap items-center gap-2">
-              <span className="grid size-6 place-items-center rounded-full bg-primary text-primary-foreground font-semibold text-xs">
+              <span className="grid size-6 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground font-semibold text-xs">
                 {i + 1}
               </span>
               <strong className="text-base">{step.name.trim() || translate("unnamedStep")}</strong>
               <span className="rounded-md bg-primary/10 text-primary px-2 py-1 text-xs">{translate(step.mode)}</span>
             </div>
-            <div className="space-y-1.5 rounded-lg bg-muted/40 p-3">
-              <p className="text-xs text-muted-foreground">{translate("reviewers")}</p>
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <p className="text-sm text-muted-foreground">{translate("reviewers")}</p>
               <p className="font-semibold">
                 {reviewerKind(step) === "named"
                   ? reviewerNames(org, step.reviewers, translate("hiddenReviewer")) || translate("choose")
@@ -611,7 +638,7 @@ function FlowPreview({ org, steps: visible }: { org: Operations["org"]; steps: S
               </p>
 
               {step.mode !== "single" && (
-                <p className="text-xs text-muted-foreground">
+                <p className="w-full text-sm text-muted-foreground">
                   {translate(step.mode === "all" ? "allTrial" : "anyTrial")}
                 </p>
               )}
@@ -626,7 +653,8 @@ function FlowPreview({ org, steps: visible }: { org: Operations["org"]; steps: S
   );
 }
 
-/** 为触发场景选择明确范围与版本，展示已生效映射。后端按原关联做并发检查。 */
+/** 供权限页从当前组织与方案中挑选有效的审批范围，显示已有规则并提交明确的变更。
+ * 关闭改选的方案不出现在改选范围中，两个提额流程按团队或组织选择。后端按原关联做并发检查。 */
 function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "accessToken">) {
   const { s: translate } = useStudioText();
   const [kind, setKind] = useState("change"),
@@ -637,11 +665,15 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
   org.teams.forEach((t) => {
     names["team:" + t.id] = translate("credits.teamScope", { team: t.name });
   });
-  forms
-    .filter((f) => f.studio && !f.voided)
-    .forEach((f) => {
+  // 在生成范围选项时直接筛选，避免在每个选项上重新扫描全部表单。旧表仍可调整原有审批。
+  const allowForm = kind === "change" || (!data.wallet && kind === "increase");
+  if (allowForm) {
+    for (const f of forms) {
+      if (!f.studio || f.voided || !f.linked) continue;
+      if (kind === "change" && f.plan_scoped && !f.allow_change) continue;
       names["form:" + f.id] = translate("credits.planScope", { title: f.title, month: f.quota_month || f.month });
-    });
+    }
+  }
   const old = data.links.find((l) => l.trigger === kind && l.scope === scope)?.template ?? "";
   /** 切换触发动作时丢弃旧目标，避免误用先前选中的表单和版本。 */
   function changeTrigger(value: string) {
@@ -673,7 +705,7 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
         <span className="text-xs text-muted-foreground">{translate("newOnly")}</span>
       </div>
       <p className={hint}>{translate(data.wallet ? "credits.flowMonthly" : "flowUse")}</p>
-      <div className="grid items-end gap-3 md:grid-cols-3">
+      <div className="grid items-end gap-3 @2xl:grid-cols-3">
         <label className={column}>
           {translate("trigger")}
           <MonthlySelect value={kind} onChange={(e) => changeTrigger(e.target.value)}>
@@ -687,24 +719,16 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
         <label className={column}>
           {translate("scope")}
           <MonthlySelect value={scope} onChange={(e) => selectScope(e.target.value)}>
-            {Object.entries(names)
-              .filter(
-                ([k]) =>
-                  !k.startsWith("form:") ||
-                  (kind !== "department" &&
-                    (!data.wallet || kind === "change") &&
-                    forms.some((f) => "form:" + f.id === k && f.linked)),
-              )
-              .map(([k, n]) => (
-                <option key={k} value={k}>
-                  {n}
-                </option>
-              ))}
+            {Object.entries(names).map(([k, n]) => (
+              <option key={k} value={k}>
+                {n}
+              </option>
+            ))}
           </MonthlySelect>
         </label>
         <label className={column}>
           {translate("chooseFlow")}
-          <MonthlySelect value={template} onChange={(e) => previewVersion(e.target.value)}>
+          <MonthlySelect value={template || before?.id || ""} onChange={(e) => previewVersion(e.target.value)}>
             <option value="">{translate("choose")}</option>
             {flows.map((t) => (
               <option key={t.id} value={t.id}>
@@ -730,7 +754,7 @@ function LinkFlow({ org, data, send, forms }: Omit<Operations, "refresh" | "acce
       {flows
         .filter((t) => t.id === (template || old))
         .map((t) => (
-          <FlowPreview org={org} key={t.id} steps={t.spec.steps ?? []} />
+          <FlowPreview org={org} titled key={t.id} steps={t.spec.steps ?? []} />
         ))}
       {after && after.id !== old && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">

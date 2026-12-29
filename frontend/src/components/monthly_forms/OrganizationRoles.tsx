@@ -22,7 +22,7 @@ export function MyFormPermissions({ organization }: { organization: MonthlyOrgan
             const labels = organization.teams.filter((team) => scope.has(team.id)).map((team) => team.name);
             return (
               <div key={action} className="flex flex-wrap justify-between gap-x-5 gap-y-1 py-2">
-                <dt>{t("monthlyForms.permission." + action.replace(".", "_"))}</dt>
+                <dt>{t("monthlyForms.permission." + action.replace(/\./g, "_"))}</dt>
                 <dd className="break-words text-muted-foreground">
                   {grants.some((g) => g.team_ids?.length === 0)
                     ? t("monthlyForms.allTeams")

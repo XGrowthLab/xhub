@@ -149,7 +149,7 @@ func TestCreditDraftAndOptions(t *testing.T) {
 	}
 }
 
-// TestCreditAdjustmentBoundaries 以个人一千、团队一千五的选项核算净缺口和组织提醒边界。
+// TestCreditAdjustmentBoundaries 以个人一千、团队一千五的选项核算净缺口和选项计入边界。
 // 所有金额为内存输入，校验仅返回提示且不改变账本，不需要清理。
 func TestCreditAdjustmentBoundaries(t *testing.T) {
 	one, full, zero := 1000.0, 1500.0, 0.0
@@ -160,12 +160,7 @@ func TestCreditAdjustmentBoundaries(t *testing.T) {
 	if contribution(MonthlyOption{AmountUSD: &one}) != one || contribution(c) != 0 || contribution(a) != full {
 		t.Fatal("未单列团队计入额时个人额度必须全额抵消")
 	}
-	if monthlyNotice(0, 500, 1) != nil || monthlyNotice(500, 500, 0) != nil || monthlyNotice(500, 499, 0.1) != nil {
-		t.Fatal("关闭、内部转账或阈值以下不应触发预警")
-	}
-	if n := monthlyNotice(500, 500, 1); n == nil || n.Delta != 1 || n.Added != 500 || n.Threshold != 500 || monthlyNotice(500, 499, 1) == nil {
-		t.Fatal("达到阈值或后续分配均应提醒")
-	}
+
 }
 
 // TestCreditApprovalRoleChoice 在不连接数据库的条件下验证组织管理员、团队负责人和指定人员互斥。
