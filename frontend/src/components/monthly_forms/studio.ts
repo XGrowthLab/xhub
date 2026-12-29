@@ -94,6 +94,7 @@ export type Ticket = {
   end: string;
   mine: boolean;
   can_vote: boolean;
+  can_override?: boolean;
   can_manage: boolean;
   payload: {
     monthly?: boolean;
@@ -112,6 +113,7 @@ export type Ticket = {
     original?: string;
     steps?: Step[];
     votes?: {
+      operator?: string;
       principal?: string;
       delegation?: string;
       action: string;

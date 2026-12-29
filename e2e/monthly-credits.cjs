@@ -395,6 +395,38 @@ module.exports = async function monthlyCredits(env) {
   ok(
     "三级流程仅定位第 2 步财务复核的郑经理授权到期，中文与英文窄屏均阻止提交，不留单、不占余额",
   );
+  // 新申请使用有效的三级流程。平台不占首审席位，验证特批拒绝释放预留，员工不能调用特批接口。
+  const denied = await apply(employee, 30);
+  assert.equal(await balance(), 70);
+  await act(
+    "dev",
+    "override_reject",
+    { id: denied, version: 1, reason: "员工越权" },
+    true,
+  );
+  await admin.goto(url + "/ui/quota-requests");
+  await button(admin, "全部").click();
+  await admin.getByLabel("只看审批中").check();
+  await button(admin, "平台特批").click();
+  const overrideBox = dialog(admin, "平台特批");
+  await button(overrideBox, "直接否决").click();
+  assert(await button(overrideBox, "确认直接否决").isDisabled());
+  await overrideBox.getByLabel("特批原因（必填）").fill("演练紧急退回");
+  await shot(admin, "override-reject");
+  await write(
+    admin,
+    button(overrideBox, "确认直接否决"),
+    "/cycle-studio",
+    "override_reject",
+  );
+  await overrideBox.waitFor({ state: "hidden" });
+  assert.equal(await balance(), 100);
+  const refused = (await view("dev")).tickets.find((t) => t.id === denied);
+  assert.equal(refused.state, "rejected");
+  assert.equal(refused.payload.votes[0].action, "override_reject");
+  assert.equal(refused.payload.votes[0].reason, "演练紧急退回");
+  await employee.reload();
+  ok("平台直接否决三级个人申请，拒绝越权，原因必填，暂占全部释放");
   const approved = await apply(employee, 80);
   const manager = await pageAs("lead", "quota-requests");
   for (const [i, page] of [manager, final, manager].entries()) {

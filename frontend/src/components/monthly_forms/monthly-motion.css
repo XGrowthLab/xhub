@@ -405,3 +405,11 @@
     box-shadow: 0 3px 10px -5px rgb(15 23 42 / 12%);
   }
 }
+
+/* 仅展开的单据与历史区过渡，后台刷新不重播。缩减动态效果时保留原生展开。 */
+@media (prefers-reduced-motion: no-preference) {
+  .monthly-ticket details[open] > ol,
+  .monthly-ticket details[open] > div {
+    animation: monthly-soft-entry 180ms ease-out;
+  }
+}

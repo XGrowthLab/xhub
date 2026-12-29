@@ -52,11 +52,12 @@ export function ReviewPath({ route }: { route: RouteInfo }) {
 }
 
 /** 管理员和员工用相同的弹窗骨架。参数包含原生提交事件、校验结果、工作区错误与关闭回调，写入中阻止二次操作。 */
-function ActionDialog({
+export function ActionDialog({
   ops,
   close,
   title,
   confirm,
+  destructive = false,
   valid,
   submit,
   children,
@@ -64,6 +65,7 @@ function ActionDialog({
   ops: Operations;
   title: string;
   confirm: string;
+  destructive?: boolean;
   valid: boolean;
   submit: () => Promise<boolean>;
   children: React.ReactNode;
@@ -95,7 +97,7 @@ function ActionDialog({
             <Button type="button" disabled={ops.busy} variant="outline" onClick={close}>
               {s("credits.cancel")}
             </Button>
-            <Button type="submit" disabled={!valid || ops.busy}>
+            <Button type="submit" variant={destructive ? "destructive" : "default"} disabled={!valid || ops.busy}>
               {confirm}
             </Button>
           </DialogFooter>

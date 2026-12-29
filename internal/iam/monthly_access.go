@@ -67,7 +67,7 @@ func monthlyAccessFor(s *xorm.Session, by Actor, orgID string) (*monthlyAccess, 
 		}
 		return access, nil
 	}
-	// 团队负责人随任职获得本团队的查看和提额权限。个人提额审批只在命中审批节点时可办，
+	// 团队负责人可从本团队申请个人提额，不附带免审直发权。个人提额审批只在命中审批节点时可办，
 	// 不复用通用审批或发放授权，以免接管其他事项、主动分配或列出团队成员的消费明细。
 	if access.Monthly {
 		var teams []string
@@ -76,7 +76,7 @@ func monthlyAccessFor(s *xorm.Session, by Actor, orgID string) (*monthlyAccess, 
 			return nil, err
 		}
 		if len(teams) > 0 {
-			for _, action := range []string{"pool.read", "pool.request", "quota.increase.review"} {
+			for _, action := range []string{"pool.read", "pool.request", "quota.request", "quota.increase.review"} {
 				access.Grants = append(access.Grants, MonthlyGrant{Action: action, TeamIDs: teams})
 			}
 		}

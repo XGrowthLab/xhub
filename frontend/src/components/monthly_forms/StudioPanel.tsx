@@ -36,6 +36,7 @@ export function recordsForPlan(data: Operations["data"], form?: string) {
 /** 将工作区已确认的请求映射到明确的操作反馈。body 为提交时的字段，不回显备注和人员。
  * 其他操作保留通用提示，预检与批量确认由调用处另行处理。 */
 export function operationNotice(body: Record<string, unknown>) {
+  if (body.action === "override_approve" || body.action === "override_reject") return "overrideSubmitted";
   if (body.action === "enable_monthly") return "credits.activated";
   if (body.action === "grant") return "credits.assigned";
   if (body.action === "submit" && body.kind !== "department") return "credits.requestDone";

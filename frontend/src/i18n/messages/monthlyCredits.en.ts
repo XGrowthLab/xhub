@@ -213,8 +213,7 @@ export const credits = {
   carried: "Existing plan credit",
   expiresFirst: "Next expiry",
   dueAndIssue: "Due and issued (UTC+8)",
-  flowMonthly:
-    "Teams review personal requests. Organizations review team requests. A plan can specify who reviews a change of choice.",
+  flowMonthly: "Requests follow the selected workflow. Team rules take priority over organization defaults.",
   teamScope: "Team ({team})",
   planScope: "{title} ({month})",
   reviewerSearch: "Search {label}",

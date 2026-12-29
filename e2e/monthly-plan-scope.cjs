@@ -414,6 +414,10 @@ module.exports = async function monthlyPlanScope(env) {
   await supervisor.getByText(/差额 .*100 不会自动补发/).waitFor();
   await supervisor.getByLabel("操作说明（必填）").fill("同意试用");
   await shot(supervisor, "scope-review");
+  assert.equal(await button(supervisor, "平台特批").count(), 0);
+  await supervisor.setViewportSize({ width: 375, height: 920 });
+  await shot(supervisor, "review-mobile");
+  await supervisor.setViewportSize({ width: 1280, height: 950 });
   await checkTab(supervisor, "待我审批", true);
   await write(
     supervisor,
@@ -592,4 +596,77 @@ module.exports = async function monthlyPlanScope(env) {
     .waitFor();
   await shot(dev, "scope-expired");
   ok("自然到期后待审自动失效，短期方案收回未用个人与团队余额，长方案继续生效");
+
+  // 恢复负责人后以普通团队身份发起本人的个人提额，在原节点自审。不能直接新增团队额度或获得平台权限。
+  await api("admin", "/team/member_update", {
+    team_id: teams.dev,
+    user_id: ids.late,
+    role: "admin",
+  });
+  await supervisor.goto(task(closed));
+  await button(supervisor, "申请提额").click();
+  const own = dialog(supervisor, "申请个人提额");
+  await own.getByRole("spinbutton").fill("25");
+  await own.getByRole("textbox").fill("短期研发验证");
+  const ownRequest = await write(
+    supervisor,
+    button(own, "提交申请"),
+    "/cycle-studio",
+    "submit",
+  );
+  await supervisor.goto(url + "/ui/quota-requests");
+  await button(supervisor, "待我审批").click();
+  await supervisor.getByText("本人可审批", { exact: true }).waitFor();
+  await supervisor
+    .getByLabel("操作说明（必填）")
+    .fill("本人从当前团队额度申请");
+  await shot(supervisor, "lead-self");
+  await write(
+    supervisor,
+    button(supervisor, "批准"),
+    "/cycle-studio",
+    "approve",
+  );
+  assert.equal((await view("late")).wallet.available, 525);
+  assert.equal((await balance(teams.dev, closed)).available, 975);
+  assert.equal(
+    (await view("late")).tickets.find((t) => t.id === ownRequest.id).state,
+    "applied",
+  );
+  ok("团队管理员用本人身份提额并自审，可分配额减少 25，个人增加 25");
+  // 平台本人申请走已配置的指定复核人，不修改审批人，平台单独特批后仅增加目标方案的团队可分配余额。
+  const mine = await act("admin", "submit", {
+    kind: "department",
+    team: teams.dev,
+    form: closed,
+    amount: 50,
+    reason: "平台复核团队补充",
+  });
+  await admin.goto(
+    url +
+      "/ui/quota-requests?organization_id=" +
+      org +
+      "&request_id=" +
+      mine.id,
+  );
+  await button(admin, "我的申请").click();
+  await button(admin, "平台特批").click();
+  const decision = dialog(admin, "平台特批");
+  await decision.getByText("这是你本人的申请。").waitFor();
+  await button(decision, "直接批准").click();
+  await decision.getByLabel("特批原因（必填）").fill("已核对团队预算");
+  await shot(admin, "platform-self");
+  await write(
+    admin,
+    button(decision, "确认直接批准"),
+    "/cycle-studio",
+    "override_approve",
+  );
+  await decision.waitFor({ state: "hidden" });
+  const applied = (await view()).tickets.find((t) => t.id === mine.id);
+  assert.equal(applied.state, "applied");
+  assert.equal(applied.payload.votes[0].action, "override_approve");
+  assert.equal((await balance(teams.dev, closed)).available, 1025);
+  assert.equal((await view("late")).wallet.available, 525);
+  ok("平台本人团队提额跳过指定复核人，目标团队增加 50，个人不变，特批单独记录");
 };

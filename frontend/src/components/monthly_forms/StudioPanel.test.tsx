@@ -1363,3 +1363,88 @@ it("keeps a future ceiling distinct from spendable balance", async () => {
   expect(screen.queryByText(s("trend_available"))).not.toBeInTheDocument();
   await waitFor(() => expect(screen.queryByText(s("poolTrend"))).not.toBeInTheDocument());
 });
+
+/** 模拟平台本人尚未轮到的单据。双语下需独立选择决定、填写理由，撤销弹窗不可写入，确认只发送原版本。统一卸载并清空请求替身。 */
+it.each(["zh-CN", "en"] as const)(
+  "confirms a platform override independently of a regular vote in %s",
+  async (locale) => {
+    const t = {
+      ...ticket,
+      can_vote: false,
+      can_override: true,
+      can_manage: true,
+      mine: true,
+      payload: { ...ticket.payload, monthly: true },
+    };
+    const s = mountTask("approvals", { tickets: [t] }, locale);
+    const open = await screen.findByRole("button", { name: s("override") });
+    expect(screen.queryByRole("button", { name: s("approve") })).not.toBeInTheDocument();
+    fireEvent.click(open);
+    const box = within(await screen.findByRole("dialog", { name: s("override") }));
+    expect(box.getByText(s("overrideOwn"))).toBeVisible();
+    fireEvent.click(box.getByRole("button", { name: s("overrideDeny") }));
+    expect(box.getByRole("button", { name: s("overrideStop") })).toBeDisabled();
+    fireEvent.click(box.getByRole("button", { name: s("credits.cancel") }));
+    expect(api.operate).not.toHaveBeenCalled();
+    fireEvent.click(open);
+    const again = within(await screen.findByRole("dialog", { name: s("override") }));
+    fireEvent.click(again.getByRole("button", { name: s("overridePass") }));
+    const confirm = again.getByRole("button", { name: s("overrideConfirm") });
+    fireEvent.change(again.getByLabelText(s("overrideReason")), { target: { value: "  " } });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(again.getByLabelText(s("overrideReason")), { target: { value: "Urgent 紧急" } });
+    fireEvent.click(confirm);
+    await waitFor(() => expect(api.operate).toHaveBeenCalledTimes(1));
+    expect(api.operate.mock.calls[0][1]).toMatchObject({
+      action: "override_approve",
+      id: t.id,
+      version: t.revision,
+      reason: "Urgent 紧急",
+    });
+    expect(api.operate.mock.calls[0][1]).not.toHaveProperty("amount");
+  },
+);
+
+/** 对照平台否决历史与普通待办，验证经办人、跳过的后续步骤和无审批权用户的按钮隔离。用例不写外部数据。 */
+it("keeps override history visible without granting special actions", async () => {
+  const t = {
+    ...ticket,
+    can_vote: false,
+    state: "rejected",
+    payload: {
+      ...ticket.payload,
+      monthly: true,
+      steps: [...ticket.payload.steps!, { ...ticket.payload.steps![0], name: "Budget" }],
+      votes: [
+        { step: 0, by: "admin", operator: "Platform test", action: "override_reject", reason: "理由 A", at: start },
+      ],
+    },
+  };
+  const s = mountTask("approvals", {
+    tickets: [t, { ...ticket, id: "regular", payload: { ...ticket.payload, monthly: true } }],
+  });
+  fireEvent.click(await screen.findByRole("button", { name: s("total") }));
+  expect(screen.queryByRole("button", { name: s("override") })).not.toBeInTheDocument();
+  expect(screen.getByText("Platform test")).toBeInTheDocument();
+  expect(screen.getByText(s("overrideSkip"))).toBeInTheDocument();
+  expect(screen.getByText("理由 A")).toBeInTheDocument();
+  expect(operationNotice({ action: "override_reject" })).toBe("overrideSubmitted");
+  expect(api.operate).not.toHaveBeenCalled();
+});
+
+/** 同时能审批和特批时，修改部分金额后不能用原金额特批。恢复后再次出现入口，整个过程不写入，公共钩子卸载。 */
+it("keeps draft partial amounts out of final platform decisions", async () => {
+  const s = mountTask(
+    "approvals",
+    { tickets: [{ ...ticket, can_override: true, payload: { ...ticket.payload, monthly: true } }] },
+    "zh-CN",
+  );
+  const amount = await screen.findByLabelText(s("partial"));
+  expect(screen.getByRole("button", { name: s("override") })).toBeVisible();
+  fireEvent.change(amount, { target: { value: "60" } });
+  expect(screen.queryByRole("button", { name: s("override") })).not.toBeInTheDocument();
+  expect(screen.getByText(s("overridePartial"))).toBeVisible();
+  fireEvent.change(amount, { target: { value: "" } });
+  expect(screen.getByRole("button", { name: s("override") })).toBeVisible();
+  expect(api.operate).not.toHaveBeenCalled();
+});

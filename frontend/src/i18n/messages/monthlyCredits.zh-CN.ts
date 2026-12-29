@@ -212,7 +212,7 @@ export const credits = {
   carried: "原方案额度",
   expiresFirst: "最早到期",
   dueAndIssue: "截止并发放（北京时间）",
-  flowMonthly: "个人提额由团队审批，团队提额由组织审批。方案改选可单独指定流程。",
+  flowMonthly: "按所选流程审批。团队单独设置时，优先使用团队流程。",
   teamScope: "团队（{team}）",
   planScope: "{title}（{month}）",
   reviewerSearch: "搜索{label}",

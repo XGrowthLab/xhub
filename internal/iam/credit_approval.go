@@ -170,10 +170,19 @@ func applyCreditChange(s *xorm.Session, by Actor, t *CycleTicket, p *BudgetCycle
 	return err
 }
 
-// creditSelfReview 仅允许月度两类提额的原节点负责人本人自审。代理、改派、方案改选与旧审批继续沿用隔离规则。
+// creditSelfReview 在月度原节点校验申请人的自审资格，平台管理员可自审三类申请，团队管理员仅限两类提额。
 // 预览、提交和实际投票均读取在任关系，申请人离开团队后不能再使用快照中的权限。
 func creditSelfReview(s *xorm.Session, t *CycleTicket) (bool, error) {
-	if !t.Payload.Monthly || (t.Kind != "increase" && t.Kind != "department") {
+	if !t.Payload.Monthly || (t.Kind != "increase" && t.Kind != "department" && t.Kind != "change") {
+		return false, nil
+	}
+	var u User
+	if found, err := s.ID(t.Requester).Get(&u); err != nil {
+		return false, err
+	} else if found && u.Admin() {
+		return true, nil
+	}
+	if t.Kind == "change" {
 		return false, nil
 	}
 	return s.Where("team_id=? AND user_id=? AND role=?", t.Team, t.Requester, TeamAdmin).Exist(new(TeamMembership))

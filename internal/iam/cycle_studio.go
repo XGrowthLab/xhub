@@ -257,7 +257,7 @@ func (db *DB) ChangeCycleStudio(ctx context.Context, by Actor, in StudioCommand)
 			out.ID, err = templateCommand(s, a, in, now)
 		case "preflight", "verify", "confirm", "retry":
 			out, err = dispatchCommand(s, a, in, now)
-		case "submit", "approve", "reject", "withdraw", "reassign", "resume":
+		case "submit", "approve", "reject", "override_approve", "override_reject", "withdraw", "reassign", "resume":
 			out.ID, err = ticketCommand(s, a, in, now)
 		default:
 			return monthlyError("monthly_invalid", "action")
