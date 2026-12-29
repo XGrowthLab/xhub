@@ -63,7 +63,9 @@ export function AudiencePreview({ form, organization }: { form: MonthlyForm; org
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="break-words font-semibold text-base">{form.title}</h3>
             <span className="rounded-md px-2 py-1 text-xs font-medium bg-primary/10 text-primary">
-              {form.quota_month ? s("credits.monthGrant") : t(form.linked ? linkedType : "monthlyForms.collectOnly")}
+              {form.quota_month
+                ? s(form.custom_window ? "credits.autoGrant" : "credits.monthGrant")
+                : t(form.linked ? linkedType : "monthlyForms.collectOnly")}
             </span>
           </div>
           {form.description && <p className="mt-2 break-words text-sm text-muted-foreground">{form.description}</p>}
@@ -105,7 +107,7 @@ export function AudiencePreview({ form, organization }: { form: MonthlyForm; org
         ))}
       </div>
       {form.quota_month ? (
-        <MonthDates form={form} />
+        <MonthDates form={form} showRules />
       ) : (
         <dl className="grid gap-3 rounded-lg bg-muted/50 p-3 tabular-nums">
           <div>
@@ -181,10 +183,10 @@ export function AudiencePreview({ form, organization }: { form: MonthlyForm; org
 }
 
 const options = [
-  { id: "set_default", label: "setDefaultOnce", icon: ListChecks },
-  { id: "withdraw", label: "withdraw", icon: Undo2 },
-  { id: "close", label: "closeEarly", icon: CalendarClock },
-  { id: "void", label: "voidForm", icon: Ban },
+  { id: "set_default", labelKey: "setDefaultOnce", icon: ListChecks },
+  { id: "withdraw", labelKey: "withdraw", icon: Undo2 },
+  { id: "close", labelKey: "closeEarly", icon: CalendarClock },
+  { id: "void", labelKey: "voidForm", icon: Ban },
 ] as const;
 
 /** 发布后的变更入口。参数为已授权表单、会话、时间、编辑授权和刷新回调，状态操作须确认并留原因。
@@ -261,7 +263,7 @@ export function LifecycleActions({
           onClick={() => prepare(o)}
         >
           <o.icon aria-hidden />
-          {t(`monthlyForms.${o.label}`)}
+          {t(`monthlyForms.${o.labelKey}`)}
         </Button>
       ))}
       {action && (
@@ -274,9 +276,9 @@ export function LifecycleActions({
           <DialogContent className="monthly-surface max-h-[88dvh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>
-                {t(`monthlyForms.${action.label}`)} · {form.month}
+                {t(`monthlyForms.${action.labelKey}`)} · {form.month}
               </DialogTitle>
-              <DialogDescription>{t(`monthlyForms.${action.label}Help`)}</DialogDescription>
+              <DialogDescription>{t(`monthlyForms.${action.labelKey}Help`)}</DialogDescription>
             </DialogHeader>
             <strong className="break-words text-sm">{form.title}</strong>
             {repair && (
@@ -310,7 +312,7 @@ export function LifecycleActions({
                 {t("monthlyForms.cancel")}
               </Button>
               <Button variant={action.id === "void" ? "destructive" : "default"} disabled={disabled} onClick={run}>
-                {t(`monthlyForms.${action.label}`)}
+                {t(`monthlyForms.${action.labelKey}`)}
               </Button>
             </DialogFooter>
           </DialogContent>

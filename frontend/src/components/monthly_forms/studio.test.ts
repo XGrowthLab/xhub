@@ -260,7 +260,7 @@ it("keeps the two forms separate and prioritizes actionable rows over collecting
   expect(windowLabel(forms[1], Date.parse(start))).toBe("nowPeriod");
   expect(windowLabel(forms[1], Date.parse(end))).toBe("pastPeriod");
 });
-/** 模板库跨版本分页，按审批节点或选项过滤，非法页码和无结果均安全返回，内存数据随用例释放。 */
+/** 分别核对审批模板六项与选项组四项分页，按审批节点或选项过滤，非法页码和无结果均安全返回，内存数据随用例释放。 */
 it("filters the version library, bounds page indexes and handles no matches", () => {
   const items = Array.from(
     { length: 6 },
@@ -271,6 +271,9 @@ it("filters the version library, bounds page indexes and handles no matches", ()
       }) as Template,
   );
   expect(libraryPage(items, "", 8).items).toEqual(items.slice(4));
+  expect(libraryPage(items, "", 0, "flow")).toMatchObject({ items, count: 1, current: 0 });
+  expect(libraryPage([...items, items[1]], "", 9, "flow")).toEqual({ items: [items[1]], count: 2, current: 1 });
+  expect(libraryPage(items, "missing", -1, "flow")).toEqual({ items: [], count: 1, current: 0 });
   expect(libraryPage(items, " review 5 ", 1).items).toEqual([items[5]]);
   expect(libraryPage(items, "Only", NaN).items).toHaveLength(3);
   expect(libraryPage(items, "missing", -2).items).toEqual([]);

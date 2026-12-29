@@ -154,7 +154,7 @@ test('supplier pilot requires generation, schema validation and real HTTP regres
   assert.equal(artifact.with['if-no-files-found'], 'error');
 });
 
-/** 前置真实质量工作流；契约漂移和真实数据库回归必须独立阻断，不能 continue-on-error，产物与清理必须保留；只读无清理。 */
+/** 读取真实质量工作流，核对用户契约覆盖月度额度与审批。契约漂移和真实数据库回归必须独立阻断，不能 continue-on-error，产物与清理必须保留；只读无清理。 */
 test('user contract requires generation, permissions and real budget regression', () => {
   const job = workflow.jobs['user-contract'];
   assert.ok(job, '必须注册用户契约作业');
@@ -165,7 +165,7 @@ test('user contract requires generation, permissions and real budget regression'
   assert.equal(step('user-contract', 'Validate OpenAPI and Go types').run, 'go test -race ./contracts/users');
   assert.match(step('user-contract', 'Prepare contract database').run, /docker compose up -d --wait postgres redis/);
   assert.equal(step('user-contract', 'Run real user contract regression').run,
-    "bash scripts/regression.sh '^Test(IdentityAliasBoundary|UserContract|UserBulkBudget|UserMonthlyBudget|UserEnterpriseIdentity|SoftBudgetAllocationHTTP|NotificationsPersonalBudgetHTTP|MonthlyForms|BudgetCycle|QuotaApproval)'");
+    "bash scripts/regression.sh '^Test(IdentityAliasBoundary|UserContract|UserBulkBudget|UserMonthlyBudget|UserEnterpriseIdentity|SoftBudgetAllocationHTTP|NotificationsPersonalBudgetHTTP|MonthlyForms|MonthlyCredits|BudgetCycle|QuotaApproval)'");
   assert.ok(job.steps.every(item => !item['continue-on-error']), '门禁不得忽略失败');
   const cleanup = job.steps.find(item => item.run === 'docker compose down -v');
   assert.equal(cleanup.if, 'always()');

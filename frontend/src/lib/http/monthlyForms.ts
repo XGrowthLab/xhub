@@ -37,12 +37,21 @@ type RoleSaveInput = Omit<MonthlyRole, "id" | "user_ids"> & { id?: string };
  * 保存接口调用；主动剔除 ID、状态和权限等只读字段，编辑时保留指定成员范围，不扩大参与人员。 */
 export function formInput(body: FormSaveInput) {
   return {
-    ...(body.quota_month ? { quota_month: body.quota_month } : {}),
+    ...(body.quota_month
+      ? {
+          quota_month: body.quota_month,
+          ...(body.custom_window ? { custom_window: true } : {}),
+          ...(body.allow_change
+            ? { allow_change: true, ...(body.draft_until ? { draft_until: body.draft_until } : {}) }
+            : {}),
+          ...(body.allow_zero_increase ? { allow_zero_increase: true } : {}),
+        }
+      : {}),
     ...(body.plan_id
       ? {
           plan_id: body.plan_id,
           ...(body.bundle_id ? { bundle_id: body.bundle_id } : {}),
-          ...(body.draft_until ? { draft_until: body.draft_until } : {}),
+          ...(!body.quota_month && body.draft_until ? { draft_until: body.draft_until } : {}),
         }
       : {}),
     ...(body.approvals && Object.keys(body.approvals).length ? { approvals: body.approvals } : {}),
@@ -127,10 +136,11 @@ export const monthlyAPI = {
           accessToken,
           body: { ...formInput(body), organization_id: body.organization_id },
         }),
-  publish: (accessToken: string, id: string, revision: number) =>
+  /** 按预览的版本和名单发布草稿，调用者未提供标识时保持历史问卷契约。返回发布快照，名单变化由管理页提示复核。 */
+  publish: (accessToken: string, id: string, revision: number, audienceKey?: string) =>
     client.post<{ form: MonthlyForm }>(`/monthly-forms/${encodeURIComponent(id)}/publish`, {
       accessToken,
-      body: { revision },
+      body: { revision, ...(audienceKey ? { audience_key: audienceKey } : {}) },
     }),
   /** 按表单标识提交单次发布状态变更，须显式给出原因和原版本。仅旧问卷补设默认项带选项标识，返回最新表单。 */
   lifecycle: (

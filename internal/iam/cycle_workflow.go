@@ -23,6 +23,7 @@ type ReviewerChange struct {
 }
 
 type StudioVote struct {
+	Operator   string    `json:"operator,omitempty"` // 特批人可能不在组织成员名录中，仅保留执行时的显示名。
 	Principal  string    `json:"principal"`
 	By         string    `json:"by"`
 	Delegation string    `json:"delegation,omitempty"`
@@ -65,28 +66,28 @@ type batchOutcome struct {
 
 // CycleTicket 记录冻结的审批节点和投票。展示字段按实时授权生成，不写入表。
 type CycleTicket struct {
-	Warning    *CreditNotice     `xorm:"-" json:"warning,omitempty"`
-	People     map[string]string `xorm:"-" json:"people,omitempty"`
-	Execution  *batchOutcome     `xorm:"-" json:"execution,omitempty"`
-	BeforePlan string            `xorm:"-" json:"before_plan,omitempty"`
-	AfterPlan  string            `xorm:"-" json:"after_plan,omitempty"`
-	BeforeNote string            `xorm:"-" json:"before_note,omitempty"`
-	AfterNote  string            `xorm:"-" json:"after_note,omitempty"`
-	ID         string            `xorm:"pk 'id'" json:"id"`
-	Org        string            `json:"-"`
-	Requester  string            `json:"requester"`
-	Team       string            `json:"team"`
-	Kind       string            `json:"kind"`
-	FormID     string            `xorm:"'form_id'" json:"form"`
-	State      string            `json:"state"`
-	Revision   int64             `json:"revision"`
-	StartAt    time.Time         `xorm:"'start_at'" json:"start"`
-	EndAt      time.Time         `xorm:"'end_at'" json:"end"`
-	CreatedAt  time.Time         `xorm:"'created_at'" json:"created_at"`
-	Payload    TicketBody        `xorm:"json" json:"payload"`
-	CanVote    bool              `xorm:"-" json:"can_vote"`
-	CanManage  bool              `xorm:"-" json:"can_manage"`
-	Mine       bool              `xorm:"-" json:"mine"`
+	People      map[string]string `xorm:"-" json:"people,omitempty"`
+	Execution   *batchOutcome     `xorm:"-" json:"execution,omitempty"`
+	BeforePlan  string            `xorm:"-" json:"before_plan,omitempty"`
+	AfterPlan   string            `xorm:"-" json:"after_plan,omitempty"`
+	BeforeNote  string            `xorm:"-" json:"before_note,omitempty"`
+	AfterNote   string            `xorm:"-" json:"after_note,omitempty"`
+	ID          string            `xorm:"pk 'id'" json:"id"`
+	Org         string            `json:"-"`
+	Requester   string            `json:"requester"`
+	Team        string            `json:"team"`
+	Kind        string            `json:"kind"`
+	FormID      string            `xorm:"'form_id'" json:"form"`
+	State       string            `json:"state"`
+	Revision    int64             `json:"revision"`
+	StartAt     time.Time         `xorm:"'start_at'" json:"start"`
+	EndAt       time.Time         `xorm:"'end_at'" json:"end"`
+	CreatedAt   time.Time         `xorm:"'created_at'" json:"created_at"`
+	Payload     TicketBody        `xorm:"json" json:"payload"`
+	CanOverride bool              `xorm:"-" json:"can_override,omitempty"`
+	CanVote     bool              `xorm:"-" json:"can_vote"`
+	CanManage   bool              `xorm:"-" json:"can_manage"`
+	Mine        bool              `xorm:"-" json:"mine"`
 }
 
 // TableName 返回固定表名，不依赖租户输入。
@@ -171,7 +172,7 @@ func resolveSteps(s *xorm.Session, t *CycleTicket, flow CycleTemplate) error {
 			if !ok {
 				if id == t.Requester && !self {
 					reason = "self"
-				} else if _, denied := quotaReviewUser(s, t.Org, id, t.Team); denied != nil {
+				} else if denied := checkTicketReviewer(s, t, id); denied != nil {
 					reason, err = reviewDenial(s, t, id, denied)
 					if err != nil {
 						return err
@@ -231,7 +232,7 @@ func stepResult(b TicketBody) string {
 // ticketVoter 校验节点本人或单层代理，禁止同一实际操作者替多人完成会签。返回名义审批人和代理凭据。
 func ticketVoter(s *xorm.Session, a *monthlyAccess, t *CycleTicket, now time.Time) (string, string, error) {
 	b := t.Payload
-	if t.State != "pending" || !a.allows("quota.review", t.Team) || b.Index >= len(b.Steps) {
+	if t.State != "pending" || !creditReviewAllowed(a, t) || b.Index >= len(b.Steps) {
 		return "", "", nil
 	}
 	acted := map[string]bool{}
@@ -264,7 +265,7 @@ func ticketVoter(s *xorm.Session, a *monthlyAccess, t *CycleTicket, now time.Tim
 			}
 		}
 		if a.UserID == t.Requester || id == t.Requester {
-			// 自审必须是本人、原有席位和当前团队负责人。仍须具备上方复核的审批权限，禁止代理人借自审代投。
+			// 自审必须由原席位本人执行，并符合团队负责人或平台管理员的实时资格。仍须具备上方复核的审批权限，禁止代理人借自审代投。
 			if a.UserID != id || !dynamic {
 				continue
 			}
@@ -276,6 +277,10 @@ func ticketVoter(s *xorm.Session, a *monthlyAccess, t *CycleTicket, now time.Tim
 				return id, "", nil
 			}
 			continue
+		}
+		// 直属团队管理员只能处理本人的个人提额审批席位，其他事项和代理仍走完整的授权链。
+		if id == a.UserID && t.Kind == "increase" && t.Payload.Monthly && a.allows("quota.increase.review", t.Team) && !a.Admin {
+			return id, "", nil
 		}
 		delegate, err := quotaActingDelegation(s, Actor{Kind: "session", ID: a.UserID}, &QuotaApprovalRequest{OrganizationID: t.Org, UserID: t.Requester, TeamID: t.Team}, step, now)
 		if err == nil {
@@ -289,6 +294,14 @@ func ticketVoter(s *xorm.Session, a *monthlyAccess, t *CycleTicket, now time.Tim
 	return "", "", nil
 }
 
+// canOverrideTicket 为工作台和写入接口复用平台特批条件。输入事务内实时权限、单据和业务时间，
+// 仅允许同组织下未到期的月度三类在审单，组织管理员、历史发放单及异常快照均不能走此入口。不修改单据。
+func canOverrideTicket(a *monthlyAccess, t *CycleTicket, now time.Time) bool {
+	return a.System && a.Monthly && a.OrganizationID == t.Org && t.Payload.Monthly &&
+		t.State == "pending" && now.Before(t.EndAt) && t.Payload.Index >= 0 && t.Payload.Index < len(t.Payload.Steps) &&
+		(t.Kind == "increase" || t.Kind == "department" || t.Kind == "change")
+}
+
 // ticketVisible 依据当前团队权限、已到达的审批节点和申请人身份计算单据可见性。传入单据副本及业务时间，
 // 返回是否可见和代理资格查询错误。只修改本次响应，历史抄送配置不再产生任何读取资格。
 func ticketVisible(s *xorm.Session, a *monthlyAccess, t *CycleTicket, now time.Time) (bool, error) {
@@ -297,10 +310,11 @@ func ticketVisible(s *xorm.Session, a *monthlyAccess, t *CycleTicket, now time.T
 		t.State = "expired"
 	}
 	t.Mine = t.Requester == a.UserID
+	t.CanOverride = canOverrideTicket(a, t, now)
 	t.CanManage = a.allows("quota.reassign", t.Team)
 	reviewer := false
 	for i, node := range b.Steps {
-		if i <= b.Index && slices.Contains(node.Reviewers, a.UserID) && a.allows("quota.review", t.Team) {
+		if i <= b.Index && slices.Contains(node.Reviewers, a.UserID) && creditReviewAllowed(a, t) {
 			reviewer = true
 		}
 	}
@@ -380,11 +394,6 @@ func ticketView(s *xorm.Session, a *monthlyAccess, now time.Time, v *CycleStudio
 			return err
 		}
 		if ok {
-			// 团队提额新增整笔额度。改选只按组织对该团队的新增计入额预警，避免把个人选项差额重复相加。
-			var added float64
-			if t.Kind == "department" {
-				added = t.Payload.Delta
-			}
 			if len(t.Payload.Steps) > 0 {
 				t.Execution = batchOutcomeFor(frozen, byProof, history)
 				if t.Kind == "change" {
@@ -399,19 +408,11 @@ func ticketView(s *xorm.Session, a *monthlyAccess, now time.Time, v *CycleStudio
 					t.BeforePlan, t.AfterPlan = orig.Label, target.Label
 					t.BeforeNote, t.AfterNote = orig.ReimbursementText, target.ReimbursementText
 					t.Payload.Title = f.Title
-					added = contribution(target) - contribution(orig)
 				}
 			}
 			// 旧快照可能保存了申请时的可分配额；单据可见性和余额授权各自独立。
 			if t.Payload.Monthly && t.Kind == "department" {
 				t.Payload.Old = 0
-			}
-			if t.Payload.Monthly && t.CanVote && added > 0 && a.Warning > 0 {
-				totals, e := organizationTotals(s, t.Org, now)
-				if e != nil {
-					return e
-				}
-				t.Warning = monthlyNotice(a.Warning, totals.Added, added)
 			}
 			v.Tickets = append(v.Tickets, t)
 		}
@@ -454,7 +455,7 @@ func ticketView(s *xorm.Session, a *monthlyAccess, now time.Time, v *CycleStudio
 		// 提额申请权只开放团队选择和发起操作，不能通过快照或趋势接口绕过团队额度查看权。
 		if allocate && !a.allows("pool.read", team.ID) {
 			// 只有发放权限的经办人需要校验可分配额，仍不取得总额、其他成员和用量。
-			v.Pools = append(v.Pools, CyclePool{Team: team.ID, Name: team.Name, Mode: "monthly", Available: pool.Available, Active: true, Start: pool.Start, End: pool.End})
+			v.Pools = append(v.Pools, CyclePool{Team: team.ID, Name: team.Name, Mode: "monthly", Available: pool.Unscoped, Unscoped: pool.Unscoped, Active: true, Start: pool.Start, End: pool.End})
 			continue
 		}
 		if !a.allows("pool.read", team.ID) {
@@ -498,7 +499,8 @@ func lockVoteAmount(t *CycleTicket, in StudioCommand) error {
 	return nil
 }
 
-// ticketCommand 绑定提交时的模板，串行合并投票并在终审时复核。业务阻断保留审批及失败原因；存储故障回滚全部操作。
+// ticketCommand 在工作台写事务内校验操作者、命令版本和时间，返回单号或错误。
+// 常规票按节点推进，平台特批单独留痕并终结剩余步骤。两者共用生效复核，业务阻断留失败原因，存储故障回滚。
 func ticketCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time.Time) (string, error) {
 	if !quotaText(in.Reason, 1000, true) {
 		return "", monthlyError("monthly_invalid", "reason")
@@ -533,6 +535,25 @@ func ticketCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time
 		t.State = "withdrawn"
 	} else if t.State != "pending" {
 		return "", monthlyError("monthly_conflict", "state")
+	} else if in.Action == "override_approve" || in.Action == "override_reject" {
+		if !canOverrideTicket(a, &t, now) {
+			return "", monthlyError("monthly_forbidden", "reviewer")
+		}
+		// 特批只裁决当前版本已展示的金额，不改写原票、不代签、不绕过终审时的余额和人员校验。
+		if in.Amount != 0 || len(in.Replacements) != 0 {
+			return "", monthlyError("monthly_invalid", "amount")
+		}
+		var operator User
+		if found, e := s.ID(a.UserID).Get(&operator); e != nil {
+			return "", e
+		} else if !found || !operator.Admin() {
+			return "", monthlyError("monthly_forbidden", "actor")
+		}
+		vote.Operator = operator.Name
+		t.State = "rejected"
+		if in.Action == "override_approve" {
+			t.State = "approved"
+		}
 	} else if in.Action == "reassign" {
 		if !a.allows("quota.reassign", t.Team) || a.UserID == t.Requester {
 			return "", monthlyError("monthly_forbidden", "reviewers")
@@ -543,7 +564,7 @@ func ticketCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time
 		}
 		// 先检查全部接手人的有效权限，再修改当前版本的快照。任一失败均不留下部分改派和票据。
 		for _, change := range changes {
-			if _, er = quotaReviewUser(s, t.Org, change.To, t.Team); er != nil {
+			if er = checkTicketReviewer(s, &t, change.To); er != nil {
 				return "", er
 			}
 		}

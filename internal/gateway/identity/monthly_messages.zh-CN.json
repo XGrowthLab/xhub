@@ -1,8 +1,10 @@
 {
   "credit_migration_busy": "请先处理未结算调用、进行中的申请或旧的循环发放。",
-  "credit_insufficient": "当前可分配额度不足，请减少金额后重试。",
-  "credit_change_short": "改选后团队额度不足，请联系团队负责人。",
-  "credit_personal_used": "新选项无法覆盖这笔额度已消费和结算中的金额。",
+  "credit_insufficient": "团队可分配额度不足，请联系团队管理员申请团队提额。",
+  "credit_change_short": "团队可分配额度不足，暂时无法改选。请联系团队管理员申请团队提额。",
+  "credit_personal_used": "新选项的额度低于本方案已用金额，请选择更高的额度。",
+  "credit_settling": "有费用正在结算，请稍后再试。",
+  "monthly_audience_conflict": "参与人员或所属团队有变化，请重新核对名单。",
   "version_new": "初次导出",
   "version_same": "无变动",
   "version_changed": "有变动",

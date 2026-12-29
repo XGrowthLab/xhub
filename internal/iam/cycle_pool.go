@@ -8,28 +8,30 @@ import (
 
 // CyclePool 只统计明确配置计入额的已生效方案；未填金额与显式填零严格区分。
 type CyclePool struct {
-	Sources     []PoolSource `json:"sources,omitempty"`
-	Suspended   bool         `json:"suspended,omitempty"`
-	Mode        string       `json:"mode"`
-	Version     int64        `json:"version"`
-	Manage      bool         `json:"manage"`
-	Fixed       float64      `json:"fixed"`
-	Derived     float64      `json:"derived"`
-	Limit       *float64     `json:"limit"`
-	Original    *float64     `json:"original"`
-	Used        float64      `json:"used"`
-	TeamSpent   float64      `json:"team_spent"`
-	Active      bool         `json:"active"`
-	Fingerprint string       `json:"fingerprint"`
-	Team        string       `json:"team"`
-	Name        string       `json:"name"`
-	Count       int          `json:"count"`
-	Base        float64      `json:"base"`
-	Extra       float64      `json:"extra"`
-	Assigned    float64      `json:"assigned"`
-	Available   float64      `json:"available"`
-	Start       time.Time    `json:"start"`
-	End         time.Time    `json:"end"`
+	Plans       []PlanBalance `json:"plans,omitempty"`
+	Unscoped    float64       `json:"unscoped"`
+	Sources     []PoolSource  `json:"sources,omitempty"`
+	Suspended   bool          `json:"suspended,omitempty"`
+	Mode        string        `json:"mode"`
+	Version     int64         `json:"version"`
+	Manage      bool          `json:"manage"`
+	Fixed       float64       `json:"fixed"`
+	Derived     float64       `json:"derived"`
+	Limit       *float64      `json:"limit"`
+	Original    *float64      `json:"original"`
+	Used        float64       `json:"used"`
+	TeamSpent   float64       `json:"team_spent"`
+	Active      bool          `json:"active"`
+	Fingerprint string        `json:"fingerprint"`
+	Team        string        `json:"team"`
+	Name        string        `json:"name"`
+	Count       int           `json:"count"`
+	Base        float64       `json:"base"`
+	Extra       float64       `json:"extra"`
+	Assigned    float64       `json:"assigned"`
+	Available   float64       `json:"available"`
+	Start       time.Time     `json:"start"`
+	End         time.Time     `json:"end"`
 }
 
 // readCyclePool 供额度池展示和保存时校验。按事务内的组织、团队和业务时间读取有效周期，返回按周期去重的额度快照。
@@ -221,7 +223,7 @@ func newCycleTicket(s *xorm.Session, a *monthlyAccess, in StudioCommand, now tim
 	b.Monthly = a.Monthly
 	switch in.Kind {
 	case "department":
-		if !a.allows("pool.request", in.Team) || in.Form != "" || in.Amount <= 0 {
+		if !a.allows("pool.request", in.Team) || (!a.Monthly && in.Form != "") || in.Amount <= 0 {
 			return nil, monthlyError("monthly_forbidden", "pool.request")
 		}
 		pool, err := readCyclePool(s, in.Org, in.Team, now)
@@ -229,6 +231,16 @@ func newCycleTicket(s *xorm.Session, a *monthlyAccess, in StudioCommand, now tim
 			return nil, err
 		}
 		if pool.Mode == "monthly" {
+			pool, err = selectCreditPool(pool, in.Form)
+			if err != nil {
+				return nil, err
+			}
+			for _, plan := range pool.Plans {
+				if plan.Form == in.Form {
+					b.Title = plan.Title
+					break
+				}
+			}
 			if valid, e := s.Where("organization_id=? AND id=? AND status=?", t.Org, t.Team, StatusActive).Exist(new(Team)); e != nil {
 				return nil, e
 			} else if !valid {
@@ -261,13 +273,16 @@ func newCycleTicket(s *xorm.Session, a *monthlyAccess, in StudioCommand, now tim
 		b.Old = p.BaseBudget + p.Adjustment
 		b.Original = aw.OptionID
 		if in.Kind == "increase" {
-			// 零网关方案的例外提额规则待定，默认不开放。即使手工构造请求也必须拒绝。
+			// 旧版非月度方案仍不支持零额提额，定向方案的开关由上方月度入口单独核对。
 			base := benefitOption(f, aw.OptionID)
 			if base.AmountUSD == nil || *base.AmountUSD == 0 || !a.allows("quota.request", t.Team) || in.Amount <= 0 {
 				return nil, monthlyError("monthly_forbidden", "quota.request")
 			}
 			b.Delta = in.Amount
 		} else {
+			if !f.changeEnabled() {
+				return nil, monthlyError("monthly_closed", "change")
+			}
 			orig, target := benefitOption(f, aw.OptionID), benefitOption(f, in.Option)
 			if target.AmountUSD == nil || in.Option == aw.OptionID || orig.AmountUSD == nil {
 				return nil, monthlyError("monthly_invalid", "option")
@@ -283,6 +298,10 @@ func newCycleTicket(s *xorm.Session, a *monthlyAccess, in StudioCommand, now tim
 			b.Target = in.Option
 			if f.QuotaMonth != "" {
 				pool, e := readCyclePool(s, t.Org, t.Team, now)
+				if e != nil {
+					return nil, e
+				}
+				pool, e = changePool(pool, f)
 				if e != nil {
 					return nil, e
 				}
@@ -318,7 +337,12 @@ func newCycleTicket(s *xorm.Session, a *monthlyAccess, in StudioCommand, now tim
 			return nil, monthlyError("quota_approval_pending", "ticket")
 		}
 	}
-	flow, err := resolveFlow(s, t.Org, t.Kind, t.FormID, t.Team)
+	// 月度提额单上的表单号只确定余额归属，不能以此切换到旧表配置的审批人。
+	flowForm := t.FormID
+	if b.Monthly && (t.Kind == "increase" || t.Kind == "department") {
+		flowForm = ""
+	}
+	flow, err := resolveFlow(s, t.Org, t.Kind, flowForm, t.Team)
 	if err != nil {
 		return nil, err
 	}
@@ -423,6 +447,13 @@ func applyTicket(s *xorm.Session, by Actor, t *CycleTicket, now time.Time) error
 			return monthlyError("quota_approval_expired", "until")
 		}
 		if f.QuotaMonth != "" {
+			if !f.changeEnabled() {
+				return monthlyError("monthly_closed", "change")
+			}
+			pool, err = changePool(pool, f)
+			if err != nil {
+				return err
+			}
 			return applyCreditChange(s, by, t, p, orig, target, pool, now)
 		}
 		if pool.Mode != "fixed" && pool.Mode != "cumulative" && orig.PoolUSD != nil && target.PoolUSD != nil {

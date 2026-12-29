@@ -16,8 +16,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { CreditWarning, MonthDates } from "./CreditMonth";
-import { warningFor } from "./credit";
+import { MonthDates } from "./CreditMonth";
+import { GrantEstimate } from "./PlanTerms";
+import { estimateTeams } from "./planScope";
 import { PlanResources } from "./PlanResources";
 import BudgetCyclesPanel from "@/components/budget_cycles/BudgetCyclesPanel";
 import { MonthlyErrorNotice } from "./MonthlyControls";
@@ -97,7 +98,7 @@ export function PlanWorkspace({
   const [editor, edit] = useState<Editor>();
   const [resource, show] = useState<"bundles" | "people" | "periods" | "options">();
   const [notice, notify] = useState("");
-  const [review, preview] = useState<{ id: string; revision: number }>();
+  const [review, preview] = useState<{ id: string; revision: number; audience?: string }>();
   const [busy, setBusy] = useState(false);
   const [error, fail] = useState<unknown>(null);
   const [results, inspect] = useState<string>();
@@ -189,15 +190,25 @@ export function PlanWorkspace({
     await refresh(draft.id);
     select(draft.id);
     notify("savedDraft");
-    preview(check ? { id: draft.id, revision: draft.revision } : undefined);
+    preview(check ? { id: draft.id, revision: draft.revision, audience: draft.audience_key } : undefined);
   }
-  /** 发布前将确认绑定到刚核对的版本，失败不关闭弹层，成功后从服务端重取名单及调度状态。 */
+  /** 确认时锁定刚核对的版本与名单。无参数，成功后重新读取发放状态。名单失效需重看，临时错误留在原弹窗重试。 */
   async function publish() {
-    if (!form || !publishable || busy || review?.id !== form.id || review.revision !== form.revision) return;
+    if (
+      !form ||
+      !publishable ||
+      busy ||
+      review?.id !== form.id ||
+      review.revision !== form.revision ||
+      (review.audience && review.audience !== form.audience_key)
+    )
+      return;
     setBusy(true);
     fail(null);
     try {
-      await monthlyAPI.publish(token, form.id, form.revision);
+      if (form.plan_scoped && form.audience_key)
+        await monthlyAPI.publish(token, form.id, form.revision, form.audience_key);
+      else await monthlyAPI.publish(token, form.id, form.revision);
       preview(undefined);
       notify("published");
       await refresh(form.id);
@@ -221,11 +232,16 @@ export function PlanWorkspace({
     fail(null);
   }
   const confirmation =
-    publishable && form && review?.id === form.id && review.revision === form.revision && !detail.isFetching;
+    publishable &&
+    form &&
+    review?.id === form.id &&
+    review.revision === form.revision &&
+    (!review.audience || review.audience === form.audience_key) &&
+    !detail.isFetching;
   const checks = useQuery({
     queryKey: workKey,
     queryFn: () => monthlyAPI.studio(token, org.id),
-    enabled: !!confirmation && !!form?.linked,
+    enabled: !!confirmation && !!form?.linked && !form?.quota_month,
     retry: false,
   });
   if (list.isError)
@@ -309,7 +325,7 @@ export function PlanWorkspace({
                     <Button
                       disabled={detail.isFetching}
                       onClick={() => {
-                        preview({ id: form.id, revision: form.revision });
+                        preview({ id: form.id, revision: form.revision, audience: form.audience_key });
                         fail(null);
                       }}
                     >
@@ -324,7 +340,7 @@ export function PlanWorkspace({
                 {form.description}
               </p>
             )}
-            {form.quota_month ? <MonthDates form={form} /> : <PlanDates form={form} />}
+            {form.quota_month ? <MonthDates form={form} showRules /> : <PlanDates form={form} />}
             <PlanOptions options={form.options} defaultID={form.default_option_id} />
             {form.status === "published" &&
               actions.includes("form.publish") &&
@@ -416,8 +432,10 @@ export function PlanWorkspace({
                     {t("monthlyForms.publishHint")}
                   </DialogDescription>
                 </DialogHeader>
+                {form.quota_month && <GrantEstimate form={form} org={org} />}
                 <AudiencePreview organization={org} form={form} />
                 {form.linked &&
+                  !form.quota_month &&
                   (checks.isError ? (
                     <>
                       <MonthlyErrorNotice error={checks.error} />
@@ -426,20 +444,7 @@ export function PlanWorkspace({
                       </Button>
                     </>
                   ) : (
-                    checks.data &&
-                    (form.quota_month ? (
-                      <CreditWarning
-                        estimate
-                        scheduled={form.quota_month !== (checks.data.wallet?.month ?? "")}
-                        notice={warningFor(
-                          checks.data.wallet,
-                          form.quota_month,
-                          (form.preview?.length ?? 0) * defaultCredit(form),
-                        )}
-                      />
-                    ) : (
-                      <DraftCapacity form={form} org={org} data={checks.data} />
-                    ))
+                    checks.data && <DraftCapacity form={form} org={org} data={checks.data} />
                   ))}
                 <MonthlyErrorNotice error={error} />
                 <DialogFooter className="sticky -bottom-6 z-raised -mx-6 -mb-6 border-t bg-background px-6 py-3">
@@ -456,7 +461,12 @@ export function PlanWorkspace({
                   <Button
                     disabled={
                       busy ||
-                      !!(form.linked && (checks.isError || checks.isFetching || checks.isPending)) ||
+                      !!(form.plan_scoped && (!form.audience_key || estimateTeams(form).invalid.length > 0)) ||
+                      !!(
+                        form.linked &&
+                        !form.quota_month &&
+                        (checks.isError || checks.isFetching || checks.isPending)
+                      ) ||
                       !!form.clashes?.length ||
                       !!(form.studio && !form.default_option_id) ||
                       form.preview?.length === 0
@@ -572,10 +582,4 @@ function PlanDates({ form }: { form: MonthlyForm }) {
       )}
     </dl>
   );
-}
-
-/** 发布前按当前默认项预估每人的组织新增额。团队计入额已含个人份额；缺少预览或默认项时不估造额外额度。 */
-function defaultCredit(form: MonthlyForm) {
-  const selected = form.options.find((o) => o.id === form.default_option_id);
-  return selected?.pool_usd ?? selected?.amount_usd ?? 0;
 }

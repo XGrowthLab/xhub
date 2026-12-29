@@ -70,6 +70,8 @@ export function MonthlyErrorNotice({ error }: { error: unknown }) {
     "credit_insufficient",
     "credit_change_short",
     "credit_personal_used",
+    "credit_settling",
+    "monthly_audience_conflict",
     "quota_approval_pending",
     "quota_approval_stale",
     "quota_approval_expired",

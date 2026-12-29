@@ -76,7 +76,7 @@ func validateBudgetCycleExportRange(start, end time.Time) error {
 }
 
 // budgetCycleReportRows 在调用者已建立的快照事务内查询周期、账单和调整；ids为nil表示全授权范围，空切片表示无人员。
-// creditRef 非空时只导出该自然月方案实际发放的期次。筛选在数量限制之前生效，避免同月其他来源占用名额。
+// creditRef 非空时只导出该方案的实际发放及其获批个人提额。筛选在数量限制之前生效，避免同月其他来源占用名额。
 // 每个查询同时约束组织、周期成员和各自的扣款团队，超过上限报错而不悄悄截断；不刷新额度、不写账单。
 func budgetCycleReportRows(s *xorm.Session, a *monthlyAccess, orgID string, start, end time.Time, ids []string, creditRef string) (*BudgetCycleReport, error) {
 	if err := validateBudgetCycleExportRange(start, end); err != nil {
@@ -110,7 +110,8 @@ func budgetCycleReportRows(s *xorm.Session, a *monthlyAccess, orgID string, star
 	}
 	query := s.Where("organization_id=? AND start_at<? AND end_at>?", orgID, end, start)
 	if creditRef != "" {
-		query.And("credit_ref=?", creditRef)
+		// 提额有独立扣款台账，按关联方案纳入费用；通用提额和同人其他方案始终排除。
+		query.And("(credit_ref=? OR id IN (SELECT period_id FROM monthly_credit_issues WHERE org=? AND form_id=? AND kind='increase' AND state='applied' AND period_id<>''))", creditRef, orgID, creditRef)
 	}
 	if !all {
 		query.In("team_id", teams)

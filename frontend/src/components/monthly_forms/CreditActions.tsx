@@ -8,8 +8,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { monthlyAPI } from "@/lib/http/monthlyForms";
 import { MonthlyErrorNotice, MonthlySelect } from "./MonthlyControls";
 import { column, covers, useStudioText, type Operations, type RouteInfo } from "./studio";
-import { warningFor, followingMonth, type Wallet } from "./credit";
-import { CreditMonth, CreditWarning } from "./CreditMonth";
+import { followingMonth, type Wallet } from "./credit";
+import { personalSources, departmentSources, type RaiseSource } from "./planScope";
+import { CreditMonth } from "./CreditMonth";
 
 export type WalletOps = Operations & { wallet: Wallet };
 type Target = { team: string; name: string };
@@ -51,11 +52,12 @@ export function ReviewPath({ route }: { route: RouteInfo }) {
 }
 
 /** 管理员和员工用相同的弹窗骨架。参数包含原生提交事件、校验结果、工作区错误与关闭回调，写入中阻止二次操作。 */
-function ActionDialog({
+export function ActionDialog({
   ops,
   close,
   title,
   confirm,
+  destructive = false,
   valid,
   submit,
   children,
@@ -63,6 +65,7 @@ function ActionDialog({
   ops: Operations;
   title: string;
   confirm: string;
+  destructive?: boolean;
   valid: boolean;
   submit: () => Promise<boolean>;
   children: React.ReactNode;
@@ -94,7 +97,7 @@ function ActionDialog({
             <Button type="button" disabled={ops.busy} variant="outline" onClick={close}>
               {s("credits.cancel")}
             </Button>
-            <Button type="submit" disabled={!valid || ops.busy}>
+            <Button type="submit" variant={destructive ? "destructive" : "default"} disabled={!valid || ops.busy}>
               {confirm}
             </Button>
           </DialogFooter>
@@ -104,10 +107,16 @@ function ActionDialog({
   );
 }
 
-/** 提额对话框接收操作上下文、关闭回调及可选的团队范围和初始团队，返回金额与用途表单。
- * 个人申请只展示所属团队扣除预留后的剩余可分配额度。团队向组织申请没有这个限额。
- * 合法金额触发只读审批预览，提交时带回流程标识以验证规则未变。授权或余额变化在同一表单提示，保留原因。 */
-export function RaiseRequest({ ops, close, teams, initial }: { teams?: Target[]; initial?: string } & ActionProps) {
+/** 方案、个人额度卡和团队额度池共用的申请表。传入工作区与关闭回调，团队入口传入已授权团队，行内入口可锁定来源。
+ * 多个来源时要求主动选择。余额、到期时间、预览和实际写入共用同一来源。失效后不切到另一份余额。
+ * 仅个人申请受对应团队余额限制，服务器复查权限与流程后才会生成待办。 */
+export function RaiseRequest({
+  ops,
+  close,
+  teams,
+  initial,
+  initialForm,
+}: { teams?: Target[]; initial?: string; initialForm?: string } & ActionProps) {
   const { s, money, date } = useStudioText(),
     { wallet, org } = ops;
   const [selected, select] = useState(initial || teams?.[0]?.team || wallet.team || "");
@@ -115,12 +124,37 @@ export function RaiseRequest({ ops, close, teams, initial }: { teams?: Target[];
     [reason, describe] = useState("");
   const team = teams ? teams.find((t) => t.team === selected)?.team : wallet.team;
   const kind = teams ? "department" : "increase";
+  const sources = teams
+    ? departmentSources(ops.data.pools.find((p) => p.team === team)?.plans, wallet.ends)
+    : personalSources(wallet);
+  const [form, choose] = useState<string | undefined>(
+    initialForm ?? (sources.length === 1 ? sources[0].form : undefined),
+  );
+  const source = sources.find((p) => p.form === form);
+  const bound = form ? { form } : {};
   const value = Number(raw),
-    limit = teams ? undefined : wallet.requestable;
+    limit = source?.available;
+  const pending =
+    source &&
+    ops.data.tickets.some(
+      (t) =>
+        t.team === team &&
+        t.kind === kind &&
+        (t.form ?? "") === form &&
+        (teams || t.mine) &&
+        ["pending", "failed"].includes(t.state),
+    );
+  /** 按本次发布的标题与北京时间区分同名方案，通用额度不关联表单，空标题用类型名替代。 */
+  const sourceLabel = (p: RaiseSource) =>
+    p.form
+      ? s("credits.timedPlan", { name: p.title || s("credits.plan"), start: date(p.start), end: date(p.end) })
+      : s("credits.common");
   const exceeds = limit != null && value > limit + 1e-9;
-  const ready = Boolean(team && value >= 0.0001 && value <= 1e12 && !exceeds && (teams || limit != null));
+  const ready = Boolean(
+    team && source && !pending && value >= 0.0001 && value <= 1e12 && !exceeds && (teams || limit != null),
+  );
   const path = useQuery({
-    queryKey: ["studio-route", ops.accessToken, org.id, kind, team, value, ops.data.observedAt],
+    queryKey: ["studio-route", ops.accessToken, org.id, kind, team, form, value, ops.data.observedAt],
     retry: false,
     enabled: ready,
     queryFn: () =>
@@ -130,9 +164,18 @@ export function RaiseRequest({ ops, close, teams, initial }: { teams?: Target[];
         receipt: crypto.randomUUID(),
         kind,
         team,
+        ...bound,
         amount: value,
       }),
   });
+  const showPicker = initialForm === undefined && sources.length > 1;
+  /** 团队提额弹窗切换至指定团队编号时清除旧来源和金额。只有通用来源时直接选择，无返回值，不修改其他团队。 */
+  function changeTeam(next: string) {
+    select(next);
+    const plans = ops.data.pools.find((p) => p.team === next)?.plans;
+    choose(plans?.length ? undefined : "");
+    amount("");
+  }
   const title = s(teams ? "credits.requestTeam" : "credits.requestMine");
   return (
     <ActionDialog
@@ -140,13 +183,21 @@ export function RaiseRequest({ ops, close, teams, initial }: { teams?: Target[];
       confirm={s("credits.submit")}
       valid={!!(ready && reason.trim() && path.isSuccess && path.data.id && !path.isFetching)}
       submit={() =>
-        ops.send({ action: "submit", kind, team, amount: value, reason: reason.trim(), template: path.data?.id })
+        ops.send({
+          action: "submit",
+          kind,
+          team,
+          ...bound,
+          amount: value,
+          reason: reason.trim(),
+          template: path.data?.id,
+        })
       }
     >
       {teams && teams.length > 1 ? (
         <label className={column}>
           {s("credits.teamPicker")}
-          <MonthlySelect value={selected} onChange={(e) => select(e.target.value)}>
+          <MonthlySelect value={selected} onChange={(e) => changeTeam(e.target.value)}>
             {teams.map((t) => (
               <option key={t.team} value={t.team}>
                 {t.name}
@@ -157,24 +208,60 @@ export function RaiseRequest({ ops, close, teams, initial }: { teams?: Target[];
       ) : (
         <strong>{teams?.[0]?.name ?? wallet.team_name}</strong>
       )}
-      <dl className="flex flex-wrap items-end justify-between gap-x-5 gap-y-3 rounded-xl bg-primary/5 px-4 py-3 text-sm">
-        {limit != null && (
+      {showPicker && (
+        <label className={column}>
+          {s("credits.planPicker")}
+          <MonthlySelect
+            aria-label={s("credits.planPicker")}
+            value={form === undefined ? "" : form || "common"}
+            onChange={(e) => {
+              choose(e.target.value === "common" ? "" : e.target.value || undefined);
+              amount("");
+            }}
+          >
+            <option value="" disabled>
+              {s("choose")}
+            </option>
+            {sources.map((p) => (
+              <option key={p.form} value={p.form || "common"}>
+                {sourceLabel(p)}
+              </option>
+            ))}
+          </MonthlySelect>
+        </label>
+      )}
+      {!showPicker && source?.form && <p className="font-semibold break-words">{source.title}</p>}
+      {form !== undefined && !source && (
+        <p role="alert" className="text-sm text-destructive">
+          {s("credits.staleSource")}
+        </p>
+      )}
+      {pending && (
+        <p role="status" className="text-sm text-amber-700 dark:text-amber-300">
+          {s("hasPending")}
+        </p>
+      )}
+      {source && (
+        <dl className="flex flex-wrap items-end justify-between gap-x-5 gap-y-3 rounded-xl bg-primary/5 px-4 py-3 text-sm">
+          {limit != null && (
+            <div className="min-w-0 space-y-1">
+              <dt className="text-muted-foreground">{s("credits.requestable")}</dt>
+              <dd className="text-lg font-semibold leading-6 tabular-nums text-primary [overflow-wrap:anywhere]">
+                {money(limit)}
+              </dd>
+            </div>
+          )}
           <div className="min-w-0 space-y-1">
-            <dt className="text-muted-foreground">{s("credits.requestable")}</dt>
-            <dd className="text-lg font-semibold leading-6 tabular-nums text-primary [overflow-wrap:anywhere]">
-              {money(limit)}
-            </dd>
+            <dt className="text-muted-foreground">{s("credits.reviewAt")}</dt>
+            <dd className="font-semibold leading-6 tabular-nums">{date(source.end)}</dd>
           </div>
-        )}
-        <div className="min-w-0 space-y-1">
-          <dt className="text-muted-foreground">{s("credits.reviewAt")}</dt>
-          <dd className="font-semibold leading-6 tabular-nums">{date(wallet.ends)}</dd>
-        </div>
-      </dl>
+        </dl>
+      )}
       <label className={column}>
         {s("credits.amount")}
         <Input
-          autoFocus
+          autoFocus={!!source}
+          disabled={!source || !!pending}
           type="number"
           required
           min={0.0001}
@@ -186,11 +273,13 @@ export function RaiseRequest({ ops, close, teams, initial }: { teams?: Target[];
         />
       </label>
       {limit === 0 ? (
-        <p className="text-sm text-muted-foreground">{s("credits.noAvailable")}</p>
+        <p role="alert" className="text-sm text-amber-700 dark:text-amber-300">
+          {s("credits.noAvailable")}
+        </p>
       ) : (
         exceeds && (
           <p className="text-sm text-destructive" role="alert">
-            {s("credits.maxRequest", { amount: money(limit!) })}
+            {s("credits.maxRequest", { amount: money(value - limit!) })}
           </p>
         )
       )}
@@ -205,35 +294,6 @@ export function RaiseRequest({ ops, close, teams, initial }: { teams?: Target[];
       )}
       {ready && path.isSuccess && <ReviewPath route={path.data} />}
       {ready && path.error && <MonthlyErrorNotice error={path.error} />}
-    </ActionDialog>
-  );
-}
-
-/** 组织预警可单独开启、修改或关闭。只发送阈值，不增减余额。输入无效或后台拒绝时保留表单。 */
-export function WarningSettings({ ops, close }: ActionProps) {
-  const { s } = useStudioText();
-  const [active, enable] = useState(!!ops.wallet.warning),
-    [raw, set] = useState(ops.wallet.warning ? String(ops.wallet.warning) : "");
-  return (
-    <ActionDialog
-      ops={ops}
-      close={close}
-      title={s("credits.monthlyWarning")}
-      confirm={s("credits.save")}
-      valid={!active || (Number(raw) >= 0.0001 && Number(raw) <= 1e12)}
-      submit={() => ops.send({ action: "set_warning", amount: active ? Number(raw) : 0 })}
-    >
-      <label className="flex items-center gap-2 text-sm font-semibold">
-        <input type="checkbox" className="accent-primary" checked={active} onChange={(e) => enable(e.target.checked)} />
-        {s("credits.enableWarning")}
-      </label>
-      {active && (
-        <label className={column}>
-          {s("credits.thresholdUsd")}
-          <Input required min={0.0001} step="any" type="number" value={raw} onChange={(e) => set(e.target.value)} />
-        </label>
-      )}
-      <p className="text-sm text-muted-foreground">{s("credits.warningHelp")}</p>
     </ActionDialog>
   );
 }
@@ -282,7 +342,9 @@ export function IssueCredits({ ops, initial, close }: ActionProps & { initial?: 
   const canAllocate = toMember && covers(org, "pool.allocate", team);
   // 权限刷新时不能把原先选定的团队分配悄悄改成新增发放，提交条件会按当前权限再次核验。
   const from = toMember ? selected : "new";
-  const available = from === "team" ? data.pools.find((p) => p.team === team)?.available : undefined;
+  // 独立发放只使用未限定名单的通用余额，专项资金必须通过成员本人申请。
+  const sourcePool = data.pools.find((p) => p.team === team);
+  const available = from === "team" ? sourcePool?.unscoped ?? sourcePool?.available : undefined;
   /** 发放弹窗切换目标时清除上一个对象和扣款来源。target 来自当前权限下可见入口，保留金额与用途，不提交。 */
   function selectTarget(target: string) {
     if (target === scope) return;
@@ -386,7 +448,7 @@ export function IssueCredits({ ops, initial, close }: ActionProps & { initial?: 
         <CreditMonth current={wallet.month} value={month} change={choose} />
       ) : (
         <div className="flex flex-wrap justify-between gap-2 rounded-lg bg-primary/5 p-3 text-sm">
-          <span>{s("credits.teamAvailable")}</span>
+          <span>{s(sourcePool?.plans?.length ? "credits.commonFunds" : "credits.teamAvailable")}</span>
           <strong className="tabular-nums">{money(available ?? 0)}</strong>
         </div>
       )}
@@ -412,7 +474,6 @@ export function IssueCredits({ ops, initial, close }: ActionProps & { initial?: 
         {s("credits.grantReason")}
         <Textarea rows={2} value={reason} required maxLength={1000} onChange={(e) => describe(e.target.value)} />
       </label>
-      {from === "new" && <CreditWarning scheduled={scheduled} notice={warningFor(wallet, effective, value)} />}
     </ActionDialog>
   );
 }

@@ -1,5 +1,6 @@
 "use client";
 import { useState } from "react";
+import { UsersRound, Route, Boxes, ArrowUpRight } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { useSessionIdentity, CAPABILITIES } from "@/app/(dashboard)/hooks/sessionIdentity/useSessionIdentity";
 import { uiHref } from "@/utils/uiHref";
@@ -13,7 +14,8 @@ import StudioPanel from "@/components/monthly_forms/StudioPanel";
 import { canOpenPermissions } from "@/components/monthly_forms/quotaAccess";
 import { useStudioText, covers } from "@/components/monthly_forms/studio";
 
-/** 平台综合权限页。使用组织授权实时限制可见范围，URL 只作初选。切换组织时卸载编辑器和选人上下文，禁止沿用上个组织的草稿。 */
+/** 权限与审批入口。读取会话授权、组织和可见功能，返回角色、审批或模型页。
+ * URL 只作初选。切换组织时卸载编辑器和选人上下文，禁止沿用上个组织的草稿。单个可见功能不重复显示页签。 */
 export default function Permissions() {
   const { accessToken } = useAuthorized(),
     { s } = useStudioText();
@@ -31,6 +33,7 @@ export default function Permissions() {
     refetchInterval: 30000,
     retry: false,
   });
+  const title = s("platform");
   const orgs = context.isError ? [] : context.data?.organizations.filter(canOpenPermissions) ?? [];
   const org = orgId ? orgs.find((o) => o.id === orgId) : orgs[0];
   const tabs = [
@@ -47,10 +50,10 @@ export default function Permissions() {
     retry: false,
   });
   return (
-    <main className="monthly-surface mx-auto max-w-6xl space-y-5 p-5 sm:p-7">
+    <main className="monthly-surface mx-auto w-full min-w-0 max-w-6xl space-y-5 px-3 py-4 sm:p-6">
       <ConsolePageHeader
-        title={s("platform")}
-        description={s("permissionsTip")}
+        title={title}
+        description={tabs.length === 1 ? s(current) : undefined}
         actions={
           org && (
             <label className="flex min-w-0 flex-wrap items-center gap-2 text-sm text-muted-foreground">
@@ -102,30 +105,37 @@ export default function Permissions() {
       ) : (
         accessToken && (
           <>
-            <div className="grid w-fit max-w-full grid-cols-1 gap-1 rounded-xl border bg-muted/50 p-1 sm:grid-flow-col sm:auto-cols-fr sm:grid-cols-none">
-              {tabs.map((k) => (
-                <Button
-                  key={k}
-                  variant="ghost"
-                  size="sm"
-                  className="h-9 min-w-32 px-4 text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm"
-                  onClick={() => setTab(k)}
-                  aria-pressed={current === k}
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+              {tabs.length > 1 && (
+                <div
+                  role="group"
+                  aria-label={title}
+                  className="monthly-segment monthly-switcher max-w-full"
+                  data-count={tabs.length}
                 >
-                  {s(k)}
-                </Button>
-              ))}
-            </div>
-            <div className="monthly-arrival space-y-5" key={current}>
-              {current === "catalog" && <StudioPanel mode="catalog" key={org.id} org={org} accessToken={accessToken} />}
+                  {tabs.map((k) => {
+                    const Icon = { roles: UsersRound, flowLibrary: Route, catalog: Boxes }[k] ?? Boxes;
+                    return (
+                      <button key={k} type="button" onClick={() => setTab(k)} aria-pressed={current === k}>
+                        <Icon aria-hidden className="hidden size-4 sm:inline-block" />
+                        {s(k)}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               {current === "roles" && admin && (
                 <a
-                  className="inline-flex items-center text-sm font-medium text-primary hover:underline"
+                  className="ml-auto inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
                   href={uiHref("teams")}
                 >
-                  {s("teamSettings")} →
+                  {s("teamSettings")}
+                  <ArrowUpRight className="size-4" aria-hidden />
                 </a>
               )}
+            </div>
+            <div className="monthly-enter min-w-0 space-y-5" key={current}>
+              {current === "catalog" && <StudioPanel mode="catalog" key={org.id} org={org} accessToken={accessToken} />}
               {show && (
                 <StudioPanel key={org.id} mode="flow" org={org} accessToken={accessToken} forms={forms.data?.forms} />
               )}

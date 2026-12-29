@@ -5,7 +5,7 @@ import { translate } from "../src/i18n/translate";
 import { GATEWAY, UPSTREAM, MASTER, login, loginAdmin, sessionBearer, stableGoto } from "./helpers";
 
 /** 注册组织管理闭环；locale 为语言，无返回值。前置真实后台、隔离库与本地上游。
- * 验证组织概览跳转授权时携带组织范围，以及双语预算周期、项目创建、组合搜索、角色只读和到期准入。finally 删除测试资源，运行器删 schema。 */
+ * 验证组织概览跳转授权时携带组织范围、打开和取消角色编辑，以及双语预算周期、项目创建、组合搜索、角色只读和到期准入。finally 删除测试资源，运行器删 schema。 */
 export function registerOrganizationManagementScenario(locale: "en" | "zh-CN") {
  test("organization budgets filters and roles " + locale, async ({page},info) => {
   test.setTimeout(150000);
@@ -66,7 +66,14 @@ export function registerOrganizationManagementScenario(locale: "en" | "zh-CN") {
      access.click(),
    ]);
    expect(roles.status(), "当前组织的角色列表应加载成功").toBe(200);
-   await expect(page.getByText(tr("monthlyForms.roleHint"), { exact: true })).toBeVisible();
+   // 角色说明只在编辑对话框展示。验证列表与编辑器均可用，取消草稿后再返回原组织。
+   await expect(page.getByRole("searchbox", { name: tr("monthlyForms.searchRoles"), exact: true })).toBeVisible();
+   const createRole = tr("monthlyForms.createRole");
+   await page.getByRole("button", { name: createRole, exact: true }).click();
+   const roleDialog = page.getByRole("dialog", { name: createRole, exact: true });
+   await expect(roleDialog.getByText(tr("monthlyForms.roleHint"), { exact: true })).toBeVisible();
+   await page.keyboard.press("Escape");
+   await expect(roleDialog).toHaveCount(0);
    await page.goBack();
    await expect(overview).toBeVisible();
    await page.getByRole("tab",{name:tr("Settings"),exact:true}).click();

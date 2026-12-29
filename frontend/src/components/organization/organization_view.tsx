@@ -42,7 +42,7 @@ interface OrganizationInfoProps {
 }
 
 /** 组织详情视图：接收组织 ID、身份权限与关闭回调，返回团队、管理员和设置页。
- * 组织概览仅为获授权的月度组织管理员提供发放预警设置。原预算周期和速率上限仍由平台管理员管理；加载失败无自动写入。 */
+ * 组织概览仅为获授权的月度组织管理员展示本月新增统计。原预算周期和速率上限仍由平台管理员管理；加载失败无自动写入。 */
 const OrganizationInfoView: React.FC<OrganizationInfoProps> = ({
   organizationId,
   onClose,
@@ -78,8 +78,8 @@ const OrganizationInfoView: React.FC<OrganizationInfoProps> = ({
     (member) => member?.user_id === userId && (member.user_role === "org_admin" || member.role === "org_admin"),
   );
   const canEditOrg = is_proxy_admin || is_org_admin || selfAdmin;
-  // 组织列表可见不等于能设置预警。按当前组织的精简授权筛选，工作区另行核验管理员身份。
-  const warningOrg = useQuotaNavigation(accessToken).find(
+  // 查看组织列表不授予汇总权限。按当前组织的精简授权筛选，工作区另行核验管理员身份。
+  const summaryOrg = useQuotaNavigation(accessToken).find(
     (scope) => scope.id === organizationId && scope.monthly_credits && scope.can_manage_roles,
   );
   const { data: teams } = useTeams();
@@ -243,11 +243,11 @@ const OrganizationInfoView: React.FC<OrganizationInfoProps> = ({
                   {t("Budget cap: {value0}", { value0: budgetLabel })}
                 </p>
               )}
-              {orgData.monthly_credits && warningOrg && accessToken && (
+              {orgData.monthly_credits && summaryOrg && accessToken && (
                 <StudioPanel
                   key={organizationId}
-                  mode="warning"
-                  org={{ ...warningOrg, teams: [] }}
+                  mode="summary"
+                  org={{ ...summaryOrg, teams: [] }}
                   accessToken={accessToken}
                 />
               )}
@@ -346,7 +346,7 @@ const OrganizationInfoView: React.FC<OrganizationInfoProps> = ({
                     ? [
                         {
                           label: t("monthlyForms.studio.credits.budgetMode"),
-                          value: t("monthlyForms.studio.credits.monthlyWarning"),
+                          value: t("monthlyForms.studio.credits.pooled"),
                         },
                       ]
                     : [

@@ -276,7 +276,7 @@ it("keeps reissues and approved increases traceable without double counting", as
   expect(api.operate).not.toHaveBeenCalled();
 });
 
-/** 一个审批人不能完成会签。补全第二人后，验证仅提交审批人及表决方式，不产生审批实例。 */
+/** 以三名带邮箱的审批人为前置条件，筛选空结果和完整邮箱不改变原有勾选。一个人不能会签，补全后只提交指定两人。使用接口替身，收尾钩子回收组件和查询。 */
 it("requires a second signer and saves only the voters", async () => {
   const s = mountTask("flow", {});
   fireEvent.click(await screen.findByRole("button", { name: s("newflow") }));
@@ -286,6 +286,13 @@ it("requires a second signer and saves only the voters", async () => {
   fireEvent.change(screen.getByLabelText(s("mode")), { target: { value: "all" } });
   const group = within(screen.getByRole("group", { name: s("reviewers") }));
   fireEvent.click(group.getByRole("checkbox", { name: /Lee/ }));
+  const search = group.getByRole("searchbox");
+  fireEvent.change(search, { target: { value: "nobody@example.invalid" } });
+  expect(group.queryAllByRole("checkbox")).toHaveLength(0);
+  fireEvent.change(search, { target: { value: "lee@example.invalid" } });
+  expect(group.getByText("Lee@example.invalid")).toBeVisible();
+  expect(group.getByRole("checkbox")).toBeChecked();
+  fireEvent.change(search, { target: { value: "" } });
   expect(save).toBeDisabled();
   fireEvent.click(group.getByRole("checkbox", { name: /Jo/ }));
   expect(save).toBeEnabled();
@@ -603,7 +610,7 @@ it("allows overlapping windows and requires a fresh preview after an edit", asyn
   expect(Date.parse(command.manual_end)).toBe(Date.parse(c) + 60000);
 });
 
-/** 表单级流程只允许关联同类表单。切换触发类型需清空旧范围，保存时须使用最新版本并带上原关联。使用内存工作区，公共钩子清理。 */
+/** 表单级流程只允许关联同类表单，并直接回显当前有效关联。切换触发类型需清空旧范围，保存时须使用最新版本并带上原关联。使用内存工作区，公共钩子清理。 */
 it("links the latest matching approval flow without carrying the previous form to a different trigger", async () => {
   const steps = ticket.payload.steps!;
   const first = { id: "t1", kind: "flow", name: "Team review", version: 1, spec: { steps } };
@@ -636,6 +643,8 @@ it("links the latest matching approval flow without carrying the previous form t
   expect(within(scope).queryByText(/Office survey|Withdrawn/)).not.toBeInTheDocument();
   expect(within(flow).getByText("Extra review")).toHaveValue("t3");
   fireEvent.change(scope, { target: { value: "form:f1" } });
+  expect(flow).toHaveValue("t1");
+  expect(screen.queryByRole("button", { name: s("link") })).not.toBeInTheDocument();
   fireEvent.change(flow, { target: { value: "t3" } });
   expect(
     within(trigger)
@@ -1295,7 +1304,6 @@ it("separates request receipts from completed configuration changes", () => {
   expect(operationNotice({ action: "pool_policy" })).toBe("ceilingSaved");
   expect(operationNotice({ action: "submit", kind: "increase" })).toBe("credits.requestDone");
   expect(operationNotice({ action: "grant" })).toBe("credits.assigned");
-  expect(operationNotice({ action: "set_warning" })).toBe("credits.warningSaved");
   expect(operationNotice({ action: "enable_monthly" })).toBe("credits.activated");
   expect(operationNotice({})).toBe("saved");
 });
@@ -1354,4 +1362,131 @@ it("keeps a future ceiling distinct from spendable balance", async () => {
   expect(await screen.findByText(s("fixedPending", { n: "$300" }))).toBeVisible();
   expect(screen.queryByText(s("trend_available"))).not.toBeInTheDocument();
   await waitFor(() => expect(screen.queryByText(s("poolTrend"))).not.toBeInTheDocument());
+});
+
+/** 模拟平台本人尚未轮到的单据。双语下需独立选择决定、填写理由，撤销弹窗不可写入，确认只发送原版本。统一卸载并清空请求替身。 */
+it.each(["zh-CN", "en"] as const)(
+  "confirms a platform override independently of a regular vote in %s",
+  async (locale) => {
+    const t = {
+      ...ticket,
+      can_vote: false,
+      can_override: true,
+      can_manage: true,
+      mine: true,
+      payload: { ...ticket.payload, monthly: true },
+    };
+    const s = mountTask("approvals", { tickets: [t] }, locale);
+    const open = await screen.findByRole("button", { name: s("override") });
+    expect(screen.queryByRole("button", { name: s("approve") })).not.toBeInTheDocument();
+    fireEvent.click(open);
+    const box = within(await screen.findByRole("dialog", { name: s("override") }));
+    expect(box.getByText(s("overrideOwn"))).toBeVisible();
+    fireEvent.click(box.getByRole("button", { name: s("overrideDeny") }));
+    expect(box.getByRole("button", { name: s("overrideStop") })).toBeDisabled();
+    fireEvent.click(box.getByRole("button", { name: s("credits.cancel") }));
+    expect(api.operate).not.toHaveBeenCalled();
+    fireEvent.click(open);
+    const again = within(await screen.findByRole("dialog", { name: s("override") }));
+    fireEvent.click(again.getByRole("button", { name: s("overridePass") }));
+    const confirm = again.getByRole("button", { name: s("overrideConfirm") });
+    fireEvent.change(again.getByLabelText(s("overrideReason")), { target: { value: "  " } });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(again.getByLabelText(s("overrideReason")), { target: { value: "Urgent 紧急" } });
+    fireEvent.click(confirm);
+    await waitFor(() => expect(api.operate).toHaveBeenCalledTimes(1));
+    expect(api.operate.mock.calls[0][1]).toMatchObject({
+      action: "override_approve",
+      id: t.id,
+      version: t.revision,
+      reason: "Urgent 紧急",
+    });
+    expect(api.operate.mock.calls[0][1]).not.toHaveProperty("amount");
+  },
+);
+
+/** 对照平台否决历史与普通待办，验证经办人、跳过的后续步骤和无审批权用户的按钮隔离。用例不写外部数据。 */
+it("keeps override history visible without granting special actions", async () => {
+  const t = {
+    ...ticket,
+    can_vote: false,
+    state: "rejected",
+    payload: {
+      ...ticket.payload,
+      monthly: true,
+      steps: [...ticket.payload.steps!, { ...ticket.payload.steps![0], name: "Budget" }],
+      votes: [
+        { step: 0, by: "admin", operator: "Platform test", action: "override_reject", reason: "理由 A", at: start },
+      ],
+    },
+  };
+  const s = mountTask("approvals", {
+    tickets: [t, { ...ticket, id: "regular", payload: { ...ticket.payload, monthly: true } }],
+  });
+  fireEvent.click(await screen.findByRole("button", { name: s("total") }));
+  expect(screen.queryByRole("button", { name: s("override") })).not.toBeInTheDocument();
+  expect(screen.getByText("Platform test")).toBeInTheDocument();
+  expect(screen.getByText(s("overrideSkip"))).toBeInTheDocument();
+  expect(screen.getByText("理由 A")).toBeInTheDocument();
+  expect(operationNotice({ action: "override_reject" })).toBe("overrideSubmitted");
+  expect(api.operate).not.toHaveBeenCalled();
+});
+
+/** 同时能审批和特批时，修改部分金额后不能用原金额特批。恢复后再次出现入口，整个过程不写入，公共钩子卸载。 */
+it("keeps draft partial amounts out of final platform decisions", async () => {
+  const s = mountTask(
+    "approvals",
+    { tickets: [{ ...ticket, can_override: true, payload: { ...ticket.payload, monthly: true } }] },
+    "zh-CN",
+  );
+  const amount = await screen.findByLabelText(s("partial"));
+  expect(screen.getByRole("button", { name: s("override") })).toBeVisible();
+  fireEvent.change(amount, { target: { value: "60" } });
+  expect(screen.queryByRole("button", { name: s("override") })).not.toBeInTheDocument();
+  expect(screen.getByText(s("overridePartial"))).toBeVisible();
+  fireEvent.change(amount, { target: { value: "" } });
+  expect(screen.getByRole("button", { name: s("override") })).toBeVisible();
+  expect(api.operate).not.toHaveBeenCalled();
+});
+
+/** 平台管理员在混合列表查看在审改选单。双语核对筛选、会签人数与特批快照，
+ * 取消后恢复历史且不提交任何操作。每例由公共钩子销毁查询缓存和界面。 */
+it.each(["zh-CN", "en"] as const)("filters pending changes and previews their override in %s", async (locale) => {
+  const pending = {
+    ...ticket,
+    kind: "change",
+    can_vote: false,
+    can_override: true,
+    before_plan: "Gateway B",
+    after_plan: "Gateway C",
+    payload: {
+      ...ticket.payload,
+      title: "AI tools",
+      monthly: true,
+      delta: -500,
+      accepted: -500,
+      steps: [{ ...ticket.payload.steps![0], mode: "all" as const, reviewers: ["Lee", "Jo"] }],
+    },
+  };
+  const history = {
+    ...ticket,
+    id: "old",
+    can_vote: false,
+    state: "transferred",
+    payload: { ...ticket.payload, applicant: "Previous member" },
+  };
+  const s = mountTask("approvals", { tickets: [history, pending] }, locale);
+  fireEvent.click(await screen.findByRole("button", { name: s("total") }));
+  const filter = screen.getByLabelText(s("allPending"));
+  expect(screen.getByText(/Previous member/)).toBeInTheDocument();
+  fireEvent.click(filter);
+  expect(screen.queryByText(/Previous member/)).not.toBeInTheDocument();
+  expect(screen.getByText(s("votedCount", { n: 0, total: 2 }))).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: s("override") }));
+  const dialog = within(await screen.findByRole("dialog", { name: s("override") }));
+  expect(dialog.getByText("Gateway B → Gateway C")).toBeVisible();
+  fireEvent.click(dialog.getByRole("button", { name: s("credits.cancel") }));
+  fireEvent.click(filter);
+  expect(screen.getByText(/Previous member/)).toBeInTheDocument();
+  expect(api.operate).not.toHaveBeenCalled();
 });

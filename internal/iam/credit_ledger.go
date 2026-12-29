@@ -197,8 +197,8 @@ func validateCreditDestination(team, member, funding string) error {
 	return nil
 }
 
-// creditCommand 在工作台写事务中按当前组织权限处理开户、预警和发放，成功返回归属或流水号。
-// 管理员可给团队或成员直接新增，团队再分配仅限本月本团队成员。校验失败由外层回滚，预警不影响发放。
+// creditCommand 在工作台写事务中按当前组织权限处理开户和发放，成功返回归属或流水号。
+// 管理员可给团队或成员直接新增，团队再分配仅限本月本团队成员。校验失败由外层回滚。
 func creditCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time.Time) (string, error) {
 	if in.Action == "enable_monthly" {
 		if !a.System || a.Monthly {
@@ -209,14 +209,7 @@ func creditCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time
 	if !a.Monthly {
 		return "", monthlyError("monthly_forbidden", "credits")
 	}
-	if in.Action == "set_warning" {
-		if !a.Admin {
-			return "", monthlyError("monthly_forbidden", "monthly_warning")
-		}
-		_, err := s.Exec("UPDATE organizations SET monthly_warning=? WHERE id=?", in.Amount, in.Org)
-		return in.Org, err
-	}
-	if in.Action != "grant" || in.Amount <= 0 || !budgetCycleAmount(in.Amount) || !quotaText(in.Reason, 1000, true) {
+	if in.Action != "grant" || in.Form != "" || in.Amount <= 0 || !budgetCycleAmount(in.Amount) || !quotaText(in.Reason, 1000, true) {
 		return "", monthlyError("monthly_invalid", "amount")
 	}
 	if err := validateCreditDestination(in.Team, in.Member, in.Funding); err != nil {
@@ -258,7 +251,8 @@ func creditCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time
 		if e != nil {
 			return "", e
 		}
-		if in.Amount > p.Available+1e-9 {
+		// 自由直发不能从定向方案挪用资金，方案发放只通过本人申请和审批。
+		if in.Amount > p.Unscoped+1e-9 {
 			return "", monthlyError("credit_insufficient", "team")
 		}
 		issue.TeamAmount = 0

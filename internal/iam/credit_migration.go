@@ -140,11 +140,11 @@ func eligibleMonthMembers(s *xorm.Session, f *MonthlyForm, members []MonthlyMemb
 	return out, nil
 }
 
-// expireMemberTickets 在手工移出及目录转岗的同一事务失效原团队的在途个人单。保留历史与已批准的发放；
+// expireMemberTickets 在手工移出及目录转岗的同一事务按原团队和用户取消未完成个人单，保留历史与已批准的发放。
 // 预留按有效待办实时求和，因此失效同时释放，重入也不会恢复旧申请。转岗后取消尚未生效的原团队预约。
 func expireMemberTickets(s *xorm.Session, team, user string, now time.Time) error {
-	if _, err := s.Exec(`UPDATE cycle_tickets SET state='expired',revision=revision+1
-        WHERE team=? AND requester=? AND payload->>'monthly'='true' AND kind IN ('increase','change') AND state IN ('pending','failed')`, team, user); err != nil {
+	if _, err := s.Exec(`UPDATE cycle_tickets SET state=CASE WHEN end_at<=? THEN 'expired' ELSE 'transferred' END,revision=revision+1
+        WHERE team=? AND requester=? AND payload->>'monthly'='true' AND kind IN ('increase','change') AND state IN ('pending','failed')`, now, team, user); err != nil {
 		return err
 	}
 	if _, err := s.Exec("UPDATE monthly_credit_issues SET state='expired' WHERE team=? AND member=? AND state='scheduled'", team, user); err != nil {

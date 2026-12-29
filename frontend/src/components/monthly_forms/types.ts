@@ -16,6 +16,7 @@ export type MonthlyAction =
   | "usage.export"
   | "quota.request"
   | "quota.review"
+  | "quota.increase.review" // 仅来自在任团队管理员，不作为可分配角色动作。
   | "quota.configure"
   | "quota.delegate"
   | "quota.reassign";
@@ -46,6 +47,11 @@ export interface MonthlyOption {
 
 export interface MonthlyForm {
   quota_month?: string;
+  plan_scoped?: boolean;
+  custom_window?: boolean;
+  allow_change?: boolean;
+  allow_zero_increase?: boolean;
+  audience_key?: string;
   my_entry?: MonthlyEntry | null;
   studio?: boolean;
   automatic?: boolean;

@@ -3,7 +3,7 @@
 import { wallInput, wallISO } from "./zone";
 import { Fragment, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Copy, Plus, ShieldCheck, Users } from "lucide-react";
+import { Copy, Plus, Search, ShieldCheck, Users } from "lucide-react";
 import { MonthlyEmptyState } from "./MonthlyLayout";
 import { useT } from "@/i18n";
 import { monthlyAPI } from "@/lib/http/monthlyForms";
@@ -19,6 +19,19 @@ import {
 } from "@/components/ui/dialog";
 import { MonthlyErrorNotice } from "./MonthlyControls";
 import { monthlyActions, type MonthlyRole, type MonthlyOrganization, type MonthlyAction } from "./types";
+
+/** 角色卡将范围完全相同的操作合并为一栏。入参为角色授权，返回按首次出现顺序排列的范围与动作。
+ * 团队顺序不同视作相同范围；全组织始终独立，不合并部分重叠团队，也不改写编辑器原始数据。 */
+export function groupRoleGrants(grants: MonthlyRole["grants"]) {
+  const scopes = new Map<string, { key: string; teams: string[]; actions: MonthlyAction[] }>();
+  for (const grant of grants) {
+    const key = JSON.stringify([...grant.team_ids].sort());
+    const group = scopes.get(key) ?? { key, teams: grant.team_ids, actions: [] as MonthlyAction[] };
+    group.actions.push(grant.action);
+    scopes.set(key, group);
+  }
+  return [...scopes.values()];
+}
 
 /** 按动作编辑团队范围；接收组织、动作及已有范围，返回选择器，通过 onChange 返回完整范围。
  * 空数组代表整个组织；选中指定范围但未选团队时使用本地哨兵，保存前拒绝，防止误扩大权限。 */
@@ -36,7 +49,7 @@ function GrantScope({
   const t = useT();
   const specific = teamIDs.length > 0;
   return (
-    <fieldset className="ml-6 mt-3 space-y-2 rounded-lg bg-muted/30 p-3">
+    <fieldset className="monthly-enter mt-2 flex min-w-0 flex-wrap gap-x-4 gap-y-2 rounded-lg bg-background/70 p-2 sm:ml-5">
       <legend className="sr-only">
         {t("monthlyForms.roleScope", { action: t(`monthlyForms.permission.${action.replace(".", "_")}`) })}
       </legend>
@@ -61,9 +74,12 @@ function GrantScope({
         {t("monthlyForms.specificTeams")}
       </label>
       {specific && (
-        <div className="grid max-h-36 gap-2 overflow-y-auto pt-1 sm:grid-cols-2">
+        <div className="monthly-enter grid max-h-36 w-full gap-1.5 overflow-y-auto border-t pt-2 [grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr))]">
           {organization.teams.map((team) => (
-            <label className="flex items-center gap-2 text-sm" key={team.id}>
+            <label
+              className="flex min-w-0 cursor-pointer items-center gap-2 break-words rounded-md px-1.5 py-1 text-sm hover:bg-muted"
+              key={team.id}
+            >
               <input
                 type="checkbox"
                 checked={teamIDs.includes(team.id)}
@@ -85,7 +101,7 @@ function GrantScope({
 }
 
 /** 月度业务角色管理；参数为已授权组织及会话，返回角色列表、动作范围编辑与成员授权。
- * 仅组织/平台管理员挂载，后台仍逐次鉴权；角色、成员保存分别提交修订号，失败不伪装为成功。 */
+ * 仅组织/平台管理员挂载，后台仍逐次鉴权；角色、成员保存分别提交修订号，失败不伪装为成功。卡片根据实际可用宽度排列，长名称分行显示。 */
 export default function MonthlyRoles({
   organization,
   accessToken,
@@ -103,6 +119,7 @@ export default function MonthlyRoles({
   const [members, setMembers] = useState<MonthlyRole | null>(null);
   const [deleting, setDeleting] = useState<MonthlyRole | null>(null);
   const [search, setSearch] = useState("");
+  const [keyword, findRole] = useState("");
   const [busy, setBusy] = useState(false);
   const [invalid, setInvalid] = useState("");
   const [error, setError] = useState<unknown>(null);
@@ -195,6 +212,21 @@ export default function MonthlyRoles({
       : [];
   const teamNames = new Map(organization.teams.map((t) => [t.id, t.name]));
   const memberNames = new Map(organization.members?.map((m) => [m.id, m.name || m.email]));
+  // 搜索仅在当前已授权的角色、成员名及团队内进行，不从服务端补取其他组织的目录。
+  const term = keyword.trim().toLocaleLowerCase();
+  const entries =
+    roles.data?.roles.filter(
+      (role) =>
+        !term ||
+        [
+          role.name,
+          ...role.user_ids.map((id) => memberNames.get(id)),
+          ...role.grants.flatMap((g) => [
+            t(`monthlyForms.permission.${g.action.replaceAll(".", "_")}`),
+            ...(g.team_ids.length ? g.team_ids.map((id) => teamNames.get(id)) : [t("monthlyForms.allScope")]),
+          ]),
+        ].some((v) => v?.toLocaleLowerCase().includes(term)),
+    ) ?? [];
   const visibleMembers = (organization.members ?? []).filter((member) =>
     `${member.name} ${member.email} ${member.id} ${teamNames.get(member.team_id ?? "") ?? ""}`
       .toLocaleLowerCase()
@@ -210,9 +242,20 @@ export default function MonthlyRoles({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="max-w-2xl flex-1 basis-64 text-sm leading-6 text-muted-foreground">
-          {t("monthlyForms.roleHint")}
-        </p>
+        <label className="relative min-w-0 flex-1 basis-48 sm:max-w-sm">
+          <Search
+            aria-hidden
+            className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+          />
+          <Input
+            type="search"
+            aria-label={t("monthlyForms.searchRoles")}
+            placeholder={t("monthlyForms.roleSearchHint")}
+            value={keyword}
+            onChange={(e) => findRole(e.target.value)}
+            className="h-9 bg-card pl-9"
+          />
+        </label>
         <Button onClick={() => edit()}>
           <Plus aria-hidden className="size-4" />
           {t("monthlyForms.createRole")}
@@ -228,14 +271,25 @@ export default function MonthlyRoles({
       {!roles.isPending && !roles.isError && !roles.data?.roles.length && (
         <MonthlyEmptyState icon={ShieldCheck} title={t("monthlyForms.noRoles")} />
       )}
-      {!roles.isPending && Boolean(roles.data?.roles.length) && (
-        <div className="grid gap-4 lg:grid-cols-2">
-          {roles.data!.roles.map((role) => (
-            <section key={role.id} className="space-y-4 rounded-xl border bg-card p-5" aria-label={role.name}>
+      {!!roles.data?.roles.length && !entries.length && (
+        <p role="status" className="rounded-xl border bg-card p-6 text-center text-sm text-muted-foreground">
+          {t("monthlyForms.roleNoMatch")}
+        </p>
+      )}
+      {!roles.isPending && !!entries.length && (
+        <div className="monthly-role-list grid gap-4">
+          {entries.map((role) => (
+            <section
+              key={role.id}
+              className="monthly-card flex min-w-0 flex-col gap-3 rounded-2xl border bg-card p-4 shadow-xs sm:p-5"
+              aria-label={role.name}
+            >
               <div className="flex items-start justify-between gap-3">
-                <h3 className="flex items-center gap-2 font-semibold">
-                  <ShieldCheck aria-hidden className="size-4 text-primary" />
-                  {role.name}
+                <h3 className="flex min-w-0 flex-wrap items-center gap-2 font-semibold">
+                  <span className="hidden size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary sm:grid">
+                    <ShieldCheck aria-hidden className="size-4" />
+                  </span>
+                  <span className="min-w-0 break-words [overflow-wrap:anywhere]">{role.name}</span>
                   {role.expires_at && (
                     <span className="ml-2 text-xs font-normal text-muted-foreground">
                       {t("monthlyForms.studio.expires")} ·{" "}
@@ -243,12 +297,12 @@ export default function MonthlyRoles({
                     </span>
                   )}
                 </h3>
-                <span className="text-xs text-muted-foreground">
+                <span className="shrink-0 rounded-full bg-muted px-2.5 py-1 text-xs font-medium tabular-nums">
                   {t("monthlyForms.memberCount", { count: role.user_ids.length })}
                 </span>
               </div>
               {role.user_ids.length > 0 && (
-                <p className="text-xs text-muted-foreground">
+                <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
                   {role.user_ids
                     .map((id) => memberNames.get(id))
                     .filter(Boolean)
@@ -257,23 +311,39 @@ export default function MonthlyRoles({
                   {role.user_ids.length > 5 && " …"}
                 </p>
               )}
-              <ul className="space-y-2 text-sm">
-                {role.grants.map((grant) => (
-                  <li key={grant.action} className="flex justify-between gap-3">
-                    <span>{t(`monthlyForms.permission.${grant.action.replace(".", "_")}`)}</span>
-                    <span className="text-muted-foreground">
-                      {grant.team_ids.length
-                        ? grant.team_ids.map((id) => teamNames.get(id) || t("budgetCycles.unknownTeam")).join(" / ")
+              <dl className="divide-y rounded-xl bg-muted/35 px-3 text-sm">
+                {groupRoleGrants(role.grants).map((group) => (
+                  <div key={group.key} className="space-y-1.5 py-2.5 [overflow-wrap:anywhere]">
+                    <dt
+                      className={
+                        "text-xs font-semibold " +
+                        (group.teams.length ? "text-muted-foreground" : "text-sky-800 dark:text-sky-200")
+                      }
+                    >
+                      {group.teams.length
+                        ? group.teams.map((id) => teamNames.get(id) || t("budgetCycles.unknownTeam")).join(" / ")
                         : t("monthlyForms.allScope")}
-                    </span>
-                  </li>
+                    </dt>
+                    <dd className="flex flex-wrap gap-1.5">
+                      {group.actions.map((action) => (
+                        <span key={action} className="rounded-md border bg-card px-2 py-1 text-[13px] font-medium">
+                          {t(`monthlyForms.permission.${action.replaceAll(".", "_")}`)}
+                        </span>
+                      ))}
+                    </dd>
+                  </div>
                 ))}
-              </ul>
-              <div className="flex flex-wrap gap-2 border-t pt-3">
+              </dl>
+              <div className="mt-auto flex flex-wrap items-center gap-1 pt-1">
                 <Button size="sm" variant="outline" onClick={() => edit(role)}>
                   {t("monthlyForms.editRole")}
                 </Button>
-                <Button size="sm" variant="outline" onClick={() => editMembers(role)}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="border-primary/20 text-primary hover:bg-primary/5 hover:text-primary/80"
+                  onClick={() => editMembers(role)}
+                >
                   <Users aria-hidden className="size-4" />
                   {t("monthlyForms.assignMembers")}
                 </Button>
@@ -284,6 +354,7 @@ export default function MonthlyRoles({
                 <Button
                   size="sm"
                   variant="ghost"
+                  className="ml-auto text-muted-foreground hover:bg-destructive/5 hover:text-destructive"
                   onClick={() => {
                     setDeleting(role);
                     setError(null);
@@ -303,7 +374,7 @@ export default function MonthlyRoles({
             if (!open && !busy) setEditor(null);
           }}
         >
-          <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+          <DialogContent className="monthly-surface max-h-[90dvh] overflow-y-auto sm:max-w-3xl">
             <DialogHeader>
               <DialogTitle>{t(editor.id ? "monthlyForms.editRole" : "monthlyForms.createRole")}</DialogTitle>
               <DialogDescription>{t("monthlyForms.roleHint")}</DialogDescription>
@@ -314,7 +385,7 @@ export default function MonthlyRoles({
                 {t(`monthlyForms.validation.${invalid}`)}
               </p>
             )}
-            <fieldset disabled={busy} className="space-y-5">
+            <fieldset disabled={busy} className="grid min-w-0 gap-4 sm:grid-cols-2">
               <label className="grid gap-2 text-sm font-medium">
                 {t("monthlyForms.roleName")}
                 <Input
@@ -331,9 +402,9 @@ export default function MonthlyRoles({
                   onChange={(e) => setEditor({ ...editor, expires_at: wallISO(e.target.value, "Asia/Shanghai") })}
                 />
               </label>
-              <fieldset className="space-y-3">
+              <fieldset className="grid min-w-0 gap-2 sm:col-span-2 sm:grid-cols-2">
                 <legend className="mb-3 text-sm font-semibold">{t("monthlyForms.permissions")}</legend>
-                <p className="text-xs text-muted-foreground">{t("monthlyForms.studio.scopeWarning")}</p>
+                <p className="text-sm text-muted-foreground sm:col-span-2">{t("monthlyForms.studio.scopeWarning")}</p>
                 {monthlyActions
                   .slice()
                   .sort(
@@ -347,7 +418,7 @@ export default function MonthlyRoles({
                     return (
                       <Fragment key={action}>
                         {["form.read", "cycle.confirm", "model.read"].includes(action) && (
-                          <p className="pt-2 text-xs font-semibold text-muted-foreground">
+                          <p className="pt-3 text-sm font-semibold sm:col-span-2">
                             {t(
                               "monthlyForms.studio." +
                                 (
@@ -360,8 +431,8 @@ export default function MonthlyRoles({
                             )}
                           </p>
                         )}
-                        <div className="rounded-lg border p-3">
-                          <label className="flex items-center gap-2 text-sm font-medium">
+                        <div className="monthly-grant min-w-0 self-start rounded-xl border p-3 has-[:checked]:border-primary/30 has-[:checked]:bg-primary/[.04]">
+                          <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
                             <input
                               type="checkbox"
                               className="accent-primary"
@@ -412,7 +483,7 @@ export default function MonthlyRoles({
                   })}
               </fieldset>
             </fieldset>
-            <DialogFooter>
+            <DialogFooter className="sticky -bottom-6 z-sticky -mx-6 flex-row justify-end border-t bg-background px-6 py-3">
               <Button variant="outline" disabled={busy} onClick={() => setEditor(null)}>
                 {t("monthlyForms.cancel")}
               </Button>
@@ -430,7 +501,7 @@ export default function MonthlyRoles({
             if (!open && !busy) setMembers(null);
           }}
         >
-          <DialogContent>
+          <DialogContent className="monthly-surface max-h-[90dvh] overflow-y-auto sm:max-w-xl">
             <DialogHeader>
               <DialogTitle>{t("monthlyForms.assignMembers")}</DialogTitle>
               <DialogDescription>{members.name}</DialogDescription>
@@ -444,7 +515,10 @@ export default function MonthlyRoles({
             <fieldset disabled={busy} className="max-h-80 space-y-2 overflow-y-auto">
               <legend className="sr-only">{t("monthlyForms.members")}</legend>
               {visibleMembers.map((member) => (
-                <div key={member.id} className="space-y-2 rounded-lg border p-3 text-sm">
+                <div
+                  key={member.id}
+                  className="monthly-grant space-y-2 rounded-xl border p-3 text-sm has-[:checked]:border-primary/30 has-[:checked]:bg-primary/[.04]"
+                >
                   <label className="flex items-center gap-3">
                     <input
                       type="checkbox"

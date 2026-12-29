@@ -50,7 +50,7 @@ func (c *creditFixture) get(session string) map[string]any {
 	return c.h.ok("GET", "/cycle-studio?organization_id="+c.org, session, nil).json()
 }
 
-// wallet 按传入会话读取个人余额或组织预警，缺失即失败。供隔离回归调用，纯读取。
+// wallet 按传入会话读取个人余额或组织统计，缺失即失败。供隔离回归调用，纯读取。
 func (c *creditFixture) wallet(session string) map[string]any {
 	c.h.t.Helper()
 	return c.get(session)["wallet"].(map[string]any)
@@ -93,15 +93,17 @@ func (c *creditFixture) advance(at string) {
 }
 
 // TestMonthlyCreditsDirectAndExpiry 在独立组织验证空团队、零余额、跨月预约、直发、团队再分配与重复回执，拒绝旧组织目标及来源。
-// 通过真实结算写入费用，核实预警只算组织新增、消耗与过期不回流，私有库在测试结束时删除。
+// 通过真实结算写入费用，核实汇总只算组织新增、消耗与过期不回流，私有库在测试结束时删除。
 func TestMonthlyCreditsDirectAndExpiry(t *testing.T) {
 	c := newCreditFixture(t)
 	c.checkPool(c.team, 0, 0, 0)
 	empty := firstString(c.h.ok("POST", "/team/new", c.admin, map[string]any{"organization_id": c.org, "team_alias": "New group"}).json(), "team_id")
 	c.grant(empty, "", 12)
 	c.checkPool(empty, 12, 0, 0)
-	c.run(c.admin, "set_warning", map[string]any{"amount": 100})
-	monthlyAssertError(t, c.h.do("POST", "/cycle-studio", c.worker.session, c.body("set_warning", map[string]any{"amount": 20})), 403, "monthly_forbidden")
+	// 旧客户端仍可能带预警命令，管理员和员工都不能再启用。
+	for _, session := range []string{c.admin, c.worker.session} {
+		monthlyAssertError(t, c.h.do("POST", "/cycle-studio", session, c.body("set_warning", map[string]any{"amount": 20})), 400, "monthly_invalid")
+	}
 	// 旧客户端仍可能送出无归属的请求。即使是平台管理员也不得创建或预约这类流水。
 	for _, input := range []map[string]any{
 		{"team": "", "funding": "new", "month": "2027-01", "amount": 100},
@@ -126,7 +128,7 @@ func TestMonthlyCreditsDirectAndExpiry(t *testing.T) {
 		t.Fatalf("个人余额错误或泄露全组织信息 %v", w)
 	}
 	info := c.wallet(c.admin)
-	if r := listField(info, "totals"); len(r) != 2 || info["warning"] != float64(100) || r[0]["added"] != float64(100) || r[0]["unassigned"] != nil || r[1]["scheduled"] != float64(88) {
+	if r := listField(info, "totals"); len(r) != 2 || info["warning"] != nil || r[0]["added"] != float64(100) || r[0]["unassigned"] != nil || r[1]["scheduled"] != float64(88) {
 		t.Fatalf("组织新增额重复入账或预约月份错误 %v", r)
 	}
 	for _, input := range []map[string]any{
@@ -213,7 +215,7 @@ func (c *creditFixture) monthPlan(team, month, close string) (string, map[string
 	body["closes_at"], body["quota_month"], body["studio"] = close, month, true
 	body["team_ids"], body["user_ids"] = []string{team}, []string{}
 	body["options"] = []any{map[string]any{"id": "A", "label": "Gateway", "amount_usd": 1000, "pool_usd": 1500}, map[string]any{"id": "C", "label": "Reimburse", "amount_usd": 0, "pool_usd": 0}}
-	body["default_option_id"] = "A"
+	body["default_option_id"], body["allow_change"] = "A", true
 	return monthlyCreatePublished(c.h.t, c.monthlyFixture, body)
 }
 
@@ -230,7 +232,7 @@ func (c *creditFixture) ticket(session, id string) map[string]any {
 }
 
 // TestMonthlyCreditsApprovalHierarchy 让团队负责人同时担任组织审批节点，真实调用组织授权、模板、提额与投票。
-// 验证零余额可申请、达到阈值只提醒、双节点自审不会跳过另一节点、月末过期保留记录，harness 回收所有对象。
+// 验证零余额可申请、不再下发预警信息、双节点自审不会跳过另一节点、月末过期保留记录，harness 回收所有对象。
 func TestMonthlyCreditsApprovalHierarchy(t *testing.T) {
 	c := newCreditFixture(t)
 	c.h.ok("POST", "/team/member_update", c.admin, map[string]any{"team_id": c.team, "user_id": c.worker.id, "role": "admin"})
@@ -238,10 +240,9 @@ func TestMonthlyCreditsApprovalHierarchy(t *testing.T) {
 	approvalGrant(t, c.cycleFixture, "Next reviewer", []string{c.finance.id}, []string{c.team}, []string{"quota.review"})
 	c.flow("department", map[string]any{"name": "Organization", "mode": "single", "org_admin": true}, map[string]any{"name": "Double check", "mode": "single", "reviewers": []string{c.finance.id}})
 	c.flow("increase", map[string]any{"name": "Lead", "mode": "any", "lead": true})
-	c.run(c.admin, "set_warning", map[string]any{"amount": 100})
 	id := c.run(c.worker.session, "submit", map[string]any{"kind": "department", "amount": 100, "team": c.team})
-	if r := c.ticket(c.worker.session, id); r["can_vote"] != true || r["warning"] == nil || r["state"] != "pending" {
-		t.Fatalf("负责人自审或预警缺失 %v", r)
+	if r := c.ticket(c.worker.session, id); r["can_vote"] != true || r["warning"] != nil || r["state"] != "pending" {
+		t.Fatalf("负责人自审被误拦或仍显示预警 %v", r)
 	}
 	c.run(c.worker.session, "approve", map[string]any{"id": id, "version": 1})
 	c.checkPool(c.team, 0, 0, 0)
@@ -255,7 +256,7 @@ func TestMonthlyCreditsApprovalHierarchy(t *testing.T) {
 	c.run(c.worker.session, "approve", map[string]any{"id": id, "version": 1})
 	c.checkPool(c.team, 35, 65, 0)
 	if w := c.wallet(c.worker.session); listField(w, "totals")[0]["added"] != float64(100) {
-		t.Fatal("内部提额重复计入组织预警")
+		t.Fatal("内部提额重复计入组织汇总")
 	}
 	pending := c.run(c.worker.session, "submit", map[string]any{"kind": "increase", "amount": 35})
 	extra := c.run(c.worker.session, "submit", map[string]any{"kind": "department", "team": c.team, "amount": 800})
@@ -295,7 +296,7 @@ func TestMonthlyCreditsPlanChange(t *testing.T) {
 	approvalGrant(t, c.cycleFixture, "Apply for credit", []string{c.worker.id}, []string{c.team}, []string{"quota.request"})
 	template := c.run(c.admin, "template", map[string]any{"kind": "flow", "name": "Team review", "spec": map[string]any{"steps": []any{map[string]any{"name": "Manager", "mode": "single", "reviewers": []string{c.finance.id}}}}})
 	monthlyAssertError(t, c.h.do("POST", "/cycle-studio", c.admin, c.body("link", map[string]any{"kind": "increase", "form": id, "template": template})), 400, "monthly_invalid")
-	monthlyAssertError(t, c.h.do("POST", "/cycle-studio", c.worker.session, c.body("submit", map[string]any{"kind": "increase", "form": id, "amount": 100})), 400, "monthly_invalid")
+	monthlyAssertError(t, c.h.do("POST", "/cycle-studio", c.worker.session, c.body("submit", map[string]any{"kind": "increase", "form": id, "amount": 100})), 409, "quota_approval_disabled")
 	c.checkPool(c.team, 3000, 6000, 0)
 	if w := c.wallet(c.worker.session); w["available"] != float64(2000) || len(listField(w, "mine")) != 2 {
 		t.Fatalf("同秒两份方案未分开记账 %v", w)
@@ -305,19 +306,25 @@ func TestMonthlyCreditsPlanChange(t *testing.T) {
 	input := map[string]any{"kind": "change", "form": id, "option": "C"}
 	monthlyAssertError(t, c.h.do("POST", "/cycle-studio", c.worker.session, c.body("submit", input)), 400, "credit_personal_used")
 	pending := c.run(c.silent.session, "submit", input)
-	c.run(c.admin, "grant", map[string]any{"month": "2027-01", "funding": "team", "team": c.team, "member": c.worker.id, "amount": 2700})
-	c.checkPool(c.team, 300, 8700, 1050)
+	// 通用余额为零时不允许自由直发挤占专项，只有本方案的提额申请能消耗它。
+	monthlyAssertError(t, c.h.do("POST", "/cycle-studio", c.admin, c.body("grant", map[string]any{"month": "2027-01", "funding": "team", "team": c.team, "member": c.worker.id, "amount": 1})), 400, "credit_insufficient")
+	c.flow("increase", map[string]any{"name": "Increase", "mode": "single", "reviewers": []string{c.finance.id}})
+	raise := c.run(c.worker.session, "submit", map[string]any{"kind": "increase", "form": id, "amount": 1200})
+	c.run(c.finance.session, "approve", map[string]any{"id": raise, "version": 1})
+	c.checkPool(c.team, 1800, 7200, 1050)
 	c.run(c.finance.session, "approve", map[string]any{"id": pending, "version": 1})
 	if r := c.ticket(c.silent.session, pending); r["state"] != "failed" || r["payload"].(map[string]any)["failure"] != "credit_change_short" {
 		t.Fatalf("终审未阻止团队超发 %v", r)
 	}
-	c.checkPool(c.team, 300, 8700, 1050)
+	c.checkPool(c.team, 1800, 7200, 1050)
 	c.run(c.silent.session, "withdraw", map[string]any{"id": pending, "version": 2})
 	monthlyAssertError(t, c.h.do("POST", "/cycle-studio", c.silent.session, c.body("submit", input)), 400, "credit_change_short")
-	c.grant(c.team, "", 200)
+	c.flow("department", map[string]any{"name": "Department", "mode": "single", "reviewers": []string{c.finance.id}})
+	topUp := c.run(c.admin, "submit", map[string]any{"kind": "department", "form": id, "team": c.team, "amount": 200})
+	c.run(c.finance.session, "approve", map[string]any{"id": topUp, "version": 1})
 	id = c.run(c.silent.session, "submit", input)
 	c.run(c.finance.session, "approve", map[string]any{"id": id, "version": 1})
-	c.checkPool(c.team, 0, 7700, 1050)
+	c.checkPool(c.team, 1500, 6200, 1050)
 	if c.wallet(c.silent.session)["available"] != float64(1000) {
 		t.Fatal("改选影响了同月另一份方案")
 	}
@@ -330,33 +337,41 @@ func TestMonthlyCreditsTransfer(t *testing.T) {
 	approvalGrant(t, c.cycleFixture, "Apply", []string{c.worker.id}, []string{c.team, c.peerTeam}, []string{"quota.request"})
 	approvalGrant(t, c.cycleFixture, "Review", []string{c.finance.id}, []string{c.team, c.peerTeam}, []string{"quota.review"})
 	c.flow("increase", map[string]any{"name": "Check", "mode": "single", "reviewers": []string{c.finance.id}})
-	c.monthPlan(c.team, "2027-01", "2027-01-21T00:00:00Z")
-	c.monthPlan(c.peerTeam, "2027-01", "2027-01-21T00:00:00Z")
+	original, _ := c.monthPlan(c.team, "2027-01", "2027-01-21T00:00:00Z")
+	other, _ := c.monthPlan(c.peerTeam, "2027-01", "2027-01-21T00:00:00Z")
 	_, future := c.monthPlan(c.peerTeam, "2027-02", "2027-01-22T00:00:00Z")
 	if !sameCycleInstant(strField(future, "period_start"), "2027-01-31T16:00:00Z") {
 		t.Fatalf("下月方案应在北京月初生效 %v", future)
 	}
 	c.advance("2027-01-22T03:00:00Z")
-	id := c.run(c.worker.session, "submit", map[string]any{"kind": "increase", "amount": 90})
+	id := c.run(c.worker.session, "submit", map[string]any{"kind": "increase", "form": original, "amount": 90})
 	c.checkPool(c.team, 1410, 3000, 0)
 	c.h.ok("POST", "/team/member_delete", c.admin, map[string]any{"team_id": c.team, "user_id": c.worker.id})
 	c.h.ok("POST", "/team/member_add", c.admin, map[string]any{"team_id": c.peerTeam, "member": map[string]any{"user_email": c.worker.email, "role": "member"}})
-	if c.ticket(c.worker.session, id)["state"] != "expired" {
+	if c.ticket(c.worker.session, id)["state"] != "transferred" {
 		t.Fatal("转岗前的个人申请仍在占用")
 	}
 	c.checkPool(c.team, 1500, 3000, 0)
 	c.checkPool(c.peerTeam, 1000, 2000, 0)
+	// 调岗后原方案和未入选的新团队专项均不可申请。仅当新团队另获通用余额才可从通用来源申请。
+	for _, plan := range []string{original, other} {
+		r := c.h.do("POST", "/cycle-studio", c.worker.session, c.body("submit", map[string]any{"kind": "increase", "form": plan, "amount": 10}))
+		if r.status < 400 || r.status >= 500 {
+			t.Fatalf("调岗后仍能使用错误的专项 %s", r.describe())
+		}
+	}
+	c.grant(c.peerTeam, "", 200)
 	id = c.run(c.worker.session, "submit", map[string]any{"kind": "increase", "amount": 200})
 	c.run(c.finance.session, "approve", map[string]any{"id": id, "version": 1})
-	c.checkPool(c.peerTeam, 800, 2200, 0)
+	c.checkPool(c.peerTeam, 1000, 2200, 0)
 	if c.wallet(c.worker.session)["available"] != float64(1200) {
 		t.Fatal("转岗后可用额度未按来源叠加，或重复领取新团队方案")
 	}
 	c.h.recordSpendFor(iam.UsageRecord{RequestID: "cross-team-use", UserID: c.worker.id, TeamID: c.peerTeam, OrganizationID: c.org, TS: c.now(), Cost: 1100})
 	c.checkPool(c.team, 1500, 3000, 1000)
-	c.checkPool(c.peerTeam, 800, 2200, 100)
+	c.checkPool(c.peerTeam, 1000, 2200, 100)
 	c.h.ok("POST", "/user/new", c.admin, map[string]any{"user_alias": "Starter", "user_email": "starter@example.invalid", "user_role": "internal_user", "team_id": c.peerTeam, "password": "example-test-pass"})
-	c.checkPool(c.peerTeam, 1300, 3200, 100)
+	c.checkPool(c.peerTeam, 1500, 3200, 100)
 	c.advance("2027-01-31T16:00:00Z")
 	c.checkPool(c.peerTeam, 2000, 4000, 0)
 	if c.wallet(c.worker.session)["available"] != float64(1000) {
@@ -515,7 +530,6 @@ func TestMonthlyCreditsRequestOnly(t *testing.T) {
 	approvalGrant(t, c.cycleFixture, "Submit", []string{c.silent.id}, []string{c.team}, []string{"pool.request"})
 	approvalGrant(t, c.cycleFixture, "Review", []string{c.finance.id}, []string{c.team}, []string{"quota.review"})
 	c.flow("department", map[string]any{"name": "Manager", "mode": "single", "reviewers": []string{c.finance.id}})
-	c.run(c.admin, "set_warning", map[string]any{"amount": 700})
 	input := map[string]any{"kind": "department", "team": c.team, "amount": 80}
 	id := c.run(c.silent.session, "submit", input)
 	v := c.get(c.silent.session)
@@ -527,8 +541,8 @@ func TestMonthlyCreditsRequestOnly(t *testing.T) {
 	if p := r["payload"].(map[string]any); p["delta"] != float64(80) || p["old"] != float64(0) || r["warning"] != nil || r["can_vote"] == true {
 		t.Fatal("本人申请不应显示团队余额、组织预警或未授予的审核权限")
 	}
-	if c.ticket(c.finance.session, id)["warning"] == nil {
-		t.Fatal("审批人未收到本月额度预警")
+	if c.ticket(c.finance.session, id)["warning"] != nil {
+		t.Fatal("审批人仍收到已移除的组织预警")
 	}
 	c.run(c.silent.session, "withdraw", map[string]any{"id": id, "version": 1})
 	c.checkPool(c.team, 777, 0, 0)

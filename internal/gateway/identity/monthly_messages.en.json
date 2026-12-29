@@ -1,8 +1,10 @@
 {
   "credit_migration_busy": "Resolve in-flight usage, pending requests or recurring grants before switching.",
-  "credit_insufficient": "The amount exceeds the available balance. Enter a smaller amount.",
-  "credit_change_short": "This switch would exceed the team balance. Contact your team lead.",
-  "credit_personal_used": "The new option cannot cover settled and in-flight charges for this grant.",
+  "credit_insufficient": "Not enough team credits. Ask your team administrator to request a team increase.",
+  "credit_change_short": "This change exceeds the team balance. Ask your team administrator to request a team increase.",
+  "credit_personal_used": "Choose an amount that covers what you have already spent on this plan.",
+  "credit_settling": "Charges are being settled. Try again later.",
+  "monthly_audience_conflict": "Participants or teams have changed. Review the list again.",
   "version_new": "First export",
   "version_same": "Unchanged",
   "version_changed": "Changed",

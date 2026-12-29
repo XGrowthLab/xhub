@@ -52,22 +52,17 @@ module.exports = async function monthlyCredits(env) {
   const month = wallet.month;
   const organizationPath = url + "/ui/organizations?org=" + org;
   await admin.goto(organizationPath);
-  const alert = admin.getByRole("region", { name: "组织月度预警", exact: true });
-  await alert.getByText("未开启", { exact: true }).waitFor();
-  await button(alert, "设置预警").click();
-  const panel = dialog(admin, "组织月度预警");
-  await panel.getByRole("checkbox").check();
-  await panel.getByRole("spinbutton").fill("100");
-  await write(admin, button(panel, "保存"), "/cycle-studio", "set_warning");
-  await panel.waitFor({ state: "hidden" });
-  assert.equal((await view()).wallet.warning, 100);
-  await alert.getByText("$100", { exact: true }).waitFor();
-  await shot(admin, "organization-warning");
+  // 组织页仅核对本月总额。两种语言都没有阈值设置，旧 API 即使直接调用也不得改变额度。
+  await admin.getByText("本月新增发放", { exact: true }).waitFor();
+  assert.equal(await button(admin, "设置预警").count(), 0);
+  assert.equal((await view()).wallet.warning, undefined);
+  await act("admin", "set_warning", { amount: 100 }, true);
+  await shot(admin, "organization-summary");
   await button(admin, "English").click();
-  await button(admin.getByRole("region", { name: "Monthly organization alert" }), "Set alert").waitFor();
+  await admin.getByText("Issued this month", { exact: true }).waitFor();
+  assert.equal(await button(admin, "Set alert").count(), 0);
   await button(admin, "中文").click();
-  await button(alert, "设置预警").waitFor();
-  ok("组织概览可设置月度预警并切换语言，团队额度池不显示组织预警和待分配金额");
+  ok("组织仅有月度汇总，团队与组织页均无预警，旧写入动作已关闭");
   // 同一人本身担任团队和组织审批人。保留下一位指定复核人，验证自审不能略过后续步骤。
   await api("admin", "/team/member_update", {
     team_id: teams.dev,
@@ -158,7 +153,7 @@ module.exports = async function monthlyCredits(env) {
   await lead.getByRole("link", { name: "查看本次申请" }).click();
   await lead.getByRole("button", { name: "我的申请", pressed: true }).waitFor();
   assert.equal(new URL(lead.url()).searchParams.get("request_id"), request.id);
-  await lead.getByText("达到组织月度预警值").waitFor();
+  assert.equal(await lead.getByText("达到组织月度预警值").count(), 0);
   await shot(lead, "review-self");
   /** 提交一笔可见审批单，输入为本人页或待办页和决定；等待服务端回执，审批历史由外层测试库回收。 */
   async function vote(page, approve = true) {
@@ -186,15 +181,13 @@ module.exports = async function monthlyCredits(env) {
   await vote(final);
   assert.equal(await balance(), 100);
   assert.equal((await view()).wallet.totals[0].added, 100);
-  ok(
-    "零余额团队申请第一笔，申请人按组织流程自审，月度预警未阻断，复核后一次到账",
-  );
+  ok("零余额团队申请第一笔，申请人按组织流程自审，复核后一次到账");
   const employee = await pageAs("dev", "monthly-forms", 1280);
   // 在窄屏查看同一账号的团队剩余额度。取消不产生申请，切回中文后继续原有真实提额流程。
   await employee.setViewportSize({ width: 375, height: 840 });
   await button(employee, "申请个人提额").click();
   const compact = dialog(employee, "申请个人提额");
-  await compact.getByText("团队剩余可分配额度", { exact: true }).waitFor();
+  await compact.getByText("可申请额度", { exact: true }).waitFor();
   await compact.getByText("$100", { exact: true }).waitFor();
   assert.equal(
     await compact.getByRole("spinbutton").getAttribute("max"),
@@ -205,14 +198,12 @@ module.exports = async function monthlyCredits(env) {
   await button(employee, "English").click();
   await button(employee, "Request personal credits").click();
   const enRequest = dialog(employee, "Request personal credits");
-  await enRequest
-    .getByText("Team credits left to allocate", { exact: true })
-    .waitFor();
+  await enRequest.getByText("Available to request", { exact: true }).waitFor();
   await enRequest.getByText("$100", { exact: true }).waitFor();
   await enRequest.getByRole("spinbutton").fill("101");
   await enRequest
     .getByRole("alert")
-    .filter({ hasText: /up to .*100/ })
+    .filter({ hasText: /Short by .*1\./ })
     .waitFor();
   assert.equal(await button(enRequest, "Submit request").isDisabled(), true);
   await shot(employee, "request-team-balance-en");
@@ -228,15 +219,19 @@ module.exports = async function monthlyCredits(env) {
     "个人提额窄屏显示团队剩余可分配额度，英文超额拦截与真实余额一致，取消后余额不变",
   );
   /** 通过个人页面在无方案时提出申请。校验团队剩余可分配额度和超额错误后在同一表单修改为有效值，返回申请编号，数据由临时库回收。 */
-  async function apply(page, n, tooLarge = false) {
+  async function apply(page, n, tooLarge = false, formId = "") {
     await button(page, "申请个人提额").click();
     const form = dialog(page, "申请个人提额");
+    if (formId)
+      await form
+        .getByRole("combobox", { name: "申请方案" })
+        .selectOption(formId);
     if (tooLarge) {
-      await form.getByText("团队剩余可分配额度", { exact: true }).waitFor();
+      await form.getByText("可申请额度", { exact: true }).waitFor();
       await form.getByText("$100", { exact: true }).waitFor();
       await shot(page, "request-team-balance");
       await form.getByRole("spinbutton").fill("120");
-      await form.getByText(/当前最多可申请/).waitFor();
+      await form.getByText(/还差 .*20/).waitFor();
       assert(await button(form, "提交申请").isDisabled());
       await shot(page, "too-large");
     }
@@ -261,6 +256,18 @@ module.exports = async function monthlyCredits(env) {
     false,
   );
   assert(!JSON.stringify(peer.pools).includes("pending"));
+  // 通用余额没有对应方案行。只核对已授权的团队汇总，不要求负责人获得具体申请的可见权。
+  const poolReader = await pageAs("lead", poolPath + teams.dev);
+  assert.equal(
+    await poolReader.getByLabel("团队总额度", { exact: true }).innerText(),
+    "$100",
+  );
+  assert.equal(
+    await poolReader.getByLabel("可分配", { exact: true }).innerText(),
+    "$20",
+  );
+  await poolReader.getByText("审批暂占", { exact: true }).waitFor();
+  await poolReader.getByText("$80", { exact: true }).waitFor();
   assert.equal((await view("dev")).wallet.available, 0);
   await lead.goto(url + "/ui/quota-requests");
   await vote(lead, false);
@@ -269,6 +276,16 @@ module.exports = async function monthlyCredits(env) {
   await admin.goto(url + "/ui/quota-requests");
   await vote(admin, false);
   assert.equal(await balance(), 100);
+  await poolReader.reload();
+  assert.equal(
+    await poolReader.getByLabel("可分配", { exact: true }).innerText(),
+    "$100",
+  );
+  assert.equal(
+    await poolReader.getByText("审批暂占", { exact: true }).count(),
+    0,
+  );
+  ok("通用入账 100 在审批时显示暂占 80，拒绝后释放，隐藏申请人明细");
   // 用户见到的三步顺序。第一步与第三步使用同一人，只有中间人的授权在下方被临时设为过期。
   const three = await act("admin", "template", {
     name: "三级提额复核",
@@ -378,6 +395,38 @@ module.exports = async function monthlyCredits(env) {
   ok(
     "三级流程仅定位第 2 步财务复核的郑经理授权到期，中文与英文窄屏均阻止提交，不留单、不占余额",
   );
+  // 新申请使用有效的三级流程。平台不占首审席位，验证特批拒绝释放预留，员工不能调用特批接口。
+  const denied = await apply(employee, 30);
+  assert.equal(await balance(), 70);
+  await act(
+    "dev",
+    "override_reject",
+    { id: denied, version: 1, reason: "员工越权" },
+    true,
+  );
+  await admin.goto(url + "/ui/quota-requests");
+  await button(admin, "全部").click();
+  await admin.getByLabel("只看审批中").check();
+  await button(admin, "平台特批").click();
+  const overrideBox = dialog(admin, "平台特批");
+  await button(overrideBox, "直接否决").click();
+  assert(await button(overrideBox, "确认直接否决").isDisabled());
+  await overrideBox.getByLabel("特批原因（必填）").fill("演练紧急退回");
+  await shot(admin, "override-reject");
+  await write(
+    admin,
+    button(overrideBox, "确认直接否决"),
+    "/cycle-studio",
+    "override_reject",
+  );
+  await overrideBox.waitFor({ state: "hidden" });
+  assert.equal(await balance(), 100);
+  const refused = (await view("dev")).tickets.find((t) => t.id === denied);
+  assert.equal(refused.state, "rejected");
+  assert.equal(refused.payload.votes[0].action, "override_reject");
+  assert.equal(refused.payload.votes[0].reason, "演练紧急退回");
+  await employee.reload();
+  ok("平台直接否决三级个人申请，拒绝越权，原因必填，暂占全部释放");
   const approved = await apply(employee, 80);
   const manager = await pageAs("lead", "quota-requests");
   for (const [i, page] of [manager, final, manager].entries()) {
@@ -418,27 +467,45 @@ module.exports = async function monthlyCredits(env) {
   const enDialog = dialog(admin, "Issue credits");
   const recipients = enDialog.getByRole("group", { name: "Recipient" });
   await recipients.waitFor();
-  assert.deepEqual(await recipients.getByRole("button").allTextContents(), ["Team", "Person"]);
-  assert.equal(await enDialog.getByRole("combobox", { name: "Credit source" }).count(), 0);
+  assert.deepEqual(await recipients.getByRole("button").allTextContents(), [
+    "Team",
+    "Person",
+  ]);
+  assert.equal(
+    await enDialog.getByRole("combobox", { name: "Credit source" }).count(),
+    0,
+  );
   await button(recipients, "Person").click();
   const enFunding = enDialog.getByRole("combobox", { name: "Credit source" });
   await enFunding.waitFor();
-  assert.deepEqual(await enFunding.getByRole("option").allTextContents(), ["New credits", "Team balance"]);
+  assert.deepEqual(await enFunding.getByRole("option").allTextContents(), [
+    "New credits",
+    "Team balance",
+  ]);
   await button(enDialog, "Cancel").click();
   await button(admin, "中文").click();
-  /** 在发放弹窗选择团队或个人、来源及月份。断言不能给组织入账，达到阈值仍可写入，返回流水号，数据随测试库回收。 */
+  /** 在发放弹窗选择团队或个人、来源及月份。断言不能给组织入账，发放不出现预警，返回流水号，数据随测试库回收。 */
   async function issue(scope, n, funding = "new", future = false) {
     await button(admin, "发放额度").click();
     const form = dialog(admin, "发放额度");
     const target = form.getByRole("group", { name: "发放对象" });
     await target.waitFor();
-    assert.deepEqual(await target.getByRole("button").allTextContents(), ["团队", "个人"]);
+    assert.deepEqual(await target.getByRole("button").allTextContents(), [
+      "团队",
+      "个人",
+    ]);
     await button(target, scope).click();
     await form
       .getByRole("combobox", { name: "团队", exact: true })
       .selectOption(teams.dev);
-    assert.equal(await form.getByRole("option", { name: "组织已有额度" }).count(), 0);
-    assert.equal(await form.getByRole("combobox", { name: "额度来源" }).count(), Number(scope === "个人"));
+    assert.equal(
+      await form.getByRole("option", { name: "组织已有额度" }).count(),
+      0,
+    );
+    assert.equal(
+      await form.getByRole("combobox", { name: "额度来源" }).count(),
+      Number(scope === "个人"),
+    );
     if (scope === "个人")
       await form
         .getByRole("combobox", { name: "成员", exact: true })
@@ -450,10 +517,7 @@ module.exports = async function monthlyCredits(env) {
     if (future) await button(form, "下月").click();
     await form.getByRole("spinbutton").fill(String(n));
     await form.getByRole("textbox", { name: "发放事由" }).fill("研发项目");
-    assert.equal(
-      await form.getByText("达到组织月度预警值").count(),
-      Number(funding === "new" && (!future || n >= 100)),
-    );
+    assert.equal(await form.getByText("达到组织月度预警值").count(), 0);
     if (scope === "团队" && !future) await shot(admin, "team-direct");
     if (scope === "个人" && funding === "new")
       await shot(admin, "admin-direct");
@@ -482,20 +546,14 @@ module.exports = async function monthlyCredits(env) {
   );
   assert(totals.every((t) => !("unassigned" in t)));
   await admin.goto(organizationPath);
-  await alert.getByText("$165", { exact: true }).waitFor();
-  await alert.getByText("已达预警值").waitFor();
-  await shot(admin, "organization-reached");
-  // 再用实际组织管理员验证入口，团队成员不可改预警的请求由后台回归独立覆盖。
+  await admin.getByText("$165", { exact: true }).first().waitFor();
+  await shot(admin, "organization-total");
   const orgAdmin = await pageAs("late", "organizations?org=" + org, 390);
-  const threshold = orgAdmin.getByRole("region", { name: "组织月度预警", exact: true });
-  await threshold.getByText("$165", { exact: true }).waitFor();
-  await button(threshold, "设置预警").click();
-  const orgDialog = dialog(orgAdmin, "组织月度预警");
-  assert.equal(await orgDialog.getByRole("spinbutton").inputValue(), "100");
-  await button(orgDialog, "取消").click();
+  await orgAdmin.getByText("$165", { exact: true }).first().waitFor();
+  assert.equal(await button(orgAdmin, "设置预警").count(), 0);
   await shot(orgAdmin, "organization-mobile");
   await orgAdmin.close();
-  ok("组织管理员在手机宽度核对到已发金额及预警值，取消设置不改数据");
+  ok("手机宽度组织管理员核对到已发金额，未计入次月预约");
   await admin.goto(url + "/ui/" + poolPath + teams.dev);
   await button(admin, "成员用量").waitFor();
   await shot(admin, "team-only");
@@ -506,7 +564,7 @@ module.exports = async function monthlyCredits(env) {
   await admin.getByText(accounts.dev.name).first().click();
   await shot(admin, "member-detail");
   ok(
-    "直发团队或个人、团队余额分配及预约次月都能查到，组织预警按生效月只算新增金额",
+    "直发团队或个人、团队余额分配及预约次月都能查到，组织汇总按生效月只算新增金额",
   );
   // 使用仅有团队申请权的合成经办人，检查申请前、单据提交后和撤回后的隐私边界。由本轮独立数据库维持权限。
   await grant("仅代团队申请", ["pool.request"], ["reader"], [teams.dev]);
@@ -559,32 +617,64 @@ module.exports = async function monthlyCredits(env) {
 
 /** 在预算管理中用中英文编辑同一份历史选项组。验证关闭、恢复、零值与错误提示，再通过接口核对合计。
  * 参数为管理员浏览器和隔离验收工具，返回前恢复原有数值供后续实际发布与扣款；失败由外层清理整库。 */
-async function checkExtraCredits(admin, { button, write, view, shot, ok, plans }) {
+async function checkExtraCredits(
+  admin,
+  { button, write, view, shot, ok, plans },
+) {
   await button(admin, "English").click();
   await button(admin, "Manage options").click();
-  const panel = admin.getByRole("dialog", { name: "Manage options", exact: true });
+  const panel = admin.getByRole("dialog", {
+    name: "Manage options",
+    exact: true,
+  });
   await panel.getByRole("searchbox").fill("研发通用");
-  await panel.getByRole("columnheader", { name: "Extra team credits", exact: true }).waitFor();
+  await panel
+    .getByRole("columnheader", { name: "Extra team credits", exact: true })
+    .waitFor();
   await panel.getByRole("row", { name: /公司网关.*1,000.*500/ }).waitFor();
   await button(panel, "Edit").click();
-  const toggle = panel.getByRole("checkbox", { name: "Add extra credits for the team to allocate", exact: true });
-  const saved = panel.getByRole("spinbutton", { name: "Extra team credits (USD)", exact: true });
+  const toggle = panel.getByRole("checkbox", {
+    name: "Add extra credits for the team to allocate",
+    exact: true,
+  });
+  const saved = panel.getByRole("spinbutton", {
+    name: "Extra team credits (USD)",
+    exact: true,
+  });
   assert(await toggle.isChecked(), "原有团队额外发放开关应保持开启");
   for (const [i, value] of ["500", "1000", "0"].entries()) {
-    assert.equal(await saved.nth(i).inputValue(), value, "旧计入额应扣除个人部分后回显");
+    assert.equal(
+      await saved.nth(i).inputValue(),
+      value,
+      "旧计入额应扣除个人部分后回显",
+    );
   }
   await saved.first().fill("-1");
-  await panel.getByRole("alert").getByText("Extra team credits cannot be negative").waitFor();
+  await panel
+    .getByRole("alert")
+    .getByText("Extra team credits cannot be negative")
+    .waitFor();
   assert(await button(panel, "Save option set").isDisabled(), "负数不允许保存");
   await saved.first().fill("500");
   await shot(admin, "team-extra-en");
   await toggle.uncheck();
   assert.equal(await saved.count(), 0);
-  await write(admin, button(panel, "Save option set"), "/cycle-studio", "template");
+  await write(
+    admin,
+    button(panel, "Save option set"),
+    "/cycle-studio",
+    "template",
+  );
   await panel.getByRole("searchbox").waitFor();
   const off = (await view()).templates.find((t) => t.name === "研发通用");
-  assert.deepEqual(off.spec.options.map((o) => o.amount_usd), [1000, 500, 0]);
-  assert(off.spec.options.every((o) => o.pool_usd == null), "关闭后不能提交额外金额");
+  assert.deepEqual(
+    off.spec.options.map((o) => o.amount_usd),
+    [1000, 500, 0],
+  );
+  assert(
+    off.spec.options.every((o) => o.pool_usd == null),
+    "关闭后不能提交额外金额",
+  );
   await admin.keyboard.press("Escape");
   await panel.waitFor({ state: "hidden" });
   await button(admin, "中文").click();
@@ -592,14 +682,23 @@ async function checkExtraCredits(admin, { button, write, view, shot, ok, plans }
   const dialog = admin.getByRole("dialog", { name: "管理选项", exact: true });
   await dialog.getByRole("searchbox").fill("研发通用");
   await button(dialog, "编辑").click();
-  const enable = dialog.getByRole("checkbox", { name: "额外发放团队可分配额度", exact: true });
+  const enable = dialog.getByRole("checkbox", {
+    name: "额外发放团队可分配额度",
+    exact: true,
+  });
   assert(!(await enable.isChecked()), "关闭额外发放后重新打开应保持关闭");
   await enable.check();
-  const extra = dialog.getByRole("spinbutton", { name: "团队额外额度（美元）", exact: true });
+  const extra = dialog.getByRole("spinbutton", {
+    name: "团队额外额度（美元）",
+    exact: true,
+  });
   const save = button(dialog, "保存选项组");
   assert(await save.isDisabled(), "额外金额未填全时不能保存");
-  for (const [i, value] of ["500", "1000", "0"].entries()) await extra.nth(i).fill(value);
-  const personal = dialog.getByRole("spinbutton", { name: "网关额度（美元）", exact: true }).first();
+  for (const [i, value] of ["500", "1000", "0"].entries())
+    await extra.nth(i).fill(value);
+  const personal = dialog
+    .getByRole("spinbutton", { name: "网关额度（美元）", exact: true })
+    .first();
   await personal.fill("800");
   assert.equal(await extra.first().inputValue(), "500");
   await dialog.getByText("个人与团队合计 $1,300", { exact: true }).waitFor();
@@ -607,15 +706,23 @@ async function checkExtraCredits(admin, { button, write, view, shot, ok, plans }
   await shot(admin, "team-extra-zh");
   await write(admin, save, "/cycle-studio", "template");
   await dialog.getByRole("searchbox").fill("研发通用");
-  await dialog.getByRole("columnheader", { name: "团队额外额度", exact: true }).waitFor();
+  await dialog
+    .getByRole("columnheader", { name: "团队额外额度", exact: true })
+    .waitFor();
   await dialog.getByRole("row", { name: /网关与报销.*500.*1,000/ }).waitFor();
   await shot(admin, "team-extra-list");
   const on = (await view()).templates.find((t) => t.name === "研发通用");
-  assert.deepEqual(on.spec.options.map((o) => o.pool_usd), [1500, 1500, 0], "只在保存时将个人与额外金额合计一次");
+  assert.deepEqual(
+    on.spec.options.map((o) => o.pool_usd),
+    [1500, 1500, 0],
+    "只在保存时将个人与额外金额合计一次",
+  );
   plans.dev = on.id;
   await admin.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
-  ok("中英文管理选项可回显历史差额、取消额外发放、拦截负数和空值，重新保存后额度合计保持不变");
+  ok(
+    "中英文管理选项可回显历史差额、取消额外发放、拦截负数和空值，重新保存后额度合计保持不变",
+  );
 }
 
 /** 在新月度组织中发布问卷和不同月份的方案，验证任务切换、实名作答、默认、补发及真实网关结算。
@@ -661,9 +768,16 @@ async function checkPlans(
   const sidebar = admin.getByRole("navigation").filter({
     has: admin.getByRole("link", { name: /^(我的填报|My submissions)$/ }),
   });
-  const plansLink = sidebar.getByRole("link", { name: "预算管理", exact: true });
+  const plansLink = sidebar.getByRole("link", {
+    name: "预算管理",
+    exact: true,
+  });
   await plansLink.waitFor();
-  assert.equal(await plansLink.getAttribute("href"), "/ui/quota-plans", "预算管理应沿用已有方案地址");
+  assert.equal(
+    await plansLink.getAttribute("href"),
+    "/ui/quota-plans",
+    "预算管理应沿用已有方案地址",
+  );
   await plansLink.click();
   await admin.getByRole("heading", { name: "预算管理", exact: true }).waitFor();
   await button(admin, "新建方案").waitFor();
@@ -741,6 +855,18 @@ async function checkPlans(
     await editor
       .getByRole("checkbox", { name: "研发团队", exact: true })
       .check();
+    // 独立开关都默认关闭。问卷不出现资金配置，此次仅对额度方案开启改选以走后续完整链路。
+    const allowChange = editor.getByRole("switch", { name: "允许截止后改选" });
+    const allowZero = editor.getByRole("switch", {
+      name: "允许网关额度为 0 的员工申请提额",
+    });
+    if (survey) {
+      assert.equal((await allowChange.count()) + (await allowZero.count()), 0);
+    } else {
+      assert.equal(await allowChange.isChecked(), false);
+      assert.equal(await allowZero.isChecked(), false);
+      await allowChange.click();
+    }
     // 提额依据当前团队审批，不把单个方案错误地当成提额流程入口。
     assert.equal(
       await editor
@@ -767,8 +893,14 @@ async function checkPlans(
     });
     await review.waitFor();
     if (!survey) {
-      await review.getByText("达到组织月度预警值").waitFor();
-      assert.deepEqual(draft.options.map((o) => o.pool_usd), [1500, 1500, 0], "复用后方案必须沿用正确的合计");
+      assert.equal(await review.getByText("达到组织月度预警值").count(), 0);
+      assert.equal(draft.allow_change, true);
+      assert.equal(!!draft.allow_zero_increase, false);
+      assert.deepEqual(
+        draft.options.map((o) => o.pool_usd),
+        [1500, 1500, 0],
+        "复用后方案必须沿用正确的合计",
+      );
       await review.getByText("选项预览", { exact: true }).waitFor();
       await review.getByText("团队额外额度", { exact: true }).first().waitFor();
     }
@@ -884,7 +1016,9 @@ async function checkPlans(
   await admin
     .getByRole("button", { name: /研发项目额度.*Due and issued.*Expires at/ })
     .waitFor();
-  await admin.getByRole("heading", { name: "Budget management", exact: true }).waitFor();
+  await admin
+    .getByRole("heading", { name: "Budget management", exact: true })
+    .waitFor();
   await sidebar
     .getByRole("link", { name: "Budget management", exact: true })
     .waitFor();
@@ -1036,8 +1170,38 @@ print(json.dumps(stats))
   await admin.goto(
     url + "/ui/teams?organization_id=" + org + "&pool=" + teams.dev,
   );
-  await issue("个人", 2345, "team");
-  assert.equal(await balance(), 200);
+  // 通用再分配不能花掉专项余额；同一方案另一名成员申请并获批后，只剩两百可分配。
+  await env.act(
+    "admin",
+    "grant",
+    {
+      member: ids.dev,
+      team: teams.dev,
+      amount: 2345,
+      month,
+      funding: "team",
+      reason: "核对余额隔离",
+    },
+    true,
+  );
+  const personal = await env.act("late", "submit", {
+    kind: "increase",
+    form: live.id,
+    amount: 2300,
+    reason: "研究用量",
+  });
+  await lead.goto(url + "/ui/quota-requests");
+  await vote(lead);
+  assert.equal(
+    (await view("late")).tickets.find((t) => t.id === personal.id).state,
+    "applied",
+  );
+  assert.equal(await balance(), 245);
+  assert.equal(
+    (await view("dev")).wallet.mine.find((p) => p.form === live.id)
+      .plan_available,
+    200,
+  );
   await employee.reload();
   await employee.getByText("申请改选", { exact: true }).first().click();
   await employee
@@ -1045,7 +1209,7 @@ print(json.dumps(stats))
     .filter({ visible: true })
     .last()
     .check();
-  await employee.getByText(/改选后团队额度将不足/).waitFor();
+  await employee.getByText(/团队可分配额度还差 .*800/).waitFor();
   assert(await button(employee, "提交申请").last().isDisabled());
   await shot(employee, "choice-shortfall");
   await env.act(
@@ -1060,7 +1224,27 @@ print(json.dumps(stats))
     ),
     false,
   );
-  await issue("团队", 800);
+  // 审批给同一份发布补足缺口，通用余额保持不变。
+  const teamTicket = await env.act("late", "submit", {
+    kind: "department",
+    form: live.id,
+    team: teams.dev,
+    amount: 800,
+    reason: "补充本计划可分配额度",
+  });
+  await lead.reload();
+  await vote(lead);
+  await final.reload();
+  await vote(final);
+  assert.equal(
+    (await view("late")).tickets.find((t) => t.id === teamTicket.id).state,
+    "applied",
+  );
+  assert.equal(
+    (await view("dev")).wallet.mine.find((p) => p.form === live.id)
+      .plan_available,
+    1000,
+  );
   await employee.reload();
   await employee.getByText("申请改选", { exact: true }).first().click();
   await employee
@@ -1188,7 +1372,7 @@ print(json.dumps(stats))
     "applied",
   );
   ok("方案改选修订为陈主管、郑经理、陈主管，按三个独立节点通过后生效");
-  assert.equal(await balance(), 500);
+  assert.equal(await balance(), 545);
   assert.equal(
     (await view("dev")).wallet.mine.find((r) => r.title === live.title)
       .personal,
@@ -1198,8 +1382,8 @@ print(json.dumps(stats))
     "改选前同时核验团队和个人，余额不足不留单，余额足够经审批后只更新目标方案",
   );
   await employee.reload();
-  const pending = await apply(employee, 200);
-  assert.equal(await balance(), 300);
+  const pending = await apply(employee, 200, false, live.id);
+  assert.equal(await balance(), 345);
   await api("admin", "/team/member_delete", {
     team_id: teams.dev,
     user_id: ids.dev,
@@ -1208,11 +1392,14 @@ print(json.dumps(stats))
     team_id: teams.ops,
     member: { user_email: env.accounts.dev.email, role: "member" },
   });
-  assert.equal(await balance(), 500);
+  assert.equal(await balance(), 545);
   const after = await view("dev");
   assert.equal(after.wallet.team, teams.ops);
   assert.equal(after.wallet.requestable, 0);
-  assert.equal(after.tickets.find((t) => t.id === pending)?.state, "expired");
+  assert.equal(
+    after.tickets.find((t) => t.id === pending)?.state,
+    "transferred",
+  );
   assert(after.wallet.mine.every((r) => r.team === teams.dev));
   const nextKey = await api("dev", "/key/generate", {
     team_id: teams.ops,

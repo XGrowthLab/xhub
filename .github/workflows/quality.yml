@@ -898,10 +898,11 @@ jobs:
         run: |
           cp configs/config.example.yaml configs/config.yaml
           docker compose up -d --wait postgres redis
+      # 月度发放与审批通过独立的 MonthlyCredits 用例验证，必须计入真实用户契约覆盖率。
       - name: Run real user contract regression
         env:
           XHUB_REGRESSION_COVERPROFILE: coverage/user-contract.out
-        run: bash scripts/regression.sh '^Test(IdentityAliasBoundary|UserContract|UserBulkBudget|UserMonthlyBudget|UserEnterpriseIdentity|SoftBudgetAllocationHTTP|NotificationsPersonalBudgetHTTP|MonthlyForms|BudgetCycle|QuotaApproval)'
+        run: bash scripts/regression.sh '^Test(IdentityAliasBoundary|UserContract|UserBulkBudget|UserMonthlyBudget|UserEnterpriseIdentity|SoftBudgetAllocationHTTP|NotificationsPersonalBudgetHTTP|MonthlyForms|MonthlyCredits|BudgetCycle|QuotaApproval)'
       - name: Validate regression coverage
         shell: bash
         run: |

@@ -7,6 +7,8 @@ import { MonthlySelect } from "./MonthlyControls";
 import { planTitleText } from "./PlanPresentation";
 import { monthlyFormState } from "./formState";
 import { submissionStatusKey } from "./usePlanTime";
+import type { CreditLine } from "./credit";
+import { wallInput } from "./zone";
 import type { MonthlyEntry, MonthlyForm } from "./types";
 
 /** 传入当前账号有权访问的任务与定位结果。父组件管理路由和答卷保存，选择回调仅接收任务编号。 */
@@ -16,6 +18,7 @@ interface SubmissionTasksProps {
   pending?: MonthlyForm;
   period?: MonthlyForm;
   entry?: MonthlyEntry | null;
+  issued?: CreditLine[];
   now: number;
   choose: (id: string) => void;
 }
@@ -55,6 +58,11 @@ export function SubmissionTasks(props: SubmissionTasksProps) {
   const t = useT();
   const visible = visibleTasks(props);
   const overflow = forms.length > visible.length;
+  const active = new Set(
+    props.issued
+      ?.filter((line) => line.form && line.kind === "plan" && line.state === "applied" && Date.parse(line.ends) > now)
+      .map((line) => line.form),
+  );
 
   /** 按本人真实答卷生成标题、状态和可访问名称。刷新详情早于列表时优先采用同一表单的详情；
    * 尚未保存的默认项不计作已填写，已截止状态也不能说明额度已到账。 */
@@ -64,18 +72,27 @@ export function SubmissionTasks(props: SubmissionTasksProps) {
     const source = current && entry?.form_id === item.id ? entry.source : item.my_entry?.source;
     const purpose = t(item.linked ? "monthlyForms.studio.creditPlan" : "monthlyForms.studio.surveyOnly");
     const title = item.studio ? planTitleText(item.title, purpose) : item.title;
-    const status =
-      item.id === period?.id && !current
-        ? t("monthlyForms.studio.currentAction")
-        : t(submissionStatusKey(state, source));
-    const label = t("monthlyForms.studio.taskOption", { title, month: item.quota_month || item.month, status });
+    let status = t(submissionStatusKey(state, source));
+    if (item.plan_scoped && !item.voided) {
+      if (Date.parse(item.period_end) <= now) status = t("monthlyForms.studio.credits.expired");
+      else if (active.has(item.id)) status = t("monthlyForms.studio.credits.taskLive");
+      else if (state === "closed" && item.automatic && Date.parse(item.period_start) > now)
+        status = t("monthlyForms.studio.credits.taskWaiting");
+    } else if (!item.plan_scoped && item.id === period?.id && !current) {
+      status = t("monthlyForms.studio.currentAction");
+    }
+    const month = item.custom_window
+      ? wallInput(item.period_start, "Asia/Shanghai").slice(0, 10)
+      : item.quota_month || item.month;
+    const label = t("monthlyForms.studio.taskOption", { title, month, status });
     return {
       current,
       title,
       label,
+      month,
       status,
       todo: state === "open" && source === "unfilled",
-      done: state === "open" && source === "self",
+      done: (state === "open" && source === "self") || !!(item.plan_scoped && active.has(item.id)),
     };
   }
 
@@ -88,7 +105,7 @@ export function SubmissionTasks(props: SubmissionTasksProps) {
         )}
       >
         {visible.map((item) => {
-          const { current, title, label, status, todo, done } = describe(item);
+          const { current, title, label, month, status, todo, done } = describe(item);
           const Icon = item.linked ? Wallet : ClipboardList;
           return (
             <button
@@ -121,7 +138,7 @@ export function SubmissionTasks(props: SubmissionTasksProps) {
                 </span>
                 {item.linked && (
                   <span className="shrink-0 text-xs tabular-nums text-muted-foreground @[17.5rem]/task:ml-auto">
-                    {item.quota_month || item.month}
+                    {month}
                   </span>
                 )}
               </span>

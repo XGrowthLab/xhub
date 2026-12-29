@@ -242,7 +242,7 @@ func (db *DB) ChangeCycleStudio(ctx context.Context, by Actor, in StudioCommand)
 			return monthlyError("monthly_invalid", "quota_month")
 		}
 		switch in.Action {
-		case "enable_monthly", "set_warning", "grant":
+		case "enable_monthly", "grant":
 			out.ID, err = creditCommand(s, a, in, now)
 		case "remove_window":
 			out.ID = in.Org
@@ -257,7 +257,7 @@ func (db *DB) ChangeCycleStudio(ctx context.Context, by Actor, in StudioCommand)
 			out.ID, err = templateCommand(s, a, in, now)
 		case "preflight", "verify", "confirm", "retry":
 			out, err = dispatchCommand(s, a, in, now)
-		case "submit", "approve", "reject", "withdraw", "reassign", "resume":
+		case "submit", "approve", "reject", "override_approve", "override_reject", "withdraw", "reassign", "resume":
 			out.ID, err = ticketCommand(s, a, in, now)
 		default:
 			return monthlyError("monthly_invalid", "action")
@@ -460,8 +460,8 @@ func templateCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now ti
 			if err != nil {
 				return "", err
 			}
-			// 独立问卷不关联审批，额度流程须有周期，禁止保存永远无法触发的组合。
-			if !ok || in.Team != "" || !f.Linked {
+			// 独立问卷和未开放改选的定向方案不能关联永远不会触发的审批。存量已发布方案沿用原改选规则。
+			if !ok || in.Team != "" || !f.Linked || (in.Kind == "change" && !f.changeEnabled()) {
 				return "", monthlyError("monthly_invalid", "form")
 			}
 			scope = "form:" + in.Form

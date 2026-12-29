@@ -69,6 +69,12 @@ function MySubmissions({
   });
   const forms = (list.data?.forms ?? []).filter((f) => f.organization_id === org.id && f.status === "published");
   const now = usePlanTime(forms, list.dataUpdatedAt);
+  // 复用同页额度卡的查询缓存，任务标签只认本人真实回执，不因到达计划日期就提前标成到账。
+  const receipt = useQuery({
+    queryKey: ["cycle-studio", token, org.id],
+    queryFn: () => monthlyAPI.studio(token, org.id),
+    enabled: false,
+  });
   const tasks = employeeTasks(forms, now);
   const selected = choice ? forms.find((f) => f.id === choice) : tasks.open[0] ?? tasks.period ?? forms[0];
   const detail = useQuery({
@@ -114,6 +120,7 @@ function MySubmissions({
               selected={selected}
               pending={pending}
               period={tasks.period}
+              issued={org.monthly_credits && !receipt.isError ? receipt.data?.wallet?.mine : undefined}
               entry={detail.data?.my_entry}
               now={now}
               choose={choose}
@@ -230,7 +237,10 @@ export default function MonthlyFormsPanel({
     }
   }
   const team = localized ? query.get("pool") ?? "*" : "*";
-  const hint = current === "approvals" && org?.permissions.includes("quota.review") ? "reviewTask" : hints[current];
+  const hint =
+    current === "approvals" && org?.permissions.some((p) => p === "quota.review" || p === "quota.increase.review")
+      ? "reviewTask"
+      : hints[current];
   const denied = !!organizationID || current === "plans" || current === "pools";
   return (
     <div className="monthly-surface mx-auto w-full max-w-7xl min-w-0 space-y-5">

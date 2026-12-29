@@ -96,6 +96,8 @@ it("sends revisions and organization scope on explicit mutations", async () => {
     url: "https://example.test/gw/monthly-forms/f%2Fa/publish",
     body: { revision: 3 },
   });
+  await monthlyAPI.publish("session", "f/a", 4, "people-digest");
+  expect(lastRequest().body).toEqual({ revision: 4, audience_key: "people-digest" });
   const fallback = {
     action: "set_default",
     revision: 4,

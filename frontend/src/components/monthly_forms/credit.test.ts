@@ -6,9 +6,7 @@ import {
   followingMonth,
   grantWindow,
   surveyOptions,
-  warningFor,
   type CreditLine,
-  type Wallet,
 } from "./credit";
 
 const option = {
@@ -64,36 +62,6 @@ it("blocks only the net team shortfall and treats a missing contribution as the 
   expect(choiceGap(undefined, option, zero)).toBe(0);
   expect(choiceGap(0, undefined, zero)).toBe(0);
   expect(choiceGap(499.99999999999, option, zero)).toBe(0);
-});
-
-/** 组织预警按实际生效月，等于阈值、继续新增和同月预约都需提示。禁用、未授权、非正数与非法月份不提示，不产生发放。 */
-it("previews the selected month including earlier bookings but never changes issued totals", () => {
-  const wallet: Wallet = {
-    month: current,
-    ends: "",
-    admin: true,
-    system: false,
-    spent: 0,
-    available: 0,
-    mine: [],
-    warning: 100,
-    totals: [
-      { month: current, added: 90, scheduled: 0 },
-      { month: "2027-02", added: 0, scheduled: 70 },
-    ],
-  };
-  expect(warningFor(wallet, current, 10)).toEqual({ threshold: 100, added: 90, delta: 10 });
-  expect(warningFor(wallet, current, 11)?.delta).toBe(11);
-  expect(warningFor(wallet, current, 9)).toBeUndefined();
-  expect(warningFor(wallet, "2027-02", 30)).toEqual({ threshold: 100, added: 70, delta: 30 });
-  expect(warningFor(wallet, "2027-03", 100)?.added).toBe(0);
-  expect(warningFor(wallet, "2026-03", 100)).toBeUndefined();
-  expect(warningFor(wallet, "invalid", 200)).toBeUndefined();
-  for (const n of [0, -1, NaN, Infinity]) expect(warningFor(wallet, current, n)).toBeUndefined();
-  expect(warningFor({ ...wallet, warning: 0 }, current, 500)).toBeUndefined();
-  expect(warningFor({ ...wallet, totals: undefined }, current, 500)).toBeUndefined();
-  expect(warningFor(undefined, current, 500)).toBeUndefined();
-  expect(wallet.totals?.[1].added).toBe(0);
 });
 
 /** 用同名员工跨团队与多笔来源验证成员合计，不得混入预约、作废、旧组织入账。固定样本不写存储。 */
