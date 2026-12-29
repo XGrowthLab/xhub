@@ -256,6 +256,18 @@ module.exports = async function monthlyCredits(env) {
     false,
   );
   assert(!JSON.stringify(peer.pools).includes("pending"));
+  // 通用余额没有对应方案行。只核对已授权的团队汇总，不要求负责人获得具体申请的可见权。
+  const poolReader = await pageAs("lead", poolPath + teams.dev);
+  assert.equal(
+    await poolReader.getByLabel("团队总额度", { exact: true }).innerText(),
+    "$100",
+  );
+  assert.equal(
+    await poolReader.getByLabel("可分配", { exact: true }).innerText(),
+    "$20",
+  );
+  await poolReader.getByText("审批暂占", { exact: true }).waitFor();
+  await poolReader.getByText("$80", { exact: true }).waitFor();
   assert.equal((await view("dev")).wallet.available, 0);
   await lead.goto(url + "/ui/quota-requests");
   await vote(lead, false);
@@ -264,6 +276,16 @@ module.exports = async function monthlyCredits(env) {
   await admin.goto(url + "/ui/quota-requests");
   await vote(admin, false);
   assert.equal(await balance(), 100);
+  await poolReader.reload();
+  assert.equal(
+    await poolReader.getByLabel("可分配", { exact: true }).innerText(),
+    "$100",
+  );
+  assert.equal(
+    await poolReader.getByText("审批暂占", { exact: true }).count(),
+    0,
+  );
+  ok("通用入账 100 在审批时显示暂占 80，拒绝后释放，隐藏申请人明细");
   // 用户见到的三步顺序。第一步与第三步使用同一人，只有中间人的授权在下方被临时设为过期。
   const three = await act("admin", "template", {
     name: "三级提额复核",

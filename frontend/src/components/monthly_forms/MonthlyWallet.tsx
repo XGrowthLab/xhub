@@ -321,8 +321,11 @@ export function TeamWallet(ops: WalletOps & { initialTeam?: string }) {
   const plans = pools.flatMap((p) =>
     covers(org, "pool.read", p.team) ? (p.plans ?? []).map((plan) => ({ ...plan, team: p.team, name: p.name })) : [],
   );
-  // 月度账本的 base 已含生效的方案、通用入账和团队提额。暂占只降低可分配，消费已含在已分配内。
-  const held = plans.reduce((sum, p) => sum + p.held, 0);
+  // 月度账本按来源先减分配、再扣审批暂占。用团队总额与两项余额的差计算实际占用，
+  // 这样既包含未单列的通用资金，也不会重复累计方案暂占或已分配中的消费。按界面金额精度消除浮点尾差。
+  const held = read
+    ? Number(pools.reduce((sum, p) => sum + Math.max(0, p.base - p.assigned - p.available), 0).toFixed(4))
+    : 0;
   const close = () => {
     show("");
     setTarget(null);

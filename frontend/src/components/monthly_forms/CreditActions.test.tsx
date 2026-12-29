@@ -361,6 +361,21 @@ it.each(["zh-CN", "en"] as const)(
   },
 );
 
+/** 仅用通用入账复现暂占差额，验证无方案时也显示已冻结金额，小数尾差或错位数据不显示负暂占。内存测试由公共钩子卸载。 */
+it.each([
+  [1600, 860, 540, "$200"],
+  [0.8, 0.1, 0.7, null],
+  [90, 100, 0, null],
+] as const)("explains unscoped holds on a team total of %s", (base, assigned, available, expected) => {
+  const ops = fixture();
+  Object.assign(ops.data.pools[0], { base, assigned, available, unscoped: available, used: 0 });
+  const t = show(<TeamWallet {...ops} initialTeam="team" />);
+  if (expected) {
+    expect(screen.getByText(t("onHold"))).toBeVisible();
+    expect(screen.getByText(expected)).toBeVisible();
+  } else expect(screen.queryByText(t("onHold"))).not.toBeInTheDocument();
+});
+
 /** 模拟发放专员没有团队查账权限，验证仅保留可分配金额，不能从总额或方案明细获取其他数据。内存挂载后统一卸载。 */
 it("never shows team totals for allocation-only access", () => {
   const ops = fixture();
