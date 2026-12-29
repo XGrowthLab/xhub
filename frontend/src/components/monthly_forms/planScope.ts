@@ -19,6 +19,19 @@ export interface PlanBalance {
 
 export type TeamPlan = PlanBalance & { team: string; name: string };
 
+/** 为团队额度页现有的自动刷新选取下次间隔（毫秒）。传入已授权的团队快照和当前毫秒时间。
+ * 临近到期时等过边界再请求一次，保留原 30 秒轮询上限；忽略无效或已过期日期，不在客户端扣减额度。 */
+export function poolRefreshDelay(pools: { plans?: PlanBalance[]; end?: string }[] | undefined, now: number) {
+  let delay = 30000;
+  for (const pool of pools ?? []) {
+    for (const item of [pool, ...(pool.plans ?? [])]) {
+      const left = Date.parse(item.end ?? "") - now;
+      if (left > 0) delay = Math.min(delay, left + 350);
+    }
+  }
+  return delay;
+}
+
 /** 申请弹窗使用的来源快照。团队提额没有可申请上限，个人来源不允许从所有方案合计反推。 */
 export type RaiseSource = { form: string; title?: string; start?: string; end: string; available?: number };
 

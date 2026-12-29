@@ -19,6 +19,7 @@ import { TeamWallet, PersonalWallet, OrganizationSummary } from "./MonthlyWallet
 import { ActivateWallet } from "./CreditActions";
 import { quotaHref } from "./quotaAccess";
 import { PoolDashboard } from "./PoolDashboard";
+import { poolRefreshDelay } from "./planScope";
 
 /** 按选定方案派生发放台账。只使用当前身份可见、属于该方案的响应行、回执与申请。
  * 切换类型不能扩大到别的方案；历史的整表确认仍按后端快照判断是否允许。未指定方案时保留兼容读取。 */
@@ -50,7 +51,7 @@ export function operationNotice(body: Record<string, unknown>) {
 }
 
 /** 在 accessToken 授权的 org 内按 mode 返回对应工作区。表单、批次、审批与组织汇总共用即时快照，刷新失败时收起写入口。
- * 组织概览只嵌入预警，不需要人员目录。编辑器通过 onPlanSaved 选用已保存的选项，写入回执与参数绑定以防重试重复扣发。 */
+ * 月度团队额度页在最近方案到期后提前刷新同一快照。编辑器通过 onPlanSaved 选用已保存的选项，写入回执与参数绑定以防重试重复扣发。 */
 export default function StudioPanel({
   org,
   accessToken,
@@ -116,7 +117,10 @@ export default function StudioPanel({
     queryKey: ["cycle-studio", accessToken, org.id],
     queryFn: () => monthlyAPI.studio(accessToken, org.id),
     retry: false,
-    refetchInterval: 30000,
+    refetchInterval:
+      mode === "pools"
+        ? ({ state }) => (state.data?.wallet ? poolRefreshDelay(state.data.pools, Date.now()) : 30000)
+        : 30000,
     refetchOnMount: "always",
   });
   /** 每次明确预检均强制重读，缓存过期只影响展示，后端再次校验行版本。 */

@@ -8,6 +8,7 @@ import {
   initialCustomDates,
   nearestExpiry,
   personalSources,
+  poolRefreshDelay,
   type TeamPlan,
 } from "./planScope";
 
@@ -27,6 +28,18 @@ const plan: TeamPlan = {
   unused: 245,
   used: 255,
 };
+/** 使用固定时钟和内存团队快照核对最早到期刷新，覆盖无数据、无效日期和过期时间，无真实定时器或存储需清理。 */
+it("shortens the normal refresh only for upcoming pool deadlines", () => {
+  const now = Date.parse(end) - 5000;
+  expect(poolRefreshDelay([{ end: "bad", plans: [plan] }, { end: new Date(now + 1000).toISOString() }], now)).toBe(
+    1350,
+  );
+  expect(poolRefreshDelay([{ plans: [plan] }], now)).toBe(5350);
+  expect(poolRefreshDelay([{ plans: [plan] }], Date.parse(end))).toBe(30000);
+  expect(poolRefreshDelay([{ end: "bad" }, { plans: [plan] }], Date.parse(start))).toBe(30000);
+  expect(poolRefreshDelay(undefined, now)).toBe(30000);
+});
+
 const line: CreditLine = {
   id: "receipt",
   form: plan.form,

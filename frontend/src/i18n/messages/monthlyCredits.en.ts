@@ -99,6 +99,8 @@ export const credits = {
   allTeams: "All teams",
   selectPerson: "Choose a member",
   teamAvailable: "Team available",
+  teamTotal: "Total team credits",
+  planTotal: "Plan credits",
   available: "Available to allocate",
   issued: "Allocated",
   spent: "Actual cost",

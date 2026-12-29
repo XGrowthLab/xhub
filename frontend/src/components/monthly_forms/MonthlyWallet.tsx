@@ -14,17 +14,19 @@ const rowTitle = "flex flex-wrap items-center justify-between gap-3";
 const caption = "text-sm font-medium text-muted-foreground";
 const badge = "inline-flex rounded-md bg-primary/10 px-2 py-1 text-xs font-semibold text-primary";
 
-/** 将额度指标按名称和值拆列，个人与团队共用。values 为已授权的本月金额或格式化日期，第一项为主要余额。 */
-function CreditMetrics({ values }: { values: [string, string][] }) {
+/** 返回个人三项或团队四项额度卡。values 依次传入授权指标键、格式化金额或日期及可选补充说明。
+ * 首项突出显示；窄屏只将奇数末项铺满，避免团队末项换到第三行。仅渲染，不修改快照。 */
+function CreditMetrics({ values }: { values: [string, string, string?][] }) {
   const { s } = useStudioText();
 
   return (
-    <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3">
-      {values.map(([key, value], i) => (
+    <dl className={"grid grid-cols-2 gap-2 sm:gap-3 " + (values.length === 4 ? "@2xl:grid-cols-4" : "sm:grid-cols-3")}>
+      {values.map(([key, value, note], i) => (
         <div
           key={key}
           className={
-            "min-w-0 rounded-xl px-3 py-3 sm:px-4 last:col-span-2 sm:last:col-span-1 " +
+            "min-w-0 rounded-xl px-3 py-3 sm:px-4 " +
+            (values.length % 2 ? "last:col-span-2 sm:last:col-span-1 " : "") +
             (i === 0 ? "bg-primary/[.07]" : "bg-muted/40")
           }
         >
@@ -33,13 +35,19 @@ function CreditMetrics({ values }: { values: [string, string][] }) {
             role="definition"
             aria-label={s(`credits.${key}`)}
             className={
-              "mt-1 break-words font-semibold tabular-nums " +
+              "mt-1 [overflow-wrap:anywhere] font-semibold tabular-nums " +
               (key === "until" || key === "expiresFirst" ? "text-base" : "text-xl") +
               (i === 0 ? " text-primary" : "")
             }
           >
             {value}
           </dd>
+          {note && (
+            <dd className="mt-1 flex flex-wrap gap-x-1 text-xs tabular-nums text-muted-foreground">
+              <span>{s("credits.onHold")}</span>
+              <span>{note}</span>
+            </dd>
+          )}
         </div>
       ))}
     </dl>
@@ -285,7 +293,7 @@ export function OrganizationSummary({ wallet }: WalletOps) {
 }
 
 /** 从团队列表或详情进入月度额度池。initialTeam 仅用作定位，权限由组织范围与后台快照共同决定。
- * 申请、分配和查看明细互相独立。无团队时不可发放；仅展示团队范围的金额，定向方案按本团队、本次发布分别核算。 */
+ * 返回当前可读团队的有效额度及分项，不授予申请或分配权限。切换团队只改变筛选，额度由服务端快照刷新。 */
 export function TeamWallet(ops: WalletOps & { initialTeam?: string }) {
   const { org, data, wallet: w } = ops,
     { s, money } = useStudioText();
@@ -313,13 +321,15 @@ export function TeamWallet(ops: WalletOps & { initialTeam?: string }) {
   const plans = pools.flatMap((p) =>
     covers(org, "pool.read", p.team) ? (p.plans ?? []).map((plan) => ({ ...plan, team: p.team, name: p.name })) : [],
   );
+  // 月度账本的 base 已含生效的方案、通用入账和团队提额。暂占只降低可分配，消费已含在已分配内。
+  const held = plans.reduce((sum, p) => sum + p.held, 0);
   const close = () => {
     show("");
     setTarget(null);
   };
   return (
     <>
-      <section className={box} aria-label={s("credits.teamWallet")}>
+      <section className={box + " @container"} aria-label={s("credits.teamWallet")}>
         <div className={rowTitle}>
           <h2 className="flex flex-wrap items-center gap-2 text-lg font-semibold">
             {teams.length === 1 && current ? current.name : s("credits.monthRollup")}
@@ -356,8 +366,9 @@ export function TeamWallet(ops: WalletOps & { initialTeam?: string }) {
         {read && (
           <CreditMetrics
             values={[
-              ["available", money(pools.reduce((n, p) => n + p.available, 0))],
+              ["teamTotal", money(pools.reduce((n, p) => n + p.base, 0))],
               ["issued", money(pools.reduce((n, p) => n + p.assigned, 0))],
+              ["available", money(pools.reduce((n, p) => n + p.available, 0)), held > 0 ? money(held) : undefined],
               ["spent", money(pools.reduce((n, p) => n + (p.used ?? 0), 0))],
             ]}
           />
@@ -381,27 +392,33 @@ export function TeamWallet(ops: WalletOps & { initialTeam?: string }) {
             {pools.map((p) => (
               <button
                 type="button"
-                className="grid w-full grid-cols-2 items-center gap-2 rounded-md py-3 text-left hover:bg-muted/30 sm:grid-cols-4"
+                className="grid w-full grid-cols-2 items-center gap-2 rounded-md py-3 text-left hover:bg-muted/30 @2xl:grid-cols-5"
                 key={p.team}
                 onClick={() => pick(p.team)}
               >
-                <strong className="break-words">{p.name}</strong>
-                <span>
-                  <span className={caption}>{s("credits.available")}</span>
-                  <strong className="block tabular-nums text-primary">{money(p.available)}</strong>
-                </span>
-                {covers(org, "pool.read", p.team) && (
-                  <>
-                    <span>
-                      <span className={caption}>{s("credits.issued")}</span>
-                      <span className="block font-medium tabular-nums">{money(p.assigned)}</span>
+                <strong className="col-span-2 break-words @2xl:col-span-1">{p.name}</strong>
+                {/* 仅有发放权时接口只返回通用可分配余额，其他字段的零值不能展示为团队数字。 */}
+                {(covers(org, "pool.read", p.team)
+                  ? ([
+                      ["teamTotal", p.base],
+                      ["issued", p.assigned],
+                      ["available", p.available],
+                      ["spent", p.used ?? 0],
+                    ] as const)
+                  : ([["available", p.available]] as const)
+                ).map(([key, n]) => (
+                  <span key={key} className="min-w-0">
+                    <span className={caption}>{s(`credits.${key}`)}</span>
+                    <span
+                      className={
+                        "block [overflow-wrap:anywhere] tabular-nums " +
+                        (key === "teamTotal" ? "font-semibold text-primary" : "font-medium")
+                      }
+                    >
+                      {money(n)}
                     </span>
-                    <span>
-                      <span className={caption}>{s("credits.spent")}</span>
-                      <span className="block font-medium tabular-nums">{money(p.used ?? 0)}</span>
-                    </span>
-                  </>
-                )}
+                  </span>
+                ))}
               </button>
             ))}
           </div>

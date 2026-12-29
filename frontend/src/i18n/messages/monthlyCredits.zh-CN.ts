@@ -99,6 +99,8 @@ export const credits = {
   allTeams: "全部团队",
   selectPerson: "选择成员",
   teamAvailable: "团队可分配",
+  teamTotal: "团队总额度",
+  planTotal: "方案额度",
   available: "可分配",
   issued: "已分配",
   spent: "实际消费",

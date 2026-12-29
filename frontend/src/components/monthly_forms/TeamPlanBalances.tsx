@@ -16,7 +16,7 @@ type Props = {
 
 /** 按团队与发布编号显示当前余额，避免同名方案或同一方案不同团队混账。
  * 输入为仅含授权数据的实时工作区、可申请团队和打开申请回调。最早到期的多份方案合并提醒，
- * 展开能核对可分配、未用和暂占，不显示在途。长清单分段加载，团队切换后由父级重置。 */
+ * 各方案按总额、分配、可分配、消费列出，展开能核对到期回收和暂占。长清单分段加载，团队切换后由父级重置。 */
 export function TeamPlanBalances({ plans, now, requests, common, onRequest }: Props) {
   const { s, money, date } = useStudioText();
   const [limit, setLimit] = useState(6);
@@ -103,11 +103,12 @@ export function TeamPlanBalances({ plans, now, requests, common, onRequest }: Pr
                   {s("credits.planEnds", { date: date(p.end) })}
                 </p>
               </div>
-              <dl className="grid grid-cols-3 gap-2 text-sm">
+              <dl className="grid grid-cols-2 @md:grid-cols-4 gap-2 text-sm">
                 {(
                   [
-                    [s("credits.available"), p.available],
+                    [s("credits.planTotal"), p.incoming],
                     [s("credits.issued"), p.assigned],
+                    [s("credits.available"), p.available],
                     [s("credits.spent"), p.used],
                   ] as const
                 ).map(([label, n], index) => (
@@ -123,7 +124,7 @@ export function TeamPlanBalances({ plans, now, requests, common, onRequest }: Pr
                   </div>
                 ))}
                 {p.held > 0 && (
-                  <div className="col-span-3 flex gap-2 text-muted-foreground">
+                  <div className="col-span-full flex gap-2 text-muted-foreground">
                     <dt>{s("credits.onHold")}</dt>
                     <dd className="font-medium tabular-nums">{money(p.held)}</dd>
                   </div>

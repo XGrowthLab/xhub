@@ -363,16 +363,47 @@ module.exports = async function monthlyPlanScope(env) {
     "选 C 后仅本方案允许申请，缺口实时阻止提交，暂占 300 不影响运营或研发的另一份方案",
   );
 
+  /** 按可访问名称核对当前团队四项指标，输入登录页面、期望金额和语言。等待真实快照更新，断言失败时输出不符的字段。仅查页面，外层统一关闭。 */
+  async function verifyTotals(page, amounts, english = false) {
+    const labels = english
+      ? [
+          "Total team credits",
+          "Allocated",
+          "Available to allocate",
+          "Actual cost",
+        ]
+      : ["团队总额度", "已分配", "可分配", "实际消费"];
+    for (const [index, name] of labels.entries()) {
+      const value = page.getByLabel(name, { exact: true });
+      await value.waitFor();
+      assert.equal(
+        (await value.innerText()).trim(),
+        amounts[index],
+        name + " 与团队账本不符",
+      );
+    }
+  }
   await supervisor.reload();
+  const onHold = ["$3,000", "$1,000", "$1,700", "$0"];
+  await verifyTotals(supervisor, onHold);
   const due = supervisor.getByRole("region", { name: "按方案查看" });
   await due.getByText("最近到期", { exact: true }).click();
-  await due.getByText("$1,500", { exact: true }).waitFor();
+  await due.locator("summary").getByText("$1,500", { exact: true }).waitFor();
   await shot(supervisor, "scope-team");
   await supervisor.setViewportSize({ width: 375, height: 880 });
-  await due.scrollIntoViewIfNeeded();
+  await supervisor
+    .getByLabel("团队总额度", { exact: true })
+    .scrollIntoViewIfNeeded();
   await shot(supervisor, "scope-team-mobile");
+  await button(supervisor, "English").click();
+  await verifyTotals(supervisor, onHold, true);
+  await shot(supervisor, "scope-team-en");
+  await button(supervisor, "中文").click();
+  await verifyTotals(supervisor, onHold);
   const lead = await view("late");
   assert.equal(lead.pools.length, 1);
+  assert.equal(lead.pools[0].base, 3000);
+  assert.equal(lead.pools[0].available, 1700);
   assert.equal(lead.pools[0].team, teams.dev);
   assert(lead.tickets.find((t) => t.id === request.id)?.can_vote);
   assert(!(await view("ops")).tickets.some((t) => t.id === request.id));
@@ -403,6 +434,11 @@ module.exports = async function monthlyPlanScope(env) {
     "团队管理员仅看本团队，审批人部分批准 200，另 100 释放，C 与报销说明不变，回收提醒暂占只算一次",
   );
   await supervisor.goto(url + "/ui/" + teamsPath + teams.dev);
+  await verifyTotals(supervisor, ["$3,000", "$1,200", "$1,800", "$0"]);
+  await shot(supervisor, "scope-balance");
+  ok(
+    "团队总额度按生效入账叠加，暂占和部分批准只改变可分配与已分配，中英文和窄屏一致",
+  );
   const planButton = button(
     supervisor,
     "为研发团队的协作工具 · 短期试用申请团队提额",
@@ -518,7 +554,18 @@ module.exports = async function monthlyPlanScope(env) {
     assert.equal(bounds.duration > 0, motion, "减弱动态效果设置必须生效");
   }
   // 在临时方案自然到期后检查实际回收，绝不通过修改数据库时钟或删除旧记录模拟发放与到期。
+  const observer = await pageAs("lead", teamsPath + teams.dev);
+  const teamTotal = observer.getByLabel("团队总额度", { exact: true });
+  await teamTotal.filter({ hasText: "$3,120" }).waitFor();
+  assert.equal((await view("lead")).pools[0].base, 3120);
   await sleep(Math.max(0, firstEnd + 1200 - Date.now()));
+  await teamTotal.filter({ hasText: "$1,500" }).waitFor();
+  await verifyTotals(observer, ["$1,500", "$500", "$1,000", "$0"]);
+  assert.equal((await view("lead")).pools[0].base, 1500);
+  await shot(observer, "scope-team-expired");
+  ok(
+    "团队提额后总额为 3120，短期方案到期后停留页面自动刷新为 1500，剩余方案独立可用",
+  );
   const expired = await view("dev");
   assert.equal(expired.wallet.available, 0);
   assert.equal(

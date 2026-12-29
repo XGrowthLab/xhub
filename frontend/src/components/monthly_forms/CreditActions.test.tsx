@@ -317,6 +317,64 @@ it("skips retired alerts and never carries a member into a scheduled team issuan
   );
 });
 
+/** 以两种语言查看两团队，切到单团队核对多方案叠加、通用入账和暂占。消费已计入分配，空团队为零。测试只改内存快照，公共钩子负责卸载。 */
+it.each(["zh-CN", "en"] as const)(
+  "reads the live total independently of holds, spending and selection in %s",
+  async (locale) => {
+    const ops = fixture();
+    const a = {
+      form: "first",
+      title: "A",
+      start: starts,
+      end: ends,
+      incoming: 1500,
+      assigned: 500,
+      held: 300,
+      available: 700,
+      used: 75,
+      unused: 425,
+    };
+    Object.assign(ops.data.pools[0], {
+      base: 3100,
+      assigned: 1000,
+      used: 150,
+      available: 1800,
+      unscoped: 100,
+      plans: [a, { ...a, title: "B", form: "second", held: 0, available: 1000 }],
+    });
+    const t = show(<TeamWallet {...ops} />, locale);
+    expect(screen.getAllByRole("definition", { name: t("teamTotal") })).toHaveLength(1);
+    expect(screen.getByRole("definition", { name: t("teamTotal") })).toHaveTextContent("$3,100");
+    const select = screen.getByRole("combobox", { name: t("selectTeam") });
+    await userEvent.selectOptions(select, "team");
+    expect(
+      ["teamTotal", "issued", "available", "spent"].map(
+        (key) => screen.getByRole("definition", { name: t(key) }).textContent,
+      ),
+    ).toEqual(["$3,100", "$1,000", "$1,800", "$150"]);
+    expect(screen.getByText("$300", { selector: "dd span" })).toBeVisible();
+    expect(screen.getAllByText(t("planTotal"))).toHaveLength(2);
+    await userEvent.selectOptions(select, "ops");
+    expect(screen.getByRole("definition", { name: t("teamTotal") })).toHaveTextContent("$0");
+    expect(screen.queryByText(t("onHold"))).not.toBeInTheDocument();
+    expect(ops.send).not.toHaveBeenCalled();
+  },
+);
+
+/** 模拟发放专员没有团队查账权限，验证仅保留可分配金额，不能从总额或方案明细获取其他数据。内存挂载后统一卸载。 */
+it("never shows team totals for allocation-only access", () => {
+  const ops = fixture();
+  ops.wallet.admin = ops.wallet.system = false;
+  ops.org.permissions = ["pool.allocate"];
+  ops.org.grants = [{ action: "pool.allocate", team_ids: ["team"] }];
+  ops.data.pools = ops.data.pools.slice(0, 1);
+  const t = show(<TeamWallet {...ops} />);
+  expect(screen.getByText("$20")).toBeVisible();
+  expect(screen.queryByText(t("teamTotal"))).not.toBeInTheDocument();
+  expect(screen.queryByText("$100")).not.toBeInTheDocument();
+  expect(screen.queryByText(t("spent"))).not.toBeInTheDocument();
+});
+
 /** 对照新旧发放记录。管理员选择全部团队时只展示归属明确的记录，历史组织入账在源数据中仍保留。统一卸载。 */
 it("limits all-team history to team-owned issues without mutating old records", async () => {
   const ops = fixture();
