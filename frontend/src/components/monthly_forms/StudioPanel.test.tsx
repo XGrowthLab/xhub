@@ -1448,3 +1448,45 @@ it("keeps draft partial amounts out of final platform decisions", async () => {
   expect(screen.getByRole("button", { name: s("override") })).toBeVisible();
   expect(api.operate).not.toHaveBeenCalled();
 });
+
+/** 平台管理员在混合列表查看在审改选单。双语核对筛选、会签人数与特批快照，
+ * 取消后恢复历史且不提交任何操作。每例由公共钩子销毁查询缓存和界面。 */
+it.each(["zh-CN", "en"] as const)("filters pending changes and previews their override in %s", async (locale) => {
+  const pending = {
+    ...ticket,
+    kind: "change",
+    can_vote: false,
+    can_override: true,
+    before_plan: "Gateway B",
+    after_plan: "Gateway C",
+    payload: {
+      ...ticket.payload,
+      title: "AI tools",
+      monthly: true,
+      delta: -500,
+      accepted: -500,
+      steps: [{ ...ticket.payload.steps![0], mode: "all" as const, reviewers: ["Lee", "Jo"] }],
+    },
+  };
+  const history = {
+    ...ticket,
+    id: "old",
+    can_vote: false,
+    state: "transferred",
+    payload: { ...ticket.payload, applicant: "Previous member" },
+  };
+  const s = mountTask("approvals", { tickets: [history, pending] }, locale);
+  fireEvent.click(await screen.findByRole("button", { name: s("total") }));
+  const filter = screen.getByLabelText(s("allPending"));
+  expect(screen.getByText(/Previous member/)).toBeInTheDocument();
+  fireEvent.click(filter);
+  expect(screen.queryByText(/Previous member/)).not.toBeInTheDocument();
+  expect(screen.getByText(s("votedCount", { n: 0, total: 2 }))).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: s("override") }));
+  const dialog = within(await screen.findByRole("dialog", { name: s("override") }));
+  expect(dialog.getByText("Gateway B → Gateway C")).toBeVisible();
+  fireEvent.click(dialog.getByRole("button", { name: s("credits.cancel") }));
+  fireEvent.click(filter);
+  expect(screen.getByText(/Previous member/)).toBeInTheDocument();
+  expect(api.operate).not.toHaveBeenCalled();
+});

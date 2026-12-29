@@ -413,3 +413,51 @@ it("guides direct setup in the order needed and only asks for review after savin
   expect(api.saveForm.mock.calls[0][1]).toMatchObject({ plan_id: "gateway", team_ids: ["dev"] });
   expect(api.operate).not.toHaveBeenCalled();
 });
+
+/** 月度组织复用方案后，从整月改为自定义区间。验证错误时间不可提交、开关互不干扰，
+ * 关闭改选后不提交曾填过的截止时间。接口使用内存替身，公共钩子清理对话框及缓存。 */
+it("saves custom dates in Beijing time without a disabled change cutoff", async () => {
+  const saved = editor({ organization: { ...org, monthly_credits: true } });
+  await screen.findByLabelText(label("useBundle"));
+  select("useBundle", "preset");
+  const save = screen.getByRole("button", { name: translate("en", "monthlyForms.saveDraft") });
+  const change = screen.getByRole("switch", { name: label("credits.allowChange") });
+  const zero = screen.getByRole("switch", { name: label("credits.allowZero") });
+  expect(change).not.toBeChecked();
+  expect(zero).not.toBeChecked();
+  fireEvent.change(screen.getByLabelText(translate("en", "monthlyForms.closesAt")), {
+    target: { value: "2090-01-20T18:00" },
+  });
+  select("credits.month", "2089-12");
+  expect(save).toBeDisabled();
+  select("credits.month", "2090-02");
+  expect(save).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: label("credits.customDates") }));
+  expect((screen.getByLabelText(label("credits.dateIssue")) as HTMLInputElement).value).toMatch(/^2090-02-01T00:00/);
+  select("credits.dateIssue", "2090-02-05T09:00");
+  select("credits.dateEnd", "2090-02-05T09:00");
+  expect(screen.getAllByText(label("credits.dateError")).length).toBeGreaterThan(0);
+  expect(save).toBeDisabled();
+  select("credits.dateEnd", "2090-03-11T18:00");
+  fireEvent.click(change);
+  select("credits.stopChange", "2090-02-05T09:00");
+  expect(save).toBeDisabled();
+  select("credits.stopChange", "2090-02-06T18:00");
+  expect(save).toBeEnabled();
+  fireEvent.click(zero);
+  fireEvent.click(change);
+  expect(zero).toBeChecked();
+  expect(screen.queryByLabelText(label("credits.stopChange"))).not.toBeInTheDocument();
+  fireEvent.click(save);
+  await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
+  const payload = api.saveForm.mock.calls[0][1];
+  expect(payload).toMatchObject({
+    quota_month: "2090-02",
+    custom_window: true,
+    allow_change: false,
+    allow_zero_increase: true,
+  });
+  expect(payload.draft_until).toBeUndefined();
+  expect(Date.parse(payload.period_start)).toBe(Date.parse("2090-02-05T01:00Z"));
+  expect(Date.parse(payload.period_end)).toBe(Date.parse("2090-03-11T10:00Z"));
+});
