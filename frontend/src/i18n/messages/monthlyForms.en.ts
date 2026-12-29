@@ -185,6 +185,7 @@ export const monthlyFormsEn = {
   roleName: "Role name",
   roleScope: "Scope for {action}",
   permissions: "Allowed actions",
+  roleSearchHint: "Role, member, team or action",
   searchRoles: "Search roles, people, teams or permissions",
   roleNoMatch: "No matching roles",
   roleHint: "Each action has its own team scope. These roles do not grant platform, model, key or conversation access.",

@@ -23,7 +23,7 @@ import { copyBundle, DraftFlows, PeoplePresets, draftApprovals } from "./DraftTe
 import { PlanResources } from "./PlanResources";
 import { DraftPeriod, DraftGroup } from "./DraftPeriod";
 import { GrantTiming, GrantSwitches, type GrantDates, type GrantRules } from "./PlanTerms";
-import { customGrantWindow } from "./planScope";
+import { customGrantWindow, initialCustomDates } from "./planScope";
 import { grantWindow, surveyOptions } from "./credit";
 import {
   currentFlows,
@@ -190,16 +190,9 @@ export default function MonthlyFormEditor({
   const period = canUsePeriod ? windowForDraft : undefined;
   /** 额度生效区间变更时接收日期草稿，仅首次选择自定义区间时从月份预填。更新编辑器、清除旧错误，无返回值，不提交。 */
   function chooseDates(next: GrantDates) {
-    // 只在首次切换至自定义时带入现有时间，之后保留手工改动。
-    if (next.custom && !next.start && !next.end) {
-      const preset = grantWindow(selectedMonth || draft.closes_at.slice(0, 7), currentMonth, draft.closes_at);
-      if (preset)
-        next = {
-          ...next,
-          start: wallInput(preset.next, draft.timezone),
-          end: wallInput(preset.end, draft.timezone),
-        };
-    }
+    // 清空两个日期时不重新填值。显式按月选择才沿用月末到期，单独选日期必须自己确认结束时间。
+    if (!dates.custom && next.custom && !next.start && !next.end)
+      next = { ...next, ...initialCustomDates(selectedMonth, currentMonth, draft.closes_at) };
     setDates(next);
     setInvalid("");
   }

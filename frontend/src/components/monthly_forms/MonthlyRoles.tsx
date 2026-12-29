@@ -250,7 +250,7 @@ export default function MonthlyRoles({
           <Input
             type="search"
             aria-label={t("monthlyForms.searchRoles")}
-            placeholder={t("monthlyForms.searchRoles")}
+            placeholder={t("monthlyForms.roleSearchHint")}
             value={keyword}
             onChange={(e) => findRole(e.target.value)}
             className="h-9 bg-card pl-9"
@@ -286,7 +286,7 @@ export default function MonthlyRoles({
             >
               <div className="flex items-start justify-between gap-3">
                 <h3 className="flex min-w-0 flex-wrap items-center gap-2 font-semibold">
-                  <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
+                  <span className="hidden size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary sm:grid">
                     <ShieldCheck aria-hidden className="size-4" />
                   </span>
                   <span className="min-w-0 break-words [overflow-wrap:anywhere]">{role.name}</span>

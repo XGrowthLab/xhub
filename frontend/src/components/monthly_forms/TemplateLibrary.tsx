@@ -38,7 +38,8 @@ function blankStep(): Step {
 function blankOption(id: string): MonthlyOption {
   return { id, label: "", amount_usd: null };
 }
-/** 复选成员。按组织授权上下文渲染姓名，按编号保存，重名时通过邮箱区分。 */
+/** 审批节点选择器。通过 org、label 和已勾选的 ids 渲染授权范围内的人员，选择变化交给 select。
+ * 仅在本地筛选姓名、团队、邮箱和编号，长邮箱可换行核对。列表为空时不自动选择或修改模板。 */
 function People({
   org,
   ids,
@@ -65,7 +66,7 @@ function People({
         value={query}
         onChange={(e) => setQuery(e.target.value)}
       />
-      <div className="grid max-h-36 gap-1 overflow-auto">
+      <div className="grid min-w-0 grid-cols-1 max-h-44 gap-1 overflow-y-auto">
         {org.members
           ?.filter((m) =>
             (m.name + " " + m.email + " " + m.id + " " + (org.teams.find((t) => t.id === m.team_id)?.name ?? ""))
@@ -73,17 +74,17 @@ function People({
               .includes(query.trim().toLowerCase()),
           )
           .map((m) => (
-            <label key={m.id} className="flex items-center gap-2 rounded-md px-1 py-1.5 hover:bg-muted">
+            <label key={m.id} className="flex min-w-0 items-center gap-2 rounded-md px-1 py-1.5 hover:bg-muted">
               <input
                 type="checkbox"
                 checked={ids.includes(m.id)}
                 onChange={(e) => select(e.target.checked ? [...ids, m.id] : ids.filter((id) => id !== m.id))}
               />
-              <span className="grid min-w-0 flex-1 break-words">
+              <span className="grid min-w-0 flex-1 grid-cols-1 [overflow-wrap:anywhere]">
                 {m.name}{" "}
-                <small className="flex flex-wrap gap-x-2 text-muted-foreground" title={m.email}>
+                <small className="flex min-w-0 flex-wrap gap-x-2 text-muted-foreground" title={m.email}>
                   <span>{org.teams.find((t) => t.id === m.team_id)?.name}</span>
-                  <span className="truncate">{m.email}</span>
+                  <span className="min-w-0 [overflow-wrap:anywhere]">{m.email}</span>
                 </small>
               </span>
             </label>
@@ -151,17 +152,19 @@ function StepEditor({
     </>
   );
 }
-/** 在当前有权查看的模板中按名称、节点或选项查找，每页展示四个版本。过滤或刷新后将页码限制在有效范围内，不修改源数组。 */
-export function libraryPage(list: Template[], term: string, page: number) {
+/** 模板管理按名称、节点和选项查找。输入可见模板、关键词、从零计的页码与模板类型。
+ * 审批每页六个、宽屏排成两行三列，带金额表的选项组仍每页四个。返回有效页和总页数，空结果及过界页码均可安全显示，不改动输入。 */
+export function libraryPage(list: Template[], term: string, page: number, kind: "flow" | "plan" = "plan") {
+  const size = kind === "flow" ? 6 : 4;
   const query = term.trim().toLowerCase();
   const matches = list.filter((t) =>
     [t.name, ...(t.spec.steps ?? []).map((n) => n.name), ...(t.spec.options ?? []).map((o) => o.label)].some((text) =>
       text.toLowerCase().includes(query),
     ),
   );
-  const count = Math.max(1, Math.ceil(matches.length / 4));
+  const count = Math.max(1, Math.ceil(matches.length / size));
   const current = Number.isInteger(page) ? Math.max(0, Math.min(page, count - 1)) : 0;
-  return { items: matches.slice(current * 4, current * 4 + 4), count, current };
+  return { items: matches.slice(current * size, (current + 1) * size), count, current };
 }
 
 /** 管理选项时并排核对个人额度与团队额外可分配额度，历史不足额的组仍标明原计入额。spec 是当前组的只读快照。
@@ -215,7 +218,8 @@ function OptionAmounts({ spec }: { spec: Template["spec"] }) {
   );
 }
 
-/** 通过当前组织和已授权名单编辑选项或审批流程，提交失败保留输入。变更不改动既有方案和已提交的申请。 */
+/** 方案及权限页根据组织、可见数据、表单和模板类型渲染列表与编辑器，按查询结果和容器宽度自动排列。
+ * 初次只读，确认后用 send 保存或删除对应类型的模板，提交失败保留输入。变更不改动既有方案和已提交的申请。 */
 export function TemplateLibrary({
   org,
   data,
@@ -235,7 +239,7 @@ export function TemplateLibrary({
   );
   const [term, search] = useState(""),
     [page, move] = useState(0);
-  const slice = libraryPage(list, term, page);
+  const slice = libraryPage(list, term, page, kind);
   const [editing, edit] = useState(false),
     [base, pick] = useState<Template>(),
     [name, rename] = useState("");
@@ -368,7 +372,14 @@ export function TemplateLibrary({
               {translate("emptySearch")}
             </p>
           )}
-          <div className="grid items-start gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,21rem),1fr))]">
+          <div
+            data-size={slice.items.length}
+            className={
+              plan
+                ? "grid items-start gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,21rem),1fr))]"
+                : "monthly-flow-list grid min-w-0 gap-3"
+            }
+          >
             {slice.items.map((t) => (
               <div key={t.id} className="monthly-card min-w-0 rounded-xl border bg-background p-3.5">
                 <div className="flex flex-wrap items-center gap-2">

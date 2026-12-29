@@ -46,6 +46,22 @@ module.exports = async function monthlyPlanScope(env) {
     name: "工具使用选项",
     spec: { options: choices.dev, default: "B" },
   });
+  // 另建两份未关联的审批模板，使五张卡片复现同一页内单步与多步骤混排，不能改变当前关联。
+  for (const count of [2, 3]) {
+    await act("admin", "template", {
+      kind: "flow",
+      name: count === 2 ? "双人分步复核" : "分级审批",
+      spec: {
+        steps: ["主管初审", "经理复核", "终审"]
+          .slice(0, count)
+          .map((name, i) => ({
+            name,
+            mode: "single",
+            reviewers: [i === 0 ? ids.lead : i === 1 ? ids.final : ids.late],
+          })),
+      },
+    });
+  }
   const admin = await pageAs("admin", "quota-plans");
   const dev = await pageAs("dev");
   const supervisor = await pageAs("late", teamsPath + teams.dev);
@@ -57,6 +73,10 @@ module.exports = async function monthlyPlanScope(env) {
   const search = admin.getByRole("searchbox", {
     name: "搜索角色、成员、团队或权限",
   });
+  assert.equal(
+    await search.getAttribute("placeholder"),
+    "角色、成员、团队或权限",
+  );
   await search.fill("小王");
   await admin.getByText("人事 · 研发收集", { exact: true }).first().waitFor();
   assert.equal(await admin.getByText("团队负责人", { exact: true }).count(), 0);
@@ -77,9 +97,26 @@ module.exports = async function monthlyPlanScope(env) {
     "应显示当前已生效流程",
   );
   assert.equal(await button(admin, "保存关联").count(), 0);
+  const edits = admin.getByRole("button", { name: "编辑模板", exact: true });
+  assert.equal(await edits.count(), 5, "五个审批模板不必翻页查找");
+  await admin.evaluate(() => document.fonts.ready);
+  const positions = await edits.evaluateAll((buttons) =>
+    buttons.map((b) => Math.round(b.getBoundingClientRect().top)),
+  );
+  assert.equal(positions[0], positions[1], "宽屏前两张审批卡应在同一行");
+  assert(
+    positions[2] > positions[1] &&
+      positions[2] === positions[3] &&
+      positions[3] === positions[4],
+    "后三张审批卡片放在第二行",
+  );
   await shot(admin, "scope-templates");
   await admin.setViewportSize({ width: 390, height: 880 });
   await shot(admin, "scope-templates-mobile");
+  const narrow = await edits.evaluateAll((buttons) =>
+    buttons.map((b) => Math.round(b.getBoundingClientRect().top)),
+  );
+  assert.equal(new Set(narrow).size, 5, "窄屏审批卡应各占一行");
   await admin.emulateMedia({ reducedMotion: "reduce" });
   await button(admin, "角色与授权").click();
   await checkTab(admin, "角色与授权", false);
@@ -90,6 +127,18 @@ module.exports = async function monthlyPlanScope(env) {
   await button(admin.getByRole("dialog"), "取消").click();
   await button(admin, "审批模板").click();
   await button(admin, "新建审批模板").click();
+  const picker = admin.getByRole("group", { name: "审批人", exact: true });
+  await picker
+    .getByRole("checkbox", { name: /budget@v2/ })
+    .waitFor({ state: "attached" });
+  assert(
+    await picker.evaluate((el) =>
+      [el, ...el.querySelectorAll("label,span,small")].every(
+        (node) => !node.clientWidth || node.scrollWidth <= node.clientWidth + 1,
+      ),
+    ),
+    "审批人选择中的长邮箱不能被裁掉",
+  );
   await button(admin, "English").click();
   await admin.getByText("Review path preview", { exact: true }).waitFor();
   await shot(admin, "scope-flow-editor-en");
@@ -116,8 +165,19 @@ module.exports = async function monthlyPlanScope(env) {
       .fill(editorDate(close));
     await button(editor, "自定义日期").click();
     const issue = editor.getByLabel("发放时间", { exact: true });
-    await issue.fill(editorDate(start));
     const expires = editor.getByLabel("到期时间", { exact: true });
+    assert.equal(
+      await issue.inputValue(),
+      editorDate(close),
+      "第一次自定义仅建议在截止时开始",
+    );
+    assert.equal(
+      await expires.inputValue(),
+      "",
+      "没选月份时，不能从填报月自动带出到期日",
+    );
+    assert(await button(editor, "核对并发布").isDisabled());
+    await issue.fill(editorDate(start));
     await expires.fill(editorDate(start));
     await editor
       .getByRole("alert")

@@ -276,7 +276,7 @@ it("keeps reissues and approved increases traceable without double counting", as
   expect(api.operate).not.toHaveBeenCalled();
 });
 
-/** 一个审批人不能完成会签。补全第二人后，验证仅提交审批人及表决方式，不产生审批实例。 */
+/** 以三名带邮箱的审批人为前置条件，筛选空结果和完整邮箱不改变原有勾选。一个人不能会签，补全后只提交指定两人。使用接口替身，收尾钩子回收组件和查询。 */
 it("requires a second signer and saves only the voters", async () => {
   const s = mountTask("flow", {});
   fireEvent.click(await screen.findByRole("button", { name: s("newflow") }));
@@ -286,6 +286,13 @@ it("requires a second signer and saves only the voters", async () => {
   fireEvent.change(screen.getByLabelText(s("mode")), { target: { value: "all" } });
   const group = within(screen.getByRole("group", { name: s("reviewers") }));
   fireEvent.click(group.getByRole("checkbox", { name: /Lee/ }));
+  const search = group.getByRole("searchbox");
+  fireEvent.change(search, { target: { value: "nobody@example.invalid" } });
+  expect(group.queryAllByRole("checkbox")).toHaveLength(0);
+  fireEvent.change(search, { target: { value: "lee@example.invalid" } });
+  expect(group.getByText("Lee@example.invalid")).toBeVisible();
+  expect(group.getByRole("checkbox")).toBeChecked();
+  fireEvent.change(search, { target: { value: "" } });
   expect(save).toBeDisabled();
   fireEvent.click(group.getByRole("checkbox", { name: /Jo/ }));
   expect(save).toBeEnabled();

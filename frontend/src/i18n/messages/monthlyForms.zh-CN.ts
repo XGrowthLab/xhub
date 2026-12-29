@@ -168,6 +168,7 @@ export const monthlyFormsZhCN = {
   roleName: "角色名称",
   roleScope: "{action}的适用范围",
   permissions: "允许的操作",
+  roleSearchHint: "角色、成员、团队或权限",
   searchRoles: "搜索角色、成员、团队或权限",
   roleNoMatch: "找不到匹配的角色",
   roleHint: "每项操作单独设置团队范围。这些角色不会授予平台管理、模型配置、密钥或对话内容权限。",

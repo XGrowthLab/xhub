@@ -1,7 +1,7 @@
 import Decimal from "decimal.js-light";
-import { followingMonth, type Wallet } from "./credit";
+import { followingMonth, grantWindow, type Wallet } from "./credit";
 import type { MonthlyForm } from "./types";
-import { wallISO } from "./zone";
+import { wallInput, wallISO } from "./zone";
 
 /** 服务端按查看权限返回的一次发布、一支团队的金额。available 已扣除暂占，unused 是成员个人尚未消费的部分。 */
 export interface PlanBalance {
@@ -71,6 +71,15 @@ export function additions(wallet: Wallet | undefined, form: string) {
     }
   }
   return { amount, spent };
+}
+
+/** 编辑器第一次切换到自定义日期时，接收已明确选择的月份、当前月份和北京时间截止值。
+ * 已选月份沿用预览区间。未选月份只预填发放时刻，让经办人自行指定到期时间，避免月末误建一分钟方案。
+ * 无效截止值返回空白字段。只返回控件的本地时间，不写入草稿或覆盖已编辑的日期。 */
+export function initialCustomDates(month: string, current: string, closes: string) {
+  const preset = grantWindow(month, current, closes);
+  if (preset) return { start: wallInput(preset.next, "Asia/Shanghai"), end: wallInput(preset.end, "Asia/Shanghai") };
+  return { start: wallISO(closes, "Asia/Shanghai") ? closes : "", end: "" };
 }
 
 /** 通过共用的北京时间转换器验证方案的自定义区间，供草稿校验与写入使用。

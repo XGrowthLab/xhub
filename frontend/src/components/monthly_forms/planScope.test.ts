@@ -5,6 +5,7 @@ import {
   customGrantWindow,
   departmentSources,
   estimateTeams,
+  initialCustomDates,
   nearestExpiry,
   personalSources,
   type TeamPlan,
@@ -54,6 +55,19 @@ const wallet: Wallet = {
   admin: false,
   mine: [line],
 };
+
+/** 用月末最后一分钟验证自定义日期的首次预填，未选月份不猜结束时间，已选月份保留北京时区的边界。
+ * 额外核对缺失截止或月份非法的安全回退，无外部资源，无数据清理。 */
+it("only imports a month end when an administrator chose the month", () => {
+  const close = "2026-12-31T23:59";
+  expect(initialCustomDates("", "2026-12", close)).toEqual({ start: close, end: "" });
+  expect(initialCustomDates("2027-01", "2026-12", close)).toEqual({
+    start: "2027-01-01T00:00:00",
+    end: "2027-02-01T00:00:00",
+  });
+  expect(initialCustomDates("bad", "2026-12", close)).toEqual({ start: close, end: "" });
+  expect(initialCustomDates("2027-01", "2026-12", "bad")).toEqual({ start: "", end: "" });
+});
 
 /** 用跨月收集的时刻验证北京时间转换和空档，截止等于开始合法，结束必须在开始之后。纯函数没有测试数据残留。 */
 it("accepts Beijing custom dates without issuing in the gap", () => {
