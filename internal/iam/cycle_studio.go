@@ -94,22 +94,23 @@ func requestTarget(p CyclePool) poolRequestTarget {
 
 // CycleStudioView 仅含当前用户有权看到的模板、待办、发放记录和当前周期信息。
 type CycleStudioView struct {
-	Wallet       *CreditView         `json:"wallet,omitempty"`
-	CanActivate  bool                `json:"can_activate,omitempty"`
-	Balance      *combinedBalance    `json:"balance,omitempty"`
-	Resources    []TeamModelScope    `json:"resources"`
-	Templates    []CycleTemplate     `json:"templates"`
-	Links        []CycleLink         `json:"links"`
-	Rows         []DispatchRow       `json:"rows"`
-	History      []CycleDispatch     `json:"history"`
-	Tickets      []CycleTicket       `json:"tickets"`
-	PoolRequests []poolRequestTarget `json:"pool_requests,omitempty"`
-	PoolOptions  []CyclePool         `json:"pool_options,omitempty"`
-	Pools        []CyclePool         `json:"pools"`
-	Presets      []CycleWindow       `json:"presets,omitempty"`
-	Windows      []CycleWindow       `json:"windows,omitempty"`
-	Next         *time.Time          `json:"next,omitempty"`
-	End          *time.Time          `json:"end,omitempty"`
+	RequestRoutes requestRoutes       `json:"request_routes"`
+	Wallet        *CreditView         `json:"wallet,omitempty"`
+	CanActivate   bool                `json:"can_activate,omitempty"`
+	Balance       *combinedBalance    `json:"balance,omitempty"`
+	Resources     []TeamModelScope    `json:"resources"`
+	Templates     []CycleTemplate     `json:"templates"`
+	Links         []CycleLink         `json:"links"`
+	Rows          []DispatchRow       `json:"rows"`
+	History       []CycleDispatch     `json:"history"`
+	Tickets       []CycleTicket       `json:"tickets"`
+	PoolRequests  []poolRequestTarget `json:"pool_requests,omitempty"`
+	PoolOptions   []CyclePool         `json:"pool_options,omitempty"`
+	Pools         []CyclePool         `json:"pools"`
+	Presets       []CycleWindow       `json:"presets,omitempty"`
+	Windows       []CycleWindow       `json:"windows,omitempty"`
+	Next          *time.Time          `json:"next,omitempty"`
+	End           *time.Time          `json:"end,omitempty"`
 }
 
 // TeamModelScope 只返回授权团队在管理面配置的公开模型名，不含凭据、端点或调用权。
@@ -172,6 +173,10 @@ func (db *DB) CycleStudio(ctx context.Context, by Actor, org string) (*CycleStud
 		return nil, err
 	}
 	if err = ticketView(s, a, now, v); err != nil {
+		return nil, err
+	}
+	v.RequestRoutes, err = requestRouteView(s, a, v)
+	if err != nil {
 		return nil, err
 	}
 	return v, nil

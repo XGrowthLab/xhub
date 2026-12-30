@@ -91,8 +91,10 @@ function MySubmissions({
     void client.invalidateQueries({ queryKey: ["cycle-studio", token, org.id] });
   }, [refetch, token, org.id, client]);
   const form = detail.data?.form;
-  // 将最近的其他待填任务和当期额度入口放进同一排，避免另列一组重复的跳转按钮。
-  const pending = tasks.open.find((item) => item.id !== selected?.id && item.my_entry?.source === "unfilled");
+  // 旧周期的结转流水不带表单号，按本人实际发放结果补充状态，禁止用预定日期推断已到账。
+  const applied = receipt.isError
+    ? []
+    : receipt.data?.rows?.filter((row) => row.user === user && row.state === "applied").map((row) => row.form);
   const showPicker = forms.length > 1 || (forms.length === 1 && !selected);
   const showLedger = !org.monthly_credits && form?.linked && !detail.isPending && selected?.id === form.id;
   if (list.isError || detail.isError)
@@ -118,8 +120,7 @@ function MySubmissions({
             <SubmissionTasks
               forms={forms}
               selected={selected}
-              pending={pending}
-              period={tasks.period}
+              applied={applied}
               issued={org.monthly_credits && !receipt.isError ? receipt.data?.wallet?.mine : undefined}
               entry={detail.data?.my_entry}
               now={now}

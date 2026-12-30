@@ -620,3 +620,41 @@ func TestMonthlyCreditsSharedAudienceTransfer(t *testing.T) {
 	c.checkPool(c.team, 40, 160, 0)
 	c.checkPool(c.peerTeam, 60, 240, 0)
 }
+
+// TestMonthlyCarriedChange 以旧方案默认 A 发放后切换月度，在私有库验证无审批流拦截、
+// 在途占用、结转改为零和审批后的实际账本。测试复用真实路由，容器数据由夹具回收。
+func TestMonthlyCarriedChange(t *testing.T) {
+	c := &creditFixture{cycleFixture: newCycleFixture(t)}
+	body := manualDraftBody(c.cycleFixture, "2027-02-17T00:00:00Z")
+	c.h.ok("PUT", "/budget-cycles", c.admin, map[string]any{"organization_id": c.org, "enabled": true, "add_window": true, "revision": 0, "manual_start": body["period_start"], "manual_end": body["period_end"], "from_forms": true, "schedule": map[string]any{"day": 0, "hour": 0, "minute": 0, "timezone": "Asia/Shanghai"}, "default_budget": 0, "user_ids": []string{}, "overrides": []any{}})
+	f := c.h.ok("POST", "/monthly-forms", c.admin, body).json()["form"].(map[string]any)
+	id := strField(f, "id")
+	c.h.ok("POST", "/monthly-forms/"+id+"/publish", c.admin, map[string]any{"revision": f["revision"]})
+	c.advance("2027-02-15T00:00:00Z")
+	c.run(c.admin, "enable_monthly", nil)
+	input := map[string]any{"kind": "change", "form": id, "option": "B"}
+	if c.get(c.worker.session)["request_routes"].(map[string]any)["change"] != nil {
+		t.Fatal("无流程时仍显示改选")
+	}
+	monthlyAssertError(t, c.h.do("POST", "/cycle-studio", c.worker.session, c.body("submit", input)), 409, "quota_approval_disabled")
+	approvalGrant(t, c.cycleFixture, "Review", []string{c.finance.id}, []string{c.team}, []string{"quota.review"})
+	c.flow("change", map[string]any{"name": "Review", "mode": "single", "reviewers": []string{c.finance.id}})
+	v := c.get(c.worker.session)
+	if v["request_routes"].(map[string]any)["change"] == nil || len(listField(v, "links")) != 0 {
+		t.Fatal("本人未看到入口或泄露模板关联")
+	}
+	if _, err := c.h.db.ReserveBudget(t.Context(), "carried-hold", "user", c.worker.id, 10, iam.BudgetReservationOptions{CallID: "carried-hold", Snapshot: "synthetic", StartedAt: c.now()}); err != nil {
+		t.Fatal(err)
+	}
+	monthlyAssertError(t, c.h.do("POST", "/cycle-studio", c.worker.session, c.body("preview", input)), 400, "credit_settling")
+	if err := c.h.db.ReleaseBudget(t.Context(), "carried-hold"); err != nil {
+		t.Fatal(err)
+	}
+	c.run(c.worker.session, "preview", input)
+	ticket := c.run(c.worker.session, "submit", input)
+	c.run(c.finance.session, "approve", map[string]any{"id": ticket, "version": 1})
+	if r := c.ticket(c.worker.session, ticket); r["state"] != "applied" || c.wallet(c.worker.session)["available"] != float64(0) {
+		t.Fatalf("旧方案未正确清零 %+v", r)
+	}
+	c.checkPool(c.team, 0, 0, 0)
+}

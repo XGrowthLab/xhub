@@ -412,9 +412,10 @@ async function seed() {
       },
     })
   ).id;
-  for (const kind of automatic
-    ? ["increase", "department", "change"]
-    : ["increase", "department", "archive", "change"])
+  // 定向额度用例先验收无团队流程的入口，再从页面请求前显式绑定。其他夹具仍沿用完整默认关联。
+  const scenario = automatic && process.env.STUDIO_MONTHLY_CREDITS;
+  const triggers = automatic ? ["increase", "department", "change"] : ["increase", "department", "archive", "change"];
+  for (const kind of triggers.filter((kind) => scenario !== "carried" && !(scenario === "scope" && kind === "department")))
     await act("admin", "link", { kind, template: single });
   ok("隔离组织、两团队、最小权限及可复用审批模板");
   return { plans, choices, flow, revoke, single };
@@ -3874,9 +3875,12 @@ async function upgradeSurveyCheck(phase) {
     // 自然月用例沿用同一浏览器、合成账号和测试库保护。只在隔离自动化启动时开放写入，统一收尾。
     if (automatic && process.env.STUDIO_MONTHLY_CREDITS) {
       const seeded = await seed();
-      const checkCredits = process.env.STUDIO_MONTHLY_CREDITS === "scope" ? require("./monthly-plan-scope.cjs") : require("./monthly-credits.cjs");
+      const checkCredits = process.env.STUDIO_MONTHLY_CREDITS === "carried"
+        ? require("./monthly-carried.cjs")
+        : process.env.STUDIO_MONTHLY_CREDITS === "scope" ? require("./monthly-plan-scope.cjs") : require("./monthly-credits.cjs");
       await checkCredits({
         ...seeded,
+        uiPrefix,
         api,
         act,
         view,
@@ -3915,7 +3919,7 @@ async function upgradeSurveyCheck(phase) {
       e.stack
         ?.split("\n")
         .filter(
-          (x) => x.includes("monthly-studio") || x.includes("monthly-credits") || x.includes("monthly-plan-scope"),
+          (x) => x.includes("monthly-studio") || x.includes("monthly-credits") || x.includes("monthly-plan-scope") || x.includes("monthly-carried"),
         )
         .slice(-3),
     );

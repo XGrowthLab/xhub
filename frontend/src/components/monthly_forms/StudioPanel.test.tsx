@@ -829,7 +829,10 @@ it("separates personal preview from a change and blocks a limit below settled us
       { name: "Check", mode: "single", reviewers: 1, approver_names: ["Lee"] },
     ],
   });
-  const s = mountTask("mine", { rows: [current] }, "en", { form: issuedForm, user: "Ada" });
+  const s = mountTask("mine", { rows: [current], request_routes: { personal: false, change: ["f1"] } }, "en", {
+    form: issuedForm,
+    user: "Ada",
+  });
   fireEvent.click(await screen.findByText(s("newRequest")));
   const target = screen.getByLabelText(s("target"));
   const preview = screen.getByRole("button", { name: s("flowPreview") });
@@ -903,7 +906,11 @@ it("separates personal preview from a change and blocks a limit below settled us
 it("keeps the scoped increase available after a successful change and sends only the increment", async () => {
   const s = mountTask(
     "mine",
-    { rows: [current], tickets: [{ ...ticket, mine: true, kind: "change", state: "applied" }] },
+    {
+      rows: [current],
+      request_routes: { personal: false, change: ["f1"], increase: ["f1"] },
+      tickets: [{ ...ticket, mine: true, kind: "change", state: "applied" }],
+    },
     "zh-CN",
     {
       form: issuedForm,
@@ -931,6 +938,7 @@ it.each(["pending", "deadline"] as const)("hides duplicate change actions at the
   const s = mountTask(
     "mine",
     {
+      request_routes: { personal: false, change: ["f1"] },
       rows: [{ ...current, amount: waiting ? 0 : 500 }],
       tickets: waiting ? [{ ...ticket, mine: true, kind: "change" }] : [],
     },
@@ -941,8 +949,13 @@ it.each(["pending", "deadline"] as const)("hides duplicate change actions at the
       org: { ...org, grants: [{ action: "quota.request", team_ids: [waiting ? "dev" : "ops"] }] },
     },
   );
-  fireEvent.click(await screen.findByText(s("newRequest")));
-  expect(screen.getByText(s(waiting ? "hasPending" : "ended"))).toBeInTheDocument();
+  if (waiting) {
+    fireEvent.click(await screen.findByText(s("newRequest")));
+    expect(screen.getByText(s("hasPending"))).toBeInTheDocument();
+  } else {
+    await screen.findByText(s("result"));
+    expect(screen.queryByText(s("newRequest"))).not.toBeInTheDocument();
+  }
   expect(screen.queryByRole("button", { name: s("submit") })).not.toBeInTheDocument();
   expect(screen.queryByRole("option", { name: s("increase") })).not.toBeInTheDocument();
   expect(api.operate).not.toHaveBeenCalled();
@@ -1324,6 +1337,7 @@ it("offers increases without querying team balances or trends", async () => {
   const s = mountTask(
     "pools",
     {
+      request_routes: { personal: false, department: ["dev", "ops"] },
       pool_requests: [
         { team: "dev", name: "Engineering", request_block: "" },
         { team: "ops", name: "Operations", request_block: "inactive" },
@@ -1499,5 +1513,43 @@ it.each(["zh-CN", "en"] as const)("filters pending changes and previews their ov
   fireEvent.click(dialog.getByRole("button", { name: s("credits.cancel") }));
   fireEvent.click(filter);
   expect(screen.getByText(/Previous member/)).toBeInTheDocument();
+  expect(api.operate).not.toHaveBeenCalled();
+});
+
+/** 复现旧表只有个人结转、未消费时按 $0 改选。无匹配流程时不展示入口；有流程时检查零额度预览可用。
+ * 仅使用临时查询缓存，不提交审批。每例由公共钩子销毁页面与缓存。 */
+it.each([false, true])("checks the carried form against actual credit and matched route (%s)", async (enabled) => {
+  const s = mountTask(
+    "mine",
+    {
+      rows: [{ ...current, amount: 1000, option: "A", own: { total: 1000, spend: 0 } }],
+      wallet: {
+        month: "2026-12",
+        team: "dev",
+        requestable: 0,
+        available: 1000,
+        spent: 0,
+        admin: false,
+        system: false,
+        ends: end,
+        mine: [],
+      },
+      request_routes: { personal: false, change: [enabled ? "f1" : "other"] },
+    },
+    "zh-CN",
+    {
+      user: "Ada",
+      form: { ...issuedForm, options: issuedForm.options.map((o) => ({ ...o, pool_usd: o.id === "C" ? 0 : 1500 })) },
+    },
+  );
+  await screen.findByText(issuedForm.title);
+  if (!enabled) {
+    expect(screen.queryByText(s("credits.confirmChange"))).not.toBeInTheDocument();
+    return;
+  }
+  fireEvent.click(screen.getByText(s("credits.confirmChange")));
+  fireEvent.click(screen.getByRole("radio", { name: /No gateway/ }));
+  expect(screen.getByRole("button", { name: s("flowPreview") })).toBeEnabled();
+  expect(screen.queryByText(/还差/)).not.toBeInTheDocument();
   expect(api.operate).not.toHaveBeenCalled();
 });

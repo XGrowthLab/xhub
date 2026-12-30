@@ -308,6 +308,10 @@ func newCycleTicket(s *xorm.Session, a *monthlyAccess, in StudioCommand, now tim
 				if e = checkCreditChange(s, p, orig, target, pool, now); e != nil {
 					return nil, e
 				}
+			} else if a.Monthly {
+				if e := checkCarriedChange(s, p, orig, target, now); e != nil {
+					return nil, e
+				}
 			} else if p.Spend > b.Old+b.Delta+1e-9 {
 				return nil, monthlyError("budget_cycle_allocation", "amount")
 			}
@@ -456,13 +460,18 @@ func applyTicket(s *xorm.Session, by Actor, t *CycleTicket, now time.Time) error
 			}
 			return applyCreditChange(s, by, t, p, orig, target, pool, now)
 		}
-		if pool.Mode != "fixed" && pool.Mode != "cumulative" && orig.PoolUSD != nil && target.PoolUSD != nil {
+		if pool.Mode == "monthly" {
+			// 迁移期次只按实际个人余额入账，变更时团队与个人同步等额调整，不动用其他方案。
+			if err = checkCarriedChange(s, p, orig, target, now); err != nil {
+				return err
+			}
+		} else if pool.Mode != "fixed" && pool.Mode != "cumulative" && orig.PoolUSD != nil && target.PoolUSD != nil {
 			poolDelta = *target.PoolUSD - *orig.PoolUSD
 		}
 	} else if !applicant.allows("quota.request", t.Team) {
 		return monthlyError("monthly_forbidden", "quota.request")
 	}
-	if pool.Mode != "cumulative" && orig.PoolUSD != nil && pool.Available+poolDelta+1e-9 < b.Accepted {
+	if !(change && pool.Mode == "monthly") && pool.Mode != "cumulative" && orig.PoolUSD != nil && pool.Available+poolDelta+1e-9 < b.Accepted {
 		return monthlyError("budget_cycle_allocation", "pool")
 	}
 	if p.BaseBudget+p.Adjustment+b.Accepted+1e-9 < p.Spend {

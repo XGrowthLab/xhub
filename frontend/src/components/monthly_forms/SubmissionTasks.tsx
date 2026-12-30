@@ -15,54 +15,33 @@ import type { MonthlyEntry, MonthlyForm } from "./types";
 interface SubmissionTasksProps {
   forms: MonthlyForm[];
   selected?: MonthlyForm;
-  pending?: MonthlyForm;
-  period?: MonthlyForm;
+  applied?: string[];
   entry?: MonthlyEntry | null;
   issued?: CreditLine[];
   now: number;
   choose: (id: string) => void;
 }
 
-/** 为「我的填报」选出直接可点的任务。参数为本人列表及当前、最近待填、已生效方案。
- * 按列表顺序返回最多三项，不改原数组。优先保证上述入口可见，其余位置先给待填任务。
- * 只保留列表中的记录，失效的书签和已撤权的任务不能被插入。 */
-export function visibleTasks({
-  forms,
-  selected,
-  pending,
-  period,
-  now,
-}: Pick<SubmissionTasksProps, "forms" | "selected" | "pending" | "period" | "now">) {
-  if (forms.length <= 3) return forms;
-  const ids = new Set(forms.map((item) => item.id));
-  const shown = new Set<string>();
-  for (const task of [selected, pending, period]) {
-    if (task && ids.has(task.id)) shown.add(task.id);
-  }
-  for (const item of forms) {
-    if (shown.size === 3) break;
-    if (monthlyFormState(item, now) === "open" && item.my_entry?.source === "unfilled") shown.add(item.id);
-  }
-  for (const item of forms) {
-    if (shown.size === 3) break;
-    shown.add(item.id);
-  }
-  return forms.filter((item) => shown.has(item.id));
+/** 为唯一的任务列表分组。有效期内的额度始终留在当前任务，已结束问卷和已过期额度归入历史。
+ * 根据表单状态和当前时间判断，不使用填报截止时间推断发放是否到期，不修改原列表。 */
+export function isPastTask(item: MonthlyForm, now: number) {
+  return !!item.voided || (item.linked ? Date.parse(item.period_end) <= now : monthlyFormState(item, now) === "closed");
 }
 
 /** 个人页的任务切换区。接收有权查阅的表单、当前详情答卷、时间和定位回调。
  * 标题与进度分开展示；切换只通知父组件定位，不写入答卷。单份有效任务由父组件直接展示。
- * 超过三份时提供完整的原生列表，保留键盘检索、历史记录与月份。 */
+ * 超过三份时用单一分组列表替代并列按钮，保留键盘检索、当前选项与月份。 */
 export function SubmissionTasks(props: SubmissionTasksProps) {
-  const { forms, selected, period, entry, now, choose } = props;
+  const { forms, selected, entry, now, choose } = props;
   const t = useT();
-  const visible = visibleTasks(props);
-  const overflow = forms.length > visible.length;
+
   const active = new Set(
     props.issued
       ?.filter((line) => line.form && line.kind === "plan" && line.state === "applied" && Date.parse(line.ends) > now)
       .map((line) => line.form),
   );
+
+  for (const id of props.applied ?? []) active.add(id);
 
   /** 按本人真实答卷生成标题、状态和可访问名称。刷新详情早于列表时优先采用同一表单的详情；
    * 尚未保存的默认项不计作已填写，已截止状态也不能说明额度已到账。 */
@@ -72,14 +51,13 @@ export function SubmissionTasks(props: SubmissionTasksProps) {
     const source = current && entry?.form_id === item.id ? entry.source : item.my_entry?.source;
     const purpose = t(item.linked ? "monthlyForms.studio.creditPlan" : "monthlyForms.studio.surveyOnly");
     const title = item.studio ? planTitleText(item.title, purpose) : item.title;
+    const live = item.linked && !item.voided && active.has(item.id) && Date.parse(item.period_end) > now;
     let status = t(submissionStatusKey(state, source));
-    if (item.plan_scoped && !item.voided) {
+    if (item.linked && !item.voided) {
       if (Date.parse(item.period_end) <= now) status = t("monthlyForms.studio.credits.expired");
-      else if (active.has(item.id)) status = t("monthlyForms.studio.credits.taskLive");
+      else if (live) status = t("monthlyForms.studio.credits.taskLive");
       else if (state === "closed" && item.automatic && Date.parse(item.period_start) > now)
         status = t("monthlyForms.studio.credits.taskWaiting");
-    } else if (!item.plan_scoped && item.id === period?.id && !current) {
-      status = t("monthlyForms.studio.currentAction");
     }
     const month = item.custom_window
       ? wallInput(item.period_start, "Asia/Shanghai").slice(0, 10)
@@ -92,8 +70,44 @@ export function SubmissionTasks(props: SubmissionTasksProps) {
       month,
       status,
       todo: state === "open" && source === "unfilled",
-      done: (state === "open" && source === "self") || !!(item.plan_scoped && active.has(item.id)),
+      done: (state === "open" && source === "self") || live,
     };
+  }
+
+  if (forms.length > 3) {
+    return (
+      <nav aria-label={t("monthlyForms.studio.selectForm")} className="min-w-0 flex-1">
+        <MonthlySelect
+          aria-label={t("monthlyForms.studio.selectForm")}
+          className="h-11 rounded-xl"
+          value={selected?.id ?? ""}
+          onChange={(event) => choose(event.target.value)}
+        >
+          {!selected && (
+            <option value="" disabled>
+              {t("monthlyForms.studio.selectForm")}
+            </option>
+          )}
+          {[false, true].map((past) => {
+            const tasks = forms.filter((item) => isPastTask(item, now) === past);
+            return tasks.length ? (
+              <optgroup
+                key={String(past)}
+                label={t(past ? "monthlyForms.studio.historyTasks" : "monthlyForms.studio.currentTasks", {
+                  n: tasks.length,
+                })}
+              >
+                {tasks.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {describe(item).label}
+                  </option>
+                ))}
+              </optgroup>
+            ) : null;
+          })}
+        </MonthlySelect>
+      </nav>
+    );
   }
 
   return (
@@ -101,10 +115,10 @@ export function SubmissionTasks(props: SubmissionTasksProps) {
       <div
         className={cn(
           "grid min-w-0 grid-cols-1 gap-1 rounded-2xl border bg-card p-1.5 shadow-sm",
-          visible.length === 2 ? "@lg:flex" : "@3xl:flex",
+          forms.length === 2 ? "@lg:flex" : "@3xl:flex",
         )}
       >
-        {visible.map((item) => {
+        {forms.map((item) => {
           const { current, title, label, month, status, todo, done } = describe(item);
           const Icon = item.linked ? Wallet : ClipboardList;
           return (
@@ -156,25 +170,6 @@ export function SubmissionTasks(props: SubmissionTasksProps) {
             </button>
           );
         })}
-        {overflow && (
-          <div className="min-w-0 self-center @3xl:px-1">
-            <MonthlySelect
-              aria-label={t("monthlyForms.studio.selectForm")}
-              className="h-10 rounded-lg border-transparent bg-transparent shadow-none hover:bg-muted @3xl:w-36"
-              value=""
-              onChange={(event) => choose(event.target.value)}
-            >
-              <option disabled value="">
-                {t("monthlyForms.studio.allTasks", { n: forms.length })}
-              </option>
-              {forms.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {describe(item).label}
-                </option>
-              ))}
-            </MonthlySelect>
-          </div>
-        )}
       </div>
     </nav>
   );

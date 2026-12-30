@@ -18,7 +18,9 @@ type Props = {
  * 输入为仅含授权数据的实时工作区、可申请团队和打开申请回调。最早到期的多份方案合并提醒，
  * 各方案按总额、分配、可分配、消费列出，展开能核对到期回收和暂占。长清单分段加载，团队切换后由父级重置。 */
 export function TeamPlanBalances({ plans, now, requests, common, onRequest }: Props) {
-  const { s, money, date } = useStudioText();
+  const { s, money: format, date } = useStudioText();
+  // 团队方案金额与总览采用相同的两位小数格式，不修改原始余额。
+  const money = (value: number) => format(value, 2);
   const [limit, setLimit] = useState(6);
   const visible = plans.filter((p) => Date.parse(p.end) > now).sort((a, b) => Date.parse(a.end) - Date.parse(b.end));
   const nearest = nearestExpiry(visible, now);
