@@ -3026,10 +3026,63 @@ async function createOptionsInsidePlan(page) {
   );
 }
 
+/** 在独立验收组织创建两份草稿，用真实管理员页面验证确认、取消、并发编辑冲突、删除后不可访问及同组织其他草稿保留。
+ * 无参数。两份合成问卷由本例清除，失败后随测试库销毁，不使用生产账号和数据。 */
+async function draftRemovalChecks() {
+  const now = Date.now();
+  const body = {
+    studio: true, title: "工具福利意向", timezone: "Asia/Shanghai",
+    month: new Date(now + 86400000 + 28800000).toISOString().slice(0, 7),
+    opens_at: new Date(now - 3600000).toISOString(), closes_at: new Date(now + 3600000).toISOString(),
+    period_start: new Date(now + 86400000).toISOString(),period_end: new Date(now + 172800000).toISOString(),
+    options: [{id:"A",label:"代码助手"},{id:"B",label:"文档整理"}],default_option_id:"A",
+    team_ids:[teams.dev],user_ids:[],revision:0,
+  };
+  const target = (await api("admin","/monthly-forms",{...body,organization_id:org})).form;
+  const other = (await api("admin","/monthly-forms",{...body,organization_id:org,title:"保留的草稿"})).form;
+  const path = "/monthly-forms/" + target.id;
+  const page = await pageAs("admin","quota-plans",1039);
+  const trigger = button(page,"删除草稿「工具福利意向」");
+  await trigger.click();
+  const dialog = page.getByRole("alertdialog");
+  await dialog.getByText("删除草稿「工具福利意向」？",{exact:true}).waitFor();
+  await button(dialog,"取消").click();
+  assert.equal((await api("admin",path)).form.status,"draft");
+  await button(page,"English").click();
+  await button(page,"Delete draft “工具福利意向”").click();
+  const updated = (await api("admin",path,{...body,revision:target.revision,title:"新版本意向"},"PUT")).form;
+  const conflict = page.waitForResponse(r=>new URL(r.url()).pathname.endsWith(path+"/lifecycle"));
+  await button(dialog,"Confirm deletion").click();
+  assert.equal((await conflict).status(),409);
+  await dialog.getByRole("alert").waitFor();
+  assert(await button(dialog,"Confirm deletion").isDisabled());
+  await button(dialog,"Cancel").click();
+  await button(page,"中文").click();
+  await page.reload();
+  await button(page,"删除草稿「新版本意向」").click();
+  await shot(page,"draft-delete-confirm");
+  const result = await write(page,button(dialog,"确认删除"),path+"/lifecycle","delete_draft");
+  assert.equal(result.deleted_id,updated.id);
+  await page.getByText("草稿已删除。",{exact:true}).waitFor();
+  await page.reload();
+  await button(page,"删除草稿「保留的草稿」").waitFor();
+  assert.equal(await page.getByText("新版本意向",{exact:true}).count(),0);
+  assert.equal(await api("admin",path,undefined,"GET",true),404);
+  ok("列表取消不删除，英文旧版本请求返回 409，刷新确认后只删除指定草稿，详情返回 404");
+  await page.getByRole("button",{name: /保留的草稿.*查看草稿/}).click();
+  await button(page,"删除草稿").click();
+  await write(page,button(dialog,"确认删除"),"/monthly-forms/"+other.id+"/lifecycle","delete_draft");
+  await button(page,"新建方案").waitFor();
+  assert.equal((await api("admin","/monthly-forms?organization_id="+org)).forms.length,0);
+  await page.context().close();
+  ok("草稿详情确认后回到列表，表单列表与实际接口一致");
+}
+
 /** 仅在空白验收库执行。管理员在两个语言环境核对手填日期和选项布局，再走员工填写与系统发放。
  * 无参数。失败抛出断言，不模拟网关或审批，浏览器由外层关闭，测试组织随验收库清理。 */
 async function directDateChecks() {
   const { plans } = await seed();
+  await draftRemovalChecks();
   const page = await pageAs("admin", "quota-plans");
   await button(page, "新建方案").waitFor();
   assert.equal(await button(page, "管理周期").count(), 0);

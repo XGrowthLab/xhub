@@ -451,14 +451,28 @@ func MonthlyRoleMembers(g Gate, w http.ResponseWriter, r *http.Request) {
 	util.WriteJSON(w, http.StatusOK, map[string]any{"role": role})
 }
 
-// MonthlyLifecycle 接收带版本与原因的发布状态变更，限定真实会话，返回更新后的表单或稳定业务错误。
+// MonthlyLifecycle 按会话和读取版本处理草稿删除或发布状态变更。删除成功返回编号，其他操作返回更新后的表单，错误返回稳定业务码。
 func MonthlyLifecycle(g Gate, w http.ResponseWriter, r *http.Request) {
 	p, ok := monthlySession(g, w, r)
 	if !ok {
 		return
 	}
-	in, ok := monthlyBody[iam.MonthlyLifecycleInput](w, r, "revision", "action", "reason")
+	in, ok := monthlyBody[iam.MonthlyLifecycleInput](w, r, "revision", "action")
 	if !ok {
+		return
+	}
+	// 删除不要求另填操作说明，审计由后端记录身份、表单和版本；其余动作继续由领域层强制校验原因。
+	if in.Action == "delete_draft" {
+		id := r.PathValue("form_id")
+		if in.DefaultOptionID != "" || in.Reason != "" {
+			monthlyFailure(w, r, &iam.MonthlyError{Code: "monthly_invalid", Field: "body"})
+			return
+		}
+		if err := g.Identity().DeleteMonthlyDraft(r.Context(), actorOf(p), id, in.Revision); err != nil {
+			monthlyFailure(w, r, err)
+			return
+		}
+		util.WriteJSON(w, 200, map[string]any{"deleted_id": id})
 		return
 	}
 	f, err := g.Identity().ChangeMonthlyLifecycle(r.Context(), actorOf(p), r.PathValue("form_id"), in)

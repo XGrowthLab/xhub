@@ -138,6 +138,12 @@ export const monthlyAPI = {
           accessToken,
           body: { ...formInput(body), organization_id: body.organization_id },
         }),
+  /** 管理员从列表或详情确认删除时提交指定编号和原版本。仅返回已删除的编号，失效版本由服务端拒绝。 */
+  deleteDraft: (accessToken: string, id: string, revision: number) =>
+    client.post<{ deleted_id: string }>(`/monthly-forms/${encodeURIComponent(id)}/lifecycle`, {
+      accessToken,
+      body: { action: "delete_draft", revision },
+    }),
   /** 按预览的版本和名单发布草稿，调用者未提供标识时保持历史问卷契约。返回发布快照，名单变化由管理页提示复核。 */
   publish: (accessToken: string, id: string, revision: number, audienceKey?: string) =>
     client.post<{ form: MonthlyForm }>(`/monthly-forms/${encodeURIComponent(id)}/publish`, {

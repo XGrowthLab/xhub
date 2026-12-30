@@ -252,3 +252,13 @@ it("only opts into direct dates on explicit legacy plan bindings", () => {
   expect(formInput({ ...draft, plan_id: "A", quota_month: "2027-01" })).not.toHaveProperty("direct_window");
   expect(formInput({ ...draft, plan_id: "A" })).toMatchObject({ direct_window: true, plan_id: "A", title: form.title });
 });
+
+/** 检查删除只按表单编号和确认时的版本调用状态接口，正文不混入其他草稿字段。模拟请求随测试重置。 */
+it("deletes a draft with the confirmed revision only", async () => {
+  await monthlyAPI.deleteDraft("session", "f/a", 3);
+  expect(lastRequest()).toMatchObject({
+    url: "https://example.test/gw/monthly-forms/f%2Fa/lifecycle",
+    method: "POST",
+    body: { action: "delete_draft", revision: 3 },
+  });
+});

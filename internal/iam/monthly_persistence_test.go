@@ -724,3 +724,57 @@ func TestDirectWindow(t *testing.T) {
 		t.Fatalf("不应写入日期模板，数量 %d，错误 %v", count, err)
 	}
 }
+
+// TestDeleteMonthlyDraft 同时建立两份共用发放时间的草稿，验证普通编辑者不可删除、拒绝陈旧版本、
+// 删除后只清理独占时间和审批关联，保留可复用选项。隔离 schema 随例清理。
+func TestDeleteMonthlyDraft(t *testing.T) {
+	f := newMonthlyFixture(t)
+	ctx := t.Context()
+	in := monthlyTestInput(time.Now().UTC().Truncate(time.Second))
+	in.Studio = true
+	in.Timezone = "Asia/Shanghai"
+	in.TeamIDs = []string{f.team.ID}
+	in.Options[1].AmountUSD = quotaLimit(0)
+	monthlyGrantFixture(t, f, []MonthlyGrant{{Action: "form.write", TeamIDs: in.TeamIDs}})
+	plan, err := f.db.ChangeCycleStudio(ctx, f.admin, StudioCommand{Action: "template", Org: f.org.ID, Receipt: "test-delete-plan", Name: "Allowance", Kind: "plan", Spec: TemplateSpec{Options: in.Options, Default: "gateway"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	flow, err := f.db.ChangeCycleStudio(ctx, f.admin, StudioCommand{Action: "template", Org: f.org.ID, Receipt: "test-delete-flow", Name: "Review", Kind: "flow", Spec: TemplateSpec{Steps: []StudioStep{{Name: "Review", Mode: "single", Lead: true}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Approvals = map[string]DraftApproval{"increase": {Template: flow.ID}}
+	in.DirectWindow = true
+	in.PlanID = plan.ID
+	one, err := f.db.CreateMonthlyForm(ctx, f.admin, f.org.ID, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := f.db.CreateMonthlyForm(ctx, f.admin, f.org.ID, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	monthlyAssertError(t, f.db.DeleteMonthlyDraft(ctx, Actor{ID: f.finance.ID, Kind: "session"}, one.ID, one.Revision), "monthly_forbidden", "")
+	monthlyAssertError(t, f.db.DeleteMonthlyDraft(ctx, f.admin, one.ID, one.Revision-1), "monthly_conflict", "status")
+	for i, form := range []*MonthlyForm{one, two} {
+		if err = f.db.DeleteMonthlyDraft(ctx, f.admin, form.ID, form.Revision); err != nil {
+			t.Fatal(err)
+		}
+		n, err := f.db.Engine.Where("organization_id=?", f.org.ID).Count(new(CycleWindow))
+		if err != nil || n != int64(1-i) {
+			t.Fatalf("删除第 %d 份后剩余执行区间 %d %v", i+1, n, err)
+		}
+		links, err := f.db.Engine.Where("org=? AND template_id=?", f.org.ID, flow.ID).Count(new(CycleLink))
+		if err != nil || links != int64(1-i) {
+			t.Fatalf("删除第 %d 份后剩余审批关联 %d %v", i+1, links, err)
+		}
+		var policy BudgetCyclePolicy
+		if ok, err := f.db.Engine.ID(f.org.ID).Get(&policy); err != nil || !ok || policy.Enabled != (i == 0) {
+			t.Fatalf("调度状态异常 %t %v", policy.Enabled, err)
+		}
+	}
+	if ok, err := f.db.Engine.ID(plan.ID).Exist(new(CycleTemplate)); err != nil || !ok {
+		t.Fatalf("删除草稿误删模板 %v", err)
+	}
+}
