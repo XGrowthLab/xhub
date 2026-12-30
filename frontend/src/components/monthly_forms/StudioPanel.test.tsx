@@ -736,6 +736,38 @@ it("keeps zero gateway amounts, pool contributions and expense descriptions dist
   );
 });
 
+/** 在同一列表中核对选项组的读屏名称、长文案、默认项、零额与缺失值。问卷没有金额列，
+ * 空组不生成空表。只挂载测试快照，结束后自动卸载并清除缓存。 */
+it("separates long option labels, null amounts and zero amounts by named set", async () => {
+  const long = "报销 20 美元/月以内额度，获得公司内部网关统一发放额度 500 美元/月";
+  const options = [
+    { id: "A", label: long, amount_usd: 500, pool_usd: 1500 },
+    { id: "B", label: "个人订阅", amount_usd: 0, pool_usd: 0 },
+    { id: "C", label: "待补充", amount_usd: null },
+  ];
+  const s = mountTask(
+    "plans",
+    {
+      templates: [
+        { id: "p", name: "一月补贴", kind: "plan", version: 1, spec: { options, default: "A" } },
+        { id: "q", name: "Survey", kind: "plan", version: 1, spec: { options: [options[2]] } },
+        { id: "r", name: "Empty", kind: "plan", version: 1, spec: {} },
+      ],
+    },
+    "zh-CN",
+  );
+  const table = within(await screen.findByRole("table", { name: "一月补贴" }));
+  const first = within(table.getByRole("row", { name: /报销 20/ }));
+  expect(first.getByText(long)).toBeVisible();
+  expect(first.getByText(s("def"))).toBeVisible();
+  expect(first.getByRole("cell", { name: "$500" })).toBeVisible();
+  expect(first.getByRole("cell", { name: "$1,000" })).toBeVisible();
+  expect(table.getAllByRole("cell", { name: "$0" })).toHaveLength(2);
+  expect(table.getAllByRole("cell", { name: "—" })).toHaveLength(2);
+  expect(within(screen.getByRole("table", { name: "Survey" })).getAllByRole("columnheader")).toHaveLength(1);
+  expect(screen.queryByRole("table", { name: "Empty" })).not.toBeInTheDocument();
+});
+
 /** 用英文界面编辑旧合计，改个人金额应保留团队差额。取消勾选后界面隐藏差额且请求不携带草稿字段，公共钩子清理。 */
 it("keeps the extra stable while editing and clears it when switched off", async () => {
   const options = [{ id: "A", label: "研发网关", amount_usd: 1000, pool_usd: 1500 }];

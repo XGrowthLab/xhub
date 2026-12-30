@@ -167,9 +167,9 @@ export function libraryPage(list: Template[], term: string, page: number, kind: 
   return { items: matches.slice(current * size, (current + 1) * size), count, current };
 }
 
-/** 管理选项时并排核对个人额度与团队额外可分配额度，历史不足额的组仍标明原计入额。spec 是当前组的只读快照。
- * 未设置团队计入时隐藏整列；金额缺失时不伪装为零，默认项使用单独标签。 */
-function OptionAmounts({ spec }: { spec: Template["spec"] }) {
+/** 管理选项时按选项组名称和只读快照显示金额表。宽屏对齐金额列，窄屏将金额及其标签排在完整选项下方。
+ * 历史不足额的组仍标明原计入额；未设置团队计入时隐藏整列，缺失金额与零值分别显示，不改动原数据。 */
+function OptionAmounts({ name, spec }: Pick<Template, "name" | "spec">) {
   const { s, money } = useStudioText();
   const options = spec.options ?? [];
   const codes = displayChoices(options);
@@ -178,19 +178,19 @@ function OptionAmounts({ spec }: { spec: Template["spec"] }) {
   const team = values.some((n) => n != null);
   if (!options.length) return null;
   return (
-    <table className="w-full table-fixed mt-2 text-sm text-right tabular-nums">
-      <thead className="text-muted-foreground text-xs">
+    <table aria-label={name} className="monthly-option-table mt-3 w-full table-fixed text-right text-sm tabular-nums">
+      <thead className="bg-muted/50 text-xs text-muted-foreground">
         <tr>
-          <th scope="col" className="py-2 text-left w-[46%] font-medium">
+          <th scope="col" className="rounded-l-lg px-2 py-2 text-left font-medium last:rounded-r-lg">
             {s("choiceHeading")}
           </th>
           {amounts && (
-            <th scope="col" className="pl-1 font-medium">
+            <th scope="col" className="w-[14%] px-2 font-medium last:rounded-r-lg">
               {s("optionPersonal")}
             </th>
           )}
           {team && (
-            <th scope="col" className="pl-1 font-medium">
+            <th scope="col" className="w-[18%] rounded-r-lg px-2 font-medium">
               {s(label)}
             </th>
           )}
@@ -198,19 +198,29 @@ function OptionAmounts({ spec }: { spec: Template["spec"] }) {
       </thead>
       <tbody>
         {options.map((o, i) => (
-          <tr key={o.id} className="border-t border-border/60 [overflow-wrap:anywhere]">
-            <th scope="row" className="py-2 text-left">
-              <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+          <tr key={o.id} className="border-b border-border/60 [overflow-wrap:anywhere] last:border-0">
+            <th scope="row" className="px-2 py-3 text-left">
+              <span className="flex items-start gap-2">
                 <ChoiceName choice={codes[i]} />
                 {o.id === spec.default && (
-                  <span className="rounded-md px-1.5 py-0.5 bg-emerald-500/10 text-xs font-medium text-emerald-800 dark:text-emerald-300">
+                  <span className="shrink-0 rounded-md bg-emerald-500/10 px-1.5 py-0.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">
                     {s("def")}
                   </span>
                 )}
               </span>
             </th>
-            {amounts && <td className="pl-1 font-semibold">{o.amount_usd == null ? "—" : money(o.amount_usd)}</td>}
-            {team && <td className="pl-1">{values[i] == null ? "—" : money(values[i])}</td>}
+            {amounts && (
+              <td className="px-2 font-semibold">
+                <span aria-hidden="true">{s("optionPersonal")}</span>
+                {o.amount_usd == null ? "—" : money(o.amount_usd)}
+              </td>
+            )}
+            {team && (
+              <td className="px-2">
+                <span aria-hidden="true">{s(label)}</span>
+                {values[i] == null ? "—" : money(values[i])}
+              </td>
+            )}
           </tr>
         ))}
       </tbody>
@@ -218,7 +228,7 @@ function OptionAmounts({ spec }: { spec: Template["spec"] }) {
   );
 }
 
-/** 方案及权限页根据组织、可见数据、表单和模板类型渲染列表与编辑器，按查询结果和容器宽度自动排列。
+/** 方案及权限页根据组织、可见数据、表单和模板类型渲染列表与编辑器，选项组按行利用完整宽度，审批模板按容器宽度分栏。
  * 初次只读，确认后用 send 保存或删除对应类型的模板，提交失败保留输入。变更不改动既有方案和已提交的申请。 */
 export function TemplateLibrary({
   org,
@@ -374,16 +384,12 @@ export function TemplateLibrary({
           )}
           <div
             data-size={slice.items.length}
-            className={
-              plan
-                ? "grid items-start gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,21rem),1fr))]"
-                : "monthly-flow-list grid min-w-0 gap-3"
-            }
+            className={plan ? "grid min-w-0 grid-cols-1 gap-3" : "monthly-flow-list grid min-w-0 gap-3"}
           >
             {slice.items.map((t) => (
               <div key={t.id} className="monthly-card min-w-0 rounded-xl border bg-background p-3.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <b className="min-w-0 flex-1 basis-20 [overflow-wrap:anywhere]">{t.name}</b>
+                  <b className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${plan ? "basis-52" : "basis-20"}`}>{t.name}</b>
                   <Button size="sm" variant={plan ? "outline" : "ghost"} onClick={() => begin(t)}>
                     {translate(plan ? "editPreset" : "editFlow")}
                   </Button>
@@ -398,7 +404,7 @@ export function TemplateLibrary({
                   )}
                 </div>
                 {plan ? (
-                  <OptionAmounts spec={t.spec} />
+                  <OptionAmounts name={t.name} spec={t.spec} />
                 ) : (
                   <p className={hint}>
                     {t.spec.steps?.map((node, index) => (

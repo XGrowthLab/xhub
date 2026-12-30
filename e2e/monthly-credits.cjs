@@ -26,6 +26,14 @@ module.exports = async function monthlyCredits(env) {
     tokens,
     expectedLocalReply,
   } = env;
+  // 布局专项沿用真实会话与模版读写，独立运行时不需要创建其他申请和发放。
+  if (process.env.STUDIO_MONTHLY_CREDITS === "options") {
+    await act("admin", "enable_monthly", {});
+    const page = await pageAs("admin", "quota-plans");
+    await checkExtraCredits(page, env);
+    await checkOptionLayout(page, env);
+    return;
+  }
   const poolPath = "teams?organization_id=" + org + "&pool=";
   const admin = await pageAs("admin", poolPath + "*");
   const dialog = (page, title) =>
@@ -616,6 +624,64 @@ module.exports = async function monthlyCredits(env) {
   });
 };
 
+/** 用真实选项组验证长文本、默认项与两列金额在桌面及手机上的位置。参数为管理页和隔离验收工具。
+ * 放大、缩小后验证原文与金额，最后移除本例选项组并恢复视口。异常由外层回收浏览器及临时库。 */
+async function checkOptionLayout(admin, { act, button, view, shot, ok }) {
+  const name = "2027 年 1 月全员 AI 工具补贴";
+  const labels = [
+    "获得公司内部网关统一发放 1000 美元/月额度，无额外报销额度",
+    "报销 20 美元/月以内额度，获得公司内部网关统一发放额度 500 美元/月",
+    "报销超出 20 美元/月额度，无公司内部网关统一发放的额度",
+  ];
+  const options = labels.map((label, i) => ({
+    id: "ABC"[i], label, amount_usd: [1000, 500, 0][i], pool_usd: [1500, 1500, 0][i],
+  }));
+  const saved = await act("admin", "template", {
+    name, kind: "plan", spec: { default: "A", options },
+  });
+  const original = admin.viewportSize();
+  await admin.reload();
+  await button(admin, "管理选项").click();
+  const dialog = admin.getByRole("dialog", { name: "管理选项", exact: true });
+  const table = dialog.getByRole("table", { name, exact: true });
+  await table.waitFor();
+  assert((await dialog.getByRole("table").count()) > 1, "需覆盖多组选项");
+  await dialog.getByRole("searchbox").fill("2027");
+  assert.equal(await dialog.getByRole("table").count(), 1);
+  const first = table.getByRole("rowheader").first();
+  const personal = table.getByRole("cell").first();
+  await first.getByText("默认项", { exact: true }).waitFor();
+  for (const text of labels) await table.getByText(text, { exact: true }).waitFor();
+  for (const width of [1280, 390]) {
+    await admin.setViewportSize({ width, height: 950 });
+    await shot(admin, width === 1280 ? "options-desktop" : "options-mobile");
+    const frame = await dialog.boundingBox();
+    const amounts = await table.boundingBox();
+    const choice = await first.boundingBox();
+    const number = await personal.boundingBox();
+    assert(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), "弹窗横向溢出");
+    if (width === 1280) {
+      assert(amounts.width > frame.width * 0.8, "单组选项右侧仍有整列空白");
+      assert(choice.width > amounts.width * 0.55, "长文案没有利用大部分宽度");
+      assert(number.x >= choice.x + choice.width - 1, "桌面金额未分列");
+    } else {
+      assert(number.y >= choice.y + choice.height - 1, "窄屏金额未移到选项下方");
+      assert(await personal.getByText("个人额度", { exact: true }).isVisible());
+    }
+    assert.equal(await table.getByRole("cell", { name: "$0", exact: true }).count(), 2);
+  }
+  await admin.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await admin.setViewportSize(original);
+  const item = (await view()).templates.find((t) => t.id === saved.id);
+  assert.deepEqual(item.spec.options.map((o) => o.label), labels);
+  await act("admin", "remove_template", { kind: "plan", id: item.id, version: item.version });
+  assert(!(await view()).templates.some((t) => t.id === item.id));
+  await admin.reload();
+  await button(admin, "新建方案").waitFor();
+  ok("长文案选项组筛选后铺满弹窗，手机金额下置，默认项和零值保留，删除后接口无残留");
+}
+
 /** 在预算管理中用中英文编辑同一份历史选项组。验证关闭、恢复、零值与错误提示，再通过接口核对合计。
  * 参数为管理员浏览器和隔离验收工具，返回前恢复原有数值供后续实际发布与扣款；失败由外层清理整库。 */
 async function checkExtraCredits(
@@ -787,6 +853,7 @@ async function checkPlans(
   await button(admin, "管理人员").waitFor();
   await button(admin, "管理选项").waitFor();
   await checkExtraCredits(admin, env);
+  await checkOptionLayout(admin, env);
   // 在问卷内创建选项应保留草稿；切换到发放时不得将无金额的问卷当成零额度方案。
   await button(admin, "新建方案").click();
   const modal = admin.getByRole("dialog", { name: "新建方案", exact: true });
