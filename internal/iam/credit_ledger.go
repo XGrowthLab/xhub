@@ -60,6 +60,9 @@ func creditPlanIssue(s *xorm.Session, p BudgetCyclePeriod, aw monthlyAward, now 
 	_, err := s.Insert(&creditIssue{ID: newID(), Org: p.OrganizationID, Team: p.TeamID, Member: p.UserID, Actor: f.AutoPublisher,
 		Kind: "plan", Funding: "new", TeamAmount: amount, Personal: p.BaseBudget, PeriodID: p.ID, FormID: f.ID,
 		State: "applied", Starts: p.StartAt, Ends: p.EndAt, CreatedAt: now})
+	if err == nil && p.BaseBudget > 0 {
+		err = monthlyNotice(s, p.OrganizationID, "issued", f.ID, p.ID, p.UserID)
+	}
 	return err
 }
 
@@ -141,6 +144,9 @@ func saveCreditIssue(s *xorm.Session, issue *creditIssue, now time.Time) error {
 	if _, err := s.Insert(issue); err != nil {
 		return err
 	}
+	if err := directCreditNotice(s, issue); err != nil {
+		return err
+	}
 	return scheduleCredits(s, issue.Org, now)
 }
 
@@ -176,6 +182,9 @@ func activateScheduledCredits(s *xorm.Session, org string, now time.Time, teams 
 			}
 		}
 		if _, err := s.ID(issue.ID).Cols("state", "period_id").Update(&issue); err != nil {
+			return err
+		}
+		if err := directCreditNotice(s, &issue); err != nil {
 			return err
 		}
 	}

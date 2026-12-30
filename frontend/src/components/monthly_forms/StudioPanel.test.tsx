@@ -1585,3 +1585,20 @@ it.each([false, true])("checks the carried form against actual credit and matche
   expect(screen.queryByText(/还差/)).not.toBeInTheDocument();
   expect(api.operate).not.toHaveBeenCalled();
 });
+
+/** 在内存中用六份本人可审批的申请验证每页上限、翻页、切换标签回首页和消息定位，结束由公共钩子清空查询。 */
+it.each(["zh-CN","en"] as const)("paginates scoped approvals and resets on tab changes in %s", async (locale) => {
+  const tickets = Array.from({length:6},(_,i)=>({...ticket,id:String(i),mine:i===0,payload:{...ticket.payload,applicant:"Reviewer "+i}}));
+  const s=mountTask("approvals",{tickets},locale,{requestID:"5"});
+  const next=await screen.findByRole("button",{name:s("nextPage")});
+  expect(screen.getByText("Reviewer 5")).toBeVisible();
+  expect(screen.queryByText("Reviewer 4")).not.toBeInTheDocument();
+  fireEvent.click(next);
+  expect(next).toBeDisabled();
+  expect(screen.getByText("Reviewer 4")).toBeVisible();
+  fireEvent.click(screen.getByRole("button",{name:s("mine")}));
+  expect(screen.getByText("Reviewer 0")).toBeVisible();
+  expect(screen.queryByRole("button",{name:s("nextPage")})).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button",{name:s("vote")}));
+  expect(screen.getByRole("button",{name:s("previousPage")})).toBeDisabled();
+});

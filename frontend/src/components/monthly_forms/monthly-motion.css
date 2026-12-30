@@ -452,3 +452,57 @@
     animation: monthly-soft-entry 180ms ease-out;
   }
 }
+
+/* 任务选择器与正文共用卡片边界，任务多时只在正文显示一次完整标题。 */
+.monthly-task-card > :first-child {
+  padding: 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+.monthly-task-card > section,
+.monthly-task-card > fieldset > section,
+.monthly-task-card nav > .grid {
+  border: 0;
+  box-shadow: none;
+}
+.monthly-task-menu select {
+  color: transparent;
+}
+.monthly-task-menu optgroup {
+  padding: 0.6rem;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 7%, var(--popover));
+}
+.monthly-task-menu .task-history {
+  color: var(--muted-foreground);
+  background: var(--muted);
+}
+.monthly-task-menu option {
+  color: var(--foreground);
+  background: var(--popover);
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+@media (pointer: fine) {
+  @supports (appearance: base-select) and selector(select::picker(select)) {
+    /* 禁止浏览器自动上翻挡住额度卡，空间不足时在选项内滚动。 */
+    .monthly-task-menu .monthly-picker > select::picker(select) {
+      position-area: block-end;
+      position-try-fallbacks: none;
+      max-block-size: min(21rem, 100% - 12px);
+      max-inline-size: none;
+      inline-size: anchor-size(width);
+    }
+    .monthly-task-menu option::before {
+      content: "";
+      width: 0.5rem;
+      height: 0.5rem;
+      flex: none;
+      border-radius: 100%;
+      background: var(--muted-foreground);
+    }
+    .monthly-task-menu .task-todo::before { background: var(--color-amber-500); }
+    .monthly-task-menu .task-done::before { background: var(--color-emerald-500); }
+  }
+}

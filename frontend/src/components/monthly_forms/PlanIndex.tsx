@@ -77,7 +77,18 @@ export function PlanIndex({
   const [term, find] = useState(""),
     [filter, change] = useState(""),
     [limit, more] = useState(10);
-  const visible = visiblePlans(forms, org, now, { term, filter });
+  const [expanded, expand] = useState(false);
+  const matching = visiblePlans(forms, org, now, { term, filter });
+  // 已截止但仍在发放期的方案必须保留。主动检索或筛选时直接返回包含历史的完整结果。
+  const current =
+    filter || term.trim()
+      ? matching
+      : matching.filter((form) => {
+          const state = monthlyFormState(form, now);
+          return state !== "voided" && (state !== "closed" || (form.linked && Date.parse(form.period_end) > now));
+        });
+  const past = matching.length - current.length;
+  const visible = expanded ? matching : current;
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -147,7 +158,22 @@ export function PlanIndex({
             />
           </div>
         </div>
-        {!visible.length ? (
+        {past > 0 && (
+          <div className="flex justify-end border-b bg-muted/20 px-4 py-1">
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-expanded={expanded}
+              onClick={() => {
+                expand(!expanded);
+                more(10);
+              }}
+            >
+              {expanded ? s("hideOlderPlans") : s("olderPlans", { n: past })}
+            </Button>
+          </div>
+        )}
+        {!visible.length && !past ? (
           <MonthlyEmptyState
             embedded
             icon={ClipboardList}

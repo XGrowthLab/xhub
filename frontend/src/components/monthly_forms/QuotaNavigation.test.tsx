@@ -474,6 +474,8 @@ it.each(["zh-CN", "en"] as const)("labels existing manual plans separately in th
   const legacy = locale === "en" ? /manual confirmation/ : /人工确认发放/;
   expect(screen.getByRole("button", { name: /Alpha/ })).toHaveTextContent(automatic);
   expect(screen.getByRole("button", { name: /Beta/ })).toHaveTextContent(legacy);
+  expect(screen.queryByRole("button", { name: /Delta/ })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: locale === "en" ? /Show past plans/ : /查看历史方案/ }));
   for (const label of [/Gamma/, /Delta/]) {
     expect(screen.getByRole("button", { name: label })).not.toHaveTextContent(automatic);
     expect(screen.getByRole("button", { name: label })).not.toHaveTextContent(legacy);

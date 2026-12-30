@@ -219,7 +219,7 @@ const quotaNotificationRecipient = `EXISTS (
 const visibleNotificationWhere = ` WHERE n.user_id=?
  AND (n.type <> 'market_update' OR EXISTS (
   SELECT 1 FROM users u WHERE u.id=n.user_id AND u.status='active' AND u.role='admin'))
- AND (n.type <> 'quota_approval' OR ` + quotaNotificationRecipient + `)`
+ AND (n.type NOT IN ('quota_approval','monthly') OR ` + quotaNotificationRecipient + `)`
 
 // ListNotifications 返回账户私有消息和总数；userID 来自认证会话，limit/offset 已由处理器限制。
 // 所有过滤在 SQL 中执行，市场和提额消息分别实时核对平台管理员身份和组织成员资格。
@@ -238,7 +238,7 @@ func (db *DB) ListNotificationsByType(ctx context.Context, userID, kind string, 
 	args := []any{userID}
 	switch kind {
 	case "":
-	case "budget_threshold", "quota_approval", "market_update":
+	case "budget_threshold", "quota_approval", "monthly", "market_update":
 		where += " AND n.type=?"
 		args = append(args, kind)
 	default:

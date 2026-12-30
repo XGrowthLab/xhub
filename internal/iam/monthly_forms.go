@@ -339,6 +339,11 @@ func (db *DB) PublishMonthlyForm(ctx context.Context, by Actor, id string, revis
 		if _, err = s.ID(id).Cols("status", "published_at", "revision", "updated_at", "auto_publisher").Update(f); err != nil {
 			return err
 		}
+		if f.Studio {
+			if err = monthlyNotice(s, f.OrganizationID, "published", id, id, memberIDs...); err != nil {
+				return err
+			}
+		}
 		return writeAudit(s, by, Audit{Action: "monthly.form.publish", ObjectType: "monthly_form", ObjectID: id, Detail: map[string]any{"organization_id": f.OrganizationID, "participants": len(members), "revision": f.Revision}})
 	})
 	if err != nil {

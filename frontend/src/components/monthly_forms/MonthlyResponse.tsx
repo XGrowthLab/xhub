@@ -42,9 +42,10 @@ export default function MonthlyResponse({
   // 只显示已保存答卷。点选中的草稿、截止时的默认项都不能充当本人已答或已生效额度。
   const recorded = entry?.source !== "unfilled" && form.options.find((o) => o.id === entry?.option_id);
   const fallback = form.options.find((o) => o.id === form.default_option_id);
+  // 已列出完整选项，提示只复用界面上的字母编号，避免把长名称重复一遍或暴露内部编号。
   const blankHint = fallback
-    ? t("monthlyForms.studio.awaitingDefault", { plan: fallback.label })
-    : t("monthlyForms.studio.noDefaultYet");
+    ? s("defaultChoice", { code: labels[form.options.indexOf(fallback)].code })
+    : s("noDefaultYet");
   const stored = t(form.linked ? "monthlyForms.studio.recordedOnly" : "monthlyForms.studio.surveySaved");
   const deliveryHint =
     delivery === "autoMode" ? t("monthlyForms.studio.autoSaved", { date: date(form.period_start) }) : stored;
@@ -85,6 +86,10 @@ export default function MonthlyResponse({
 
   // 截止后的方案和问卷由 MyPlan 展示最终选择；历史答卷仍保留在服务端供授权核对。
   if (form.studio && state === "closed") return null;
+  const openTone =
+    entry?.source === "self"
+      ? "bg-emerald-500/10 text-emerald-800 dark:text-emerald-300"
+      : "bg-amber-500/10 text-amber-800 dark:text-amber-300";
   return (
     <section className={box} aria-label={form.title}>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -93,9 +98,8 @@ export default function MonthlyResponse({
         </h2>
         <span
           className={
-            state === "open"
-              ? "text-sm font-medium text-emerald-700 dark:text-emerald-400"
-              : "text-sm text-muted-foreground"
+            "rounded-md px-2.5 py-1 text-sm font-semibold " +
+            (state !== "open" ? "bg-muted text-muted-foreground" : openTone)
           }
         >
           {t(submissionStatusKey(state, entry?.source))}
@@ -170,11 +174,11 @@ export default function MonthlyResponse({
         <>
           <fieldset disabled={!canSubmit || busy} className="min-w-0">
             <legend className="mb-3 text-sm font-semibold">{t("monthlyForms.chooseOption")}</legend>
-            <div className="flex flex-wrap gap-3">
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,17rem),1fr))] gap-3">
               {form.options.map((option, index) => (
                 <label
                   key={option.id}
-                  className={`grid min-w-0 w-full sm:w-[min(100%,20rem)] cursor-pointer grid-cols-[1rem_minmax(0,1fr)] content-start items-start gap-x-3 gap-y-1.5 rounded-xl border p-3 transition-colors has-disabled:cursor-default has-focus-visible:ring-2 has-focus-visible:ring-ring ${choice === option.id ? "border-primary bg-primary/5" : "hover:bg-muted/30"}`}
+                  className={`grid min-w-0 w-full cursor-pointer grid-cols-[1rem_minmax(0,1fr)] grid-rows-[1fr_auto] items-start gap-x-3 gap-y-1.5 rounded-xl border p-3 transition-colors has-disabled:cursor-default has-focus-visible:ring-2 has-focus-visible:ring-ring ${choice === option.id ? "border-primary bg-primary/5" : "hover:bg-muted/30"}`}
                 >
                   <input
                     type="radio"

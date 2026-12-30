@@ -511,6 +511,9 @@ func ticketCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time
 			return "", err
 		}
 		_, err = s.Insert(t)
+		if err == nil {
+			err = ticketNotice(s, t)
+		}
 		return t.ID, err
 	}
 	var t CycleTicket
@@ -635,6 +638,9 @@ func ticketCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time
 	_, err = s.ID(t.ID).Cols("state", "payload", "revision").Update(&t)
 	if err == nil && t.State == "applied" && (t.Kind == "change" || t.Kind == "department" || t.Kind == "increase") {
 		err = recordPool(s, t.Org, t.Team, now)
+	}
+	if err == nil {
+		err = ticketNotice(s, &t)
 	}
 	return t.ID, err
 }
