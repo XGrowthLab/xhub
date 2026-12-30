@@ -11,6 +11,7 @@ import (
 
 // StudioCommand 描述一次明确的管理动作。客户端只提交选择、理由与读版本，金额与归属必须在写事务里重新计算。
 type StudioCommand struct {
+	DirectWindow bool             `json:"direct_window,omitempty"` // 仅管理员可在旧版方案内直接指定时间，不修改其他方案的日期。
 	Month        string           `json:"month,omitempty"`
 	Member       string           `json:"member,omitempty"`
 	Funding      string           `json:"funding,omitempty"`
@@ -362,7 +363,8 @@ func validStudioSpec(in StudioCommand, now time.Time) error {
 	return err
 }
 
-// templateCommand 保存不可变新版本，或在当前组织内关联到未发布草稿。仅明确选用的版本影响后续发放。
+// templateCommand 在工作台或表单保存事务内按授权 a 执行模板、审批关联和草稿绑定命令 in。
+// 使用领域时钟 now 校验日期，返回受影响的资源编号。手填时间同步更新一次性调度，错误交由调用方回滚。
 func templateCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now time.Time) (string, error) {
 	if in.Action == "remove_template" || (in.Action == "template" && in.ID != "") {
 		prior, err := editablePreset(s, a, in)
@@ -511,28 +513,44 @@ func templateCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now ti
 		if err != nil {
 			return "", err
 		}
-		// 旧绑定请求没有显式指定日期，仅在确有唯一待选期次时兼容。多期不得代替经办人猜测。
-		if in.Start == nil && p.ManualEnd != nil {
-			list, er := upcomingWindows(s, in.Org, p, now)
-			if er != nil {
-				return "", er
+		if in.DirectWindow {
+			// 新日期只属于这张草稿。沿用管理员才能创建日期的限制，不接管固定名单、循环规则或未完成的到期任务。
+			if !a.Admin {
+				return "", monthlyError("monthly_forbidden", "budget_cycle")
 			}
-			if len(list) != 1 {
-				return "", monthlyError("monthly_cycle_mismatch", "period_start")
+			if ok && (len(p.UserIDs) > 0 || (p.Enabled && (p.ManualEnd == nil || p.StopAfter != nil || !p.NextRunAt.After(now)))) {
+				return "", monthlyError("monthly_conflict", "schedule")
 			}
-			in.Start = &list[0].Start
-		}
-		if in.Start != nil {
-			var ends []time.Time
-			if in.End != nil {
-				ends = append(ends, *in.End)
+			input := BudgetCycleInput{FromForms: true, Enabled: true, ManualStart: in.Start, ManualEnd: in.End, Schedule: BudgetCycleSchedule{Timezone: "Asia/Shanghai"}}
+			if err := normalizeManualCycle(&input); err != nil {
+				return "", err
 			}
-			// 新套用只能选择仍在库中的模板。已有草稿和发布记录按各自的日期执行。
-			list, er := upcomingWindows(s, in.Org, p, now)
-			if er != nil {
-				return "", er
+			ok = true
+			p = BudgetCyclePolicy{Enabled: true, NextRunAt: *input.ManualStart, EffectiveAt: *input.ManualStart, ManualEnd: input.ManualEnd}
+		} else {
+			// 旧绑定请求没有显式指定日期，仅在确有唯一待选期次时兼容。多期不得代替经办人猜测。
+			if in.Start == nil && p.ManualEnd != nil {
+				list, er := upcomingWindows(s, in.Org, p, now)
+				if er != nil {
+					return "", er
+				}
+				if len(list) != 1 {
+					return "", monthlyError("monthly_cycle_mismatch", "period_start")
+				}
+				in.Start = &list[0].Start
 			}
-			p = projectWindow(p, list, *in.Start, ends...)
+			if in.Start != nil {
+				var ends []time.Time
+				if in.End != nil {
+					ends = append(ends, *in.End)
+				}
+				// 新套用只能选择仍在库中的模板。已有草稿和发布记录按各自的日期执行。
+				list, er := upcomingWindows(s, in.Org, p, now)
+				if er != nil {
+					return "", er
+				}
+				p = projectWindow(p, list, *in.Start, ends...)
+			}
 		}
 		if !ok || !p.Enabled || p.StopAfter != nil || !p.NextRunAt.After(now) || f.ClosesAt.After(p.NextRunAt) || t.Kind != "plan" {
 			return "", monthlyError("monthly_cycle_mismatch", "period_start")
@@ -557,5 +575,12 @@ func templateCommand(s *xorm.Session, a *monthlyAccess, in StudioCommand, now ti
 	}
 	f.Revision++
 	_, err = s.ID(f.ID).Cols("revision", "linked", "template_id", "change_until", "period_start", "period_end", "month", "options", "default_option_id").Update(f)
+	if err == nil && f.Linked && in.DirectWindow {
+		// 在同一事务写入不可复用的执行区间。调度器只读取已关联方案，发布前不纳入人员或发放。
+		if _, err = s.Exec(`INSERT INTO budget_cycle_windows(organization_id,start_at,end_at,revision,is_preset)
+            VALUES(?,?,?,?,false) ON CONFLICT DO NOTHING`, f.OrganizationID, f.PeriodStart, f.PeriodEnd, f.Revision); err == nil {
+			err = scheduleCredits(s, f.OrganizationID, now)
+		}
+	}
 	return f.ID, err
 }

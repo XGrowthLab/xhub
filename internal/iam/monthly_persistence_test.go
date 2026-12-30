@@ -685,3 +685,130 @@ func TestMonthlyNavigation(t *testing.T) {
 	_, err := f.db.MonthlyNavigation(ctx, person)
 	monthlyAssertError(t, err, "monthly_forbidden", "actor")
 }
+
+// TestDirectWindow 验证手填日期必须与有效选项一同保存，团队经办人不能借用表单权限修改组织调度。
+// 在隔离库内修改到期时间，核对不自动发布、不产生日期模板，旧版只有显式选择的可用模板才能关联。夹具负责销毁数据。
+func TestDirectWindow(t *testing.T) {
+	f := newMonthlyFixture(t)
+	ctx := t.Context()
+	in := monthlyTestInput(time.Now().UTC().Truncate(time.Second))
+	in.Studio = true
+	in.DirectWindow = true
+	in.Timezone = "Asia/Shanghai"
+	in.TeamIDs = []string{f.team.ID}
+	in.Options[1].AmountUSD = quotaLimit(0)
+	_, err := f.db.CreateMonthlyForm(ctx, f.admin, f.org.ID, in)
+	monthlyAssertError(t, err, "monthly_invalid", "period_start")
+	plan, err := f.db.ChangeCycleStudio(ctx, f.admin, StudioCommand{Action: "template", Org: f.org.ID, Receipt: "test-direct-plan", Name: "Allowance", Kind: "plan", Spec: TemplateSpec{Options: in.Options, Default: "gateway"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.PlanID = plan.ID
+	monthlyGrantFixture(t, f, []MonthlyGrant{{Action: "form.write", TeamIDs: in.TeamIDs}, {Action: "cycle.confirm", TeamIDs: in.TeamIDs}})
+	_, err = f.db.CreateMonthlyForm(ctx, Actor{ID: f.finance.ID, Kind: "session"}, f.org.ID, in)
+	monthlyAssertError(t, err, "monthly_forbidden", "budget_cycle")
+	form, err := f.db.CreateMonthlyForm(ctx, f.admin, f.org.ID, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end := in.PeriodEnd.Add(-time.Hour)
+	cmd := StudioCommand{Action: "bind", Org: f.org.ID, Receipt: "test-direct-rebind", Form: form.ID, Template: plan.ID, Version: form.Revision, Start: &in.PeriodStart, End: &end, DirectWindow: true}
+	// 缺失结束时间和超出 62 天均不能抢占当前草稿的版本。
+	bad := cmd
+	bad.End = nil
+	_, err = f.db.ChangeCycleStudio(ctx, f.admin, bad)
+	monthlyAssertError(t, err, "monthly_invalid", "schedule")
+	tooLate := in.PeriodStart.Add(63 * 24 * time.Hour)
+	bad.End = &tooLate
+	_, err = f.db.ChangeCycleStudio(ctx, f.admin, bad)
+	monthlyAssertError(t, err, "monthly_invalid", "period_end")
+	if _, err = f.db.ChangeCycleStudio(ctx, f.admin, cmd); err != nil {
+		t.Fatal(err)
+	}
+	var got MonthlyForm
+	if ok, err := f.db.Engine.ID(form.ID).Get(&got); err != nil || !ok || got.Status != "draft" || !got.PeriodEnd.Equal(end) || got.Revision != form.Revision+1 {
+		t.Fatalf("调整后草稿不符，状态 %s，到期 %s，版本 %d，错误 %v", got.Status, got.PeriodEnd, got.Revision, err)
+	}
+	if count, err := f.db.Engine.Where("organization_id=? AND is_preset", f.org.ID).Count(new(CycleWindow)); err != nil || count != 0 {
+		t.Fatalf("不应写入日期模板，数量 %d，错误 %v", count, err)
+	}
+	// 模拟旧客户端仍在使用日期模板，不能把新接口私有的执行时间当成可选模板。
+	legacy := cmd
+	legacy.DirectWindow = false
+	legacy.Version = got.Revision
+	legacy.Receipt = "legacy-window"
+	legacy.Start = nil
+	legacy.End = nil
+	_, err = f.db.ChangeCycleStudio(ctx, f.admin, legacy)
+	monthlyAssertError(t, err, "monthly_cycle_mismatch", "period_start")
+	if r, err := f.db.Engine.Exec("UPDATE budget_cycle_windows SET is_preset=true WHERE organization_id=? AND end_at=?", f.org.ID, end); err != nil {
+		t.Fatal(err)
+	} else if n, _ := r.RowsAffected(); n != 1 {
+		t.Fatalf("旧模板夹具应只命中一次，实际 %d", n)
+	}
+	legacy.Start = &in.PeriodStart
+	legacy.End = &end
+	if _, err = f.db.ChangeCycleStudio(ctx, f.admin, legacy); err != nil {
+		t.Fatalf("旧客户端显式选择相同时间的模板失败 %v", err)
+	}
+	in.DirectWindow = false
+	in.PeriodEnd = end
+	if _, err = f.db.CreateMonthlyForm(ctx, f.admin, f.org.ID, in); err != nil {
+		t.Fatalf("旧版按现有模板新建草稿失败 %v", err)
+	}
+
+}
+
+// TestDeleteMonthlyDraft 同时建立两份共用发放时间的草稿，验证普通编辑者不可删除、拒绝陈旧版本、
+// 删除后只清理独占时间和审批关联，保留可复用选项。隔离 schema 随例清理。
+func TestDeleteMonthlyDraft(t *testing.T) {
+	f := newMonthlyFixture(t)
+	ctx := t.Context()
+	in := monthlyTestInput(time.Now().UTC().Truncate(time.Second))
+	in.Studio = true
+	in.Timezone = "Asia/Shanghai"
+	in.TeamIDs = []string{f.team.ID}
+	in.Options[1].AmountUSD = quotaLimit(0)
+	monthlyGrantFixture(t, f, []MonthlyGrant{{Action: "form.write", TeamIDs: in.TeamIDs}})
+	plan, err := f.db.ChangeCycleStudio(ctx, f.admin, StudioCommand{Action: "template", Org: f.org.ID, Receipt: "test-delete-plan", Name: "Allowance", Kind: "plan", Spec: TemplateSpec{Options: in.Options, Default: "gateway"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	flow, err := f.db.ChangeCycleStudio(ctx, f.admin, StudioCommand{Action: "template", Org: f.org.ID, Receipt: "test-delete-flow", Name: "Review", Kind: "flow", Spec: TemplateSpec{Steps: []StudioStep{{Name: "Review", Mode: "single", Lead: true}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Approvals = map[string]DraftApproval{"increase": {Template: flow.ID}}
+	in.DirectWindow = true
+	in.PlanID = plan.ID
+	one, err := f.db.CreateMonthlyForm(ctx, f.admin, f.org.ID, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := f.db.CreateMonthlyForm(ctx, f.admin, f.org.ID, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	monthlyAssertError(t, f.db.DeleteMonthlyDraft(ctx, Actor{ID: f.finance.ID, Kind: "session"}, one.ID, one.Revision), "monthly_forbidden", "")
+	monthlyAssertError(t, f.db.DeleteMonthlyDraft(ctx, f.admin, one.ID, one.Revision-1), "monthly_conflict", "status")
+	for i, form := range []*MonthlyForm{one, two} {
+		if err = f.db.DeleteMonthlyDraft(ctx, f.admin, form.ID, form.Revision); err != nil {
+			t.Fatal(err)
+		}
+		n, err := f.db.Engine.Where("organization_id=?", f.org.ID).Count(new(CycleWindow))
+		if err != nil || n != int64(1-i) {
+			t.Fatalf("删除第 %d 份后剩余执行区间 %d %v", i+1, n, err)
+		}
+		links, err := f.db.Engine.Where("org=? AND template_id=?", f.org.ID, flow.ID).Count(new(CycleLink))
+		if err != nil || links != int64(1-i) {
+			t.Fatalf("删除第 %d 份后剩余审批关联 %d %v", i+1, links, err)
+		}
+		var policy BudgetCyclePolicy
+		if ok, err := f.db.Engine.ID(f.org.ID).Get(&policy); err != nil || !ok || policy.Enabled != (i == 0) {
+			t.Fatalf("调度状态异常 %t %v", policy.Enabled, err)
+		}
+	}
+	if ok, err := f.db.Engine.ID(plan.ID).Exist(new(CycleTemplate)); err != nil || !ok {
+		t.Fatalf("删除草稿误删模板 %v", err)
+	}
+}

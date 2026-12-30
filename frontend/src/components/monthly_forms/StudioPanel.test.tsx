@@ -1004,7 +1004,7 @@ it("distinguishes batch approval from the separate execution results and past vo
   expect(api.operate).not.toHaveBeenCalled();
 });
 
-/** 两个手动周期并存时不预选期次。先选方案、再选日期和改选截止时间，绑定只修改草稿且按北京时间传递。 */
+/** 两个手动周期并存时不预选期次。先选方案、再手填日期和改选截止时间，绑定只修改草稿且按北京时间传递。 */
 it("requires an explicit manual period before binding a plan with a Beijing change deadline", async () => {
   const a = { start: "2030-01-01T00:00:00Z", end: "2030-02-01T00:00:00Z" };
   const b = { start: a.end, end: "2030-03-01T00:00:00Z" };
@@ -1026,13 +1026,22 @@ it("requires an explicit manual period before binding a plan with a Beijing chan
   const bind = await screen.findByRole("button", { name: s("bind") });
   fireEvent.change(screen.getByLabelText(s("plan")), { target: { value: "t" } });
   expect(bind).toBeDisabled();
-  fireEvent.change(screen.getByLabelText(s("periodRange")), { target: { value: b.start + "|" + b.end } });
+  fireEvent.change(screen.getByLabelText(s("credits.dateIssue")), { target: { value: "2030-02-01T08:00" } });
+  fireEvent.change(screen.getByLabelText(s("credits.dateEnd")), { target: { value: "2030-03-01T08:00" } });
   fireEvent.change(screen.getByLabelText(s("until")), { target: { value: "2030-02-20T18:00" } });
   expect(screen.getByText(/Receipt required/)).toBeInTheDocument();
   fireEvent.click(bind);
   await waitFor(() => expect(api.operate).toHaveBeenCalledTimes(1));
   const command = api.operate.mock.calls[0][1];
-  expect(command).toMatchObject({ action: "bind", form: "f1", start: b.start, end: b.end, template: "t", version: 4 });
+  expect(command).toMatchObject({
+    action: "bind",
+    form: "f1",
+    direct_window: true,
+    start: new Date(b.start).toISOString(),
+    end: new Date(b.end).toISOString(),
+    template: "t",
+    version: 4,
+  });
   expect(new Date(command.until).toISOString()).toBe("2030-02-20T10:00:00.000Z");
 });
 
@@ -1125,7 +1134,7 @@ it("retries only the matching failed rows after paging and narrowing the filters
   await waitFor(() => expect(screen.getByLabelText(s("pickAll"))).not.toBeChecked());
 });
 
-/** 过往已绑定的草稿改到下个时间段，需要保留模板和表单版本。预先选中的新周期不得直接改写表单。用内存样本，卸载后清理。 */
+/** 过往已绑定的草稿改到下个时间段，需要保留模板和表单版本。手动填写的新时间不得直接改写表单。用内存样本，卸载后清理。 */
 it("moves a linked draft to the explicitly chosen window without publishing", async () => {
   const next = { start: "2099-01-01T00:00:00Z", end: "2099-02-01T00:00:00Z" };
   const s = mountTask(
@@ -1141,7 +1150,8 @@ it("moves a linked draft to the explicitly chosen window without publishing", as
     },
   );
   fireEvent.click(await screen.findByText(s("changeBinding")));
-  fireEvent.change(await screen.findByLabelText(s("periodRange")), { target: { value: next.start + "|" + next.end } });
+  fireEvent.change(await screen.findByLabelText(s("credits.dateIssue")), { target: { value: "2099-01-01T08:00" } });
+  fireEvent.change(screen.getByLabelText(s("credits.dateEnd")), { target: { value: "2099-02-01T08:00" } });
   expect(api.operate).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: s("relinkDates") }));
   await waitFor(() =>
@@ -1152,7 +1162,8 @@ it("moves a linked draft to the explicitly chosen window without publishing", as
         version: 4,
         template: "tpl",
         form: "f1",
-        start: next.start,
+        direct_window: true,
+        start: new Date(next.start).toISOString(),
         until: null,
       }),
     ),

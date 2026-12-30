@@ -23,6 +23,7 @@ import { PlanResources } from "./PlanResources";
 import BudgetCyclesPanel from "@/components/budget_cycles/BudgetCyclesPanel";
 import { MonthlyErrorNotice } from "./MonthlyControls";
 import { MonthlyEmptyState } from "./MonthlyLayout";
+import { DraftRemoval } from "./DraftRemoval";
 import { PlanIndex } from "./PlanIndex";
 import { PlanAudience, PlanHeading } from "./PlanPresentation";
 import { DraftCapacity, PlanOptions } from "./TeamPlans";
@@ -38,7 +39,7 @@ import BenefitPanel from "./BenefitPanel";
 import StudioPanel from "./StudioPanel";
 
 type Scope = { org: MonthlyOrganization; token: string; user?: string | null };
-type Editor = { draft?: MonthlyForm; template?: Template; store?: boolean; start?: string };
+type Editor = { draft?: MonthlyForm; template?: Template; store?: boolean };
 
 /** 打开指定组织的周期明细。个人入口只显示本人的只读额度；组织明细按后台授权显示成员、调整和报表。关闭时清空账本选项。 */
 export function AllowanceLedger({ org, token, user, personal = false }: Scope & { personal?: boolean }) {
@@ -75,7 +76,7 @@ export function AllowanceLedger({ org, token, user, personal = false }: Scope & 
 }
 
 /** 方案主页以现有草稿及发布快照为唯一操作对象。传入组织、会话及可选表单定位。只对当前组织服务端返回的表单发出详情请求。
- * 经办人可直接创建并核对发布，也可复用旧模板；模板保存和发布各自有独立回执，均不直接写入额度。 */
+ * 经办人可直接创建并核对发布，也可复用旧模板；模板保存和发布各自有独立回执，均不直接写入额度。删除仅向管理员开放，按选中版本确认。 */
 export function PlanWorkspace({
   org,
   token,
@@ -95,8 +96,9 @@ export function PlanWorkspace({
     if (locate) locate(org.id, id);
     else setPlan(id);
   }
+  const [deleting, remove] = useState<MonthlyForm>();
   const [editor, edit] = useState<Editor>();
-  const [resource, show] = useState<"bundles" | "people" | "periods" | "options">();
+  const [resource, show] = useState<"bundles" | "people" | "options">();
   const [notice, notify] = useState("");
   const [review, preview] = useState<{ id: string; revision: number; audience?: string }>();
   const [busy, setBusy] = useState(false);
@@ -149,6 +151,7 @@ export function PlanWorkspace({
     alive.current = true;
     /** 浏览器前进或后退时丢弃原页面的临时弹窗与提示，避免用户返回列表时仍能操作上一份单据。 */
     function dismissPrevious() {
+      remove(undefined);
       edit(undefined);
       preview(undefined);
       show(undefined);
@@ -180,6 +183,20 @@ export function PlanWorkspace({
       client.invalidateQueries({ queryKey: workKey }),
       client.invalidateQueries({ queryKey: ["monthly-entries", token, id] }),
     ]);
+  }
+  /** 删除回执只移除指定组织内的目标编号。清除已删除的详情缓存并刷新工作区，不再请求已删除的详情。 */
+  function removed(id: string) {
+    client.setQueryData<{ forms: MonthlyForm[] }>(
+      listKey,
+      (previous) => previous && { ...previous, forms: previous.forms.filter((f) => f.id !== id) },
+    );
+    client.removeQueries({ queryKey: ["monthly-detail", token, id] });
+    void client.invalidateQueries({ queryKey: listKey });
+    void client.invalidateQueries({ queryKey: workKey });
+    if (!alive.current) return;
+    remove(undefined);
+    if (selection === id) open("");
+    notify("studio.draftDeleted");
   }
   /** 按保存回执定位草稿。需发布时只打开核对弹窗，必须由用户再确认；保存前的名单和修订号不可复用。 */
   async function saved(draft: MonthlyForm, check = false) {
@@ -256,16 +273,24 @@ export function PlanWorkspace({
   if (list.isPending) return <p role="status">{t("monthlyForms.loading")}</p>;
   return (
     <>
+      {deleting && org.can_manage_roles && (
+        <DraftRemoval token={token} form={deleting} cancel={() => remove(undefined)} removed={removed} />
+      )}
       <div hidden={!!selection} className="space-y-4">
+        {notice === "studio.draftDeleted" && (
+          <p role="status" className="text-sm font-medium text-emerald-700 dark:text-emerald-300">
+            {s("draftDeleted")}
+          </p>
+        )}
         <PlanIndex
           forms={forms}
           org={org}
           now={now}
           open={open}
+          remove={org.can_manage_roles ? remove : undefined}
           create={create ? () => compose({}) : undefined}
           library={create ? () => show("bundles") : undefined}
           people={create ? () => show("people") : undefined}
-          schedule={!org.monthly_credits && org.can_manage_roles ? () => show("periods") : undefined}
           options={canPlan ? () => show("options") : undefined}
         />
       </div>
@@ -319,6 +344,17 @@ export function PlanWorkspace({
                   {actions.includes("form.write") && (!form.linked || actions.includes("cycle.confirm")) && (
                     <Button variant="outline" onClick={() => compose({ draft: form })}>
                       {t("monthlyForms.editForm")}
+                    </Button>
+                  )}
+                  {org.can_manage_roles && form.status === "draft" && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      className="text-destructive"
+                      disabled={detail.isFetching}
+                      onClick={() => remove(form)}
+                    >
+                      {s("deleteDraft")}
                     </Button>
                   )}
                   {publishable && (
@@ -508,13 +544,7 @@ export function PlanWorkspace({
         </Dialog>
       )}
       {resource && resource !== "bundles" && (
-        <PlanResources
-          org={org}
-          token={token}
-          resource={resource}
-          close={() => show(undefined)}
-          select={(start) => compose({ start })}
-        />
+        <PlanResources org={org} token={token} resource={resource} close={() => show(undefined)} />
       )}
       {editor && create && (
         <MonthlyFormEditor
@@ -522,7 +552,6 @@ export function PlanWorkspace({
           accessToken={token}
           form={editor.draft}
           blueprint={editor.template}
-          initialStart={editor.start}
           direct
           onSaved={saved}
           onReview={(draft) => saved(draft, true)}

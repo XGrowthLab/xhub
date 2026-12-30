@@ -27,6 +27,7 @@ const api = vi.hoisted(() => ({
   context: vi.fn(),
   forms: vi.fn(),
   detail: vi.fn(),
+  deleteDraft: vi.fn(),
 }));
 const location = vi.hoisted(() => ({ search: "", accessToken: "session-A" }));
 const teams = vi.hoisted(() => vi.fn(() => null));
@@ -388,9 +389,9 @@ it("pins issuance history and adjustments to one form without changing the share
   expect(full.history).toHaveLength(2);
 });
 
-/** 只有组织级授权才可修改周期、额度选项。使用团队级操作权限模拟直达内部弹窗，拒绝时不查方案或保存。 */
-it.each(["periods", "options"] as const)("refuses unauthorized %s editing", async (resource) => {
-  mount(<PlanResources token="test" org={org} resource={resource} select={vi.fn()} close={vi.fn()} />);
+/** 只有组织级授权才可修改额度选项。使用团队级操作权限模拟直达内部弹窗，拒绝时不查方案或保存。 */
+it.each(["options"] as const)("refuses unauthorized %s editing", async (resource) => {
+  mount(<PlanResources token="test" org={org} resource={resource} close={vi.fn()} />);
   expect(await screen.findByRole("alert")).toHaveTextContent("You do not have management access here.");
   expect(api.studio).not.toHaveBeenCalled();
 });
@@ -491,4 +492,44 @@ it("combines equivalent deadlines only for monthly auto grants", () => {
   expect(screen.getByRole("button", { name: /Same/ })).toHaveTextContent("到期时间");
   expect(screen.getByRole("button", { name: /Next/ })).toHaveTextContent("按期自动发放");
   expect(screen.getByRole("button", { name: /Legacy/ })).toHaveTextContent("填报截止");
+});
+
+/** 同名草稿与已发布方案并列，中文确认框取消不写入，确认只按指定版本移除草稿，保留已发布对象。测试结束清缓存。 */
+it("confirms deletion by draft id and keeps the other plan with the same title", async () => {
+  api.context.mockResolvedValue({ organizations: [{ ...org, can_manage_roles: true }] });
+  const draft = plan({ id: "draft", status: "draft", linked: false });
+  api.forms.mockResolvedValueOnce({ forms: [draft, plan()] }).mockResolvedValue({ forms: [plan()] });
+  api.deleteDraft.mockResolvedValue({ deleted_id: "draft" });
+  mount(<PlansPage />, "zh-CN");
+  const trigger = await screen.findByRole("button", { name: "删除草稿「示例 Alpha」" });
+  await userEvent.click(trigger);
+  await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "取消" }));
+  expect(api.deleteDraft).not.toHaveBeenCalled();
+  await userEvent.click(trigger);
+  await userEvent.click(screen.getByRole("button", { name: "确认删除" }));
+  await screen.findByText("草稿已删除。");
+  expect(api.deleteDraft).toHaveBeenCalledWith("session-A", "draft", 2);
+  expect(screen.getAllByText("示例 Alpha")).toHaveLength(1);
+});
+
+/** 英文入口显示原始中文标题，失效版本报错后不能再次确认或静默删除。网络和查询均在测试结束清理。 */
+it("keeps a failed deletion visible without changing the confirmed version", async () => {
+  api.context.mockResolvedValue({ organizations: [{ ...org, can_manage_roles: true }] });
+  api.forms.mockResolvedValue({ forms: [plan({ status: "draft" })] });
+  api.deleteDraft.mockRejectedValue(new Error("conflict"));
+  mount(<PlansPage />);
+  await userEvent.click(await screen.findByRole("button", { name: "Delete draft “示例 Alpha”" }));
+  const confirm = screen.getByRole("button", { name: "Confirm deletion" });
+  await userEvent.click(confirm);
+  expect(await screen.findByRole("alert")).toBeVisible();
+  expect(confirm).toBeDisabled();
+  expect(api.deleteDraft).toHaveBeenCalledTimes(1);
+});
+
+/** 经办人虽能查看草稿，仍不能操作管理员删除入口。只读测试不提交，卸载清理。 */
+it("does not offer draft deletion to a delegated operator", async () => {
+  api.forms.mockResolvedValue({ forms: [plan({ status: "draft" })] });
+  mount(<PlansPage />);
+  await screen.findByText("示例 Alpha");
+  expect(screen.queryByRole("button", { name: /Delete draft/ })).not.toBeInTheDocument();
 });

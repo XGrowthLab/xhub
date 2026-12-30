@@ -27,6 +27,7 @@ const listClient = createApiClient({ getBaseUrl: monthlyListBase, getAuthHeaderN
 type FormSaveInput = Omit<MonthlyForm, "id" | "status"> & {
   id?: string;
   plan_id?: string;
+  direct_window?: boolean;
   bundle_id?: string;
   draft_until?: string;
   approvals?: Record<string, { template: string; previous: string }>;
@@ -34,7 +35,7 @@ type FormSaveInput = Omit<MonthlyForm, "id" | "status"> & {
 type RoleSaveInput = Omit<MonthlyRole, "id" | "user_ids"> & { id?: string };
 
 /** 构造严格的草稿写入 DTO；参数允许包含读取结果，返回后台认可的配置字段。
- * 保存接口调用；主动剔除 ID、状态和权限等只读字段，编辑时保留指定成员范围，不扩大参与人员。 */
+ * 仅旧版绑定计划显式传入手填时间标记。保存接口主动剔除 ID、状态和权限等只读字段，编辑时保留指定成员范围，不扩大参与人员。 */
 export function formInput(body: FormSaveInput) {
   return {
     ...(body.quota_month
@@ -50,6 +51,7 @@ export function formInput(body: FormSaveInput) {
     ...(body.plan_id
       ? {
           plan_id: body.plan_id,
+          ...(body.direct_window && !body.quota_month ? { direct_window: true } : {}),
           ...(body.bundle_id ? { bundle_id: body.bundle_id } : {}),
           ...(!body.quota_month && body.draft_until ? { draft_until: body.draft_until } : {}),
         }
@@ -136,6 +138,12 @@ export const monthlyAPI = {
           accessToken,
           body: { ...formInput(body), organization_id: body.organization_id },
         }),
+  /** 管理员从列表或详情确认删除时提交指定编号和原版本。仅返回已删除的编号，失效版本由服务端拒绝。 */
+  deleteDraft: (accessToken: string, id: string, revision: number) =>
+    client.post<{ deleted_id: string }>(`/monthly-forms/${encodeURIComponent(id)}/lifecycle`, {
+      accessToken,
+      body: { action: "delete_draft", revision },
+    }),
   /** 按预览的版本和名单发布草稿，调用者未提供标识时保持历史问卷契约。返回发布快照，名单变化由管理页提示复核。 */
   publish: (accessToken: string, id: string, revision: number, audienceKey?: string) =>
     client.post<{ form: MonthlyForm }>(`/monthly-forms/${encodeURIComponent(id)}/publish`, {

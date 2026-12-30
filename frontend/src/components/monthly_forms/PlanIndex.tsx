@@ -3,8 +3,8 @@ import { planDelivery } from "./usePlanTime";
 import { PlanAudience, PlanHeading } from "./PlanPresentation";
 import { useState } from "react";
 import {
+  Trash2,
   ArrowRight,
-  CalendarDays,
   ClipboardList,
   Search,
   Layers3,
@@ -49,27 +49,27 @@ export function visiblePlans(
     );
 }
 
-/** 方案首页。接收范围内的方案列表和授权后的操作回调，标题或团队检索只在当前组织内生效。
+/** 方案首页。接收范围内的方案列表和授权后的操作回调，标题或团队检索只在当前组织内生效。删除按钮独立于打开详情的按钮，仅将管理员选中的草稿传给确认弹窗。
  * 一次显示十项，保留回到列表时的筛选。按钮不执行任何写操作，详情与发布由父组件负责。 */
 export function PlanIndex({
   forms,
   org,
   now,
   open,
+  remove,
   create,
   library,
   people,
-  schedule,
   options,
 }: {
   forms: MonthlyForm[];
   org: MonthlyOrganization;
   now: number;
   open: (id: string) => void;
+  remove?: (form: MonthlyForm) => void;
   create?: () => void;
   library?: () => void;
   people?: () => void;
-  schedule?: () => void;
   options?: () => void;
 }) {
   const t = useT(),
@@ -100,12 +100,6 @@ export function PlanIndex({
             <Button variant="outline" onClick={people}>
               <UsersRound />
               {s("managePeople")}
-            </Button>
-          )}
-          {schedule && (
-            <Button variant="outline" onClick={schedule}>
-              <CalendarDays />
-              {s("managePeriods")}
             </Button>
           )}
           {options && (
@@ -185,11 +179,11 @@ export function PlanIndex({
                 !!f.quota_month && mode === "autoMode" && Date.parse(f.closes_at) === Date.parse(f.period_start);
               const timeLabel = sameTime ? "credits.dateEnd" : mode ?? "planTime";
               return (
-                <li key={f.id}>
+                <li key={f.id} className="relative">
                   <button
                     type="button"
                     onClick={() => open(f.id)}
-                    className="group grid w-full min-w-0 items-center gap-5 px-4 py-4 text-left text-sm transition-colors hover:bg-muted/40 focus-visible:outline-primary focus-visible:-outline-offset-2 sm:px-5 sm:py-5 lg:grid-cols-[minmax(0,1fr)_minmax(15rem,0.78fr)_auto]"
+                    className="group grid w-full min-w-0 items-center gap-5 px-4 py-4 text-left text-sm transition-colors hover:bg-muted/40 focus-visible:outline-primary focus-visible:-outline-offset-2 sm:px-5 sm:py-5 xl:grid-cols-[minmax(0,1fr)_minmax(15rem,0.78fr)_auto]"
                   >
                     <span className="min-w-0 space-y-3">
                       <span className="block text-base">
@@ -211,12 +205,27 @@ export function PlanIndex({
                         </span>
                       )}
                     </span>
-                    <span className="inline-flex items-center gap-1.5 font-medium text-sky-800 dark:text-sky-300">
+                    <span
+                      className={`inline-flex items-center gap-1.5 font-medium text-sky-800 dark:text-sky-300 ${draft && remove ? "pr-36" : ""}`}
+                    >
                       {draft && <FilePenLine className="size-4" />}
                       {s(draft ? "continuePlan" : viewLabel)}
                       <ArrowRight className="size-4 motion-safe:transition-transform motion-safe:group-hover:translate-x-0.5" />
                     </span>
                   </button>
+                  {draft && !f.voided && remove && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="absolute bottom-3 right-3 text-destructive xl:bottom-auto xl:top-1/2 xl:-translate-y-1/2"
+                      aria-label={s("deleteDraftNamed", { name: f.title })}
+                      onClick={() => remove(f)}
+                    >
+                      <Trash2 />
+                      {s("deleteDraft")}
+                    </Button>
+                  )}
                 </li>
               );
             })}
