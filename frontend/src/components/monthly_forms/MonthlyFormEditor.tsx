@@ -21,7 +21,7 @@ import FormCycleReuse from "@/components/budget_cycles/FormCycleReuse";
 import { MonthlySelect, MonthlyErrorNotice } from "./MonthlyControls";
 import { copyBundle, DraftFlows, PeoplePresets, draftApprovals } from "./DraftTemplates";
 import { PlanResources } from "./PlanResources";
-import { planWindow, type PlanDates } from "./PlanDates";
+import { usePlanWindow, type PlanDates } from "./PlanDates";
 import { DraftPeriod, DraftGroup } from "./DraftPeriod";
 import { GrantTiming, GrantSwitches, type GrantDates, type GrantRules } from "./PlanTerms";
 import { customGrantWindow, initialCustomDates } from "./planScope";
@@ -186,11 +186,9 @@ export default function MonthlyFormEditor({
   const grant = dates.custom
     ? customGrantWindow(dates.start, dates.end, draft.closes_at, currentMonth)
     : grantWindow(selectedMonth, currentMonth, draft.closes_at);
-  const windowForDraft = monthly
-    ? grant
-    : directDates
-      ? planWindow(manual, Date.now())
-      : selectWindow(ranges, periodKey);
+  const manualWindow = usePlanWindow(manual);
+  const legacyWindow = directDates ? manualWindow : selectWindow(ranges, periodKey);
+  const windowForDraft = monthly ? grant : legacyWindow;
   const period = canUsePeriod ? windowForDraft : undefined;
   /** 额度生效区间变更时接收日期草稿，仅首次选择自定义区间时从月份预填。更新编辑器、清除旧错误，无返回值，不提交。 */
   function chooseDates(next: GrantDates) {
@@ -398,12 +396,13 @@ export default function MonthlyFormEditor({
   const dateHint = tooLate ? "credits.dateError" : "credits.pickDates";
   const monthHint = tooLate ? "credits.startsLate" : "credits.pickMonth";
   const monthRequirement = dates.custom ? dateHint : monthHint;
+  const legacyRequirement = directDates ? "enterPlanDates" : "completePeriod";
   const requirements = [
     { missing: saveBlueprint && !name.trim(), key: "completeName", section: "title" },
     { missing: draft.studio && plans.isError, key: "retryResources", section: "title" },
     {
       missing: incompleteWindow,
-      key: monthly ? monthRequirement : directDates ? "enterPlanDates" : "completePeriod",
+      key: monthly ? monthRequirement : legacyRequirement,
       section: "schedule",
     },
     { missing: tooLate, key: "completeDeadline", section: "window" },

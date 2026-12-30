@@ -6,7 +6,7 @@ import { useI18n } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MonthlySelect } from "./MonthlyControls";
-import { PlanDateFields, planWindow } from "./PlanDates";
+import { PlanDateFields, usePlanWindow } from "./PlanDates";
 import { wallISO, wallInput } from "./zone";
 import { calendarRanges, selectWindow, windowKey, useStudioText, box, column, hint, type Operations } from "./studio";
 import type { MonthlyForm } from "./types";
@@ -150,8 +150,9 @@ export function Binding({
     start: target.linked ? wallInput(target.period_start, "Asia/Shanghai") : "",
     end: target.linked ? wallInput(target.period_end, "Asia/Shanghai") : "",
   }));
+  const manualWindow = usePlanWindow(manual);
   const selected = org.can_manage_roles
-    ? planWindow(manual, Date.now())
+    ? manualWindow
     : selectWindow(periods, range || (target.linked ? windowKey(target.period_start, target.period_end) : ""));
   const data = { ...workspace, next: selected?.next, end: selected?.end };
   const plans = data.templates.filter((t) => t.kind === "plan");
@@ -176,9 +177,8 @@ export function Binding({
       <p className={hint}>{translate("bindFlow")}</p>
       <div className="rounded-lg bg-muted/40 p-3 text-sm">
         <b>{translate("periodRange")}</b>
-        {org.can_manage_roles ? (
-          <PlanDateFields dates={manual} change={setManual} />
-        ) : periods.length ? (
+        {org.can_manage_roles ? <PlanDateFields dates={manual} change={setManual} /> : null}
+        {!org.can_manage_roles && periods.length > 0 && (
           <MonthlySelect
             aria-label={translate("periodRange")}
             value={selected ? windowKey(selected.next, selected.end) : ""}
@@ -193,9 +193,8 @@ export function Binding({
               </option>
             ))}
           </MonthlySelect>
-        ) : (
-          <p>{translate("needCalendar")}</p>
         )}
+        {!org.can_manage_roles && !periods.length && <p>{translate("needCalendar")}</p>}
       </div>
       {changed && (
         <div

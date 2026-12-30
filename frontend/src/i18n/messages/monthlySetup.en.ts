@@ -1,5 +1,27 @@
 /** 月度工作台手动周期、人员模板、草稿审批及节点预览的翻译，按语言并入 studio 命名空间。 */
 export const monthlySetup = {
+  calendarOnly: "Issue at the start. Credit forms in the same period add up.",
+  fixedLegacy: "Existing fixed renewals · {n} members",
+  fixedLegacyNote:
+    "For existing fixed renewals only. A linked form uses confirmed choices for that cycle. Fixed renewals remain in effect in other cycles.",
+  legacyBridge: "Early access for existing fixed renewals",
+  stopOn: "Renewal stops on {date}",
+  protectedForms:
+    "Published forms require this schedule. You cannot stop or reschedule it immediately. Affected forms include {names}.",
+  finishPublished: "Stop after the published cycle ends",
+  ledger: "Allowance ledger",
+  ledgerHelp: "Review effective allowances, adjustments and usage by cycle.",
+  libraryHelp: "Set up choices and amounts. Changes to an option set do not affect saved plans.",
+  bindFlow: "Set dates and options for an allowance. Surveys only collect responses.",
+  needCalendar: "No dates available. Ask an organization administrator to enter issue and expiry times on the plan.",
+  optionScope: "Plan option",
+  allOptions: "All options",
+  openRetry: "Review and retry",
+  openCheck: "Check grant",
+  checkPool: "Review team pool",
+  reissued: "Resolved · issued later",
+  recoveryBatch: "Later batch {id} · {date} · {actor}",
+  oldFailure: "Original failure reason",
   reviewIssue: {
     title: "Check the approval settings for “{name}”",
     step: "Step {number} “{name}”",
@@ -105,7 +127,8 @@ export const monthlySetup = {
   deleteDraft: "Delete draft",
   deleteDraftNamed: "Delete draft “{name}”",
   deleteDraftTitle: "Delete draft “{name}”?",
-  deleteDraftHelp: "Submissions close at {date} (Beijing time). This cannot be undone. Other plans and issued allowances are unaffected.",
+  deleteDraftHelp:
+    "Submissions close at {date} (Beijing time). This cannot be undone. Other plans and issued allowances are unaffected.",
   draftDeleted: "Draft deleted.",
   continuePlan: "View draft",
   autoMode: "Automatic issuance",
