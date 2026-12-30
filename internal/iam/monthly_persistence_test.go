@@ -685,3 +685,42 @@ func TestMonthlyNavigation(t *testing.T) {
 	_, err := f.db.MonthlyNavigation(ctx, person)
 	monthlyAssertError(t, err, "monthly_forbidden", "actor")
 }
+
+// TestDirectWindow 验证手填日期必须与有效选项一同保存，团队经办人不能借用表单权限修改组织调度。
+// 在隔离库内创建未发布草稿，再修改到期时间，核对不自动发布、不产生日期模板。夹具负责销毁数据。
+func TestDirectWindow(t *testing.T) {
+	f := newMonthlyFixture(t)
+	ctx := t.Context()
+	in := monthlyTestInput(time.Now().UTC().Truncate(time.Second))
+	in.Studio = true
+	in.DirectWindow = true
+	in.Timezone = "Asia/Shanghai"
+	in.TeamIDs = []string{f.team.ID}
+	in.Options[1].AmountUSD = quotaLimit(0)
+	_, err := f.db.CreateMonthlyForm(ctx, f.admin, f.org.ID, in)
+	monthlyAssertError(t, err, "monthly_invalid", "period_start")
+	plan, err := f.db.ChangeCycleStudio(ctx, f.admin, StudioCommand{Action: "template", Org: f.org.ID, Receipt: "test-direct-plan", Name: "Allowance", Kind: "plan", Spec: TemplateSpec{Options: in.Options, Default: "gateway"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.PlanID = plan.ID
+	monthlyGrantFixture(t, f, []MonthlyGrant{{Action: "form.write", TeamIDs: in.TeamIDs}, {Action: "cycle.confirm", TeamIDs: in.TeamIDs}})
+	_, err = f.db.CreateMonthlyForm(ctx, Actor{ID: f.finance.ID, Kind: "session"}, f.org.ID, in)
+	monthlyAssertError(t, err, "monthly_forbidden", "budget_cycle")
+	form, err := f.db.CreateMonthlyForm(ctx, f.admin, f.org.ID, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end := in.PeriodEnd.Add(-time.Hour)
+	cmd := StudioCommand{Action: "bind", Org: f.org.ID, Receipt: "test-direct-rebind", Form: form.ID, Template: plan.ID, Version: form.Revision, Start: &in.PeriodStart, End: &end, DirectWindow: true}
+	if _, err = f.db.ChangeCycleStudio(ctx, f.admin, cmd); err != nil {
+		t.Fatal(err)
+	}
+	var got MonthlyForm
+	if ok, err := f.db.Engine.ID(form.ID).Get(&got); err != nil || !ok || got.Status != "draft" || !got.PeriodEnd.Equal(end) || got.Revision != form.Revision+1 {
+		t.Fatalf("调整后草稿不符，状态 %s，到期 %s，版本 %d，错误 %v", got.Status, got.PeriodEnd, got.Revision, err)
+	}
+	if count, err := f.db.Engine.Where("organization_id=? AND is_preset", f.org.ID).Count(new(CycleWindow)); err != nil || count != 0 {
+		t.Fatalf("不应写入日期模板，数量 %d，错误 %v", count, err)
+	}
+}

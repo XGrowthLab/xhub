@@ -1,3 +1,4 @@
+import { PlanDateFields, type PlanDates } from "./PlanDates";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MonthlySelect } from "./MonthlyControls";
@@ -7,11 +8,12 @@ import { windowKey, useStudioText, type ScheduleRange, type Template } from "./s
 import type { FormDraft } from "./formState";
 import type { MonthlyForm } from "./types";
 
-/** 组合方案及表单草稿共用的额度区。使用 reusable 参数区分模板与实际发布。仅发布时选择日期并校验，返回带就地错误的选项及期限控件。 */
+/** 组合方案及表单草稿共用的额度区。使用 reusable 参数区分模板与实际发布。管理员直接填写日期，受限经办人沿用已有日期，返回带就地错误的选项及期限控件。 */
 export function DraftPeriod({
   reusable,
   newLink,
-  managePeriods,
+  manual,
+  setManual,
   manageOptions,
   ranges,
   period,
@@ -33,7 +35,8 @@ export function DraftPeriod({
 }: {
   reusable?: boolean;
   newLink: boolean;
-  managePeriods?: () => void;
+  manual?: PlanDates;
+  setManual: (dates: PlanDates) => void;
   manageOptions?: () => void;
   ranges: ScheduleRange[];
   period?: { next: string; end: string };
@@ -61,44 +64,45 @@ export function DraftPeriod({
         <div className="space-y-1">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h4 className="font-semibold">{s("periodRange")}</h4>
-            {newLink && managePeriods && (
-              <Button size="sm" type="button" variant="outline" onClick={managePeriods}>
-                {s("managePeriods")}
-              </Button>
-            )}
           </div>
-          {newLink && ranges.length > 0 && (
-            <MonthlySelect
-              aria-label={s("periodRange")}
-              value={period ? windowKey(period.next, period.end) : ""}
-              onChange={(e) => {
-                choosePeriod(e.target.value);
-              }}
-            >
-              <option value="" disabled>
-                {s("chooseWindow")}
-              </option>
-              {ranges.map((r) => (
-                <option key={windowKey(r.start, r.end)} value={windowKey(r.start, r.end)}>
-                  {date(r.start)} — {date(r.end)}
-                </option>
-              ))}
-            </MonthlySelect>
-          )}{" "}
-          {!(newLink && ranges.length > 0) &&
-            (begins && ends ? (
-              <p className="text-primary font-medium">
-                {date(begins)} — {date(ends)}
-              </p>
-            ) : (
-              <p role="alert" className="text-amber-700 dark:text-amber-300">
-                {s("needCalendar")}
-              </p>
-            ))}
-          {newLink && selectionRemoved && (
-            <p className="text-destructive text-sm" role="alert">
-              {s("expiredWindow")}
-            </p>
+          {newLink && manual ? (
+            <PlanDateFields dates={manual} change={setManual} />
+          ) : (
+            <>
+              {newLink && ranges.length > 0 && (
+                <MonthlySelect
+                  aria-label={s("periodRange")}
+                  value={period ? windowKey(period.next, period.end) : ""}
+                  onChange={(e) => {
+                    choosePeriod(e.target.value);
+                  }}
+                >
+                  <option value="" disabled>
+                    {s("chooseWindow")}
+                  </option>
+                  {ranges.map((r) => (
+                    <option key={windowKey(r.start, r.end)} value={windowKey(r.start, r.end)}>
+                      {date(r.start)} — {date(r.end)}
+                    </option>
+                  ))}
+                </MonthlySelect>
+              )}{" "}
+              {!(newLink && ranges.length > 0) &&
+                (begins && ends ? (
+                  <p className="text-primary font-medium">
+                    {date(begins)} — {date(ends)}
+                  </p>
+                ) : (
+                  <p role="alert" className="text-amber-700 dark:text-amber-300">
+                    {s("needCalendar")}
+                  </p>
+                ))}
+              {newLink && selectionRemoved && (
+                <p className="text-destructive text-sm" role="alert">
+                  {s("expiredWindow")}
+                </p>
+              )}
+            </>
           )}
         </div>
       )}

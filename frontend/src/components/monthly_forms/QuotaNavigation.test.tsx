@@ -388,9 +388,9 @@ it("pins issuance history and adjustments to one form without changing the share
   expect(full.history).toHaveLength(2);
 });
 
-/** 只有组织级授权才可修改周期、额度选项。使用团队级操作权限模拟直达内部弹窗，拒绝时不查方案或保存。 */
-it.each(["periods", "options"] as const)("refuses unauthorized %s editing", async (resource) => {
-  mount(<PlanResources token="test" org={org} resource={resource} select={vi.fn()} close={vi.fn()} />);
+/** 只有组织级授权才可修改额度选项。使用团队级操作权限模拟直达内部弹窗，拒绝时不查方案或保存。 */
+it.each(["options"] as const)("refuses unauthorized %s editing", async (resource) => {
+  mount(<PlanResources token="test" org={org} resource={resource} close={vi.fn()} />);
   expect(await screen.findByRole("alert")).toHaveTextContent("You do not have management access here.");
   expect(api.studio).not.toHaveBeenCalled();
 });

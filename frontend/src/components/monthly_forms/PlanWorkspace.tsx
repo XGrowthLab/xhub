@@ -38,7 +38,7 @@ import BenefitPanel from "./BenefitPanel";
 import StudioPanel from "./StudioPanel";
 
 type Scope = { org: MonthlyOrganization; token: string; user?: string | null };
-type Editor = { draft?: MonthlyForm; template?: Template; store?: boolean; start?: string };
+type Editor = { draft?: MonthlyForm; template?: Template; store?: boolean };
 
 /** 打开指定组织的周期明细。个人入口只显示本人的只读额度；组织明细按后台授权显示成员、调整和报表。关闭时清空账本选项。 */
 export function AllowanceLedger({ org, token, user, personal = false }: Scope & { personal?: boolean }) {
@@ -96,7 +96,7 @@ export function PlanWorkspace({
     else setPlan(id);
   }
   const [editor, edit] = useState<Editor>();
-  const [resource, show] = useState<"bundles" | "people" | "periods" | "options">();
+  const [resource, show] = useState<"bundles" | "people" | "options">();
   const [notice, notify] = useState("");
   const [review, preview] = useState<{ id: string; revision: number; audience?: string }>();
   const [busy, setBusy] = useState(false);
@@ -265,7 +265,6 @@ export function PlanWorkspace({
           create={create ? () => compose({}) : undefined}
           library={create ? () => show("bundles") : undefined}
           people={create ? () => show("people") : undefined}
-          schedule={!org.monthly_credits && org.can_manage_roles ? () => show("periods") : undefined}
           options={canPlan ? () => show("options") : undefined}
         />
       </div>
@@ -508,13 +507,7 @@ export function PlanWorkspace({
         </Dialog>
       )}
       {resource && resource !== "bundles" && (
-        <PlanResources
-          org={org}
-          token={token}
-          resource={resource}
-          close={() => show(undefined)}
-          select={(start) => compose({ start })}
-        />
+        <PlanResources org={org} token={token} resource={resource} close={() => show(undefined)} />
       )}
       {editor && create && (
         <MonthlyFormEditor
@@ -522,7 +515,6 @@ export function PlanWorkspace({
           accessToken={token}
           form={editor.draft}
           blueprint={editor.template}
-          initialStart={editor.start}
           direct
           onSaved={saved}
           onReview={(draft) => saved(draft, true)}

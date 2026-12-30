@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiError } from "./client";
-import { monthlyAPI, fetchMonthlyReport } from "./monthlyForms";
+import { monthlyAPI, fetchMonthlyReport, formInput } from "./monthlyForms";
 import { getRequestBaseUrl } from "./runtime";
 import type { MonthlyForm, MonthlyRole } from "@/components/monthly_forms/types";
 
@@ -243,4 +243,12 @@ it("does not expose filtered member IDs in the URL or fall back to a full export
   );
   expect(lastRequest()).toMatchObject({ method: "POST", body: { user_ids: [] } });
   expect(request).toHaveBeenCalledTimes(2);
+});
+
+/** 使用原始草稿检查手填日期标记只传给带选项组的旧版方案。独立问卷与自然月不得混入，纯转换无需清理。 */
+it("only opts into direct dates on explicit legacy plan bindings", () => {
+  const draft = { ...form, studio: true, linked: false, direct_window: true };
+  expect(formInput(draft)).not.toHaveProperty("direct_window");
+  expect(formInput({ ...draft, plan_id: "A", quota_month: "2027-01" })).not.toHaveProperty("direct_window");
+  expect(formInput({ ...draft, plan_id: "A" })).toMatchObject({ direct_window: true, plan_id: "A", title: form.title });
 });

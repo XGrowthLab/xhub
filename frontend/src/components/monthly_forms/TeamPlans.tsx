@@ -6,14 +6,15 @@ import { useI18n } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MonthlySelect } from "./MonthlyControls";
-import { wallISO } from "./zone";
+import { PlanDateFields, planWindow } from "./PlanDates";
+import { wallISO, wallInput } from "./zone";
 import { calendarRanges, selectWindow, windowKey, useStudioText, box, column, hint, type Operations } from "./studio";
 import type { MonthlyForm } from "./types";
 
 import { canOpenPools } from "./quotaAccess";
 import { draftRisks } from "./dispatchChecks";
 import { teamColumn } from "./teamExtra";
-/** 以已发布表单或模板快照展示真实选项。金额缺失、金额为零、默认项各自独立，备注和报销要求保留原文。
+/** 以已发布表单或模板快照展示真实选项。网关额度与团队额度在选项文字下方对齐。金额缺失、金额为零、默认项各自独立，备注和报销要求保留原文。
  * 总览与关联草稿按选项组口径展示团队额外金额，历史不足额组仍显示计入总额；不将报销上限并入网关额度，也不修改表单。
  */
 export function PlanOptions({ options, defaultID }: { options: MonthlyForm["options"]; defaultID?: string }) {
@@ -38,7 +39,7 @@ export function PlanOptions({ options, defaultID }: { options: MonthlyForm["opti
       {options.map((o, index) => (
         <li
           key={o.id}
-          className={`grid min-w-0 max-w-full grid-cols-[minmax(0,1fr)_minmax(0,max-content)] content-start items-start gap-x-1.5 gap-y-1.5 rounded-xl border bg-background p-3 text-sm ${showAmounts || hasDetails ? "w-full" : "w-fit"}`}
+          className={`grid min-w-0 max-w-full grid-cols-1 grid-rows-[1fr_auto_auto] items-start gap-y-1.5 rounded-xl border bg-background p-3 text-sm ${showAmounts || hasDetails ? "w-full" : "w-fit"}`}
         >
           <div className="flex flex-wrap items-center gap-1.5 break-words [overflow-wrap:anywhere]">
             <ChoiceName choice={labels[index]} />
@@ -49,18 +50,21 @@ export function PlanOptions({ options, defaultID }: { options: MonthlyForm["opti
             )}
           </div>
           {showAmounts && (
-            <span className="text-right font-semibold tabular-nums [overflow-wrap:anywhere]">
-              {o.amount_usd == null ? "—" : money(o.amount_usd)}
+            <span className="flex flex-wrap items-center gap-x-2 text-muted-foreground">
+              {translate("gateway")}
+              <span className="font-semibold tabular-nums text-foreground [overflow-wrap:anywhere]">
+                {o.amount_usd == null ? "—" : money(o.amount_usd)}
+              </span>
             </span>
           )}
           {team.values[index] != null && (
-            <span className="col-span-2 flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
+            <span className="flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
               {translate(team.label)}
               <span className="font-medium tabular-nums text-foreground">{money(team.values[index])}</span>
             </span>
           )}
           {(o.note || o.reimbursement_text || o.reimbursement_usd != null) && (
-            <div className="col-span-2 space-y-0.5 whitespace-pre-wrap text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
+            <div className="space-y-0.5 whitespace-pre-wrap text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
               {o.note && <p>{o.note}</p>}
               {o.reimbursement_usd != null && (
                 <p>{t("monthlyForms.reimburseDisplay", { amount: money(o.reimbursement_usd) })}</p>
@@ -80,7 +84,7 @@ export function PlanOptions({ options, defaultID }: { options: MonthlyForm["opti
   );
 }
 
-/** 对比已绑定草稿与组织最新手工时间，按绝对时刻判断。仅日期变化时提示重新关联，不覆盖草稿或已发布表单。 */
+/** 对比已绑定草稿与本次手填或选择的起止时间，按绝对时刻判断。仅日期变化时提示重新关联，不覆盖草稿或已发布表单。 */
 export function draftDatesChanged(form: MonthlyForm, next?: string, end?: string) {
   return (
     form.status === "draft" &&
@@ -129,7 +133,7 @@ export function DraftCapacity({
   );
 }
 
-/** 在草稿详情调整已有的关联，保留原有的独立收集转额度方案流程；对已绑定的草稿不重复选人。 */
+/** 在草稿详情直接修改生效及到期时间，受限经办人只能套用已授权日期，保留原有的独立收集转额度方案流程；对已绑定的草稿不重复选人。 */
 export function Binding({
   org,
   data: workspace,
@@ -142,10 +146,13 @@ export function Binding({
     [until, setUntil] = useState("");
   const [range, pick] = useState("");
   const periods = calendarRanges(workspace);
-  const selected = selectWindow(
-    periods,
-    range || (target.linked ? windowKey(target.period_start, target.period_end) : ""),
-  );
+  const [manual, setManual] = useState(() => ({
+    start: target.linked ? wallInput(target.period_start, "Asia/Shanghai") : "",
+    end: target.linked ? wallInput(target.period_end, "Asia/Shanghai") : "",
+  }));
+  const selected = org.can_manage_roles
+    ? planWindow(manual, Date.now())
+    : selectWindow(periods, range || (target.linked ? windowKey(target.period_start, target.period_end) : ""));
   const data = { ...workspace, next: selected?.next, end: selected?.end };
   const plans = data.templates.filter((t) => t.kind === "plan");
   const plan = plans.find((t) => t.id === tpl);
@@ -169,7 +176,9 @@ export function Binding({
       <p className={hint}>{translate("bindFlow")}</p>
       <div className="rounded-lg bg-muted/40 p-3 text-sm">
         <b>{translate("periodRange")}</b>
-        {periods.length ? (
+        {org.can_manage_roles ? (
+          <PlanDateFields dates={manual} change={setManual} />
+        ) : periods.length ? (
           <MonthlySelect
             aria-label={translate("periodRange")}
             value={selected ? windowKey(selected.next, selected.end) : ""}
@@ -207,6 +216,7 @@ export function Binding({
               onClick={() =>
                 send({
                   action: "bind",
+                  direct_window: org.can_manage_roles || undefined,
                   form: target.id,
                   start: data.next,
                   end: data.end,
@@ -250,6 +260,7 @@ export function Binding({
           onClick={() =>
             send({
               action: target.linked ? "unbind" : "bind",
+              direct_window: (!target.linked && org.can_manage_roles) || undefined,
               form: target.id,
               start: target.linked ? undefined : data.next,
               end: target.linked ? undefined : data.end,

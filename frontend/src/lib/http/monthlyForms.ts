@@ -27,6 +27,7 @@ const listClient = createApiClient({ getBaseUrl: monthlyListBase, getAuthHeaderN
 type FormSaveInput = Omit<MonthlyForm, "id" | "status"> & {
   id?: string;
   plan_id?: string;
+  direct_window?: boolean;
   bundle_id?: string;
   draft_until?: string;
   approvals?: Record<string, { template: string; previous: string }>;
@@ -34,7 +35,7 @@ type FormSaveInput = Omit<MonthlyForm, "id" | "status"> & {
 type RoleSaveInput = Omit<MonthlyRole, "id" | "user_ids"> & { id?: string };
 
 /** 构造严格的草稿写入 DTO；参数允许包含读取结果，返回后台认可的配置字段。
- * 保存接口调用；主动剔除 ID、状态和权限等只读字段，编辑时保留指定成员范围，不扩大参与人员。 */
+ * 仅旧版绑定计划显式传入手填时间标记。保存接口主动剔除 ID、状态和权限等只读字段，编辑时保留指定成员范围，不扩大参与人员。 */
 export function formInput(body: FormSaveInput) {
   return {
     ...(body.quota_month
@@ -50,6 +51,7 @@ export function formInput(body: FormSaveInput) {
     ...(body.plan_id
       ? {
           plan_id: body.plan_id,
+          ...(body.direct_window && !body.quota_month ? { direct_window: true } : {}),
           ...(body.bundle_id ? { bundle_id: body.bundle_id } : {}),
           ...(!body.quota_month && body.draft_until ? { draft_until: body.draft_until } : {}),
         }

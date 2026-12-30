@@ -13,8 +13,12 @@ type DraftApproval struct {
 	Previous string `json:"previous"`
 }
 
-// configureDraft 在新建或编辑的同一事务内完成可选的方案和流程关联。按动作分别检查授权与版本，任一步失败均撤销草稿。
+// configureDraft 在表单写事务 s 内按授权 a 为草稿 f 关联选项、排期和审批。输入 in 的手填时间由 now 校验。
+// 新建和编辑共用此路径。返回首个校验或写入错误，调用方回滚本次保存。
 func configureDraft(s *xorm.Session, a *monthlyAccess, f *MonthlyForm, in MonthlyFormInput, now time.Time) error {
+	if in.DirectWindow && (in.PlanID == "" || in.QuotaMonth != "" || !in.Studio || in.Linked) {
+		return monthlyError("monthly_invalid", "period_start")
+	}
 	// 禁止旧客户端在自然月组织绕过月份约束，同时保留历史已发布单据的只读访问。
 	if a.Monthly && f.QuotaMonth == "" && (f.Linked || in.PlanID != "") {
 		return monthlyError("monthly_invalid", "quota_month")
@@ -36,18 +40,21 @@ func configureDraft(s *xorm.Session, a *monthlyAccess, f *MonthlyForm, in Monthl
 		if f.Linked || !a.covers("cycle.confirm", f) {
 			return monthlyError("monthly_forbidden", "cycle.confirm")
 		}
-		p, err := policyForStart(s, f.OrganizationID, in.PeriodStart, now, in.PeriodEnd)
-		if err != nil {
-			return err
+		// 兼容已有模板的起止校验。手填时间由绑定事务同时校验与保存。
+		if !in.DirectWindow {
+			p, err := policyForStart(s, f.OrganizationID, in.PeriodStart, now, in.PeriodEnd)
+			if err != nil {
+				return err
+			}
+			end, err := plannedCycleEnd(p)
+			if err != nil {
+				return err
+			}
+			if !end.Equal(in.PeriodEnd) {
+				return monthlyError("monthly_cycle_mismatch", "period_end")
+			}
 		}
-		end, err := plannedCycleEnd(p)
-		if err != nil {
-			return err
-		}
-		if !end.Equal(in.PeriodEnd) {
-			return monthlyError("monthly_cycle_mismatch", "period_end")
-		}
-		_, err = templateCommand(s, a, StudioCommand{Action: "bind", Org: f.OrganizationID, Form: f.ID, Version: f.Revision, Template: in.PlanID, Previous: in.BundleID, Start: &in.PeriodStart, End: &in.PeriodEnd, Until: in.DraftUntil}, now)
+		_, err := templateCommand(s, a, StudioCommand{Action: "bind", DirectWindow: in.DirectWindow, Org: f.OrganizationID, Form: f.ID, Version: f.Revision, Template: in.PlanID, Previous: in.BundleID, Start: &in.PeriodStart, End: &in.PeriodEnd, Until: in.DraftUntil}, now)
 		if err != nil {
 			return err
 		}

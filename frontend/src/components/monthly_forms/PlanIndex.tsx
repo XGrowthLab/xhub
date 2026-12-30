@@ -2,17 +2,7 @@
 import { planDelivery } from "./usePlanTime";
 import { PlanAudience, PlanHeading } from "./PlanPresentation";
 import { useState } from "react";
-import {
-  ArrowRight,
-  CalendarDays,
-  ClipboardList,
-  Search,
-  Layers3,
-  Plus,
-  FilePenLine,
-  UsersRound,
-  ListChecks,
-} from "lucide-react";
+import { ArrowRight, ClipboardList, Search, Layers3, Plus, FilePenLine, UsersRound, ListChecks } from "lucide-react";
 import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -59,7 +49,6 @@ export function PlanIndex({
   create,
   library,
   people,
-  schedule,
   options,
 }: {
   forms: MonthlyForm[];
@@ -69,7 +58,6 @@ export function PlanIndex({
   create?: () => void;
   library?: () => void;
   people?: () => void;
-  schedule?: () => void;
   options?: () => void;
 }) {
   const t = useT(),
@@ -100,12 +88,6 @@ export function PlanIndex({
             <Button variant="outline" onClick={people}>
               <UsersRound />
               {s("managePeople")}
-            </Button>
-          )}
-          {schedule && (
-            <Button variant="outline" onClick={schedule}>
-              <CalendarDays />
-              {s("managePeriods")}
             </Button>
           )}
           {options && (

@@ -129,9 +129,10 @@ it("copies a bundle into a different window, normalizes the approval and submits
   await screen.findByLabelText(label("useBundle"));
   select("useBundle", "preset");
   expect(screen.getByLabelText(label("change"))).toHaveValue("review-next");
-  expect(screen.getByLabelText(label("periodRange"))).toHaveValue("");
+  expect(screen.getByLabelText(label("credits.dateIssue"))).toHaveValue("");
   const save = screen.getByRole("button", { name: translate("en", "monthlyForms.saveDraft") });
-  select("periodRange", windowB.start + "|" + windowB.end);
+  select("credits.dateIssue", "2090-03-01T08:00");
+  select("credits.dateEnd", "2090-04-01T08:00");
   expect(screen.getByLabelText(label("formUntil"))).toHaveValue("");
   expect(save).toBeEnabled();
   select("formUntil", "2090-02-15T17:30");
@@ -157,6 +158,7 @@ it("copies a bundle into a different window, normalizes the approval and submits
     default_option_id: "B",
     approvals: { change: { template: "review-next", previous: "" }, increase: { template: "audit", previous: "" } },
   });
+  expect(payload.direct_window).toBe(true);
   expect(Date.parse(payload.period_start)).toBe(Date.parse(windowB.start));
   expect(Date.parse(payload.draft_until)).toBe(Date.parse("2090-03-17T09:30Z"));
   expect(bundle.spec.bundle?.user_ids).toEqual(["Ada"]);
@@ -384,7 +386,7 @@ it("does not query privileged endpoints when the permission list is empty", asyn
   expect(api.studio).not.toHaveBeenCalled();
 });
 
-/** 新建直发方案时底栏先提示选择周期，然后是额度选项和授权团队。未完成前不得保存或提前发放。卸载清除测试查询。 */
+/** 新建直发方案时底栏先提示手填日期，空区间报错，然后是额度选项和授权团队。未完成前不得保存或提前发放。卸载清除测试查询。 */
 it("guides direct setup in the order needed and only asks for review after saving", async () => {
   const onReview = vi.fn();
   const saved = editor({
@@ -396,10 +398,14 @@ it("guides direct setup in the order needed and only asks for review after savin
     },
     onReview,
   });
-  expect(await screen.findByRole("button", { name: label("completePeriod") })).toBeVisible();
+  expect(await screen.findByRole("button", { name: label("enterPlanDates") })).toBeVisible();
   const save = screen.getByRole("button", { name: translate("en", "monthlyForms.saveDraft") });
   expect(save).toBeDisabled();
-  select("periodRange", windowA.start + "|" + windowA.end);
+  select("credits.dateIssue", "2090-02-01T08:00");
+  select("credits.dateEnd", "2090-02-01T08:00");
+  expect(screen.getByText(label("planDateError"))).toBeVisible();
+  expect(save).toBeDisabled();
+  select("credits.dateEnd", "2090-03-01T08:00");
   expect(screen.getByRole("button", { name: label("completeOptions") })).toBeVisible();
   select("chooseOptions", "gateway");
   expect(screen.getByRole("button", { name: label("completeTeam") })).toBeVisible();
@@ -460,4 +466,14 @@ it("saves custom dates in Beijing time without a disabled change cutoff", async 
   expect(payload.draft_until).toBeUndefined();
   expect(Date.parse(payload.period_start)).toBe(Date.parse("2090-02-05T01:00Z"));
   expect(Date.parse(payload.period_end)).toBe(Date.parse("2090-03-11T10:00Z"));
+});
+
+/** 旧版组织的团队经办人可在现有日期中选择，界面不能自行创建组织调度。内存夹具由 afterEach 清理。 */
+it("preserves authorized date selection for a scoped operator", async () => {
+  editor({ direct: true, organization: { ...org, can_manage_roles: false } });
+  const pick = await screen.findByLabelText(label("periodRange"));
+  expect(screen.queryByLabelText(label("credits.dateIssue"))).not.toBeInTheDocument();
+  const range = windowB.start + "|" + windowB.end;
+  select("periodRange", range);
+  expect(pick).toHaveValue(range);
 });

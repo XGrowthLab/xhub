@@ -21,6 +21,7 @@ import FormCycleReuse from "@/components/budget_cycles/FormCycleReuse";
 import { MonthlySelect, MonthlyErrorNotice } from "./MonthlyControls";
 import { copyBundle, DraftFlows, PeoplePresets, draftApprovals } from "./DraftTemplates";
 import { PlanResources } from "./PlanResources";
+import { planWindow, type PlanDates } from "./PlanDates";
 import { DraftPeriod, DraftGroup } from "./DraftPeriod";
 import { GrantTiming, GrantSwitches, type GrantDates, type GrantRules } from "./PlanTerms";
 import { customGrantWindow, initialCustomDates } from "./planScope";
@@ -63,13 +64,11 @@ export default function MonthlyFormEditor({
   blueprint,
   direct = false,
   onReview,
-  initialStart = "",
   saveBlueprint,
 }: {
   direct?: boolean;
   onReview?: (form: MonthlyForm) => void;
   blueprint?: Template;
-  initialStart?: string;
   saveBlueprint?: (item: Template | undefined, name: string, id: string) => Promise<void>;
   organization: MonthlyOrganization;
   form?: MonthlyForm;
@@ -83,7 +82,7 @@ export default function MonthlyFormEditor({
   const [name, rename] = useState(blueprint?.name ?? "");
   // 复用只带入内容，额度月份必须由经办人重新选。只有编辑原草稿可以回填其月份。
   const [selectedMonth, setMonth] = useState(form?.quota_month ?? "");
-  const [periodKey, choosePeriod] = useState(initialStart || "");
+  const [periodKey, choosePeriod] = useState("");
   const [bundleID, setBundle] = useState(blueprint?.id ?? "");
   const [individuals, chooseIndividuals] = useState(!!(form ?? preset)?.user_ids?.length);
   const { s } = useStudioText();
@@ -91,13 +90,12 @@ export default function MonthlyFormEditor({
   const windowFields = useRef<HTMLDivElement>(null);
   const scheduleFields = useRef<HTMLDivElement>(null);
   const peopleFields = useRef<HTMLFieldSetElement>(null);
-  const [resource, show] = useState<"periods" | "options">();
+  const [resource, show] = useState<"options">();
   const [linked, linkPeriod] = useState(
     !!(
       form?.quota_month ||
       form?.template_id ||
       preset?.plan_id ||
-      initialStart ||
       (direct && !form && !preset && organization.permissions.includes("cycle.confirm"))
     ),
   );
@@ -181,12 +179,18 @@ export default function MonthlyFormEditor({
     ? selectedTeams.every((id) => covers(organization, "cycle.confirm", id))
     : covers(organization, "cycle.confirm");
   const ranges = calendarRanges(plans.data);
-  const canUsePeriod = !saveBlueprint && (monthly || !bundleID || !!periodKey);
-  // 自定义和整月以同一次发布为单位，旧组织仍按已有日历选择。
+  const directDates = !monthly && organization.can_manage_roles;
+  const [manual, setManual] = useState<PlanDates>({ start: "", end: "" });
+  const canUsePeriod = !saveBlueprint && (directDates || monthly || !bundleID || !!periodKey);
+  // 自定义和整月以同一次发布为单位，旧版组织管理员直接录入时间，受限经办人只能选择已授权日期。
   const grant = dates.custom
     ? customGrantWindow(dates.start, dates.end, draft.closes_at, currentMonth)
     : grantWindow(selectedMonth, currentMonth, draft.closes_at);
-  const windowForDraft = monthly ? grant : selectWindow(ranges, periodKey);
+  const windowForDraft = monthly
+    ? grant
+    : directDates
+      ? planWindow(manual, Date.now())
+      : selectWindow(ranges, periodKey);
   const period = canUsePeriod ? windowForDraft : undefined;
   /** 额度生效区间变更时接收日期草稿，仅首次选择自定义区间时从月份预填。更新编辑器、清除旧错误，无返回值，不提交。 */
   function chooseDates(next: GrantDates) {
@@ -226,6 +230,7 @@ export default function MonthlyFormEditor({
     linkPeriod(!!b.plan_id);
     choosePlan(b.plan_id ?? "");
     choosePeriod("");
+    setManual({ start: "", end: "" });
     setMonth("");
     setDates({ custom: false, start: "", end: "" });
     setRules({ change: false, zero: false });
@@ -324,6 +329,7 @@ export default function MonthlyFormEditor({
         ...data,
         ...(newLink
           ? {
+              ...(directDates && !saveBlueprint ? { direct_window: true } : {}),
               plan_id: plan?.id === "saved:draft" ? undefined : plan?.id,
               bundle_id: saved?.plan_id === plan?.id ? origin?.id : undefined,
               draft_until: limitTime || undefined,
@@ -397,7 +403,7 @@ export default function MonthlyFormEditor({
     { missing: draft.studio && plans.isError, key: "retryResources", section: "title" },
     {
       missing: incompleteWindow,
-      key: monthly ? monthRequirement : "completePeriod",
+      key: monthly ? monthRequirement : directDates ? "enterPlanDates" : "completePeriod",
       section: "schedule",
     },
     { missing: tooLate, key: "completeDeadline", section: "window" },
@@ -419,10 +425,9 @@ export default function MonthlyFormEditor({
     const sections = { title: top, window: windowFields, schedule: scheduleFields, people: peopleFields };
     sections[blocker.section].current?.scrollIntoView({ block: "start" });
   }
-  /** 选中刚创建的日期或额度选项后关闭子窗口并清除上次校验提示，保留标题、受众和其他关联。 */
-  function applyResourceValue(kind: "periods" | "options", value: string) {
-    if (kind === "periods") choosePeriod(value);
-    else choosePlan(value);
+  /** 选中刚创建的额度选项后关闭子窗口并清除上次校验提示，保留标题、受众和其他关联。 */
+  function applyResourceValue(value: string) {
+    choosePlan(value);
     show(undefined);
     setInvalid("");
   }
@@ -652,7 +657,8 @@ export default function MonthlyFormEditor({
                   ranges,
                   period,
                   periodKey,
-                  managePeriods: organization.can_manage_roles ? () => show("periods") : undefined,
+                  manual: directDates ? manual : undefined,
+                  setManual,
                   manageOptions: covers(organization, "cycle.confirm") ? () => show("options") : undefined,
                   choosePeriod: (value: string) => {
                     choosePeriod(value);
@@ -757,10 +763,8 @@ export default function MonthlyFormEditor({
             org={organization}
             token={accessToken}
             resource={resource}
-            picking
             close={() => show(undefined)}
-            select={(value) => applyResourceValue("periods", value)}
-            onPlan={(id) => applyResourceValue("options", id)}
+            onPlan={applyResourceValue}
             survey={!linked}
           />
         )}

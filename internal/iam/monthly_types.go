@@ -35,6 +35,7 @@ type MonthlyGrant struct {
 
 // MonthlyFormInput 是新建或修改草稿的完整输入；所有时间为绝对时刻，Timezone 用于解释展示月份。
 type MonthlyFormInput struct {
+	DirectWindow      bool                     `json:"direct_window,omitempty"`       // 仅管理员可在旧版方案内直接指定时间，不修改其他方案的日期。
 	CustomWindow      bool                     `json:"custom_window,omitempty"`       // 明确选择自定义起止时才接受客户端提供的时间，兼容旧月份选择器。
 	AllowChange       bool                     `json:"allow_change,omitempty"`        // 仅适用于截止后的申请，填报期内直接修改答卷。
 	AllowZeroIncrease bool                     `json:"allow_zero_increase,omitempty"` // 依据本人选项配置的额度判断，余额用完不属于零额度选项。
