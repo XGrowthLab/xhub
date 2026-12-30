@@ -174,3 +174,76 @@ func TestChatEncryptedReasoningToolRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// TestWorkBuddyChatReasoningBridge 验证个人 Key 从 Chat 连续两轮调用 Responses 部署，兼容 WorkBuddy 回传的助手推理字段。
+// 参数 t 为测试上下文。前置真实网关、隔离数据库和本地 Responses 服务；验证摘要、助手正文及账单，非法字段不访问上游。harness 和 Cleanup 回收数据与服务。
+func TestWorkBuddyChatReasoningBridge(t *testing.T) {
+	const summary = "Check the previous answer."
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request map[string]any
+		if r.URL.Path != "/v1/responses" || json.NewDecoder(r.Body).Decode(&request) != nil {
+			t.Error("Chat 请求未转换到登记的 Responses 接口")
+			w.WriteHeader(400)
+			return
+		}
+		if calls.Add(1) == 1 {
+			reply := nativeAgentResponse("resp_first", "The record is ready.", false, nil)
+			reasoning := map[string]any{"id": "rs_public", "type": "reasoning", "summary": []any{
+				map[string]any{"type": "summary_text", "text": summary},
+			}}
+			reply["output"] = append([]any{reasoning}, reply["output"].([]any)...)
+			writeAgentResponse(w, reply, request["stream"] == true)
+			return
+		}
+		history := string(mustJSON(request["input"]))
+		if strings.Count(history, summary) != 1 || !strings.Contains(history, "The record is ready.") ||
+			!strings.Contains(history, "Continue.") || strings.Contains(history, `"reasoning":`) {
+			t.Errorf("Responses 上游没有收到规范化的推理和完整对话历史: %s", history)
+			w.WriteHeader(400)
+			return
+		}
+		writeAgentResponse(w, nativeAgentResponse("resp_second", "Continued.", false, nil), request["stream"] == true)
+	}))
+	t.Cleanup(upstream.Close)
+
+	dep := chatDeployment("workbuddy-reasoning")
+	dep.LiteLLMParams["api_base"] = upstream.URL + "/v1"
+	dep.ModelInfo["transport"] = "bypass_openai_responses"
+	dep.ModelInfo["pricing_source"] = "manual"
+	h := newHarness(t, dep)
+	admin := h.adminSession()
+	owner := h.openScope(t, admin, "workbuddy-reasoning")
+
+	request := map[string]any{"model": dep.ModelName, "stream": true, "messages": []any{
+		map[string]any{"role": "system", "content": "Answer concisely."},
+		map[string]any{"role": "user", "content": "Check the record."},
+	}}
+	first := h.ok("POST", "/v1/chat/completions", owner.key, request)
+	message := chatReasoningMessage(t, first, true)
+	if message["reasoning_content"] != summary || message["content"] != "The record is ready." {
+		t.Fatalf("首轮未返回可续接的公开摘要和正文: %s", first.describe())
+	}
+	// WorkBuddy 保存摘要文本的别名，没有沿用 Chat 原始字段或结构化推理项。
+	message["reasoning"] = message["reasoning_content"]
+	delete(message, "reasoning_content")
+	delete(message, "reasoning_items")
+	request["messages"] = append(request["messages"].([]any), message, map[string]any{"role": "user", "content": "Continue."})
+	second := h.doHeaders("POST", "/v1/chat/completions", owner.key, request, map[string]string{"X-Session-Id": first.header("x-session-id")})
+	if second.status != 200 || chatReasoningMessage(t, second, true)["content"] != "Continued." || !strings.Contains(second.text(), "data: [DONE]") {
+		t.Fatalf("带 WorkBuddy 助手历史的流式续轮失败: %s", second.describe())
+	}
+
+	message["reasoning"] = map[string]any{"encrypted_content": "private-marker"}
+	invalid := h.doHeaders("POST", "/v1/chat/completions", owner.key, request, nil)
+	if invalid.status != 400 || !strings.Contains(invalid.text(), "messages[2].reasoning") ||
+		strings.Contains(invalid.text(), "private-marker") || calls.Load() != 2 {
+		t.Fatalf("非法推理对象未在出站前被拒绝: %s; 上游调用数=%d", invalid.describe(), calls.Load())
+	}
+	h.flushSpend()
+	bill := h.ok("GET", "/spend/logs/ui/"+second.header("x-litellm-call-id"), admin, nil).json()
+	cost, _ := floatField(bill, "spend")
+	if bill["status"] != "success" || bill["api_key"] != owner.keyID || !nearlyEqual(cost, 8*testInputRate+2*testOutputRate) {
+		t.Fatalf("续轮未按真实上游用量记账: %v", bill)
+	}
+}
