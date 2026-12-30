@@ -61,3 +61,28 @@ func projectWorkBuddyMessageTracking(message map[string]any) error {
 	delete(message, "agent")
 	return nil
 }
+
+// normalizeWorkBuddyChatReasoning 将 WorkBuddy 回传的助手历史推理文本统一为 reasoning_content。
+// 参数是 ParseDialogue 的私有 Chat 消息副本；原地改写别名，类型或角色不符时返回字段错误。
+// 非空的规范字段优先，空值无需投影；结构化推理扩展仍沿用原有校验与归属检查。
+func normalizeWorkBuddyChatReasoning(message map[string]any) error {
+	value, exists := message["reasoning"]
+	if !exists {
+		return nil
+	}
+	if message["role"] != "assistant" {
+		return &RequestFieldError{Field: "reasoning", Message: "unsupported unified capability"}
+	}
+	if value != nil {
+		text, ok := value.(string)
+		if !ok {
+			return &RequestFieldError{Field: "reasoning", Message: "must be a string"}
+		}
+		canonical := message["reasoning_content"]
+		if text != "" && (canonical == nil || canonical == "") {
+			message["reasoning_content"] = text
+		}
+	}
+	delete(message, "reasoning")
+	return nil
+}

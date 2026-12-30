@@ -111,3 +111,105 @@ func TestWorkBuddyChatTrackingRejectsUnknown(t *testing.T) {
 		}
 	}
 }
+
+// TestWorkBuddyChatReasoningAlias 验证 WorkBuddy 的助手推理原样进入 Chat 与 Responses，并在双字段及空值输入时只保留一份摘要。
+// 参数 t 为测试上下文；使用内存历史，比较规范写法的结果，检查原请求未改变，无外部资源需清理。
+func TestWorkBuddyChatReasoningAlias(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		alias     any
+		canonical any
+		want      any
+	}{
+		{name: "standalone", alias: "Review the record.\nKeep the original.", want: "Review the record.\nKeep the original."},
+		{name: "canonical takes precedence", alias: "Client copy.", canonical: "Canonical summary.", want: "Canonical summary."},
+		{name: "empty canonical uses alias", alias: "Client summary.", canonical: "", want: "Client summary."},
+		{name: "null alias", canonical: "Canonical summary.", want: "Canonical summary."},
+		{name: "empty alias", alias: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			message := map[string]any{"role": "assistant", "content": "The record is ready.", "reasoning": tc.alias}
+			baseline := map[string]any{"role": "assistant", "content": message["content"]}
+			if tc.canonical != nil {
+				message["reasoning_content"] = tc.canonical
+			}
+			if tc.want != nil {
+				baseline["reasoning_content"] = tc.want
+			}
+			body := map[string]any{"messages": []any{
+				map[string]any{"role": "user", "content": "Check the record."}, message,
+				map[string]any{"role": "user", "content": "Continue."},
+			}}
+			before := mustEncode(body)
+			actual, err := ParseDialogue("openai-chat", body)
+			if err != nil {
+				t.Fatalf("WorkBuddy 助手历史未通过解析: %v", err)
+			}
+			if !reflect.DeepEqual(before, mustEncode(body)) {
+				t.Fatal("解析修改了调用方原始消息")
+			}
+			body["messages"].([]any)[1] = baseline
+			expected, err := ParseDialogue("openai-chat", body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, protocol := range []string{"openai-chat", "openai-responses"} {
+				got, err := EncodeDialogue(actual, protocol, "example")
+				if err != nil {
+					t.Fatalf("%s 不接受 WorkBuddy 助手历史: %v", protocol, err)
+				}
+				want, err := EncodeDialogue(expected, protocol, "example")
+				if err != nil || !reflect.DeepEqual(got, want) {
+					t.Fatalf("%s 的推理摘要或消息正文和规范写法不一致: got=%v want=%v err=%v", protocol, got, want, err)
+				}
+			}
+		})
+	}
+}
+
+// TestWorkBuddyChatReasoningAliasRejectsInvalid 验证字段仅接受助手历史中的文本或空值，不放行结构化能力或未知角色。
+// 参数 t 为测试上下文；与同协议解析边界一起校验原始字段路径，使用内存夹具，无需清理。
+func TestWorkBuddyChatReasoningAliasRejectsInvalid(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		role  string
+		value any
+	}{
+		{name: "user string", role: "user", value: "Not an assistant summary."},
+		{name: "assistant object", role: "assistant", value: map[string]any{"encrypted_content": "private-marker"}},
+		{name: "assistant array", role: "assistant", value: []any{"private-marker"}},
+		{name: "assistant boolean", role: "assistant", value: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseDialogue("openai-chat", map[string]any{"messages": []any{
+				map[string]any{"role": "user", "content": "Check the record."},
+				map[string]any{"role": tc.role, "content": "Continue.", "reasoning": tc.value},
+			}})
+			if err == nil || !strings.Contains(err.Error(), "messages[1].reasoning") || strings.Contains(err.Error(), "private-marker") {
+				t.Fatalf("无效推理没有被拒绝或未正确定位: %v", err)
+			}
+		})
+	}
+}
+
+// TestWorkBuddyChatReasoningAliasStructuredPriority 验证结构化推理摘要保持现有优先级，WorkBuddy 字符串不重复拼接。
+// 参数 t 为测试上下文；在内存中解析并转换为 Responses，外部数据和清理均不涉及。
+func TestWorkBuddyChatReasoningAliasStructuredPriority(t *testing.T) {
+	d, err := ParseDialogue("openai-chat", map[string]any{"messages": []any{
+		map[string]any{"role": "assistant", "content": "Ready.", "reasoning": "Client copy.", "reasoning_items": []any{
+			map[string]any{"type": "reasoning", "id": "rs_public", "summary": []any{
+				map[string]any{"type": "summary_text", "text": "Structured summary."},
+			}},
+		}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := EncodeDialogue(d, "openai-responses", "example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw := string(mustEncode(out)); strings.Count(raw, "Structured summary.") != 1 || strings.Contains(raw, "Client copy.") {
+		t.Fatalf("结构化摘要被替换或重复: %s", raw)
+	}
+}

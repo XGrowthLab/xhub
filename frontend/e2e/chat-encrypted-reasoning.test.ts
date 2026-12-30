@@ -55,12 +55,13 @@ test("Chat preserves encrypted Responses reasoning through tool continuation", a
     await page.getByRole("button", { name: t("Send message") }).click();
     expect((await pending).status()).toBe(200);
     await expect(page.getByText("e2e-ok", { exact: true }).last()).toBeVisible();
-    // WorkBuddy 切换模型后的旧历史不带 cli 标识，新一轮仍会附加 cli 跟踪字段。
+    // 旧历史没有 cli 标识，且 WorkBuddy 把上一轮公开推理以 reasoning 回传。新一轮仍携带 cli 跟踪字段。
     const workbuddy = await chatRequest(page, bearer, {
       model: name, stream: true,
       messages: [
+        { role: "system", content: "Answer concisely." },
         { role: "user", content: "What is the project status?", skipRun: true },
-        { role: "assistant", content: "The project is active.", skipRun: true },
+        { role: "assistant", content: "The project is active.", reasoning: "Check the previous project status.", skipRun: true },
         { role: "user", content: "Summarize the previous answer.", agent: "cli", startsNewUserRequest: true, conversationRequestId: "e2e-workbuddy" },
       ],
       tools: [{ type: "function", function: { name: "read", parameters: { type: "object", properties: {} } } }],
