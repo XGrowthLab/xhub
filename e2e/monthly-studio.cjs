@@ -1162,12 +1162,12 @@ async function approvals(member, dev, ops) {
   const hr = await pageAs("hr");
   await tab(hr, "信息收集");
   await hr.getByText("员工填报情况", { exact: true }).waitFor();
-  assert.equal(await hr.getByRole("button", { name: /导出选择表/ }).count(), 0);
+  assert.equal(await hr.getByRole("button", { name: /导出员工填报明细/ }).count(), 0);
   const finance = await pageAs("finance");
   await tab(finance, "信息收集");
   const [download] = await Promise.all([
     finance.waitForEvent("download"),
-    finance.getByRole("button", { name: /导出选择表/ }).click(),
+    finance.getByRole("button", { name: /导出员工填报明细/ }).click(),
   ]);
   assert(!(await download.failure()));
   assert.equal(await finance.getByRole("button", { name: "补录" }).count(), 0);
@@ -1351,7 +1351,7 @@ async function checkReviewUI(sample) {
       assert.equal(await button(p, name).count(), 0, name);
     if (survey) {
       assert.equal(
-        await p.getByRole("button", { name: /导出用量表/ }).count(),
+        await p.getByRole("button", { name: /导出额度使用明细/ }).count(),
         0,
       );
       assert(!(await list.innerText()).includes("$1,000"));
@@ -1366,7 +1366,7 @@ async function checkReviewUI(sample) {
   await button(list, "清除筛选").waitFor();
   assert.equal(await list.getByLabel(/导出当前筛选/).count(), 0);
   assert.equal(
-    await list.getByRole("button", { name: /导出选择表/ }).count(),
+    await list.getByRole("button", { name: /导出员工填报明细/ }).count(),
     0,
   );
   await button(list, "清除筛选").click();
@@ -1380,7 +1380,7 @@ async function checkReviewUI(sample) {
         (r) => r.url().includes("/export?") && r.request().method() === "POST",
       ),
       p.waitForEvent("download"),
-      list.getByRole("button", { name: /导出选择表/ }).click(),
+      list.getByRole("button", { name: /导出员工填报明细/ }).click(),
     ]);
     assert.deepEqual(res.request().postDataJSON().user_ids, [sample.ids.dev]);
     assert.equal(res.status(), 200);
@@ -1857,7 +1857,7 @@ async function verifyExperience() {
       if (code === "hr") {
         await text("员工填报情况").waitFor();
         assert.equal(
-          await p.getByRole("button", { name: /导出选择表/ }).count(),
+          await p.getByRole("button", { name: /导出员工填报明细/ }).count(),
           0,
         );
         assert.equal(
@@ -1866,7 +1866,7 @@ async function verifyExperience() {
         );
         await button(p, "新建表单").waitFor();
       } else {
-        await p.getByRole("button", { name: /导出选择表/ }).waitFor();
+        await p.getByRole("button", { name: /导出员工填报明细/ }).waitFor();
         assert.equal(await button(p, "新建表单").count(), 0);
         assert.equal(await button(p, "补录").count(), 0);
       }
@@ -3291,12 +3291,12 @@ async function taskEntryChecks() {
   await inspectPlan(hr, "研发工具额度");
   await hr.getByText("员工填报情况", { exact: true }).waitFor();
   assert.equal(await button(hr, "查看发放记录").count(), 0);
-  assert.equal(await button(hr, "导出选择表（.xlsx）").count(), 0);
+  assert.equal(await button(hr, "导出员工填报明细（.xlsx）").count(), 0);
   await shot(hr, "hr-entry");
   const finance = await pageAs("finance");
   await inspectPlan(finance, "研发工具额度");
   const download = finance.waitForEvent("download");
-  await button(finance, "导出选择表（.xlsx）").click();
+  await button(finance, "导出员工填报明细（.xlsx）").click();
   assert((await download).suggestedFilename().endsWith(".xlsx"));
   assert.equal(await button(finance, "代改选项").count(), 0);
   assert.equal(await finance.getByText(accounts.dev.email).count(), 0);

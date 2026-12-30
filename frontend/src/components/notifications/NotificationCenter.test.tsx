@@ -1,3 +1,5 @@
+import { MonthlyNavIcon } from "./MonthlyNavIcon";
+import { monthlyNotice } from "./monthlyNotice";
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -336,4 +338,37 @@ it("does not expose links for malformed approval events", async () => {
   view("en", <NotificationCenter />);
   expect(await screen.findByRole("heading", { name: "This notification type is not supported yet." })).toBeVisible();
   expect(screen.queryByRole("link", { name: "View request progress" })).not.toBeInTheDocument();
+});
+
+/** 月度消息只允许白名单事件和站内落点。双语验证审批及填报目标，恶意字段不参与链接，公共钩子清理。 */
+it.each([
+  ["zh-CN", "review", "收到新的待审批申请", "查看申请与审批", "quota-requests?organization_id=org&request_id=item"],
+  ["en", "issued", "Your plan credits are available", "View my submissions", "monthly-forms?organization_id=org&form_id=item"],
+] as const)("links monthly events to scoped records in %s",async(...args)=>{
+  const [locale,event,title,link,path]=args;
+  get.mockResolvedValue({items:[{id:"notice",type:"monthly",created_at:"2026-12-08T00:00:00Z",read:true,data:{organization_id:"org",target:"item",event,url:"https://evil.test"}}],total:1});
+  view(locale,<NotificationCenter />);
+  expect(await screen.findByRole("heading",{name:title})).toBeVisible();
+  expect(screen.getByRole("link",{name:link})).toHaveAttribute("href","/ui/"+path);
+});
+
+/** 同一会话从零新增两条待审时只提示一次，静止时与无关入口不触发。使用内存接口，卸载清理事件及动画。 */
+it("pulses the matching navigation entry only once on a rising unread count",async()=>{
+  const message={...budget,type:"monthly",data:{event:"review",organization_id:"dept", target:"r"}};
+  expect(monthlyNotice({...message, data:{...message.data,event:"constructor"}})).toBeNull();
+  expect(monthlyNotice({...message, data:{...message.data,target:""}})).toBeNull();
+  let count=0;
+  get.mockImplementation((path:string)=>Promise.resolve(path.endsWith("/unread")?{count}:{items:[message,{...message,id:"n2"}],total:2}));
+  view("en",<><NotificationBell/><MonthlyNavIcon section="approvals">requests</MonthlyNavIcon><MonthlyNavIcon section="mine">forms</MonthlyNavIcon></>);
+  const animate=vi.fn();
+  Object.defineProperty(screen.getByText("requests"),"animate",{value:animate});
+  Object.defineProperty(screen.getByText("forms"),"animate",{value:animate});
+  await waitFor(()=>expect(get).toHaveBeenCalled());
+  expect(animate).not.toHaveBeenCalled();
+  count=2;
+  window.dispatchEvent(new Event("xhub-notifications-changed"));
+  await waitFor(()=>expect(animate).toHaveBeenCalledTimes(1));
+  window.dispatchEvent(new Event("xhub-notifications-changed"));
+  await waitFor(()=>expect(get).toHaveBeenCalledTimes(4));
+  expect(animate).toHaveBeenCalledTimes(1);
 });

@@ -493,8 +493,9 @@ it("paginates and filters source records without mixing expiration with usage", 
   });
   const t = show(<SourceList lines={lines} />);
   expect(screen.getAllByRole("listitem")).toHaveLength(10);
-  await userEvent.click(screen.getByRole("button", { name: t("more") }));
-  expect(screen.getAllByRole("listitem")).toHaveLength(12);
+  await userEvent.click(screen.getByRole("button", { name: "下一页" }));
+  expect(screen.getAllByRole("listitem")).toHaveLength(2);
+  expect(screen.getByRole("button", { name: "下一页" })).toBeDisabled();
   await userEvent.selectOptions(screen.getByRole("combobox", { name: t("totalMonths") }), "2026-12");
   expect(screen.getAllByRole("listitem")).toHaveLength(1);
   expect(screen.getByText(t("legacy"))).toBeVisible();
@@ -781,4 +782,16 @@ it("hides unbound requests and rounds overview amounts without mutating the ledg
   expect(screen.queryByRole("button", { name: t("requestMine") })).not.toBeInTheDocument();
   expect(screen.getByRole("definition", { name: t("teamTotal") })).toHaveTextContent("$355,903.67");
   expect(ops.data.pools[0].base).toBe(355903.6688);
+});
+
+/** 个人明细四条只展示三条，最后一页允许回退，按月切换后页码不能停在空页。仅用内存数据，公共清理卸载组件。 */
+it("limits personal credit history and resets the page after filtering", async () => {
+  const rows=Array.from({length:4},(_,i)=>({...line,id:String(i),starts:i===3?"2027-02-01T10:00Z":"2027-01-01T10:00Z"}));
+  const t=show(<SourceList lines={rows} personal/>,"en");
+  expect(screen.getAllByRole("listitem")).toHaveLength(3);
+  await userEvent.click(screen.getByRole("button",{name:"Next"}));
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  await userEvent.selectOptions(screen.getByRole("combobox",{name:t("totalMonths")}),"2027-01");
+  expect(screen.getAllByRole("listitem")).toHaveLength(3);
+  expect(screen.queryByRole("button",{name:"Next"})).not.toBeInTheDocument();
 });

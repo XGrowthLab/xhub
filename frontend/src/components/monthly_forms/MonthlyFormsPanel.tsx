@@ -114,6 +114,7 @@ function MySubmissions({
   ) : undefined;
   return (
     <>
+      <div className={showPicker && org.monthly_credits ? "monthly-task-card min-w-0 rounded-2xl border bg-card shadow-sm" : "contents"}>
       {(showPicker || showLedger) && (
         <div className="flex min-w-0 flex-col items-stretch gap-3 lg:flex-row lg:items-center">
           {showPicker && (
@@ -180,6 +181,7 @@ function MySubmissions({
           )}
         </>
       )}
+      </div>
       {org.permissions.length > 0 && <MyFormPermissions organization={org} />}
     </>
   );

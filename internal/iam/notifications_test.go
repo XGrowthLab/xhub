@@ -370,3 +370,67 @@ func TestNotificationTypePagination(t *testing.T) {
 		t.Fatalf("未知类别必须拒绝，得到 %v", err)
 	}
 }
+
+// TestMonthlyNotifications 在隔离库模拟发布、审批和到账，验证去重、撤权、失败回滚与读状态隔离。
+// 使用两个组织成员和一名无权人员，testDB 在结束时删除全部测试数据。
+func TestMonthlyNotifications(t *testing.T) {
+	db := testDB(t)
+	for _, q := range []string{
+		"INSERT INTO users(id,email,status,role) VALUES ('ma','ma@test.example','active','user'),('mb','mb@test.example','active','user'),('mc','mc@test.example','active','user')",
+		"INSERT INTO organizations(id,name) VALUES ('org','Notice test')",
+		"INSERT INTO organization_members(organization_id,user_id) VALUES ('org','ma'),('org','mb')",
+	} {
+		if _, err := db.Engine.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := db.Engine.NewSession()
+	defer s.Close()
+	ctx := context.Background()
+	ticket := CycleTicket{Org: "org", ID: "review-id", Requester: "ma", State: "pending", Payload: TicketBody{Steps: []StudioStep{{Reviewers: []string{"mb"}}}}}
+	for range 2 {
+		if err := ticketNotice(s, &ticket); err != nil {
+			t.Fatal(err)
+		}
+		if err := monthlyNotice(s, "org", "published", "form", "form", "ma", "mc"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ticket.State = "applied"
+	if err := ticketNotice(s, &ticket); err != nil {
+		t.Fatal(err)
+	}
+	issue := creditIssue{ID: "direct-id", Org: "org", Kind: "direct", State: "scheduled", Member: "ma", Personal: 40}
+	for _, state := range []string{"scheduled", "failed", "applied"} {
+		issue.State = state
+		if err := directCreditNotice(s, &issue); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Begin(); err != nil {
+		t.Fatal(err)
+	}
+	if err := monthlyNotice(s, "org", "issued", "plan", "period", "ma"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	for user, want := range map[string]int64{"ma": 3, "mb": 1, "mc": 0} {
+		rows, n, err := db.ListNotificationsByType(ctx, user, "monthly", 10, 0)
+		if err != nil || n != want || int64(len(rows)) != want {
+			t.Fatalf("月度通知去重或收件人隔离失败 %s %d/%d %v", user, n, want, err)
+		}
+		if user == "mb" {
+			if err := db.ReadNotification(ctx, "ma", rows[0].ID); err != ErrNotFound {
+				t.Fatalf("越权已读 %v", err)
+			}
+		}
+	}
+	if _, err := s.Exec("DELETE FROM organization_members WHERE user_id='mb'"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := db.UnreadNotifications(ctx, "mb"); err != nil || n != 0 {
+		t.Fatalf("离开组织后仍有未读 %d %v", n, err)
+	}
+}

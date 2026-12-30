@@ -1,5 +1,6 @@
 "use client";
 import { useState } from "react";
+import { useMonthlyPage } from "./MonthlyPager";
 import { ChevronDown, Plus, RefreshCw, Send, WalletCards } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -118,14 +119,14 @@ function SourceLine({ line: r, personal = false }: { line: CreditLine; personal?
   );
 }
 
-/** 只筛选已获授权的行。以实际生效月而非创建时间过滤，默认保留历史和预约，长列表分段渲染。 */
+/** 展示授权的额度流水，传入全部可见记录和个人视角标识。按月份筛选后分页，个人每页三条，团队每页十条。 */
 export function SourceList({ lines, personal }: { lines: CreditLine[]; personal?: boolean }) {
   const { s } = useStudioText(),
-    [month, select] = useState(""),
-    [size, more] = useState(10);
+    [month, select] = useState("");
   const months = [...new Set(lines.map((r) => creditLineMonth(r.starts)).filter(Boolean))].sort().reverse();
   const current = months.includes(month) ? month : "";
   const rows = current ? lines.filter((r) => creditLineMonth(r.starts) === current) : lines;
+  const { items, pager } = useMonthlyPage(rows, personal ? 3 : 10, current);
   return (
     <>
       {months.length > 1 && (
@@ -135,7 +136,6 @@ export function SourceList({ lines, personal }: { lines: CreditLine[]; personal?
             value={current}
             onChange={(e) => {
               select(e.target.value);
-              more(10);
             }}
           >
             <option value="">{s("credits.allMonths")}</option>
@@ -151,16 +151,12 @@ export function SourceList({ lines, personal }: { lines: CreditLine[]; personal?
         <p className={hint}>{s("credits.noRecords")}</p>
       ) : (
         <ul className="divide-y">
-          {rows.slice(0, size).map((r) => (
+          {items.map((r) => (
             <SourceLine key={r.id} line={r} personal={personal} />
           ))}
         </ul>
       )}
-      {rows.length > size && (
-        <Button type="button" variant="outline" onClick={() => more((n) => n + 20)}>
-          {s("credits.more")}
-        </Button>
-      )}
+      {pager}
     </>
   );
 }

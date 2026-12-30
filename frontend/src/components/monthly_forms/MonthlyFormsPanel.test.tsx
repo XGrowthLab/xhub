@@ -528,8 +528,8 @@ it("gates each export separately and never downloads a failed report", async () 
       new ApiError("denied", 403, { error: { code: "monthly_forbidden", param: "entry.export" } }),
     );
   show("en", false, "plans", "form_id=form-1");
-  const exportButton = await screen.findByRole("button", { name: "Export choices (.xlsx)" });
-  expect(screen.queryByRole("button", { name: "Export usage (.xlsx)" })).not.toBeInTheDocument();
+  const exportButton = await screen.findByRole("button", { name: "Export employee selections (.xlsx)" });
+  expect(screen.queryByRole("button", { name: "Export credit usage (.xlsx)" })).not.toBeInTheDocument();
   expect(api.entries).not.toHaveBeenCalled();
   await userEvent.click(exportButton);
   await waitFor(() => expect(reports.save).toHaveBeenCalledExactlyOnceWith(file));

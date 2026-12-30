@@ -28,7 +28,7 @@ export async function getMarketNotificationDetail(
 }
 
 /** 收件箱允许筛选的类别；空字符串表示不传 type，同时保留尚未识别的新事件。 */
-export type NotificationCategory = "" | "budget_threshold" | "quota_approval" | "market_update";
+export type NotificationCategory = "" | "budget_threshold" | "monthly" | "quota_approval" | "market_update";
 
 /** 获取当前会话的一页消息；token 为会话凭据，offset/limit 为类别内分页，signal 用于切换时取消旧请求。
  * category 为空时保留原查询；网络异常、畸形响应或服务端返回其他类别时抛错。 */

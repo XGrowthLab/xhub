@@ -1,3 +1,4 @@
+import { MonthlyNavIcon } from "./notifications/MonthlyNavIcon";
 import {
   canOpenPermissions,
   canOpenPlans,
@@ -107,12 +108,12 @@ const menuGroups: MenuGroup[] = [
     groupLabel: "nav.groups.mine",
     items: [
       { key: "api-keys", page: "api-keys", label: "nav.apiKeys", icon: <KeyRound {...ICON} /> },
-      { key: "monthly-forms", page: "monthly-forms", label: "monthlyForms.mine", icon: <ClipboardList {...ICON} /> },
+      { key: "monthly-forms", page: "monthly-forms", label: "monthlyForms.mine", icon: <MonthlyNavIcon section="mine"><ClipboardList {...ICON} /></MonthlyNavIcon> },
       {
         key: "quota-requests",
         page: "quota-requests",
         label: "monthlyForms.studio.requests",
-        icon: <Inbox {...ICON} />,
+        icon: <MonthlyNavIcon section="approvals"><Inbox {...ICON} /></MonthlyNavIcon>,
       },
       {
         key: "my-models",

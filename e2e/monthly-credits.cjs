@@ -257,6 +257,11 @@ module.exports = async function monthlyCredits(env) {
     return result.id;
   }
   const held = await apply(employee, 80, true);
+  // 使用真实申请验证消息的收件人和站内定位。拒绝后再核对申请人的结果，外层测试库统一回收。
+  const inbox = "/notifications?type=monthly&limit=100&offset=0";
+  const pendingNotice = (await api("late", inbox)).items.filter((r) => r.data.target === held && r.data.event === "review");
+  assert.equal(pendingNotice.length, 1, "负责人应收到一条待办");
+  assert.equal((await api("lead", inbox)).items.some((r) => r.data.target === held), false, "非审批人不应收到待办");
   assert.equal(await balance(), 20);
   const peer = await view("lead");
   assert.equal(peer.pools.find((p) => p.team === teams.dev).available, 20);
@@ -278,13 +283,18 @@ module.exports = async function monthlyCredits(env) {
   await poolReader.getByText("审批暂占", { exact: true }).waitFor();
   await poolReader.getByText("$80.00", { exact: true }).waitFor();
   assert.equal((await view("dev")).wallet.available, 0);
-  await lead.goto(url + uiPrefix + "/quota-requests");
+  await lead.goto(url + uiPrefix + "/message-center");
+  await lead.getByRole("heading", {name: "收到新的待审批申请"}).waitFor();
+  await lead.getByRole("link", {name: "查看申请与审批",exact: true}).click();
+  await lead.waitForURL((u) => u.searchParams.get("request_id") === held);
   await vote(lead, false);
   // 沙盒的第一个团队同时有创建者和受命负责人。或签只有两位都拒绝才应释放预留。
   assert.equal(await balance(), 20);
   await admin.goto(url + uiPrefix + "/quota-requests");
   await vote(admin, false);
   assert.equal(await balance(), 100);
+  assert.equal((await api("dev", inbox)).items.filter((r) => r.data.target === held && r.data.event === "rejected").length,1);
+  ok("月度待办仅投递审批人，消息中心可进入对应单据，拒绝结果送达申请人");
   await poolReader.reload();
   assert.equal(
     await poolReader.getByLabel("可分配", { exact: true }).innerText(),
@@ -1112,6 +1122,9 @@ async function checkPlans(
     .getByRole("heading", { name: extra.title, exact: true })
     .waitFor();
   assert.equal(await all.inputValue(), extra.id);
+  await all.click();
+  await shot(employee, "tasks-expanded");
+  await employee.keyboard.press("Escape");
   await shot(employee, "tasks-overflow");
   await employee.setViewportSize({ width: 375, height: 840 });
   await tasks.scrollIntoViewIfNeeded();
@@ -1145,6 +1158,23 @@ async function checkPlans(
     active.mine.filter((line) => line.title === survey.title).length,
     0,
   );
+  const notices = (await api("dev", "/notifications?type=monthly&limit=100&offset=0")).items;
+  for (const event of ["published", "issued"]) {
+    assert.equal(notices.filter((r) => r.data.event === event && r.data.target === live.id).length, 1);
+  }
+  ok("员工分别收到一条发布和一条真实到账消息");
+  // 直发、个人提额和刚生效的方案形成多页真实流水；翻页只改变可见明细，后台可用额不变。
+  assert(active.mine.length > 3, "需至少四笔真实额度");
+  await employee.reload();
+  await employee.getByText("额度明细", {exact:true}).click();
+  const ledger = employee.getByRole("navigation", {name:"分页", exact:true});
+  await button(ledger, "下一页").click();
+  await ledger.getByText(/第 2 \/ /).waitFor();
+  await shot(employee, "wallet-page-two");
+  await button(ledger, "上一页").click();
+  assert.equal((await view("dev")).wallet.available,620);
+  await employee.getByText("额度明细", {exact:true}).click();
+  ok("额度明细翻页后可回退，不影响可用额度");
   assert.equal((await view("late")).wallet.available, 1000);
   await joinResearch("joiner");
   await waitForCredit(
@@ -1198,7 +1228,7 @@ async function checkPlans(
   );
   const [download] = await Promise.all([
     admin.waitForEvent("download"),
-    button(admin, "导出用量表（.xlsx）").click(),
+    button(admin, "导出额度使用明细（.xlsx）").click(),
   ]);
   assert.equal(await download.failure(), null);
   try {
@@ -1545,4 +1575,18 @@ print(json.dumps(stats))
   ok(
     "按团队授权的财务只读成员用量和发放，不能申请、直发或访问组织总额，窄屏中英文正常",
   );
+  // 用前述真实申请核对翻页大小与末页回退，切换标签应清除旧页码，不增加任何申请。
+  await admin.goto(url + uiPrefix + "/quota-requests");
+  await button(admin, "全部").click();
+  const count = (await view()).tickets.length;
+  assert(count > 5, "分页验收必须包含超过五份单据");
+  await admin.getByText("共 " + count + " 条 · 第 1 / " + Math.ceil(count / 5) + " 页").waitFor();
+  await button(admin, "下一页").click();
+  await admin.getByText(/第 2 \/ /).waitFor();
+  await shot(admin, "approval-page-two");
+  await button(admin, "我的申请").click();
+  await button(admin, "全部").click();
+  assert(await button(admin, "上一页").isDisabled());
+  ok("审批列表每页五项，切换视图回到首页");
+
 }

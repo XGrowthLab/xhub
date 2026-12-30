@@ -155,6 +155,9 @@ export default function StudioPanel({
               ? "credits.scheduledDone"
               : operationNotice(body),
           );
+      if (["submit", "approve", "reject", "reassign", "resume", "override_approve", "override_reject", "issue"].includes(String(body.action))) {
+        window.dispatchEvent(new Event("xhub-notifications-changed"));
+      }
       setDone(body.action === "preflight" ? "" : message);
       await cache.invalidateQueries({
         predicate: (q) =>

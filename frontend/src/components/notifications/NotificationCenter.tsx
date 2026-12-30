@@ -26,11 +26,13 @@ import {
   type NotificationPage,
 } from "./api";
 import { useNotificationSession } from "./session";
+import { monthlyNotice } from "./monthlyNotice";
 import { quotaNotification } from "@/components/quota_approvals/state";
 
 const categories = [
   { type: "", label: "notifications.categoryAll" },
   { type: "budget_threshold", label: "notifications.categoryBudget" },
+  { type: "monthly", label: "notifications.categoryMonthly" },
   { type: "quota_approval", label: "notifications.categoryApproval" },
   { type: "market_update", label: "notifications.categoryMarket" },
 ] as const;
@@ -220,6 +222,7 @@ function budgetSnapshot(data: Record<string, unknown>) {
 
 /** 只从可验证数据确定摘要；未知类型/损坏数据不能泄露原始字段，供列表与详情共用。 */
 function notificationSummary(item: NotificationEntry, t: ReturnType<typeof useI18n>["t"]) {
+  const monthly = monthlyNotice(item);
   const approval = item.type === "quota_approval" ? quotaNotification(item.data) : null;
   const snapshot = item.type === "budget_threshold" ? budgetSnapshot(item.data) : null;
   const changes = item.type === "market_update" ? marketChanges(item.data) : [];
@@ -243,6 +246,10 @@ function notificationSummary(item: NotificationEntry, t: ReturnType<typeof useI1
         ? t("consoleUi.zeroPreview")
         : t("consoleUi.budgetPreview", { threshold: snapshot.threshold });
     Icon = Wallet;
+  } else if (monthly) {
+    title = t(monthly.title);
+    preview = t(monthly.action);
+    Icon = ClipboardCheck;
   } else if (approval) {
     title = t("quotaApprovals.notificationTitle");
     description = t(`quotaApprovals.event.${approval.event}`);
@@ -254,7 +261,7 @@ function notificationSummary(item: NotificationEntry, t: ReturnType<typeof useI1
     preview = t("consoleUi.marketPreview", { count: total });
     Icon = Boxes;
   }
-  return { snapshot, changes, total, market, approval, title, description, preview, Icon };
+  return { snapshot, changes, total, market, monthly, approval, title, description, preview, Icon };
 }
 
 /** 按界面语言显示消息时间；非法时间用明确占位，完整时间始终保留在列表与详情中。 */
@@ -279,7 +286,7 @@ function NotificationRow({
   session: NotificationSession;
 }) {
   const { t, locale } = useI18n();
-  const { snapshot, changes, market, approval, title, description, Icon } = notificationSummary(item, t);
+  const { snapshot, changes, market, monthly, approval, title, description, Icon } = notificationSummary(item, t);
   const time = notificationTime(item.created_at, locale, t("notifications.timeUnavailable"));
   return (
     <article aria-label={t("consoleUi.messageDetails")} className="min-w-0 space-y-5 p-5 lg:p-7">
@@ -340,6 +347,12 @@ function NotificationRow({
             <Check className="size-4" aria-hidden />
             {t(busy ? "notifications.marking" : "notifications.markRead")}
           </Button>
+        )}
+        {monthly && (
+          <Link href={monthly.href} className="ml-auto inline-flex items-center gap-1 rounded-md px-3 py-2 text-sm font-medium text-primary hover:bg-primary/5">
+            {t(monthly.action)}
+            <ArrowUpRight aria-hidden className="size-4" />
+          </Link>
         )}
         {approval && (
           <Link
@@ -544,7 +557,7 @@ export function NotificationCenter() {
                           <Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                           <span className="min-w-0 flex-1">
                             <span className={`block text-sm ${item.read ? "font-medium" : "font-semibold"}`}>
-                              {summary.snapshot || summary.market || summary.approval
+                              {summary.snapshot || summary.market || summary.monthly || summary.approval
                                 ? summary.title
                                 : t("consoleUi.unknownPreview")}
                             </span>

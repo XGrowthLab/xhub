@@ -1,7 +1,9 @@
 "use client";
+import { formatMonthlyDate } from "./formState";
 import { hasReviewAccess } from "./quotaAccess";
 import { useT } from "@/i18n";
 import { useState } from "react";
+import { useMonthlyPage } from "./MonthlyPager";
 import { MonthlyEmptyState } from "./MonthlyLayout";
 import { ShieldCheck, ChevronDown, Inbox as InboxIcon, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -127,7 +129,9 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
     t.can_vote ||
     (t.mine && ["pending", "failed"].includes(t.state)) ||
     (t.can_manage && !t.mine && t.state === "failed");
-  const { s: translate, date, money } = useStudioText(),
+  const { s: translate, locale, money } = useStudioText(),
+    // 审批记录只展示到分钟，保留原始时间用于有效期和审计判断。
+    date = (value?: string) => (value ? formatMonthlyDate(value, locale, "Asia/Shanghai", false) : "—"),
     b = t.payload,
     node = b.steps?.[b.index],
     pending = t.state === "pending",
@@ -147,7 +151,8 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
       ? text("monthlyForms.errors." + b.failure)
       : translate("executionError");
   const monthlyBefore = t.kind === "change" ? "credits.creditBefore" : "credits.balancePre";
-  const monthlyAfter = t.kind === "change" ? "credits.creditAfter" : "credits.balancePost";
+  const balanceLabel = t.state === "applied" ? "appliedBalance" : "credits.balancePost";
+  const monthlyAfter = t.kind === "change" ? "credits.creditAfter" : balanceLabel;
   const legacyAfter = t.state === "applied" ? "newLimit" : "targetPreview";
   const oldTitle = b.monthly ? monthlyBefore : "oldLimit";
   const targetTitle = b.monthly ? monthlyAfter : legacyAfter;
@@ -470,22 +475,29 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
         )}
         {!!b.steps?.length && (
           <details className="border-t pt-3 text-sm">
-            <summary className="cursor-pointer font-medium text-muted-foreground">{translate("traceRequest")}</summary>
-            <p className="my-3 text-sm text-muted-foreground">
-              <b className="mr-5 text-foreground">{b.template_name}</b>
-              {translate("submittedOn", { date: date(t.created_at) })}
-              <span className="mt-1 block">
-                {date(t.start)} — {date(t.end)}
-              </span>
-            </p>
-            <ol className="space-y-2">
+            <summary className="cursor-pointer text-base font-semibold">{translate("traceRequest")}</summary>
+            <div className="my-4 grid gap-3 rounded-xl bg-muted/35 p-4 leading-6 sm:grid-cols-2">
+              <div className="min-w-0 break-words">
+                <strong className="block text-base">{b.template_name}</strong>
+                <span className="text-muted-foreground">{translate("submittedOn", { date: date(t.created_at) })}</span>
+              </div>
+              <div>
+                <span className="block font-medium">{translate("ticketPeriod")}</span>
+                <span className="text-muted-foreground">
+                  {date(t.start)} — {date(t.end)}
+                </span>
+              </div>
+            </div>
+            <ol className="space-y-3">
               {b.steps.map((step, i) => (
-                <li key={i} className="rounded-lg border p-3">
-                  <strong>
-                    <span className="mr-2 text-primary">{i + 1}</span>
-                    {step.name}
-                  </strong>{" "}
-                  <span className="ml-2 rounded-md bg-muted px-2 py-1 text-sm">{translate(step.mode)}</span>
+                <li key={i} className="space-y-3 rounded-xl border p-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="grid size-6 place-items-center rounded-full bg-primary/10 font-semibold text-primary">
+                      {i + 1}
+                    </span>
+                    <strong className="break-words text-base">{step.name}</strong>
+                    <span className="rounded-md bg-muted px-2 py-1">{translate(step.mode)}</span>
+                  </div>
                   {override && i > override.step && (
                     <span className="ml-2 text-muted-foreground">{translate("overrideSkip")}</span>
                   )}
@@ -497,7 +509,10 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
                   {b.votes
                     ?.filter((v) => v.step === i)
                     .map((v, index) => (
-                      <p key={index} className="mt-2 break-words border-l-2 pl-3 text-sm">
+                      <p
+                        key={index}
+                        className="flex flex-wrap items-center gap-2 border-t pt-3 [overflow-wrap:anywhere]"
+                      >
                         <b>
                           {v.operator ||
                             t.people?.[v.by] ||
@@ -512,14 +527,16 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
                             <span className="ml-2 rounded-md bg-muted px-2 py-1">{translate("credits.selfVoted")}</span>
                           )}
                         <span className="mx-3 font-semibold text-primary">{translate(v.action)}</span>
-                        <span className="text-muted-foreground">{date(v.at)}</span>
+                        <span className="ml-auto tabular-nums text-muted-foreground">{date(v.at)}</span>
                         {v.action === "reassign" && v.principal && v.delegation && (
                           <span className="mt-1 block">
                             {reviewerNames(ops.org, [v.principal], translate("hiddenReviewer"))} →{" "}
                             {reviewerNames(ops.org, [v.delegation], translate("hiddenReviewer"))}
                           </span>
                         )}
-                        <span className="mt-1 block">{v.reason}</span>
+                        <span className="w-full whitespace-pre-wrap rounded-lg bg-muted/40 px-3 py-2 text-base leading-6">
+                          {v.reason}
+                        </span>
                       </p>
                     ))}
                 </li>
@@ -537,24 +554,22 @@ export function Inbox(ops: Operations & { requestID?: string }) {
     [choice, setTab] = useState(""),
     [pendingOnly, setPendingOnly] = useState(false);
   const tickets = ops.data.tickets;
-  // 只在自己的单据中处理提交回执。无权定位时按普通入口展示，不能从链接增加可见范围。
-  const located = tickets.find((t) => t.mine && t.id === ops.requestID);
-  const tab =
-    choice ||
-    (located
-      ? "mine"
-      : inboxStart(tickets, hasReviewAccess(ops.org)));
+  // 只定位本人申请或当前有权审批的待办。无权定位时按普通入口展示，不能从链接增加可见范围。
+  const located = tickets.find((t) => (t.mine || t.can_vote) && t.id === ops.requestID);
+  const preferred = located?.mine ? "mine" : "vote";
+  const tab = choice || (located ? preferred : inboxStart(tickets, hasReviewAccess(ops.org)));
   const voteCount = tickets.filter((t) => t.can_vote).length;
   const list = tickets.filter((t) => {
     if (tab === "vote") return t.can_vote;
     if (tab === "mine") return t.mine;
     return tab === "total" && (!pendingOnly || t.state === "pending");
   });
-  if (tab === "mine" && located) list.sort((l, r) => Number(r === located) - Number(l === located));
+  if (located) list.sort((l, r) => Number(r === located) - Number(l === located));
+  const { items, pager } = useMonthlyPage(list, 5, JSON.stringify([ops.org.id, tab, pendingOnly, ops.requestID]));
   const firstVote =
-    tab === "mine" && located
+    located && items.includes(located)
       ? located
-      : list.find((item) => item.can_vote) ?? list.find((item) => item.state === "pending");
+      : items.find((item) => item.can_vote) ?? items.find((item) => item.state === "pending");
   return (
     <section className={box}>
       <div className="flex flex-wrap items-center gap-2">
@@ -594,7 +609,7 @@ export function Inbox(ops: Operations & { requestID?: string }) {
         </Button>
       </div>
       {list.length ? (
-        list.map((t) => (
+        items.map((t) => (
           <TicketCard
             // 同一审批人仍在同一节点时保留未提交意见；换步骤、改派或失权时卸载旧输入，始终用后台新版本重新确认。
             key={[
@@ -619,6 +634,7 @@ export function Inbox(ops: Operations & { requestID?: string }) {
           title={translate(tab === "vote" ? "noPendingVotes" : "emptyInbox")}
         />
       )}
+      {pager}
     </section>
   );
 }

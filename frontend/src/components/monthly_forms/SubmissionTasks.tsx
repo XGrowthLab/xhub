@@ -76,10 +76,17 @@ export function SubmissionTasks(props: SubmissionTasksProps) {
 
   if (forms.length > 3) {
     return (
-      <nav aria-label={t("monthlyForms.studio.selectForm")} className="min-w-0 flex-1">
+      <nav aria-label={t("monthlyForms.studio.selectForm")} className="monthly-task-menu relative min-w-0 flex-1">
+        <span
+          className="pointer-events-none absolute inset-y-0 left-3 z-raised flex items-center gap-2 text-sm font-semibold text-primary"
+          aria-hidden
+        >
+          <ClipboardList className="size-4" />
+          {t("monthlyForms.studio.chooseTask", { n: forms.length })}
+        </span>
         <MonthlySelect
           aria-label={t("monthlyForms.studio.selectForm")}
-          className="h-11 rounded-xl"
+          className="h-11 rounded-xl border-primary/20 bg-primary/5 text-transparent shadow-none"
           value={selected?.id ?? ""}
           onChange={(event) => choose(event.target.value)}
         >
@@ -92,16 +99,20 @@ export function SubmissionTasks(props: SubmissionTasksProps) {
             const tasks = forms.filter((item) => isPastTask(item, now) === past);
             return tasks.length ? (
               <optgroup
+                className={past ? "task-history" : "task-current"}
                 key={String(past)}
                 label={t(past ? "monthlyForms.studio.historyTasks" : "monthlyForms.studio.currentTasks", {
                   n: tasks.length,
                 })}
               >
-                {tasks.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {describe(item).label}
-                  </option>
-                ))}
+                {tasks.map((item) => {
+                  const { todo, done, label } = describe(item);
+                  return (
+                    <option key={item.id} value={item.id} className={cn(todo && "task-todo", done && "task-done")}>
+                      {label}
+                    </option>
+                  );
+                })}
               </optgroup>
             ) : null;
           })}
