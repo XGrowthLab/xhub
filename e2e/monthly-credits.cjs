@@ -227,14 +227,13 @@ module.exports = async function monthlyCredits(env) {
   ok(
     "个人提额窄屏显示团队剩余可分配额度，英文超额拦截与真实余额一致，取消后余额不变",
   );
-  /** 通过个人页面在无方案时提出申请。校验团队剩余可分配额度和超额错误后在同一表单修改为有效值，返回申请编号，数据由临时库回收。 */
+  /** 无方案时使用独立通用额度，有方案时只从指定方案提交。校验团队剩余可分配额度和超额错误后在同一表单修改为有效值，返回申请编号，数据由临时库回收。 */
   async function apply(page, n, tooLarge = false, formId = "") {
-    await button(page, "申请个人提额").click();
+    const source = page.getByRole("region", { name: formId ? "研发项目额度" : "通用额度", exact: true });
+    await button(source, formId ? "申请提额" : "申请个人提额").click();
     const form = dialog(page, "申请个人提额");
-    if (formId)
-      await form
-        .getByRole("combobox", { name: "申请方案" })
-        .selectOption(formId);
+    await form.waitFor();
+    assert.equal(await form.getByRole("combobox", { name: "申请方案" }).count(), 0);
     if (tooLarge) {
       await form.getByText("可申请额度", { exact: true }).waitFor();
       await form.getByText("$100", { exact: true }).waitFor();
@@ -1478,6 +1477,7 @@ print(json.dumps(stats))
   );
   await employee.reload();
   const pending = await apply(employee, 200, false, live.id);
+  assert.equal((await view("dev")).tickets.find((t) => t.id === pending)?.form, live.id);
   assert.equal(await balance(), 345);
   await api("admin", "/team/member_delete", {
     team_id: teams.dev,
@@ -1519,7 +1519,9 @@ print(json.dumps(stats))
     transferred.spent,
   );
   await employee.reload();
-  await button(employee, "申请个人提额").click();
+  await employee.getByRole("region", { name: "研发项目额度", exact: true }).waitFor();
+  assert.equal(await button(employee, "申请个人提额").count(), 0);
+  assert.equal(await button(employee, "申请提额").count(), 0);
   await shot(employee, "transfer-request");
   ok(
     "转岗后旧单失效，原团队可继续分配，使用新团队密钥仍能扣原有余额且费用归原团队",

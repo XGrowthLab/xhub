@@ -329,7 +329,7 @@ it("orders actionable plans and limits labels to the visible audience", () => {
   expect(all[0]).toBe(closed);
 });
 
-/** 多于十份时仅展示首屏。团队检索、清空和状态切换后，点击方案只定位选中的单据，授权不足时无发布入口。无网络。 */
+/** 十二份方案按五条分页，验证尾页和翻回。团队检索、清空和状态切换后，点击方案只定位选中的单据，授权不足时无发布入口。无网络。 */
 it("pages the Chinese list, clears a no-match search and opens one draft", async () => {
   const open = vi.fn();
   const forms = Array.from({ length: 12 }, (_, idx) =>
@@ -338,8 +338,16 @@ it("pages the Chinese list, clears a no-match search and opens one draft", async
   mount(<PlanIndex forms={forms} now={when} org={org} open={open} />, "zh-CN");
   expect(screen.queryByRole("button", { name: "新建方案" })).not.toBeInTheDocument();
   expect(screen.queryByText("Plan 10")).not.toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "显示更多方案" }));
+  expect(screen.getByText("共 12 条 · 第 1 / 3 页")).toBeVisible();
+  expect(screen.getAllByRole("listitem")).toHaveLength(5);
+  expect(screen.getByRole("button", { name: "上一页" })).toBeDisabled();
+  await userEvent.click(screen.getByRole("button", { name: "下一页" }));
+  await userEvent.click(screen.getByRole("button", { name: "下一页" }));
+  expect(screen.getByRole("button", { name: "下一页" })).toBeDisabled();
+  expect(screen.getAllByRole("listitem")).toHaveLength(2);
   expect(screen.getByText("Plan 10")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "上一页" }));
+  expect(screen.getByText("共 12 条 · 第 2 / 3 页")).toBeVisible();
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "unknown" } });
   expect(screen.queryByText("Plan 11")).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "清除筛选" }));
@@ -474,8 +482,7 @@ it.each(["zh-CN", "en"] as const)("labels existing manual plans separately in th
   const legacy = locale === "en" ? /manual confirmation/ : /人工确认发放/;
   expect(screen.getByRole("button", { name: /Alpha/ })).toHaveTextContent(automatic);
   expect(screen.getByRole("button", { name: /Beta/ })).toHaveTextContent(legacy);
-  expect(screen.queryByRole("button", { name: /Delta/ })).not.toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: locale === "en" ? /Show past plans/ : /查看历史方案/ }));
+  expect(screen.queryByRole("button", { name: /Show past plans|查看历史方案/ })).not.toBeInTheDocument();
   for (const label of [/Gamma/, /Delta/]) {
     expect(screen.getByRole("button", { name: label })).not.toHaveTextContent(automatic);
     expect(screen.getByRole("button", { name: label })).not.toHaveTextContent(legacy);
@@ -544,4 +551,20 @@ it("recognizes both built-in review actions independently of explicit review rol
   }
   expect(hasReviewAccess({ ...org, permissions: [] })).toBe(false);
   expect(hasReviewAccess({ ...org, permissions: ["quota.request", "pool.request"] })).toBe(false);
+});
+
+/** 已截止仍可使用的方案应排在历史问卷前。用过期、作废、非本组织与空列表检验边界，只读本地数组。 */
+it("keeps active grants above historical results even for a closed filter", () => {
+  const ended = plan({ id: "ended", closes_at: "2026-01-01", period_end: "2026-02-01" });
+  const active = { ...ended, id: "active", linked: true, opens_at: "2025-10-01", period_end: "2099-01-01" };
+  const forms = [
+    ended,
+    { ...ended, id: "survey", linked: false },
+    active,
+    { ...active, id: "invalid", voided: true },
+    { ...active, id: "foreign", organization_id: "other" },
+  ];
+  const results = visiblePlans(forms, org, when, { term: "", filter: "closed" });
+  expect(results.map((result) => result.id)).toEqual(["active", "ended", "survey"]);
+  expect(visiblePlans([], org, when, { term: "", filter: "" })).toEqual([]);
 });

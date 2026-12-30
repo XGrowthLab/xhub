@@ -58,7 +58,14 @@ export function MyPlan(ops: Operations & { form: MonthlyForm; user?: string }) {
   );
   const extra = additions(data.wallet, form.id);
   const activeTeam = !!line && data.wallet?.team === r.team && line.team === r.team;
-  const canRaise = routes?.personal && activeTeam && line.can_increase && r.state === "applied";
+  // 资格和余额必须来自同一份有效方案。额度为零仍可查看不足提示，缺少余额时不能改用通用额度。
+  const canRaise =
+    routes?.personal &&
+    activeTeam &&
+    line.can_increase &&
+    line.plan_available != null &&
+    Date.parse(line.ends) > data.observedAt &&
+    r.state === "applied";
   const changeEntry = canChange && (!form.plan_scoped || activeTeam);
   const submitting = data.tickets.some(
     (t) => t.mine && t.kind === "increase" && t.form === form.id && ["pending", "failed"].includes(t.state),
@@ -112,7 +119,7 @@ export function MyPlan(ops: Operations & { form: MonthlyForm; user?: string }) {
   if (r.automatic && ["blocked", "failed"].includes(r.state)) explanation = translate("autoBlocked");
   if (r.automatic && r.state === "expired") explanation = translate("expired");
   return (
-    <section className={box}>
+    <section className={box} aria-label={monthly ? form.title : undefined}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="font-semibold">{monthly ? form.title : translate("result")}</h3>
         <Status state={r.state === "collecting" && r.source === "self" ? "answered" : r.state} />
@@ -182,7 +189,7 @@ export function MyPlan(ops: Operations & { form: MonthlyForm; user?: string }) {
             ))}
         </div>
       )}
-      {raising && canRaise && data.wallet && (
+      {raising && canRaise && !submitting && data.wallet && (
         <RaiseRequest ops={{ ...ops, wallet: data.wallet }} initialForm={form.id} close={() => setRaising(false)} />
       )}
       {r.state === "applied" && !(monthly && changed) && (changeEntry || legacyRaise) && (

@@ -330,8 +330,15 @@ module.exports = async function monthlyPlanScope(env) {
   assert.equal(await button(dev, "申请提额").count(), 0);
   assert.equal(await button(dev, "申请个人提额").count(), 0);
   await dev.goto(task(open));
-  await button(dev, "申请提额").click();
+  // 两份额度并行时只允许在指定方案卡操作，不得从总余额切到另一团队或通用额度。
+  const card = dev.getByRole("region", { name: "协作工具 · 短期试用", exact: true });
+  await button(card, "申请提额").waitFor();
+  assert.equal(await button(dev, "申请个人提额").count(), 0);
+  await shot(dev, "scope-plan-action");
+  await button(card, "申请提额").click();
   const ask = dialog(dev, "申请个人提额");
+  await ask.waitFor();
+  assert.equal(await ask.getByRole("combobox", { name: "申请方案" }).count(), 0);
   await ask.getByText("$1,000", { exact: true }).waitFor();
   await ask.getByRole("spinbutton").fill("1100");
   await ask.getByRole("textbox").fill("试用研发工具");

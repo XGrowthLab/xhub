@@ -3,7 +3,8 @@
 import { wallInput, wallISO } from "./zone";
 import { Fragment, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Copy, Plus, Search, ShieldCheck, Users } from "lucide-react";
+import { ChevronDown, Copy, Plus, Search, ShieldCheck, Users } from "lucide-react";
+import { useMonthlyPage } from "./MonthlyPager";
 import { MonthlyEmptyState } from "./MonthlyLayout";
 import { useT } from "@/i18n";
 import { monthlyAPI } from "@/lib/http/monthlyForms";
@@ -120,6 +121,7 @@ export default function MonthlyRoles({
   const [deleting, setDeleting] = useState<MonthlyRole | null>(null);
   const [search, setSearch] = useState("");
   const [keyword, findRole] = useState("");
+  const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [invalid, setInvalid] = useState("");
   const [error, setError] = useState<unknown>(null);
@@ -227,6 +229,17 @@ export default function MonthlyRoles({
           ]),
         ].some((v) => v?.toLocaleLowerCase().includes(term)),
     ) ?? [];
+  // 只合并展示单团队的纯审批角色。通用审批可能还承担团队提额，不能据此认定冗余或撤销授权。
+  // 搜索时直接显示所有命中项，跨团队、全组织和复合角色始终独立显示。
+  const reviews =
+    organization.monthly_credits && !term
+      ? entries.filter(
+          ({ grants }) => grants.length === 1 && grants[0].action === "quota.review" && grants[0].team_ids.length === 1,
+        )
+      : [];
+  const grouped = new Set(reviews);
+  const standalone = reviews.length > 1 ? entries.filter((role) => !grouped.has(role)) : entries;
+  const { items, pager } = useMonthlyPage(reviews, 6, JSON.stringify([organization.id, expanded, term]));
   const visibleMembers = (organization.members ?? []).filter((member) =>
     `${member.name} ${member.email} ${member.id} ${teamNames.get(member.team_id ?? "") ?? ""}`
       .toLocaleLowerCase()
@@ -239,6 +252,101 @@ export default function MonthlyRoles({
     setSearch("");
     setError(null);
   };
+  /** 将已筛选或已分页的授权条目渲染为角色卡。两组共用原角色编号、成员和编辑回调，
+   * 空列表不生成容器，翻页和收起不更改任何权限或正在编辑的草稿。 */
+  function roleCards(rows: MonthlyRole[]) {
+    if (!rows.length) return null;
+    return (
+      <div className="monthly-role-list grid gap-4">
+        {rows.map((role) => (
+          <section
+            key={role.id}
+            className="monthly-card flex min-w-0 flex-col gap-3 rounded-2xl border bg-card p-4 shadow-xs sm:p-5"
+            aria-label={role.name}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <h3 className="flex min-w-0 flex-wrap items-center gap-2 font-semibold">
+                <span className="hidden size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary sm:grid">
+                  <ShieldCheck aria-hidden className="size-4" />
+                </span>
+                <span className="min-w-0 break-words [overflow-wrap:anywhere]">{role.name}</span>
+                {role.expires_at && (
+                  <span className="ml-2 text-xs font-normal text-muted-foreground">
+                    {t("monthlyForms.studio.expires")} · {wallInput(role.expires_at, "Asia/Shanghai").replace("T", " ")}
+                  </span>
+                )}
+              </h3>
+              <span className="shrink-0 rounded-full bg-muted px-2.5 py-1 text-xs font-medium tabular-nums">
+                {t("monthlyForms.memberCount", { count: role.user_ids.length })}
+              </span>
+            </div>
+            {role.user_ids.length > 0 && (
+              <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
+                {role.user_ids
+                  .map((id) => memberNames.get(id))
+                  .filter(Boolean)
+                  .slice(0, 5)
+                  .join(" / ")}
+                {role.user_ids.length > 5 && " …"}
+              </p>
+            )}
+            <dl className="divide-y rounded-xl bg-muted/35 px-3 text-sm">
+              {groupRoleGrants(role.grants).map((group) => (
+                <div key={group.key} className="space-y-1.5 py-2.5 [overflow-wrap:anywhere]">
+                  <dt
+                    className={
+                      "text-xs font-semibold " +
+                      (group.teams.length ? "text-muted-foreground" : "text-sky-800 dark:text-sky-200")
+                    }
+                  >
+                    {group.teams.length
+                      ? group.teams.map((id) => teamNames.get(id) || t("budgetCycles.unknownTeam")).join(" / ")
+                      : t("monthlyForms.allScope")}
+                  </dt>
+                  <dd className="flex flex-wrap gap-1.5">
+                    {group.actions.map((action) => (
+                      <span key={action} className="rounded-md border bg-card px-2 py-1 text-[13px] font-medium">
+                        {t(`monthlyForms.permission.${action.replaceAll(".", "_")}`)}
+                      </span>
+                    ))}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+            <div className="mt-auto flex flex-wrap items-center gap-1 pt-1">
+              <Button size="sm" variant="outline" onClick={() => edit(role)}>
+                {t("monthlyForms.editRole")}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                className="border-primary/20 text-primary hover:bg-primary/5 hover:text-primary/80"
+                onClick={() => editMembers(role)}
+              >
+                <Users aria-hidden className="size-4" />
+                {t("monthlyForms.assignMembers")}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => edit(role, true)}>
+                <Copy aria-hidden className="size-4" />
+                {t("monthlyForms.copyRole")}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="ml-auto text-muted-foreground hover:bg-destructive/5 hover:text-destructive"
+                onClick={() => {
+                  setDeleting(role);
+                  setError(null);
+                }}
+              >
+                {t("monthlyForms.deleteRole")}
+              </Button>
+            </div>
+          </section>
+        ))}
+      </div>
+    );
+  }
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -261,7 +369,9 @@ export default function MonthlyRoles({
           {t("monthlyForms.createRole")}
         </Button>
       </div>
-      {organization.monthly_credits && <p className="text-sm text-muted-foreground">{t("monthlyForms.teamReviewHint")}</p>}
+      {organization.monthly_credits && (
+        <p className="text-sm text-muted-foreground">{t("monthlyForms.teamReviewHint")}</p>
+      )}
       <MonthlyErrorNotice error={roles.error || (!editor && !members && !deleting ? error : null)} />
       {notice && (
         <p role="status" className="text-sm text-emerald-700 dark:text-emerald-400">
@@ -277,97 +387,29 @@ export default function MonthlyRoles({
           {t("monthlyForms.roleNoMatch")}
         </p>
       )}
-      {!roles.isPending && !!entries.length && (
-        <div className="monthly-role-list grid gap-4">
-          {entries.map((role) => (
-            <section
-              key={role.id}
-              className="monthly-card flex min-w-0 flex-col gap-3 rounded-2xl border bg-card p-4 shadow-xs sm:p-5"
-              aria-label={role.name}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <h3 className="flex min-w-0 flex-wrap items-center gap-2 font-semibold">
-                  <span className="hidden size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary sm:grid">
-                    <ShieldCheck aria-hidden className="size-4" />
-                  </span>
-                  <span className="min-w-0 break-words [overflow-wrap:anywhere]">{role.name}</span>
-                  {role.expires_at && (
-                    <span className="ml-2 text-xs font-normal text-muted-foreground">
-                      {t("monthlyForms.studio.expires")} ·{" "}
-                      {wallInput(role.expires_at, "Asia/Shanghai").replace("T", " ")}
-                    </span>
-                  )}
-                </h3>
-                <span className="shrink-0 rounded-full bg-muted px-2.5 py-1 text-xs font-medium tabular-nums">
-                  {t("monthlyForms.memberCount", { count: role.user_ids.length })}
-                </span>
-              </div>
-              {role.user_ids.length > 0 && (
-                <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
-                  {role.user_ids
-                    .map((id) => memberNames.get(id))
-                    .filter(Boolean)
-                    .slice(0, 5)
-                    .join(" / ")}
-                  {role.user_ids.length > 5 && " …"}
-                </p>
-              )}
-              <dl className="divide-y rounded-xl bg-muted/35 px-3 text-sm">
-                {groupRoleGrants(role.grants).map((group) => (
-                  <div key={group.key} className="space-y-1.5 py-2.5 [overflow-wrap:anywhere]">
-                    <dt
-                      className={
-                        "text-xs font-semibold " +
-                        (group.teams.length ? "text-muted-foreground" : "text-sky-800 dark:text-sky-200")
-                      }
-                    >
-                      {group.teams.length
-                        ? group.teams.map((id) => teamNames.get(id) || t("budgetCycles.unknownTeam")).join(" / ")
-                        : t("monthlyForms.allScope")}
-                    </dt>
-                    <dd className="flex flex-wrap gap-1.5">
-                      {group.actions.map((action) => (
-                        <span key={action} className="rounded-md border bg-card px-2 py-1 text-[13px] font-medium">
-                          {t(`monthlyForms.permission.${action.replaceAll(".", "_")}`)}
-                        </span>
-                      ))}
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-              <div className="mt-auto flex flex-wrap items-center gap-1 pt-1">
-                <Button size="sm" variant="outline" onClick={() => edit(role)}>
-                  {t("monthlyForms.editRole")}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="border-primary/20 text-primary hover:bg-primary/5 hover:text-primary/80"
-                  onClick={() => editMembers(role)}
-                >
-                  <Users aria-hidden className="size-4" />
-                  {t("monthlyForms.assignMembers")}
-                </Button>
-                <Button size="sm" variant="ghost" onClick={() => edit(role, true)}>
-                  <Copy aria-hidden className="size-4" />
-                  {t("monthlyForms.copyRole")}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="ml-auto text-muted-foreground hover:bg-destructive/5 hover:text-destructive"
-                  onClick={() => {
-                    setDeleting(role);
-                    setError(null);
-                  }}
-                >
-                  {t("monthlyForms.deleteRole")}
-                </Button>
-              </div>
-            </section>
-          ))}
+      {reviews.length > 1 && (
+        <Button
+          type="button"
+          variant="outline"
+          className="w-full justify-start rounded-xl bg-card px-4 py-3 h-auto"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          <ShieldCheck aria-hidden className="text-primary" />
+          {t("monthlyForms.teamReviewRoles", { count: reviews.length })}
+          <ChevronDown
+            aria-hidden
+            className={`ml-auto motion-safe:transition-transform ${expanded ? "rotate-180" : ""}`}
+          />
+        </Button>
+      )}
+      {expanded && reviews.length > 1 && (
+        <div className="space-y-3">
+          {roleCards(items)}
+          {pager}
         </div>
       )}
+      {roleCards(standalone)}
       {editor && (
         <Dialog
           open

@@ -161,59 +161,76 @@ export function SourceList({ lines, personal }: { lines: CreditLine[]; personal?
   );
 }
 
-/** 员工在没有任何方案时也能从自己的额度卡发起申请。后台不返回可申请值时收起入口，不根据剩余额度猜测权限。 */
+/** 仅为没有关联额度方案的老用户保留独立通用入口。接收个人快照，固定空表单号，
+ * 让预览与提交始终使用通用余额。组件随资格失效卸载并丢弃未提交的内容。 */
+function GeneralRequest({ ops }: { ops: WalletOps }) {
+  const { s } = useStudioText();
+  const [show, set] = useState(false);
+  return (
+    <section className={box} aria-label={s("credits.common")}>
+      <div className={rowTitle}>
+        <h2 className="font-semibold">{s("credits.common")}</h2>
+        <Button type="button" onClick={() => set(true)}>
+          <Plus aria-hidden />
+          {s("credits.requestMine")}
+        </Button>
+      </div>
+      {show && <RaiseRequest ops={ops} initialForm="" close={() => set(false)} />}
+    </section>
+  );
+}
+
+/** 个人页传入本人表单和额度快照，汇总区只显示余额和明细。存在方案时由具体方案决定能否提额，
+ * 同时检查流水，避免表单列表与到账快照刷新不同步时临时显示通用申请。 */
 export function PersonalWallet(ops: WalletOps) {
-  const { s, money, date } = useStudioText(),
-    { wallet: w } = ops,
-    [show, set] = useState(false);
-  // 只有定向额度时，从具体方案发起，避免在已关闭的零额方案上方仍看到全局申请按钮。
-  const canRequest = w.requestable != null && !!w.team && ops.data.request_routes?.personal;
+  const { s, money, date } = useStudioText();
+  const { wallet: w } = ops;
+  const allowGeneral =
+    !!ops.data.request_routes?.personal &&
+    !!w.team &&
+    w.requestable != null &&
+    !ops.forms.some((form) => form.linked) &&
+    !w.mine.some((line) => line.kind === "plan" && line.form);
   const current = w.mine.filter((line) => line.state === "applied" && line.personal > line.spent);
   const expires = current.reduce(
     (soonest, line) => (Date.parse(line.ends) < Date.parse(soonest) ? line.ends : soonest),
     current[0]?.ends ?? w.ends,
   );
   return (
-    <section className={box} aria-label={s("credits.wallet")}>
-      <div className={rowTitle}>
-        <h2 className="flex flex-wrap items-center gap-2 text-lg font-semibold">
-          <WalletCards className="size-5 text-primary" aria-hidden />
-          {s("credits.wallet")}
-        </h2>
-        <div className="flex flex-wrap items-center gap-2">
+    <>
+      <section className={box} aria-label={s("credits.wallet")}>
+        <div className={rowTitle}>
+          <h2 className="flex flex-wrap items-center gap-2 text-lg font-semibold">
+            <WalletCards className="size-5 text-primary" aria-hidden />
+            {s("credits.wallet")}
+          </h2>
           <Button variant="outline" type="button" onClick={ops.refresh}>
             <RefreshCw aria-hidden />
             {s("credits.refresh")}
           </Button>
-          {canRequest && (
-            <Button type="button" onClick={() => set(true)}>
-              <Plus aria-hidden />
-              {s("credits.requestMine")}
-            </Button>
-          )}
         </div>
-      </div>
-      <CreditMetrics
-        values={[
-          ["remaining", money(w.available)],
-          ["spent", money(w.spent)],
-          [
-            current.some((line) => Date.parse(line.ends) !== Date.parse(expires)) ? "expiresFirst" : "until",
-            current.length ? date(expires) : "—",
-          ],
-        ]}
-      />
-      {!!w.mine.length && (
-        <details className="group/details border-t pt-3">
-          <summary className="flex w-fit cursor-pointer list-none items-center gap-2 font-semibold">
-            <ChevronDown aria-hidden className="size-4 transition-transform group-open/details:rotate-180" />
-            {s("credits.details")}
-          </summary>
-          <SourceList lines={w.mine} personal />
-        </details>
-      )}
-      {show && canRequest && <RaiseRequest ops={ops} close={() => set(false)} />}
-    </section>
+        <CreditMetrics
+          values={[
+            ["remaining", money(w.available)],
+            ["spent", money(w.spent)],
+            [
+              current.some((line) => Date.parse(line.ends) !== Date.parse(expires)) ? "expiresFirst" : "until",
+              current.length ? date(expires) : "—",
+            ],
+          ]}
+        />
+        {!!w.mine.length && (
+          <details className="group/details border-t pt-3">
+            <summary className="flex w-fit cursor-pointer list-none items-center gap-2 font-semibold">
+              <ChevronDown aria-hidden className="size-4 transition-transform group-open/details:rotate-180" />
+              {s("credits.details")}
+            </summary>
+            <SourceList lines={w.mine} personal />
+          </details>
+        )}
+      </section>
+      {allowGeneral && <GeneralRequest ops={ops} />}
+    </>
   );
 }
 

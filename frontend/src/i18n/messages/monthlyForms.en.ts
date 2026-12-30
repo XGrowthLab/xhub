@@ -188,6 +188,7 @@ export const monthlyFormsEn = {
   roleSearchHint: "Role, member, team or action",
   searchRoles: "Search roles, people, teams or permissions",
   roleNoMatch: "No matching roles",
+  teamReviewRoles: "Single-team approval roles ({count})",
   teamReviewHint: "Team admins can review personal increases and plan changes assigned to them in their own team. No extra role is needed.",
   roleHint: "Each action has its own team scope. These roles do not grant platform, model, key or conversation access.",
   studio: {

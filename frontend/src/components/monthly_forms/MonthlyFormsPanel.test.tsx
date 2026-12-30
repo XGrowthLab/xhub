@@ -978,3 +978,83 @@ it("keeps the last survey choice as the required default", async () => {
   await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
   expect(api.saveForm).not.toHaveBeenCalled();
 });
+
+/** 月度组织有两份按团队单独授权的审批角色时默认折叠。展开、搜索与切换语言不能修改授权，
+ * 混合权限和全组织角色继续直接显示，测试结束清理模拟查询与页面。 */
+it("groups only single-team review grants and searches inside the closed group", async () => {
+  const review = { action: "quota.review", team_ids: ["team-a"] };
+  const basic = { id: "a", name: "Review Alpha", user_ids: ["member-1"], grants: [review] };
+  api.roles.mockResolvedValue({
+    roles: [
+      basic,
+      { ...basic, id: "b", name: "Review Beta", user_ids: [] },
+      { ...basic, id: "c", name: "Org", grants: [{ ...review, team_ids: [] }] },
+      { ...basic, id: "d", name: "Mixed", grants: [review, { ...review, action: "pool.read" }] },
+      { ...basic, id: "e", name: "Across", grants: [{ ...review, team_ids: ["team-a", "team-b"] }] },
+    ],
+  });
+  show("zh-CN", "monthly");
+  const toggle = await screen.findByRole("button", { name: "单团队审批角色（2）" });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  for (const name of ["Org", "Mixed", "Across"]) expect(screen.getByRole("region", { name })).toBeVisible();
+  expect(screen.queryByText("Review Alpha")).not.toBeInTheDocument();
+  await userEvent.click(toggle);
+  expect(screen.getByText("Review Beta")).toBeVisible();
+  await userEvent.click(toggle);
+  const search = screen.getByRole("searchbox");
+  await userEvent.type(search, "Employee One");
+  expect(screen.getByText("Review Alpha")).toBeVisible();
+  expect(screen.queryByText("Review Beta")).not.toBeInTheDocument();
+  await userEvent.clear(search);
+  await userEvent.click(screen.getByRole("button", { name: "English" }));
+  expect(screen.getByRole("button", { name: "Single-team approval roles (2)" })).toBeVisible();
+  expect(api.saveRole).not.toHaveBeenCalled();
+  expect(api.deleteRole).not.toHaveBeenCalled();
+});
+
+/** 单一角色或旧版组织不需要额外的折叠操作，检查角色可以直接进入编辑，模拟数据由公共钩子清理。 */
+it.each([true, false])("leaves standalone or legacy roles accessible with monthly=%s", async (monthly) => {
+  const base = {
+    id: "one",
+    name: "Team reviewer",
+    grants: [{ action: "quota.review", team_ids: ["team-a"] }],
+    user_ids: [],
+  };
+  api.roles.mockResolvedValue({ roles: monthly ? [base] : [base, { ...base, id: "two", name: "Second" }] });
+  show("zh-CN", monthly ? "monthly" : true);
+  const card = await screen.findByRole("region", { name: base.name });
+  expect(within(card).getByRole("button", { name: "编辑角色" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: /单团队审批角色/ })).not.toBeInTheDocument();
+});
+
+/** 模拟二十四个部门独立授权，展开时只显示六张卡片。跨页搜索可找回末页，
+ * 清空或折叠恢复首页，普通角色不参与分页，测试结束清理缓存、弹窗与视图。 */
+it("paginates the expanded reviewer group independently of other roles", async () => {
+  const reviewers = Array.from({ length: 24 }, (_, index) => ({
+    id: "r" + index,
+    name: "Reviewer " + (index + 1),
+    user_ids: [],
+    grants: [{ action: "quota.review", team_ids: ["team-" + index] }],
+  }));
+  api.roles.mockResolvedValue({
+    roles: [...reviewers, { id: "hr", name: "HR", user_ids: [], grants: [{ action: "form.read", team_ids: [] }] }],
+  });
+  show("zh-CN", "monthly");
+  const toggle = await screen.findByRole("button", { name: "单团队审批角色（24）" });
+  await userEvent.click(toggle);
+  expect(screen.getByText("共 24 条 · 第 1 / 4 页")).toBeVisible();
+  expect(screen.getAllByRole("region", { name: /Reviewer/ })).toHaveLength(6);
+  await userEvent.click(screen.getByRole("button", { name: "下一页" }));
+  expect(screen.getByText("Reviewer 7")).toBeVisible();
+  expect(screen.getByText("HR")).toBeVisible();
+  await userEvent.click(toggle);
+  await userEvent.click(toggle);
+  expect(screen.getByText("Reviewer 1")).toBeVisible();
+  const search = screen.getByRole("searchbox");
+  fireEvent.change(search, { target: { value: "Reviewer 24" } });
+  expect(screen.getByText("Reviewer 24")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "下一页" })).not.toBeInTheDocument();
+  await userEvent.clear(search);
+  expect(screen.getByText("共 24 条 · 第 1 / 4 页")).toBeVisible();
+  expect(api.roleMembers).not.toHaveBeenCalled();
+});
