@@ -429,7 +429,6 @@ export const monthlyFormsZhCN = {
     planTime: "额度生效周期（北京时间）",
     manageForm: "表单操作",
     optionDetails: "查看选项（{n}）",
-    closedResponse: "查看原始答卷",
     noReply: "暂未提交",
     entryActions: "操作",
     firstChoice: "最初提交",

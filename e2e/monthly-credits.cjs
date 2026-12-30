@@ -22,6 +22,7 @@ module.exports = async function monthlyCredits(env) {
     grant,
     plans,
     url,
+    uiPrefix,
     tokens,
     expectedLocalReply,
   } = env;
@@ -50,7 +51,7 @@ module.exports = async function monthlyCredits(env) {
   );
   const wallet = (await view()).wallet;
   const month = wallet.month;
-  const organizationPath = url + "/ui/organizations?org=" + org;
+  const organizationPath = url + uiPrefix + "/organizations?org=" + org;
   await admin.goto(organizationPath);
   // 组织页仅核对本月总额。两种语言都没有阈值设置，旧 API 即使直接调用也不得改变额度。
   await admin.getByText("本月新增发放", { exact: true }).waitFor();
@@ -260,26 +261,26 @@ module.exports = async function monthlyCredits(env) {
   const poolReader = await pageAs("lead", poolPath + teams.dev);
   assert.equal(
     await poolReader.getByLabel("团队总额度", { exact: true }).innerText(),
-    "$100",
+    "$100.00",
   );
   assert.equal(
     await poolReader.getByLabel("可分配", { exact: true }).innerText(),
-    "$20",
+    "$20.00",
   );
   await poolReader.getByText("审批暂占", { exact: true }).waitFor();
-  await poolReader.getByText("$80", { exact: true }).waitFor();
+  await poolReader.getByText("$80.00", { exact: true }).waitFor();
   assert.equal((await view("dev")).wallet.available, 0);
-  await lead.goto(url + "/ui/quota-requests");
+  await lead.goto(url + uiPrefix + "/quota-requests");
   await vote(lead, false);
   // 沙盒的第一个团队同时有创建者和受命负责人。或签只有两位都拒绝才应释放预留。
   assert.equal(await balance(), 20);
-  await admin.goto(url + "/ui/quota-requests");
+  await admin.goto(url + uiPrefix + "/quota-requests");
   await vote(admin, false);
   assert.equal(await balance(), 100);
   await poolReader.reload();
   assert.equal(
     await poolReader.getByLabel("可分配", { exact: true }).innerText(),
-    "$100",
+    "$100.00",
   );
   assert.equal(
     await poolReader.getByText("审批暂占", { exact: true }).count(),
@@ -404,7 +405,7 @@ module.exports = async function monthlyCredits(env) {
     { id: denied, version: 1, reason: "员工越权" },
     true,
   );
-  await admin.goto(url + "/ui/quota-requests");
+  await admin.goto(url + uiPrefix + "/quota-requests");
   await button(admin, "全部").click();
   await admin.getByLabel("只看审批中").check();
   await button(admin, "平台特批").click();
@@ -459,7 +460,7 @@ module.exports = async function monthlyCredits(env) {
     "无方案员工可申请，超额拦截，预留对无关人员保密，拒绝恢复，批准不重复扣款",
   );
   // 同时验证来源路径。内部再分配不计入当月新增，个人直发保留归属但不再占用团队余额。
-  await admin.goto(url + "/ui/" + poolPath + teams.dev);
+  await admin.goto(url + uiPrefix + "/" + poolPath + teams.dev);
   await button(admin, "发放额度").waitFor();
   assert.equal(await button(admin, "设置预警").count(), 0);
   await button(admin, "English").click();
@@ -554,7 +555,7 @@ module.exports = async function monthlyCredits(env) {
   await shot(orgAdmin, "organization-mobile");
   await orgAdmin.close();
   ok("手机宽度组织管理员核对到已发金额，未计入次月预约");
-  await admin.goto(url + "/ui/" + poolPath + teams.dev);
+  await admin.goto(url + uiPrefix + "/" + poolPath + teams.dev);
   await button(admin, "成员用量").waitFor();
   await shot(admin, "team-only");
   assert.equal((await view("dev")).wallet.available, 120);
@@ -760,6 +761,7 @@ async function checkPlans(
     ids,
     plans,
     url,
+    uiPrefix,
     tokens,
     expectedLocalReply,
   } = env;
@@ -775,7 +777,7 @@ async function checkPlans(
   await plansLink.waitFor();
   assert.equal(
     await plansLink.getAttribute("href"),
-    "/ui/quota-plans",
+    uiPrefix + "/quota-plans",
     "预算管理应沿用已有方案地址",
   );
   await plansLink.click();
@@ -942,7 +944,7 @@ async function checkPlans(
   const survey = await publish("survey", "研发工具意向");
   const live = await publish(month, "研发项目额度");
   await employee.goto(
-    url + "/ui/monthly-forms?organization_id=" + org + "&form_id=" + live.id,
+    url + uiPrefix + "/monthly-forms?organization_id=" + org + "&form_id=" + live.id,
   );
   const tasks = employee.getByRole("navigation", { name: "填报任务" });
   await tasks.getByRole("button", { name: /研发项目额度.*待我填写/ }).waitFor();
@@ -1027,7 +1029,7 @@ async function checkPlans(
   await button(admin, "New plan").waitFor();
   await button(admin, "中文").click();
   await button(admin, "新建方案").waitFor();
-  // 第四份任务模拟员工积累历史记录；完整列表能打开任意一份，并始终将当前任务留在快捷区。
+  // 第四份任务模拟员工积累历史记录；完整列表能打开任意一份，并且每项只出现一次。
   const extra = await publish(
     "survey",
     "代码助手与知识检索工具使用意向",
@@ -1035,18 +1037,14 @@ async function checkPlans(
   );
   await employee.reload();
   const all = tasks.getByRole("combobox", { name: "填报任务", exact: true });
-  await all
-    .getByRole("option", { name: "全部任务（4）" })
-    .waitFor({ state: "attached" });
-  assert.equal(await tasks.getByRole("button").count(), 3);
+  await all.getByRole("option").nth(3).waitFor({ state: "attached" });
+  assert.equal(await all.getByRole("option").count(), 4);
+  assert.equal(await tasks.getByRole("button").count(), 0);
   await all.selectOption(extra.id);
   await employee
     .getByRole("heading", { name: extra.title, exact: true })
     .waitFor();
-  const longName = tasks.getByRole("button", {
-    name: /代码助手与知识检索工具使用意向.*待我填写/,
-  });
-  assert.equal(await longName.getAttribute("aria-current"), "page");
+  assert.equal(await all.inputValue(), extra.id);
   await shot(employee, "tasks-overflow");
   await employee.setViewportSize({ width: 375, height: 840 });
   await tasks.scrollIntoViewIfNeeded();
@@ -1129,7 +1127,7 @@ async function checkPlans(
   );
   // 员工先用完最早发的个人提额。此时同月方案的主表与来源附表均应为零，避免仅按日期重记消费。
   await admin.goto(
-    url + "/ui/quota-plans?organization_id=" + org + "&form_id=" + live.id,
+    url + uiPrefix + "/quota-plans?organization_id=" + org + "&form_id=" + live.id,
   );
   const [download] = await Promise.all([
     admin.waitForEvent("download"),
@@ -1168,7 +1166,7 @@ print(json.dumps(stats))
   }
   ok("同月有多笔额度时，导出用量主表、附表只计入当前方案实际扣款");
   await admin.goto(
-    url + "/ui/teams?organization_id=" + org + "&pool=" + teams.dev,
+    url + uiPrefix + "/teams?organization_id=" + org + "&pool=" + teams.dev,
   );
   // 通用再分配不能花掉专项余额；同一方案另一名成员申请并获批后，只剩两百可分配。
   await env.act(
@@ -1190,7 +1188,7 @@ print(json.dumps(stats))
     amount: 2300,
     reason: "研究用量",
   });
-  await lead.goto(url + "/ui/quota-requests");
+  await lead.goto(url + uiPrefix + "/quota-requests");
   await vote(lead);
   assert.equal(
     (await view("late")).tickets.find((t) => t.id === personal.id).state,
@@ -1430,7 +1428,7 @@ print(json.dumps(stats))
     "转岗后旧单失效，原团队可继续分配，使用新团队密钥仍能扣原有余额且费用归原团队",
   );
   // 网关已经进行过消费，批量编辑也必须按用户接口的月度标记阻止修改旧预算，不能把账面投影作为可输入上限。
-  await admin.goto(url + "/ui/users");
+  await admin.goto(url + uiPrefix + "/users");
   const employeeRow = admin
     .getByRole("row")
     .filter({ hasText: env.accounts.dev.email });

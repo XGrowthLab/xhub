@@ -645,7 +645,9 @@ export function PoolDashboard(ops: Operations & { initialTeam?: string }) {
   if (!p) return <p className={box}>{s("emptyPools")}</p>;
   const visible = all ? choices : [p];
   const canRead = readablePool(p) && covers(ops.org, "pool.read", p.team);
-  const requestable = visible.filter((x) => covers(ops.org, "pool.request", x.team));
+  const requestable = visible.filter(
+    (x) => ops.data.request_routes?.department?.includes(x.team) && covers(ops.org, "pool.request", x.team),
+  );
   const details = !all && canRead;
   const hasHistory = details && (poolMode(p) !== "unset" || !!p.sources?.length);
   return (

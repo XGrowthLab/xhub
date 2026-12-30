@@ -20,12 +20,12 @@ function CreditMetrics({ values }: { values: [string, string, string?][] }) {
   const { s } = useStudioText();
 
   return (
-    <dl className={"grid grid-cols-2 gap-2 sm:gap-3 " + (values.length === 4 ? "@2xl:grid-cols-4" : "sm:grid-cols-3")}>
+    <dl className={"grid grid-cols-2 gap-2 sm:gap-3 " + (values.length === 4 ? "@4xl:grid-cols-4" : "sm:grid-cols-3")}>
       {values.map(([key, value, note], i) => (
         <div
           key={key}
           className={
-            "min-w-0 rounded-xl px-3 py-3 sm:px-4 " +
+            "@container/metric min-w-0 rounded-xl px-3 py-3 sm:px-4 " +
             (values.length % 2 ? "last:col-span-2 sm:last:col-span-1 " : "") +
             (i === 0 ? "bg-primary/[.07]" : "bg-muted/40")
           }
@@ -36,7 +36,7 @@ function CreditMetrics({ values }: { values: [string, string, string?][] }) {
             aria-label={s(`credits.${key}`)}
             className={
               "mt-1 [overflow-wrap:anywhere] font-semibold tabular-nums " +
-              (key === "until" || key === "expiresFirst" ? "text-base" : "text-xl") +
+              (key === "until" || key === "expiresFirst" ? "text-base" : "text-[clamp(0.8rem,10cqi,1.25rem)]") +
               (i === 0 ? " text-primary" : "")
             }
           >
@@ -171,7 +171,7 @@ export function PersonalWallet(ops: WalletOps) {
     { wallet: w } = ops,
     [show, set] = useState(false);
   // 只有定向额度时，从具体方案发起，避免在已关闭的零额方案上方仍看到全局申请按钮。
-  const canRequest = w.requestable != null && !!w.team;
+  const canRequest = w.requestable != null && !!w.team && ops.data.request_routes?.personal;
   const current = w.mine.filter((line) => line.state === "applied" && line.personal > line.spent);
   const expires = current.reduce(
     (soonest, line) => (Date.parse(line.ends) < Date.parse(soonest) ? line.ends : soonest),
@@ -296,7 +296,9 @@ export function OrganizationSummary({ wallet }: WalletOps) {
  * 返回当前可读团队的有效额度及分项，不授予申请或分配权限。切换团队只改变筛选，额度由服务端快照刷新。 */
 export function TeamWallet(ops: WalletOps & { initialTeam?: string }) {
   const { org, data, wallet: w } = ops,
-    { s, money } = useStudioText();
+    { s, money: format } = useStudioText();
+  // 仅团队汇总使用美分精度。保留可申请上限、用量明细和实际校验的原始值。
+  const money = (value: number) => format(value, 2);
   const [scope, pick] = useState(ops.initialTeam ?? "");
   const [action, show] = useState(""),
     [tab, select] = useState("byMember");
@@ -310,7 +312,9 @@ export function TeamWallet(ops: WalletOps & { initialTeam?: string }) {
   const current = teams.find((p) => p.team === scope) ?? (teams.length === 1 ? teams[0] : undefined);
   const chosen = current?.team ?? "";
   const selected = teams.filter((p) => !chosen || chosen === p.team);
-  const requests = selected.filter((t) => covers(org, "pool.request", t.team));
+  const requests = selected.filter(
+    (t) => data.request_routes?.department?.includes(t.team) && covers(org, "pool.request", t.team),
+  );
   const [target, setTarget] = useState<{ team: string; form: string } | null>(null);
   const allocate = w.admin ? org.teams.length > 0 : selected.some((t) => covers(org, "pool.allocate", t.team));
   const pools = data.pools.filter((p) => !chosen || chosen === p.team);

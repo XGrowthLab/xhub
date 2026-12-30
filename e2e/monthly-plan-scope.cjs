@@ -18,6 +18,7 @@ module.exports = async function monthlyPlanScope(env) {
     teams,
     ids,
     url,
+    uiPrefix,
     choices,
     tokens,
   } = env;
@@ -66,7 +67,7 @@ module.exports = async function monthlyPlanScope(env) {
   const dev = await pageAs("dev");
   const supervisor = await pageAs("late", teamsPath + teams.dev);
   const final = await pageAs("final", "quota-requests");
-  await admin.goto(url + "/ui/platform-permissions");
+  await admin.goto(url + uiPrefix + "/platform-permissions");
   await button(admin, "创建角色").waitFor();
   await admin.getByText("人事 · 研发收集", { exact: true }).first().waitFor();
   await shot(admin, "scope-roles");
@@ -148,7 +149,7 @@ module.exports = async function monthlyPlanScope(env) {
   await button(admin, "中文").click();
   await admin.setViewportSize({ width: 1440, height: 980 });
   await admin.emulateMedia({ reducedMotion: "no-preference" });
-  await admin.goto(url + "/ui/quota-plans");
+  await admin.goto(url + uiPrefix + "/quota-plans");
   const close = Math.ceil((Date.now() + 32000) / 1000) * 1000;
   const start = close + 6000;
   const firstEnd = start + 90000;
@@ -252,7 +253,7 @@ module.exports = async function monthlyPlanScope(env) {
   const closed = await publish("研发与运营 · 专项工具", false, otherEnd);
   const open = await publish("协作工具 · 短期试用", true, firstEnd);
   const task = (id) =>
-    url + "/ui/monthly-forms?organization_id=" + org + "&form_id=" + id;
+    url + uiPrefix + "/monthly-forms?organization_id=" + org + "&form_id=" + id;
   for (const form of [closed, open]) {
     await dev.goto(task(form));
     await dev.getByRole("radio", { name: /C ·/ }).check();
@@ -262,7 +263,7 @@ module.exports = async function monthlyPlanScope(env) {
     "在纽约时区按北京时间发布两份跨团队方案，默认项预估 3 人合计 4500，短期方案独立开启零额度提额",
   );
   // 已关闭改选的两份方案只能按组织或团队设置提额，不能关联没有机会触发的改选审批。
-  await admin.goto(url + "/ui/platform-permissions");
+  await admin.goto(url + uiPrefix + "/platform-permissions");
   await button(admin, "审批模板").click();
   const scopeList = admin.getByRole("combobox", { name: "适用范围" });
   await scopeList.waitFor();
@@ -378,7 +379,7 @@ module.exports = async function monthlyPlanScope(env) {
       await value.waitFor();
       assert.equal(
         (await value.innerText()).trim(),
-        amounts[index],
+        amounts[index] + ".00",
         name + " 与团队账本不符",
       );
     }
@@ -388,7 +389,12 @@ module.exports = async function monthlyPlanScope(env) {
   await verifyTotals(supervisor, onHold);
   const due = supervisor.getByRole("region", { name: "按方案查看" });
   await due.getByText("最近到期", { exact: true }).click();
-  await due.locator("summary").getByText("$1,500", { exact: true }).waitFor();
+  await due.locator("summary").getByText("$1,500.00", { exact: true }).waitFor();
+  // 未绑定时按操作权限也不能显示入口。在团队和方案两处检查，再验证接口同样拒绝。
+  assert.equal(await button(supervisor, "申请团队提额").count(),0);
+  assert.equal(await due.getByText("为此方案提额",{exact:true}).count(),0);
+  assert.equal((await view("late")).request_routes.department,undefined);
+  await act("late","submit",{kind:"department",team:teams.dev,form:open,amount:10,reason:"未关联测试"},true);
   await shot(supervisor, "scope-team");
   await supervisor.setViewportSize({ width: 375, height: 880 });
   await supervisor
@@ -408,7 +414,7 @@ module.exports = async function monthlyPlanScope(env) {
   assert(lead.tickets.find((t) => t.id === request.id)?.can_vote);
   assert(!(await view("ops")).tickets.some((t) => t.id === request.id));
   await supervisor.setViewportSize({ width: 1280, height: 950 });
-  await supervisor.goto(url + "/ui/quota-requests");
+  await supervisor.goto(url + uiPrefix + "/quota-requests");
   const amount = supervisor.getByLabel("实际批准增加额（美元）");
   await amount.fill("200");
   await supervisor.getByText(/差额 .*100 不会自动补发/).waitFor();
@@ -437,7 +443,9 @@ module.exports = async function monthlyPlanScope(env) {
   ok(
     "团队管理员仅看本团队，审批人部分批准 200，另 100 释放，C 与报销说明不变，回收提醒暂占只算一次",
   );
-  await supervisor.goto(url + "/ui/" + teamsPath + teams.dev);
+  await act("admin","link",{kind:"department",template:env.single});
+  assert((await view("late")).request_routes.department.includes(teams.dev));
+  await supervisor.goto(url + uiPrefix + "/" + teamsPath + teams.dev);
   await verifyTotals(supervisor, ["$3,000", "$1,200", "$1,800", "$0"]);
   await shot(supervisor, "scope-balance");
   ok(
@@ -486,7 +494,7 @@ module.exports = async function monthlyPlanScope(env) {
   assert.equal((await balance(teams.dev, closed)).used, 0);
   assert.equal((await balance(teams.dev, open)).available, 920);
   const pending = await act("dev", "submit", { ...base, form: open });
-  await supervisor.goto(url + "/ui/quota-requests");
+  await supervisor.goto(url + uiPrefix + "/quota-requests");
   await button(supervisor, "批准").first().waitFor();
   await api("admin", "/team/member_update", {
     team_id: teams.dev,
@@ -614,7 +622,7 @@ module.exports = async function monthlyPlanScope(env) {
     "/cycle-studio",
     "submit",
   );
-  await supervisor.goto(url + "/ui/quota-requests");
+  await supervisor.goto(url + uiPrefix + "/quota-requests");
   await button(supervisor, "待我审批").click();
   await supervisor.getByText("本人可审批", { exact: true }).waitFor();
   await supervisor
@@ -643,8 +651,8 @@ module.exports = async function monthlyPlanScope(env) {
     reason: "平台复核团队补充",
   });
   await admin.goto(
-    url +
-      "/ui/quota-requests?organization_id=" +
+    url + uiPrefix +
+      "/quota-requests?organization_id=" +
       org +
       "&request_id=" +
       mine.id,

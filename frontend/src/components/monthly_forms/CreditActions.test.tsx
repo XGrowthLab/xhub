@@ -351,8 +351,8 @@ it.each(["zh-CN", "en"] as const)(
       ["teamTotal", "issued", "available", "spent"].map(
         (key) => screen.getByRole("definition", { name: t(key) }).textContent,
       ),
-    ).toEqual(["$3,100", "$1,000", "$1,800", "$150"]);
-    expect(screen.getByText("$300", { selector: "dd span" })).toBeVisible();
+    ).toEqual(["$3,100.00", "$1,000.00", "$1,800.00", "$150.00"]);
+    expect(screen.getByText("$300.00", { selector: "dd span" })).toBeVisible();
     expect(screen.getAllByText(t("planTotal"))).toHaveLength(2);
     await userEvent.selectOptions(select, "ops");
     expect(screen.getByRole("definition", { name: t("teamTotal") })).toHaveTextContent("$0");
@@ -363,7 +363,7 @@ it.each(["zh-CN", "en"] as const)(
 
 /** 仅用通用入账复现暂占差额，验证无方案时也显示已冻结金额，小数尾差或错位数据不显示负暂占。内存测试由公共钩子卸载。 */
 it.each([
-  [1600, 860, 540, "$200"],
+  [1600, 860, 540, "$200.00"],
   [0.8, 0.1, 0.7, null],
   [90, 100, 0, null],
 ] as const)("explains unscoped holds on a team total of %s", (base, assigned, available, expected) => {
@@ -384,7 +384,7 @@ it("never shows team totals for allocation-only access", () => {
   ops.org.grants = [{ action: "pool.allocate", team_ids: ["team"] }];
   ops.data.pools = ops.data.pools.slice(0, 1);
   const t = show(<TeamWallet {...ops} />);
-  expect(screen.getByText("$20")).toBeVisible();
+  expect(screen.getByText("$20.00")).toBeVisible();
   expect(screen.queryByText(t("teamTotal"))).not.toBeInTheDocument();
   expect(screen.queryByText("$100")).not.toBeInTheDocument();
   expect(screen.queryByText(t("spent"))).not.toBeInTheDocument();
@@ -659,9 +659,9 @@ it.each(["zh-CN", "en"] as const)("ties an expiry reminder to the authorized tea
     <TeamPlanBalances plans={plans} now={Date.parse(starts)} common={10} requests={["team"]} onRequest={ask} />,
     locale,
   );
-  expect(screen.getByText("$1,400")).toBeVisible();
+  expect(screen.getByText("$1,400.00")).toBeVisible();
   await userEvent.click(screen.getByText(t("soonest")));
-  expect(screen.getByText("$400")).toBeVisible();
+  expect(screen.getByText("$400.00")).toBeVisible();
   expect(screen.getAllByText(t("onHold")).length).toBeGreaterThan(1);
   expect(screen.queryByText("工具 6")).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: t("more") }));
@@ -765,4 +765,20 @@ it("combines equal action scopes without collapsing overlapping grants", () => {
   expect(result[2].teams).toEqual([]);
   expect(ids).toEqual(["ops", "dev"]);
   expect(groupRoleGrants([])).toEqual([]);
+});
+
+/** 向有申请权限的账号返回未配置流程的快照，校验两个全局提额入口隐藏且金额按美分展示。用例结束卸载页面。 */
+it("hides unbound requests and rounds overview amounts without mutating the ledger", () => {
+  const ops = fixture();
+  ops.data.pools[0].base = 355903.6688;
+  const t = show(
+    <>
+      <TeamWallet {...ops} />
+      <PersonalWallet {...ops} />
+    </>,
+  );
+  expect(screen.queryByRole("button", { name: t("requestTeam") })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: t("requestMine") })).not.toBeInTheDocument();
+  expect(screen.getByRole("definition", { name: t("teamTotal") })).toHaveTextContent("$355,903.67");
+  expect(ops.data.pools[0].base).toBe(355903.6688);
 });

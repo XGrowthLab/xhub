@@ -11,7 +11,8 @@ import { TemplateLibrary } from "./TemplateLibrary";
 import { Binding, DraftCapacity } from "./TeamPlans";
 import { IssueLog } from "./IssueLog";
 import { DispatchBoard } from "./DispatchBoard";
-import { MyPlan, Inbox } from "./StudioInbox";
+import { MyPlan } from "./MyPlan";
+import { Inbox } from "./StudioInbox";
 import { LoaderCircle, CheckCircle2 } from "lucide-react";
 
 import { PeopleLibrary } from "./PeopleLibrary";

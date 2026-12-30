@@ -455,7 +455,6 @@ export const monthlyFormsEn = {
     planTime: "Quota period (Beijing time)",
     manageForm: "Form actions",
     optionDetails: "View options ({n})",
-    closedResponse: "View original response",
     noReply: "Not submitted",
     entryActions: "Actions",
     firstChoice: "Original submission",

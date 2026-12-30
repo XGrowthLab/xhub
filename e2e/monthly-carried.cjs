@@ -1,0 +1,189 @@
+const assert = require("node:assert/strict");
+
+/** 复现旧表默认 A 只结转个人余额、组织未配置流程的场景。env 提供本地账号、时间和真实页面操作。
+ * 验证历史分组、空入口、团队负责人审批及零额度到账。失败抛错，外层关闭浏览器并回收隔离数据库。 */
+module.exports = async function carriedChange(env) {
+  const {
+    api,
+    act,
+    view,
+    ok,
+    pageAs,
+    button,
+    write,
+    org,
+    ids,
+    teams,
+    plans,
+    grant,
+    sleep,
+    shot,
+  } = env;
+  const begin = Math.ceil(Date.now() / 1000) * 1000 + 16000;
+  const start = new Date(begin).toISOString(),
+    end = new Date(begin + 1800000).toISOString();
+  const month = new Date(begin + 28800000).toISOString().slice(0, 7);
+  await api(
+    "admin",
+    "/budget-cycles",
+    {
+      organization_id: org,
+      revision: 0,
+      enabled: true,
+      from_forms: true,
+      add_window: true,
+      manual_start: start,
+      manual_end: end,
+      default_budget: 0,
+      overrides: [],
+      user_ids: [],
+      schedule: { day: 0, hour: 0, minute: 0, timezone: "Asia/Shanghai" },
+    },
+    "PUT",
+  );
+  const common = {
+    organization_id: org,
+    revision: 0,
+    studio: true,
+    team_ids: [teams.dev],
+    user_ids: [ids.dev],
+    month,
+    timezone: "Asia/Shanghai",
+    opens_at: new Date(begin - 3600000).toISOString(),
+    closes_at: start,
+    period_start: start,
+    period_end: end,
+    options: [{ id: "A", label: "Survey", amount_usd: null }],
+    default_option_id: "A",
+  };
+  const form = (
+    await api("admin", "/monthly-forms", {
+      ...common,
+      title: "旧周期网关",
+      plan_id: plans.dev,
+    })
+  ).form;
+  await api("admin", "/monthly-forms/" + form.id + "/publish", {
+    revision: form.revision,
+    audience_key: form.audience_key,
+  });
+  for (let i = 0; i < 3; i++) {
+    const other = (
+      await api("admin", "/monthly-forms", {
+        ...common,
+        title: "历史问卷 " + i,
+        options: [{ id: "A", label: "Only survey", amount_usd: null }],
+      })
+    ).form;
+    await api("admin", "/monthly-forms/" + other.id + "/publish", {
+      revision: other.revision,
+      audience_key: other.audience_key,
+    });
+  }
+  await sleep(Math.max(1, begin + 500 - Date.now()));
+  for (let i = 0; i < 80; i++) {
+    if (
+      (await view("dev")).rows.some(
+        (r) => r.form === form.id && r.state === "applied",
+      )
+    )
+      break;
+    await sleep(500);
+  }
+  assert(
+    (await view("dev")).rows.some(
+      (r) => r.form === form.id && r.state === "applied",
+    ),
+  );
+  await act("admin", "enable_monthly", {});
+  const snap = await view("dev");
+  assert.equal(snap.wallet.available, 1000);
+  assert.equal(snap.wallet.mine[0].kind, "carried");
+  assert.equal(snap.wallet.requestable, 0);
+  const dev = await pageAs(
+    "dev",
+    "monthly-forms?organization_id=" + org + "&form_id=" + form.id,
+  );
+  const tasks = dev.getByRole("combobox", { name: "填报任务" });
+  await tasks.waitFor();
+  assert.equal(await tasks.getByRole("option").count(), 4);
+  assert.equal(
+    await tasks.evaluate((select) => select.options[3].parentElement.label),
+    "历史任务（3）",
+  );
+  await dev.getByText("方案剩余", { exact: true }).waitFor();
+  assert.equal(await dev.getByText("查看原始答卷").count(), 0);
+  assert.equal(await dev.getByText("申请改选").count(), 0);
+  assert.equal(await button(dev, "申请个人提额").count(), 0);
+  ok(
+    "旧表结转 $1,000，无配套团队余额。四项任务归类且无重复答卷、无流程时隐藏入口",
+  );
+  await api("admin", "/team/member_update", {
+    team_id: teams.dev,
+    user_id: ids.late,
+    role: "admin",
+  });
+  await grant("本团队审核", ["quota.review"], ["late"], [teams.dev]);
+  const flow = await act("admin", "template", {
+    kind: "flow",
+    name: "改选复核",
+    spec: {
+      steps: [{ name: "一级部门负责人审批", mode: "single", lead: true }],
+    },
+  });
+  await act("admin", "link", {
+    kind: "change",
+    team: teams.dev,
+    template: flow.id,
+  });
+  // 夹具创建者也在研发团队。单人节点不应随意挑选两人之一，移除夹具管理员席位后再验证唯一负责人。
+  const problem = await act(
+    "dev",
+    "preview",
+    { kind: "change", form: form.id, option: "C" },
+    true,
+  );
+  assert.equal(problem, 409);
+  const members = (await api("admin", "/team/info?team_id=" + teams.dev))
+    .team_info.members_with_roles;
+  const creator = members.find(
+    (m) => m.user_id !== ids.late && m.user_id !== ids.dev,
+  );
+  assert(creator?.user_id, "缺少夹具团队创建者");
+  await api("admin", "/team/member_update", {
+    team_id: teams.dev,
+    user_id: creator.user_id,
+    role: "member",
+  });
+  await dev.reload();
+  await dev.getByText("申请改选", { exact: true }).click();
+  await dev.getByRole("radio", { name: /仅报销/ }).check();
+  await dev.getByLabel("操作说明（必填）").fill("本期仅报销");
+  await write(dev, button(dev, "审批路径预览"), "/cycle-studio", "preview");
+  await dev.getByText("一级部门负责人审批", { exact: false }).first().waitFor();
+  await shot(dev, "carried-choice");
+  await write(dev, button(dev, "提交申请"), "/cycle-studio", "submit");
+  assert(
+    (await view("late")).tickets.some((t) => t.kind === "change" && t.can_vote),
+  );
+  assert(!(await view("ops")).tickets.some((t) => t.kind === "change"));
+  const lead = await pageAs("late", "quota-requests");
+  await lead.getByLabel("操作说明（必填）").fill("确认本期只报销");
+  await write(lead, button(lead, "批准"), "/cycle-studio", "approve");
+  const result = await view("dev");
+  assert.equal(result.wallet.available, 0);
+  assert(result.rows.some((r) => r.form === form.id && r.option === "C"));
+  assert(
+    result.tickets.some((t) => t.kind === "change" && t.state === "applied"),
+  );
+  await dev.reload();
+  await dev.getByText("方案剩余", { exact: true }).waitFor();
+  await dev.getByText("已改选", { exact: true }).waitFor();
+  assert.equal(await dev.getByText("申请改选", { exact: true }).count(), 0);
+  assert.match(
+    await tasks.evaluate((select) => select.selectedOptions[0].label),
+    /已生效/,
+  );
+  await shot(dev, "carried-result");
+  ok("旧表 A 改 C 不误扣 $500，只有本团队负责人审批，通过后个人额度归零");
+};

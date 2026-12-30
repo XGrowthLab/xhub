@@ -122,3 +122,52 @@ func TestCreditCustomGrantWindow(t *testing.T) {
 		}
 	}
 }
+
+// TestRequestRoutes 以本人与其他成员的发放行模拟三种关联范围，验证缺失时关闭、仅匹配本人、
+// 新版提额忽略旧表关联且不越过团队授权。使用纯内存快照，测试结束自动回收。
+func TestRequestRoutes(t *testing.T) {
+	a := &monthlyAccess{UserID: "me", Monthly: true, Grants: []MonthlyGrant{{Action: "pool.request", TeamIDs: []string{"x"}}, {Action: "quota.request", TeamIDs: []string{"x"}}}}
+	v := &CycleStudioView{Wallet: &CreditView{Team: "x"}, Rows: []DispatchRow{{User: "me", Team: "x", State: "applied", Linked: true, Form: "a", Amount: 1}, {User: "other", Team: "x", State: "applied", Linked: true, Form: "b"}}, Pools: []CyclePool{{Team: "y"}}, PoolRequests: []poolRequestTarget{{Team: "x"}}}
+	empty := availableRoutes(a, v, nil)
+	if empty.Personal || len(empty.Department)+len(empty.Change)+len(empty.Increase) != 0 {
+		t.Fatal("无关联时泄露入口")
+	}
+	links := []CycleLink{{TriggerName: "department", Scope: "org"}, {TriggerName: "change", Scope: "team:x"}, {TriggerName: "increase", Scope: "form:a"}}
+	r := availableRoutes(a, v, links)
+	if r.Personal || len(r.Change) != 1 || r.Change[0] != "a" || len(r.Department) != 1 || r.Department[0] != "x" {
+		t.Fatalf("错用其他团队或表单关联 %+v", r)
+	}
+	if !availableRoutes(a, v, append(links, CycleLink{TriggerName: "increase", Scope: "org"})).Personal {
+		t.Fatal("缺少组织默认个人提额入口")
+	}
+	a.Monthly = false
+	v.Wallet = nil
+	if len(availableRoutes(a, v, links).Increase) != 1 {
+		t.Fatal("旧版表单提额关联未显示")
+	}
+}
+
+// TestCreditCarriedOptions 用带调整的旧 A 与纯报销 C 比较迁移前后的团队差额。
+// 覆盖零额、缺行、额外贡献、金额失配及新方案误入旧分支，断言模板不变。只用局部值，无持久化。
+func TestCreditCarriedOptions(t *testing.T) {
+	thousand, total, zero := 1000., 1500., 0.
+	a, c := MonthlyOption{AmountUSD: &thousand, PoolUSD: &total}, MonthlyOption{AmountUSD: &zero, PoolUSD: &zero}
+	p := BudgetCyclePeriod{BaseBudget: 900, Adjustment: 100}
+	issue := creditIssue{Kind: "carried", TeamAmount: 1000, Personal: 1000}
+	from, to, err := carriedOptions(&p, issue, a, c)
+	if err != nil || changeShortfall(0, from, to) != 0 || changeShortfall(0, a, c) != 500 {
+		t.Fatalf("结转 A 改 C 应无缺口且不应改写原模板 %v", err)
+	}
+	if _, _, err = carriedOptions(&BudgetCyclePeriod{}, creditIssue{Kind: "carried"}, c, a); err != nil {
+		t.Fatalf("零额结转应允许核对 %v", err)
+	}
+	for i, bad := range []creditIssue{{}, {Kind: "carried", Personal: 1000, TeamAmount: 1500}, {Kind: "carried", Personal: 900, TeamAmount: 900}} {
+		if _, _, err = carriedOptions(&p, bad, a, c); err == nil {
+			t.Errorf("错误结转未拒绝，序号 %d", i)
+		}
+	}
+	p.CreditRef = "new"
+	if _, _, err = carriedOptions(&p, issue, a, c); err == nil {
+		t.Fatal("新方案不得套用结转规则")
+	}
+}

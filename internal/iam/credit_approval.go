@@ -114,6 +114,35 @@ func changeShortfall(available float64, orig, target MonthlyOption) float64 {
 	return missing
 }
 
+// carriedOptions 为旧方案改选核对结转余额，返回仅按个人金额计入的选项副本。
+// 调用方负责按期次和成员读取已入账流水。来源不符、额外贡献或金额不一致时拒绝改选，不修改原模板。
+func carriedOptions(p *BudgetCyclePeriod, line creditIssue, orig, target MonthlyOption) (MonthlyOption, MonthlyOption, error) {
+	if p.CreditRef != "" || line.Kind != "carried" || math.Abs(line.TeamAmount-line.Personal) > 1e-9 || math.Abs(line.Personal-p.BaseBudget-p.Adjustment) > 1e-9 {
+		return MonthlyOption{}, MonthlyOption{}, monthlyError("monthly_conflict", "period")
+	}
+	orig.PoolUSD, target.PoolUSD = orig.AmountUSD, target.AmountUSD
+	return orig, target, nil
+}
+
+// checkCarriedChange 在迁移旧期次的预览、提交和终审时校验真实结转流水。传入当前事务、原期次、
+// 原选项、目标选项和业务时间。该类流水没有团队额外贡献，不能从旧模板推算需收回金额。
+// 缺失或不一致时拒绝写入。复用个人消费与在途校验，成功后由调用方原子更新期次与结转流水。
+func checkCarriedChange(s *xorm.Session, p *BudgetCyclePeriod, orig, target MonthlyOption, now time.Time) error {
+	var line creditIssue
+	found, err := s.Where("id=? AND org=? AND team=? AND member=? AND period_id=? AND kind='carried' AND state='applied'", "carried:"+p.ID, p.OrganizationID, p.TeamID, p.UserID, p.ID).Get(&line)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return monthlyError("monthly_conflict", "period")
+	}
+	orig, target, err = carriedOptions(p, line, orig, target)
+	if err != nil {
+		return err
+	}
+	return checkCreditChange(s, p, orig, target, CyclePool{}, now)
+}
+
 // checkCreditChange 供改选预览、提交和终审共同检查。按原个人来源核对消费和排在该来源上的在途费用，并校验团队余额。
 // 余额不足时不改变方案或任一侧的投影；只返回业务错误，不泄露其他成员的在途单据。
 func checkCreditChange(s *xorm.Session, p *BudgetCyclePeriod, orig, target MonthlyOption, pool CyclePool, now time.Time) error {

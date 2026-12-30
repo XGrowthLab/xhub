@@ -83,24 +83,8 @@ export default function MonthlyResponse({
     }
   };
 
-  // 截止后的主要内容由唯一的生效摘要承载。保留历史答卷，避免两套单选项同时描述当前方案。
-  if (form.studio && state === "closed")
-    return (
-      <details className={box}>
-        <summary className="cursor-pointer font-medium">
-          <span className="mr-3">{t("monthlyForms.studio.closedResponse")}</span>
-          {!form.quota_month && <span className="text-muted-foreground">{form.title}</span>}
-        </summary>
-        <p className="mt-2">
-          {entry?.source === "unfilled"
-            ? t("monthlyForms.studio.noResponse")
-            : form.options.find((o) => o.id === entry?.option_id)?.label}
-        </p>
-        {entry?.updated_at && (
-          <p className="text-muted-foreground">{formatMonthlyDate(entry.updated_at, locale, "Asia/Shanghai")}</p>
-        )}
-      </details>
-    );
+  // 截止后的方案和问卷由 MyPlan 展示最终选择；历史答卷仍保留在服务端供授权核对。
+  if (form.studio && state === "closed") return null;
   return (
     <section className={box} aria-label={form.title}>
       <div className="flex flex-wrap items-center justify-between gap-3">

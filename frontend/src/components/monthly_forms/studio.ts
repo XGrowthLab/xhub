@@ -125,6 +125,8 @@ export type Ticket = {
   };
 };
 export type Workspace = {
+  // 入口仅来自服务端裁剪后的匹配结果。未加载或未关联时不默认授予任何操作。
+  request_routes?: { personal: boolean; change?: string[]; increase?: string[]; department?: string[] };
   wallet?: import("./credit").Wallet;
   can_activate?: boolean;
   balance?: { count: number; available: number; first_end?: string; first_amount: number };
@@ -256,13 +258,13 @@ export function useStudioText() {
     locale,
     s: (key: string, params?: Record<string, string | number>) => t("monthlyForms.studio." + key, params),
     date: (v?: string) => (v ? formatMonthlyDate(v, locale, "Asia/Shanghai", new Date(v).getUTCSeconds() > 0) : "—"),
-    money: (n: number) =>
+    money: (n: number, digits = 4) =>
       new Intl.NumberFormat(locale, {
         style: "currency",
         currency: "USD",
         currencyDisplay: "narrowSymbol",
-        minimumFractionDigits: 0,
-        maximumFractionDigits: 4,
+        minimumFractionDigits: digits === 2 ? 2 : 0,
+        maximumFractionDigits: digits,
       }).format(n),
   };
 }
