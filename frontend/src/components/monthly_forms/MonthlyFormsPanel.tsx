@@ -114,6 +114,7 @@ function MySubmissions({
   ) : undefined;
   return (
     <>
+      {org.monthly_credits && <StudioPanel mode="wallet" org={org} forms={forms} accessToken={token} />}
       <div className={showPicker && org.monthly_credits ? "monthly-task-card min-w-0 rounded-2xl border bg-card shadow-sm" : "contents"}>
       {(showPicker || showLedger) && (
         <div className="flex min-w-0 flex-col items-stretch gap-3 lg:flex-row lg:items-center">
@@ -305,9 +306,6 @@ export default function MonthlyFormsPanel({
           key={JSON.stringify([org.id, accessToken, current, org.grants, org.permissions])}
           className="monthly-form-pane min-w-0 space-y-4"
         >
-          {current === "mine" && org.monthly_credits && (
-            <StudioPanel mode="wallet" org={org} accessToken={accessToken} />
-          )}
           {current === "mine" && (
             <MySubmissions org={org} token={accessToken} user={currentUserID} initialForm={target} locate={locate} />
           )}

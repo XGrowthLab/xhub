@@ -52,12 +52,18 @@ export function SubmissionTasks(props: SubmissionTasksProps) {
     const purpose = t(item.linked ? "monthlyForms.studio.creditPlan" : "monthlyForms.studio.surveyOnly");
     const title = item.studio ? planTitleText(item.title, purpose) : item.title;
     const live = item.linked && !item.voided && active.has(item.id) && Date.parse(item.period_end) > now;
+    const waiting =
+      item.linked &&
+      !item.voided &&
+      !live &&
+      state === "closed" &&
+      item.automatic &&
+      Date.parse(item.period_start) > now;
     let status = t(submissionStatusKey(state, source));
     if (item.linked && !item.voided) {
       if (Date.parse(item.period_end) <= now) status = t("monthlyForms.studio.credits.expired");
       else if (live) status = t("monthlyForms.studio.credits.taskLive");
-      else if (state === "closed" && item.automatic && Date.parse(item.period_start) > now)
-        status = t("monthlyForms.studio.credits.taskWaiting");
+      else if (waiting) status = t("monthlyForms.studio.credits.taskWaiting");
     }
     const month = item.custom_window
       ? wallInput(item.period_start, "Asia/Shanghai").slice(0, 10)
@@ -69,6 +75,7 @@ export function SubmissionTasks(props: SubmissionTasksProps) {
       label,
       month,
       status,
+      waiting,
       todo: state === "open" && source === "unfilled",
       done: (state === "open" && source === "self") || live,
     };
@@ -78,15 +85,15 @@ export function SubmissionTasks(props: SubmissionTasksProps) {
     return (
       <nav aria-label={t("monthlyForms.studio.selectForm")} className="monthly-task-menu relative min-w-0 flex-1">
         <span
-          className="pointer-events-none absolute inset-y-0 left-3 z-raised flex items-center gap-2 text-sm font-semibold text-primary"
+          className="pointer-events-none absolute inset-y-0 left-3 z-raised flex items-center gap-2 text-sm font-medium text-foreground"
           aria-hidden
         >
-          <ClipboardList className="size-4" />
+          <ClipboardList className="size-4 text-primary" />
           {t("monthlyForms.studio.chooseTask", { n: forms.length })}
         </span>
         <MonthlySelect
           aria-label={t("monthlyForms.studio.selectForm")}
-          className="h-11 rounded-xl border-primary/20 bg-primary/5 text-transparent shadow-none"
+          className="h-10 rounded-lg border-input bg-card text-transparent shadow-xs"
           value={selected?.id ?? ""}
           onChange={(event) => choose(event.target.value)}
         >
@@ -106,9 +113,13 @@ export function SubmissionTasks(props: SubmissionTasksProps) {
                 })}
               >
                 {tasks.map((item) => {
-                  const { todo, done, label } = describe(item);
+                  const { todo, waiting, done, label } = describe(item);
                   return (
-                    <option key={item.id} value={item.id} className={cn(todo && "task-todo", done && "task-done")}>
+                    <option
+                      key={item.id}
+                      value={item.id}
+                      className={cn(todo && "task-todo", waiting && "task-waiting", done && "task-done")}
+                    >
                       {label}
                     </option>
                   );
@@ -130,7 +141,7 @@ export function SubmissionTasks(props: SubmissionTasksProps) {
         )}
       >
         {forms.map((item) => {
-          const { current, title, label, month, status, todo, done } = describe(item);
+          const { current, title, label, month, status, todo, waiting, done } = describe(item);
           const Icon = item.linked ? Wallet : ClipboardList;
           return (
             <button
@@ -172,7 +183,8 @@ export function SubmissionTasks(props: SubmissionTasksProps) {
                   "inline-flex max-w-[45%] shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs font-medium [overflow-wrap:anywhere]",
                   todo && "bg-amber-500/10 text-amber-800 dark:text-amber-300",
                   done && "bg-emerald-500/10 text-emerald-800 dark:text-emerald-300",
-                  !todo && !done && "bg-muted text-muted-foreground",
+                  waiting && "bg-primary/10 text-primary",
+                  !todo && !done && !waiting && "bg-muted text-muted-foreground",
                 )}
               >
                 {done && <CheckCircle2 aria-hidden className="size-3.5 shrink-0" />}

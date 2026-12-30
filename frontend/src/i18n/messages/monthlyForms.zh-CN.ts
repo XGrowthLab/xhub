@@ -171,6 +171,7 @@ export const monthlyFormsZhCN = {
   roleSearchHint: "角色、成员、团队或权限",
   searchRoles: "搜索角色、成员、团队或权限",
   roleNoMatch: "找不到匹配的角色",
+  teamReviewRoles: "单团队审批角色（{count}）",
   teamReviewHint: "团队管理员可直接审批分派给自己的本团队个人提额和方案改选，无需另建角色。",
   roleHint: "每项操作单独设置团队范围。这些角色不会授予平台管理、模型配置、密钥或对话内容权限。",
   studio: {

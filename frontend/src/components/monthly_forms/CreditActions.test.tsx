@@ -13,6 +13,7 @@ import type { CreditLine } from "./credit";
 import { GrantEstimate, GrantSwitches, GrantTiming } from "./PlanTerms";
 import { TeamPlanBalances } from "./TeamPlanBalances";
 import type { MonthlyForm } from "./types";
+import { MyPlan } from "./MyPlan";
 import { SubmissionTasks } from "./SubmissionTasks";
 import { groupRoleGrants } from "./MonthlyRoles";
 
@@ -794,4 +795,145 @@ it("limits personal credit history and resets the page after filtering", async (
   await userEvent.selectOptions(screen.getByRole("combobox",{name:t("totalMonths")}),"2027-01");
   expect(screen.getAllByRole("listitem")).toHaveLength(3);
   expect(screen.queryByRole("button",{name:"Next"})).not.toBeInTheDocument();
+});
+
+/** 用同一员工的两份生效方案与通用余额构造独立快照。返回测试操作与目标表单，数据仅在当前用例使用。 */
+function overlappingPlans() {
+  const ops = fixture();
+  const form = { id: "alpha", title: "方案 Alpha", linked: true, options: [], plan_scoped: true } as MonthlyForm;
+  ops.forms = [form, { ...form, id: "beta", title: "方案 Beta" }];
+  ops.data.request_routes = { personal: true };
+  ops.wallet.mine = ops.forms.map((item, index) => ({
+    ...line,
+    kind: "plan",
+    form: item.id,
+    title: item.title,
+    plan_scoped: true,
+    can_increase: true,
+    plan_available: index ? 18 : 7,
+  }));
+  ops.data.rows = ops.forms.map(
+    (item) =>
+      ({
+        form: item.id,
+        title: item.title,
+        team: line.team,
+        user: "member",
+        state: "applied",
+        start: starts,
+        end: ends,
+        amount: 80,
+        own: { total: 80, spend: 15 },
+      }) as WalletOps["data"]["rows"][number],
+  );
+  return { ops, form };
+}
+
+/** 两份方案和通用额度共存时，汇总区不提供申请。点选第一份方案只能预览并提交其额度，不可改选来源。
+ * 使用独立缓存和模拟提交验证中英文，公共钩子清除所有状态。 */
+it.each(["en", "zh-CN"] as const)("locks the personal increase to the displayed plan in %s", async (locale) => {
+  const { ops, form } = overlappingPlans();
+  api.preview.mockResolvedValue(route);
+  const t = show(
+    <>
+      <PersonalWallet {...ops} />
+      <MyPlan {...ops} form={form} user="member" />
+    </>,
+    locale,
+  );
+  expect(screen.queryByRole("button", { name: t("requestMine") })).not.toBeInTheDocument();
+  const card = screen.getByRole("region", { name: form.title });
+  await userEvent.click(within(card).getByRole("button", { name: t("planRequest") }));
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).queryByRole("combobox")).not.toBeInTheDocument();
+  const input = within(dialog).getByRole("spinbutton");
+  expect(input).toHaveAttribute("max", "7");
+  fireEvent.change(input, { target: { value: "6" } });
+  fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "项目 A" } });
+  const submit = within(dialog).getByRole("button", { name: t("submit") });
+  await waitFor(() => expect(submit).toBeEnabled());
+  await userEvent.click(submit);
+  expect(api.preview).toHaveBeenCalledWith("session", expect.objectContaining({ form: "alpha", amount: 6 }));
+  expect(ops.send).toHaveBeenCalledWith(expect.objectContaining({ form: "alpha", amount: 6, team: "team" }));
+});
+
+/** 到期、未配流程、无余额快照或转组时，任何入口都不能借用另一个来源。仅挂载内存视图，公共钩子清理。 */
+it.each(["expired", "unbound", "missing", "transfer", "inactive", "pending"])(
+  "blocks invalid personal requests for %s",
+  (reason) => {
+    const { ops, form } = overlappingPlans();
+    if (reason === "expired") ops.wallet.mine[0].ends = starts;
+    if (reason === "unbound") delete ops.data.request_routes;
+    if (reason === "missing") delete ops.wallet.mine[0].plan_available;
+    if (reason === "transfer") ops.wallet.team = "ops";
+    if (reason === "inactive") ops.wallet.mine = [];
+    if (reason === "pending")
+      ops.data.tickets.push({
+        kind: "increase",
+        mine: true,
+        form: form.id,
+        state: "pending",
+      } as WalletOps["data"]["tickets"][number]);
+    const t = show(
+      <>
+        <PersonalWallet {...ops} />
+        <MyPlan {...ops} form={form} user="member" />
+      </>,
+    );
+    expect(screen.queryByRole("button", { name: t("requestMine") })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: t("planRequest") })).not.toBeInTheDocument();
+    expect(ops.send).not.toHaveBeenCalled();
+  },
+);
+
+/** 无关联方案时兼容原通用额度用户。入口独立于汇总卡，额度为零不能提交，公共钩子清理弹窗，无后台写入。 */
+it("keeps the standalone general credit action outside the wallet when no plan exists", async () => {
+  const ops = fixture();
+  ops.data.request_routes = { personal: true };
+  ops.wallet.requestable = 0;
+  const t = show(<PersonalWallet {...ops} />);
+  expect(
+    within(screen.getByRole("region", { name: t("wallet") })).queryByRole("button", { name: t("requestMine") }),
+  ).not.toBeInTheDocument();
+  await userEvent.click(
+    within(screen.getByRole("region", { name: t("common") })).getByRole("button", { name: t("requestMine") }),
+  );
+  expect(screen.getByRole("spinbutton")).toHaveAttribute("max", "0");
+  expect(screen.getByRole("button", { name: t("submit") })).toBeDisabled();
+  expect(ops.send).not.toHaveBeenCalled();
+});
+
+/** 四项任务使用统一菜单。检查中英文分组、预约和已到账标签、原始标题与选择的任务编号；测试在内存中完成并卸载。 */
+it.each(["en", "zh-CN"] as const)("keeps grouped task selection and receipt labels in %s", async (locale) => {
+  const { ops, form } = overlappingPlans();
+  const active = {
+    ...form,
+    automatic: true,
+    status: "published",
+    opens_at: "2026-12-01",
+    closes_at: starts,
+    period_start: starts,
+    period_end: ends,
+    month: "2027-01",
+  } as MonthlyForm;
+  const next = { ...active, id: "later", title: "Later", period_start: "2027-01-09" };
+  const old = { ...active, id: "old", title: "Past", period_end: "2027-01-02" };
+  const choose = vi.fn();
+  const t = show(
+    <SubmissionTasks
+      forms={[old, next, active, { ...old, id: "void", voided: true }]}
+      selected={active}
+      issued={ops.wallet.mine}
+      choose={choose}
+      now={Date.parse("2027-01-06")}
+    />,
+    locale,
+  );
+  const menu = screen.getByRole("combobox");
+  expect(within(menu).getAllByRole("group")).toHaveLength(2);
+  expect(within(menu).getAllByRole("option")).toHaveLength(4);
+  expect(screen.getByRole("option", { name: /方案 Alpha/ })).toHaveTextContent(t("taskLive"));
+  expect(screen.getByRole("option", { name: /Later/ })).toHaveTextContent(t("taskWaiting"));
+  await userEvent.selectOptions(menu, "old");
+  expect(choose).toHaveBeenCalledWith("old");
 });

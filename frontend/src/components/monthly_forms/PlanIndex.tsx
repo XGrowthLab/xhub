@@ -19,6 +19,7 @@ import { Input } from "@/components/ui/input";
 import { monthlyFormState } from "./formState";
 import { useStudioText } from "./studio";
 import { MonthlyEmptyState } from "./MonthlyLayout";
+import { useMonthlyPage } from "./MonthlyPager";
 import { MonthlySelect } from "./MonthlyControls";
 import type { MonthlyForm, MonthlyOrganization } from "./types";
 
@@ -30,7 +31,13 @@ export function visiblePlans(
   { term, filter }: { term: string; filter: string },
 ) {
   const text = term.toLowerCase().trim();
-  const order = ["draft", "open", "scheduled", "closed", "voided"];
+  // 已截止的方案还可能在等待发放或使用中，将其排在已过期、已作废方案之前。
+  const order = ["draft", "open", "scheduled", "active", "closed", "voided"];
+  /** 根据当前时间为筛选后的方案计算排序权重，不更改展示的业务状态。 */
+  function rank(form: MonthlyForm) {
+    const state = monthlyFormState(form, now);
+    return order.indexOf(state === "closed" && form.linked && Date.parse(form.period_end) > now ? "active" : state);
+  }
   const teams = new Map(org.teams.map((t) => [t.id, t.name]));
   return forms
     .filter(
@@ -42,15 +49,11 @@ export function visiblePlans(
             x?.toLowerCase().includes(text),
           )),
     )
-    .sort(
-      (a, b) =>
-        order.indexOf(monthlyFormState(a, now)) - order.indexOf(monthlyFormState(b, now)) ||
-        Date.parse(b.opens_at) - Date.parse(a.opens_at),
-    );
+    .sort((a, b) => rank(a) - rank(b) || Date.parse(b.opens_at) - Date.parse(a.opens_at));
 }
 
 /** 方案首页。接收范围内的方案列表和授权后的操作回调，标题或团队检索只在当前组织内生效。删除按钮独立于打开详情的按钮，仅将管理员选中的草稿传给确认弹窗。
- * 一次显示十项，保留回到列表时的筛选。按钮不执行任何写操作，详情与发布由父组件负责。 */
+ * 当前与历史方案一起分页，每页五项，筛选覆盖所有页。按钮不执行任何写操作，详情与发布由父组件负责。 */
 export function PlanIndex({
   forms,
   org,
@@ -75,20 +78,9 @@ export function PlanIndex({
   const t = useT(),
     { s, date } = useStudioText();
   const [term, find] = useState(""),
-    [filter, change] = useState(""),
-    [limit, more] = useState(10);
-  const [expanded, expand] = useState(false);
+    [filter, change] = useState("");
   const matching = visiblePlans(forms, org, now, { term, filter });
-  // 已截止但仍在发放期的方案必须保留。主动检索或筛选时直接返回包含历史的完整结果。
-  const current =
-    filter || term.trim()
-      ? matching
-      : matching.filter((form) => {
-          const state = monthlyFormState(form, now);
-          return state !== "voided" && (state !== "closed" || (form.linked && Date.parse(form.period_end) > now));
-        });
-  const past = matching.length - current.length;
-  const visible = expanded ? matching : current;
+  const { items, pager } = useMonthlyPage(matching, 5, JSON.stringify([org.id, term, filter]));
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -126,17 +118,10 @@ export function PlanIndex({
           <h2 className="mr-auto text-base font-semibold">
             {s("planList")}{" "}
             <span className="ml-1.5 rounded-md bg-muted px-2 py-1 text-sm font-medium tabular-nums">
-              {visible.length}
+              {matching.length}
             </span>
           </h2>
-          <MonthlySelect
-            aria-label={s("planStatus")}
-            value={filter}
-            onChange={(e) => {
-              change(e.target.value);
-              more(10);
-            }}
-          >
+          <MonthlySelect aria-label={s("planStatus")} value={filter} onChange={(e) => change(e.target.value)}>
             {["", "draft", "scheduled", "open", "closed", "voided"].map((key) => (
               <option value={key} key={key}>
                 {key ? t("monthlyForms.status." + key) : s("allStates")}
@@ -151,29 +136,11 @@ export function PlanIndex({
               placeholder={s("planSearch")}
               className="h-9 pl-9"
               value={term}
-              onChange={(e) => {
-                find(e.target.value);
-                more(10);
-              }}
+              onChange={(e) => find(e.target.value)}
             />
           </div>
         </div>
-        {past > 0 && (
-          <div className="flex justify-end border-b bg-muted/20 px-4 py-1">
-            <Button
-              size="sm"
-              variant="ghost"
-              aria-expanded={expanded}
-              onClick={() => {
-                expand(!expanded);
-                more(10);
-              }}
-            >
-              {expanded ? s("hideOlderPlans") : s("olderPlans", { n: past })}
-            </Button>
-          </div>
-        )}
-        {!visible.length && !past ? (
+        {!matching.length ? (
           <MonthlyEmptyState
             embedded
             icon={ClipboardList}
@@ -195,7 +162,7 @@ export function PlanIndex({
           />
         ) : (
           <ul className="divide-y">
-            {visible.slice(0, limit).map((f) => {
+            {items.map((f) => {
               const state = monthlyFormState(f, now);
               const draft = state === "draft";
               const viewLabel = state === "open" || state === "closed" ? "viewResponses" : "openResults";
@@ -257,13 +224,7 @@ export function PlanIndex({
             })}
           </ul>
         )}
-        {visible.length > limit && (
-          <div className="flex justify-center border-t p-3">
-            <Button variant="ghost" onClick={() => more((n) => n + 10)}>
-              {s("morePlans")}
-            </Button>
-          </div>
-        )}
+        {pager && <div className="px-4 pb-4 sm:px-5">{pager}</div>}
       </section>
     </>
   );
