@@ -52,7 +52,7 @@ func TestCreditChangeEnabled(t *testing.T) {
 	}
 }
 
-// TestCreditPlanEligibility 使用冻结的期次和选项区分零配置与耗尽，且审批人只能在本团队处理个人提额。
+// TestCreditPlanEligibility 使用冻结的期次和选项区分零配置与耗尽，检查不同方案的提额资格。
 // 本例不连接数据库，所有权限均是测试副本；检查切换状态、失配和越权，不改持久数据。
 func TestCreditPlanEligibility(t *testing.T) {
 	now := time.Now()
@@ -75,19 +75,47 @@ func TestCreditPlanEligibility(t *testing.T) {
 	if planRaiseAllowed(&f, option, &p) {
 		t.Fatal("不可跨期借用方案")
 	}
-	a := monthlyAccess{Monthly: true, Grants: []MonthlyGrant{{Action: "quota.increase.review", TeamIDs: []string{"x"}}}}
-	ticket := CycleTicket{Team: "x", Kind: "increase", Payload: TicketBody{Monthly: true}}
-	if !creditReviewAllowed(&a, &ticket) {
-		t.Fatal("本团队负责人不能审批个人提额")
+}
+
+// TestCreditTeamSeat 验证月度团队管理员的两项内置权限与显式授权边界。
+// 仅使用内存中的授权和申请，覆盖跨组织、跨团队、旧模式及不匹配的事项，无持久数据需要清理。
+func TestCreditTeamSeat(t *testing.T) {
+	a := monthlyAccess{OrganizationID: "org", Monthly: true, Grants: []MonthlyGrant{
+		{Action: "quota.increase.review", TeamIDs: []string{"x"}},
+		{Action: "quota.change.review", TeamIDs: []string{"x"}},
+	}}
+	for _, grant := range a.Grants {
+		if _, err := validateMonthlyRole(MonthlyRoleInput{Name: "Custom", Grants: []MonthlyGrant{grant}}); err == nil {
+			t.Fatalf("内置审批动作不应允许通过自定义角色分配 %s", grant.Action)
+		}
 	}
 	for _, tc := range []struct {
-		kind, team string
-		monthly    bool
-	}{{"department", "x", true}, {"change", "x", true}, {"increase", "y", true}, {"increase", "x", false}} {
-		ticket.Kind, ticket.Team, ticket.Payload.Monthly = tc.kind, tc.team, tc.monthly
-		if creditReviewAllowed(&a, &ticket) {
-			t.Fatalf("团队管理员越权 %+v", tc)
+		kind, team, org string
+		monthly, want   bool
+	}{
+		{"increase", "x", "org", true, true}, {"change", "x", "org", true, true},
+		{"department", "x", "org", true, false}, {"batch", "x", "org", true, false},
+		{"increase", "y", "org", true, false}, {"change", "y", "org", true, false},
+		{"increase", "x", "org", false, false}, {"change", "x", "org", false, false},
+		{"change", "x", "other", true, false}, {"change", "", "org", true, false},
+	} {
+		ticket := CycleTicket{Org: tc.org, Team: tc.team, Kind: tc.kind, Payload: TicketBody{Monthly: tc.monthly}}
+		if creditReviewAllowed(&a, &ticket) != tc.want {
+			t.Fatalf("审批资格与事项或范围不符 %+v", tc)
 		}
+	}
+	ticket := CycleTicket{Org: "org", Team: "x", Kind: "change", Payload: TicketBody{Monthly: true}}
+	a.Monthly = false
+	if creditReviewAllowed(&a, &ticket) {
+		t.Fatal("未启用月度额度时不应自动取得改选审批权")
+	}
+	a.Monthly, a.Grants = true, a.Grants[:1]
+	if creditReviewAllowed(&a, &ticket) {
+		t.Fatal("仅有提额动作不能用于改选")
+	}
+	a.Grants = []MonthlyGrant{{Action: "quota.review", TeamIDs: []string{"x"}}}
+	if teamSeatAllowed(&a, &ticket) || !creditReviewAllowed(&a, &ticket) {
+		t.Fatal("显式审批授权应保留独立的校验路径")
 	}
 }
 

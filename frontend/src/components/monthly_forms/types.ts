@@ -17,6 +17,7 @@ export type MonthlyAction =
   | "quota.request"
   | "quota.review"
   | "quota.increase.review" // 仅来自在任团队管理员，不作为可分配角色动作。
+  | "quota.change.review" // 仅用于本团队已分派的月度改选，不能由自定义角色授予。
   | "quota.configure"
   | "quota.delegate"
   | "quota.reassign";

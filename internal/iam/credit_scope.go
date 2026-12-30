@@ -109,10 +109,26 @@ func commonRaiseAllowed(s *xorm.Session, org, team, user string, now time.Time) 
 	return allowed, err
 }
 
-// creditReviewAllowed 将团队管理员的隐式审批权限限制在本团队个人提额。
-// 该判断只用于已匹配审批路径的具体席位，显式角色仍按原来的团队范围判断。
+// teamSeatAllowed 供月度审批路径校验和投票共用，输入当前权限与目标申请，返回在任负责人是否可办理本人席位。
+// 两个内部动作只由团队身份产生。排除后台管理员的全权匹配，让其仍经过原有的席位和代理校验。
+func teamSeatAllowed(a *monthlyAccess, t *CycleTicket) bool {
+	if a.Admin || !a.Monthly || !t.Payload.Monthly || a.OrganizationID != t.Org || t.Team == "" {
+		return false
+	}
+	switch t.Kind {
+	case "increase":
+		return a.allows("quota.increase.review", t.Team)
+	case "change":
+		return a.allows("quota.change.review", t.Team)
+	default:
+		return false
+	}
+}
+
+// creditReviewAllowed 供模板解析、可见性和投票检查当前用户对目标申请的审批资格。
+// 返回显式授权或本团队负责人资格，实际办理仍需匹配当前审批席位和自审规则。
 func creditReviewAllowed(a *monthlyAccess, t *CycleTicket) bool {
-	return a.allows("quota.review", t.Team) || (a.Monthly && t.Payload.Monthly && t.Kind == "increase" && a.allows("quota.increase.review", t.Team))
+	return a.allows("quota.review", t.Team) || teamSeatAllowed(a, t)
 }
 
 // checkTicketReviewer 在模板解析与改派时读取最新身份。输入当前事务、目标申请及候选人，

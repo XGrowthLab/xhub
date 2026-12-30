@@ -60,3 +60,9 @@ Organization allowance cycles can be configured independently from forms. See [B
 3. A confirmation applies to one period. The cycle policy applies if a row is unconfirmed, corrected after confirmation or linked to a superseded policy. Review affected rows again. After expiry only the response can be corrected. Re-export to check effective choices and times. Previous downloads remain unchanged.
 4. Employees can request a different plan after closing. HR corrections change the response only. An administrator must review changes and cannot approve their own request. A new base of 500 with a temporary increase of 100 leaves 300 after 300 in charges. The target must cover charges and holds. Reimbursements are separate and never trigger a payment. Refer settled claims to finance.
 5. Organization details and monthly forms share the same role bindings. Scope HR to response visibility and grant corrections separately. Finance can export without online row access or approval powers.
+
+## Team reviews with monthly credits
+
+After enabling monthly credits, assign team admins in Teams. Link personal increases and plan changes to their workflows in Permissions and approvals. Choose the applicant’s team lead at the relevant step. You do not need a separate role per team. A single-reviewer step must resolve to one eligible reviewer.
+
+This access covers only requests assigned to the admin in their own team. It ends when the admin steps down. Check any separate grants and reassign pending requests when handing over. Reviewing team increases and issuing credits directly require separate permissions.

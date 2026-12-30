@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 
 /** 复现旧表默认 A 只结转个人余额、组织未配置流程的场景。env 提供本地账号、时间和真实页面操作。
- * 验证历史分组、空入口、团队负责人审批及零额度到账。失败抛错，外层关闭浏览器并回收隔离数据库。 */
+ * 验证历史分组、空入口、双语权限提示、团队负责人审批与撤权及零额度到账。失败抛错，外层关闭浏览器并回收隔离数据库。 */
 module.exports = async function carriedChange(env) {
   const {
     api,
@@ -15,7 +15,6 @@ module.exports = async function carriedChange(env) {
     ids,
     teams,
     plans,
-    grant,
     sleep,
     shot,
   } = env;
@@ -123,7 +122,15 @@ module.exports = async function carriedChange(env) {
     user_id: ids.late,
     role: "admin",
   });
-  await grant("本团队审核", ["quota.review"], ["late"], [teams.dev]);
+  // 负责人只有团队身份，无单独审批角色。接口必须限于本团队，不得赋予通用审批权限。
+  const access = (await api("late", "/monthly-forms/context")).organizations.find((o) => o.id === org);
+  assert.deepEqual(access.grants.find((p) => p.action === "quota.change.review")?.team_ids, [teams.dev]);
+  assert(!access.permissions.includes("quota.review"));
+  const roles = await pageAs("admin", "platform-permissions");
+  await roles.getByText(/团队管理员可直接审批/).waitFor();
+  await button(roles, "English").click();
+  await roles.getByText(/Team admins can review personal increases and plan changes/).waitFor();
+  await roles.context().close();
   const flow = await act("admin", "template", {
     kind: "flow",
     name: "改选复核",
@@ -163,9 +170,19 @@ module.exports = async function carriedChange(env) {
   await dev.getByText("一级部门负责人审批", { exact: false }).first().waitFor();
   await shot(dev, "carried-choice");
   await write(dev, button(dev, "提交申请"), "/cycle-studio", "submit");
-  assert(
-    (await view("late")).tickets.some((t) => t.kind === "change" && t.can_vote),
-  );
+  const ticket = (await view("late")).tickets.find((t) => t.kind === "change" && t.can_vote);
+  assert(ticket, "本团队负责人未获得待审批的改选");
+  // 卸任后重放已打开的审批页面请求必须失败，恢复本人席位后继续原单。
+  // 先恢复夹具创建者，保证团队始终至少有一名管理员。已提交申请的审批人仍然是原负责人。
+  await api("admin", "/team/member_update", { team_id: teams.dev, user_id: creator.user_id, role: "admin" });
+  const member = { team_id: teams.dev, user_id: ids.late };
+  await api("admin", "/team/member_update", { ...member, role: "member" });
+  assert(!(await view("late")).tickets.some((t) => t.id === ticket.id));
+  const vote = { id: ticket.id, version: 1, reason: "卸任后不可审批" };
+  assert.equal(await act("late", "approve", vote, true), 403);
+  assert.equal((await view("dev")).wallet.available, 1000);
+  await api("admin", "/team/member_update", { ...member, role: "admin" });
+  ok("团队管理员无需审批角色，卸任后待办消失，旧请求被拒绝且额度不变");
   assert(!(await view("ops")).tickets.some((t) => t.kind === "change"));
   const lead = await pageAs("late", "quota-requests");
   await lead.getByLabel("操作说明（必填）").fill("确认本期只报销");

@@ -1,4 +1,5 @@
 "use client";
+import { hasReviewAccess } from "./quotaAccess";
 import { useT } from "@/i18n";
 import { useState } from "react";
 import { MonthlyEmptyState } from "./MonthlyLayout";
@@ -530,7 +531,7 @@ function TicketCard({ ticket: t, ops, expanded }: { ticket: Ticket; ops: Operati
     </details>
   );
 }
-/** 汇总我的申请和待审批单据。每次切换只过滤后端明确返回的单据。 */
+/** 按 ops 中的本人权限和单据决定初始标签，返回申请与待办列表。每次切换只过滤后端明确返回的单据。 */
 export function Inbox(ops: Operations & { requestID?: string }) {
   const { s: translate } = useStudioText(),
     [choice, setTab] = useState(""),
@@ -542,10 +543,7 @@ export function Inbox(ops: Operations & { requestID?: string }) {
     choice ||
     (located
       ? "mine"
-      : inboxStart(
-          tickets,
-          ops.org.permissions.some((p) => p === "quota.review" || p === "quota.increase.review"),
-        ));
+      : inboxStart(tickets, hasReviewAccess(ops.org)));
   const voteCount = tickets.filter((t) => t.can_vote).length;
   const list = tickets.filter((t) => {
     if (tab === "vote") return t.can_vote;

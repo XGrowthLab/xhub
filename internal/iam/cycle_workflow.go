@@ -278,8 +278,8 @@ func ticketVoter(s *xorm.Session, a *monthlyAccess, t *CycleTicket, now time.Tim
 			}
 			continue
 		}
-		// 直属团队管理员只能处理本人的个人提额审批席位，其他事项和代理仍走完整的授权链。
-		if id == a.UserID && t.Kind == "increase" && t.Payload.Monthly && a.allows("quota.increase.review", t.Team) && !a.Admin {
+		// 团队管理员只能用内置权限处理分派给本人的提额或改选，代理仍须显式授权。
+		if id == a.UserID && teamSeatAllowed(a, t) {
 			return id, "", nil
 		}
 		delegate, err := quotaActingDelegation(s, Actor{Kind: "session", ID: a.UserID}, &QuotaApprovalRequest{OrganizationID: t.Org, UserID: t.Requester, TeamID: t.Team}, step, now)

@@ -106,8 +106,8 @@ function LanguageControls() {
 }
 
 const clients: QueryClient[] = [];
-/** 使用真实 QueryClient 和 i18n 渲染页面；参数为初始语言，返回 testing-library 句柄，缓存由 afterEach 清理。 */
-function show(locale: "en" | "zh-CN" = "zh-CN", roles = false, area: QuotaArea = "mine", search?: string) {
+/** 使用真实 QueryClient 和 i18n 渲染页面；可指定初始语言、角色页账务模式和初始路由，返回 testing-library 句柄，缓存由 afterEach 清理。 */
+function show(locale: "en" | "zh-CN" = "zh-CN", roles: boolean | "monthly" = false, area: QuotaArea = "mine", search?: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   clients.push(client);
   return render(
@@ -115,7 +115,7 @@ function show(locale: "en" | "zh-CN" = "zh-CN", roles = false, area: QuotaArea =
       <I18nProvider initialLocale={locale}>
         <LanguageControls />
         {roles ? (
-          <MonthlyRoles organization={fixtureOrganization(true)} accessToken="session" />
+          <MonthlyRoles organization={{ ...fixtureOrganization(true), monthly_credits: roles === "monthly" }} accessToken="session" />
         ) : (
           <MonthlyFormsPanel accessToken="session" area={area} initialSearch={search} />
         )}
@@ -415,6 +415,18 @@ it("requires a reason before recording a correction", async () => {
   );
 });
 
+/** 验证月度模式下的角色说明可切换语言，内置动作不能手工分配。使用模拟查询，缓存由 afterEach 清理。 */
+it("explains the two built-in team permissions without offering extra role actions", async () => {
+  api.roles.mockResolvedValue({ roles: [] });
+  show("zh-CN", "monthly");
+  expect(await screen.findByText(/团队管理员可直接审批/)).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "English" }));
+  expect(await screen.findByText(/Team admins can review personal increases and plan changes/)).toBeVisible();
+  expect(screen.queryByText(/团队管理员可直接审批/)).not.toBeInTheDocument();
+  expect(monthlyActions).not.toContain("quota.change.review");
+  expect(monthlyActions).not.toContain("quota.increase.review");
+});
+
 /** 验证多动作角色的范围分别绑定，未选团队时禁止保存，复制/编辑不授予平台权限；无真实权限修改。 */
 it("keeps each custom role action bound to its own team scope", async () => {
   api.context.mockResolvedValue({ organizations: [fixtureOrganization(true)] });
@@ -469,6 +481,7 @@ it("copies roles without members and separately assigns and deletes with revisio
   api.roleMembers.mockResolvedValue({ role: {} });
   api.deleteRole.mockResolvedValue({ status: "success" });
   show("en", true);
+  expect(screen.queryByText(/Team admins can review/)).not.toBeInTheDocument();
   await userEvent.click(await screen.findByRole("button", { name: "Copy role", exact: true }));
   let dialog = screen.getByRole("dialog", { name: "Create role", exact: true });
   await userEvent.click(within(dialog).getByRole("button", { name: "Save role" }));

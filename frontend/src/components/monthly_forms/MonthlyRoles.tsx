@@ -100,7 +100,7 @@ function GrantScope({
   );
 }
 
-/** 月度业务角色管理；参数为已授权组织及会话，返回角色列表、动作范围编辑与成员授权。
+/** 月度业务角色管理，仅在已启用月度额度的组织提示负责人自带的两类审批权。参数为已授权组织及会话，返回角色列表、动作范围编辑与成员授权。
  * 仅组织/平台管理员挂载，后台仍逐次鉴权；角色、成员保存分别提交修订号，失败不伪装为成功。卡片根据实际可用宽度排列，长名称分行显示。 */
 export default function MonthlyRoles({
   organization,
@@ -261,6 +261,7 @@ export default function MonthlyRoles({
           {t("monthlyForms.createRole")}
         </Button>
       </div>
+      {organization.monthly_credits && <p className="text-sm text-muted-foreground">{t("monthlyForms.teamReviewHint")}</p>}
       <MonthlyErrorNotice error={roles.error || (!editor && !members && !deleting ? error : null)} />
       {notice && (
         <p role="status" className="text-sm text-emerald-700 dark:text-emerald-400">

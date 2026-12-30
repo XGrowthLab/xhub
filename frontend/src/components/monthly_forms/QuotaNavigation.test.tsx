@@ -10,7 +10,7 @@ import PlansPage from "@/app/(dashboard)/quota-plans/page";
 import RequestsPage from "@/app/(dashboard)/quota-requests/page";
 import TeamsPage from "@/app/(dashboard)/teams/page";
 import { QuotaContextLinks, directoryQuotaLinks } from "./QuotaContextLinks";
-import { canOpenPlans, canOpenPools, canOpenPermissions, quotaHref, availableScopes } from "./quotaAccess";
+import { hasReviewAccess, canOpenPlans, canOpenPools, canOpenPermissions, quotaHref, availableScopes } from "./quotaAccess";
 import { MemberPlans, memberScopes, memberPlanRows } from "./MemberPlans";
 import { recordsForPlan } from "./StudioPanel";
 import { IssueLog } from "./IssueLog";
@@ -532,4 +532,14 @@ it("does not offer draft deletion to a delegated operator", async () => {
   mount(<PlansPage />);
   await screen.findByText("示例 Alpha");
   expect(screen.queryByRole("button", { name: /Delete draft/ })).not.toBeInTheDocument();
+});
+
+
+/** 只用内存中的组织快照验证审批入口识别显式和两种内置权限，空权限及仅申请时不进入待审视图，无需清理。 */
+it("recognizes both built-in review actions independently of explicit review roles", () => {
+  for (const action of ["quota.review", "quota.change.review", "quota.increase.review"] as const) {
+    expect(hasReviewAccess({ ...org, permissions: [action] })).toBe(true);
+  }
+  expect(hasReviewAccess({ ...org, permissions: [] })).toBe(false);
+  expect(hasReviewAccess({ ...org, permissions: ["quota.request", "pool.request"] })).toBe(false);
 });
