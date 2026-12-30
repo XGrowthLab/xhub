@@ -187,3 +187,48 @@ func TestMonthlyCreditsZeroAndLead(t *testing.T) {
 	c.run(c.worker.session, "withdraw", map[string]any{"id": req, "version": 1})
 	c.checkPool(c.team, 1850, 200, 0)
 }
+
+// TestMonthlyCreditsLeadChange 通过真实路由验证月度团队负责人无需额外角色即可审批方案改选。
+// 用启用改选的定向方案验证分派、跨团队隔离、撤权及重新任命后的到账，夹具回收团队、申请和额度。
+func TestMonthlyCreditsLeadChange(t *testing.T) {
+	c := newCreditFixture(t)
+	approvalGrant(t, c.cycleFixture, "Requests", []string{c.worker.id}, []string{c.team}, []string{"quota.request"})
+	leader := map[string]any{"team_id": c.team, "user_id": c.silent.id, "role": "admin"}
+	c.h.ok("POST", "/team/member_update", c.admin, leader)
+	c.flow("change", map[string]any{"name": "Lead", "mode": "any", "lead": true})
+	form := c.scopedPlan("Choice", []string{c.worker.id}, "2027-01-30T00:00:00Z", true, false)
+	c.advance("2027-01-21T04:00:00Z")
+	req := c.run(c.worker.session, "submit", map[string]any{"kind": "change", "form": form, "option": "B"})
+	if c.ticket(c.silent.session, req)["can_vote"] != true {
+		t.Fatal("未配额外角色的团队负责人应能审批分派给自己的本团队改选")
+	}
+	// 提交后再任命同团队的另一名负责人，验证团队身份只带来审批资格，不会接管原单。
+	const email = "later-lead@monthly.example.invalid"
+	const password = "monthly-review-test-only"
+	person := c.h.ok("POST", "/user/new", c.admin, map[string]any{
+		"user_email": email, "user_alias": "Later lead", "password": password, "user_role": "internal_user", "team_id": c.team,
+	}).json()
+	c.h.ok("POST", "/team/member_update", c.admin, map[string]any{"team_id": c.team, "user_id": firstString(person, "user_id"), "role": "admin"})
+	c.h.ok("POST", "/team/member_update", c.admin, map[string]any{"team_id": c.peerTeam, "user_id": c.peer.id, "role": "admin"})
+	for _, session := range []string{c.h.login(email, password), c.peer.session} {
+		for _, ticket := range listField(c.get(session), "tickets") {
+			if ticket["id"] == req {
+				t.Fatal("未获分派的管理员不应看到他人的改选待办")
+			}
+		}
+		monthlyAssertError(t, c.h.do("POST", "/cycle-studio", session, c.body("approve", map[string]any{"id": req, "version": 1})), 403, "monthly_forbidden")
+	}
+	leader["role"] = "member"
+	c.h.ok("POST", "/team/member_update", c.admin, leader)
+	monthlyAssertError(t, c.h.do("POST", "/cycle-studio", c.silent.session, c.body("approve", map[string]any{"id": req, "version": 1})), 403, "monthly_forbidden")
+	if c.ticket(c.worker.session, req)["state"] != "pending" || c.wallet(c.worker.session)["available"] != float64(500) {
+		t.Fatal("原负责人越权审批不能改变申请或余额")
+	}
+	leader["role"] = "admin"
+	c.h.ok("POST", "/team/member_update", c.admin, leader)
+	c.run(c.silent.session, "approve", map[string]any{"id": req, "version": 1})
+	if c.ticket(c.worker.session, req)["state"] != "applied" || c.wallet(c.worker.session)["available"] != float64(200) {
+		t.Fatal("重新任命后，本团队改选应按 B 选项生效")
+	}
+	c.checkPool(c.team, 1000, 200, 0)
+}

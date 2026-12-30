@@ -188,6 +188,7 @@ export const monthlyFormsEn = {
   roleSearchHint: "Role, member, team or action",
   searchRoles: "Search roles, people, teams or permissions",
   roleNoMatch: "No matching roles",
+  teamReviewHint: "Team admins can review personal increases and plan changes assigned to them in their own team. No extra role is needed.",
   roleHint: "Each action has its own team scope. These roles do not grant platform, model, key or conversation access.",
   studio: {
     ...monthlySetup,
@@ -710,6 +711,7 @@ export const monthlyFormsEn = {
     pool_read: "View team pools",
     workflow_manage: "Manage workflows and links",
     quota_request: "Submit own allowance requests",
+    quota_change_review: "Review plan changes in your team",
     quota_increase_review: "Review personal increases in your team",
     quota_review: "Review assigned requests",
     quota_configure: "Configure organization approval rules",

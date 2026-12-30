@@ -5,6 +5,11 @@ import type { QuotaScope } from "./types";
 export type { QuotaScope } from "./types";
 export type QuotaArea = "mine" | "plans" | "approvals" | "pools";
 
+/** 根据当前组织返回的权限决定审批空列表的初始视图和提示。只识别审批动作，具体单据能否办理以服务端为准。 */
+export function hasReviewAccess(org: QuotaScope) {
+  return org.permissions.some((p) => p === "quota.review" || p === "quota.increase.review" || p === "quota.change.review");
+}
+
 /** 从组织授权识别方案经办人，涵盖按团队收表或仅导出的岗位。未返回的授权一律不推断为管理员。 */
 export function canOpenPlans(org: QuotaScope) {
   return org.permissions.some(

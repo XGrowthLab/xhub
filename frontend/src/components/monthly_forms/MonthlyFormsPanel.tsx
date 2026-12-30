@@ -17,7 +17,7 @@ import { monthlyFormState } from "./formState";
 import StudioPanel from "./StudioPanel";
 import MonthlyResponse from "./MonthlyResponse";
 import BenefitPanel from "./BenefitPanel";
-import { availableScopes, canOpenPlans, quotaHref, type QuotaArea } from "./quotaAccess";
+import { availableScopes, canOpenPlans, hasReviewAccess, quotaHref, type QuotaArea } from "./quotaAccess";
 import { PlanWorkspace, AllowanceLedger } from "./PlanWorkspace";
 import type { MonthlyForm, MonthlyOrganization } from "./types";
 /** 从员工本人可见的已发布表单定位正在填写和当期申请的入口。按截止先后排序，保留手动选择，过期或作废表不可跳转。 */
@@ -193,7 +193,7 @@ const titles = {
 };
 const hints = { mine: "employeeTask", plans: "managePlans", approvals: "requestTask", pools: "poolTask" };
 
-/** 入口共用组织选择与错误边界，每个页面只挂载自身任务。area 来自固定路由，查询只作定位。
+/** 入口共用组织选择与错误边界，按当前组织的审批权限选择任务提示。area 来自固定路由，查询只作定位。
  * 兼容旧消息中的提额详情。组织、团队或已撤权的链接不能落到其他资源，切换组织卸载输入和回执。 */
 export default function MonthlyFormsPanel({
   accessToken,
@@ -239,7 +239,7 @@ export default function MonthlyFormsPanel({
   }
   const team = localized ? query.get("pool") ?? "*" : "*";
   const hint =
-    current === "approvals" && org?.permissions.some((p) => p === "quota.review" || p === "quota.increase.review")
+    current === "approvals" && org && hasReviewAccess(org)
       ? "reviewTask"
       : hints[current];
   const denied = !!organizationID || current === "plans" || current === "pools";

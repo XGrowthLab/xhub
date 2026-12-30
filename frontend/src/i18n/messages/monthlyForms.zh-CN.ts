@@ -171,6 +171,7 @@ export const monthlyFormsZhCN = {
   roleSearchHint: "角色、成员、团队或权限",
   searchRoles: "搜索角色、成员、团队或权限",
   roleNoMatch: "找不到匹配的角色",
+  teamReviewHint: "团队管理员可直接审批分派给自己的本团队个人提额和方案改选，无需另建角色。",
   roleHint: "每项操作单独设置团队范围。这些角色不会授予平台管理、模型配置、密钥或对话内容权限。",
   studio: {
     ...monthlySetup,
@@ -680,6 +681,7 @@ export const monthlyFormsZhCN = {
     pool_read: "查看团队额度池",
     workflow_manage: "管理审批模板与关联",
     quota_request: "提交本人提额申请",
+    quota_change_review: "审批本团队成员的方案改选",
     quota_increase_review: "审批本团队成员的个人提额",
     quota_review: "办理分派的审批",
     quota_configure: "配置组织审批规则",
